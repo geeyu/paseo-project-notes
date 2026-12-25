@@ -11,7 +11,7 @@ import { formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
 export interface DesktopMoreItem {
   key: string;
   label: string;
-  icon: "RefreshCw" | "Download" | "Pencil" | "GitBranch" | "RotateCcw";
+  icon: "RefreshCw" | "Download" | "Pencil" | "GitBranch" | "RotateCcw" | "CheckCircle2";
   danger: boolean;
   disabled: boolean;
   onPress(): void;
@@ -27,13 +27,13 @@ export interface DesktopTopbarProps {
   hasManifest: boolean;
   hasArtboards: boolean;
   isReadOnly: boolean;
-  starter: boolean;
-  modeKind: "overview" | "present" | "board" | "demo" | "report";
+  modeKind: "overview" | "present" | "board" | "demo" | "compare" | "report";
   baselineVersion: string | null;
   baselineLabel: string;
   baselineMenuOpen: boolean;
   snapshotRounds: readonly RevisionRound[];
   drawerOpen: boolean;
+  drawerGateActive: boolean;
   openCommentsCount: number;
   moreOpen: boolean;
   moreItems: readonly DesktopMoreItem[];
@@ -44,26 +44,22 @@ export interface DesktopTopbarProps {
   publishedUrl: string | null;
   publishedDemoUrl: string | null;
   gateResult: RunDesignGateOutput | null;
-  gateOpen: boolean;
   fullscreen: boolean;
   onToggleFullscreen?(): void;
   onClose?(): void;
   onCloseMenus(): void;
   onToggleBaselineMenu(): void;
   onSelectBaseline(version: string | null, openPresent?: boolean): void;
-  onToggleDemo(): void;
+  onCompareBaseline(version: string): void;
+  onSelectMode(next: "overview" | "present" | "board" | "demo"): void;
+  onOpenCommandPalette(): void;
   onToggleGate(): void;
-  onTogglePresent(): void;
-  onOpenConfirmApprove(): void;
   onToggleDrawer(): void;
   onShare(): void;
   onToggleMore(): void;
   onCopyUrl(url: string, demo?: boolean): void;
   onOpenShareUrl(url: string): void;
   onDismissNotice(): void;
-  onAttachGateReport(): void;
-  onOpenGateReport(reportId: string): void;
-  onCloseGate(): void;
 }
 
 /** Reserves space for macOS traffic-light window controls when fullscreen inside windowed Paseo Desktop. */
@@ -88,14 +84,13 @@ export function DesktopTopbar({
   workflow,
   hasManifest,
   hasArtboards,
-  isReadOnly,
-  starter,
   modeKind,
   baselineVersion,
   baselineLabel,
   baselineMenuOpen,
   snapshotRounds,
   drawerOpen,
+  drawerGateActive,
   openCommentsCount,
   moreOpen,
   moreItems,
@@ -106,32 +101,29 @@ export function DesktopTopbar({
   publishedUrl,
   publishedDemoUrl,
   gateResult,
-  gateOpen,
   fullscreen,
   onToggleFullscreen,
   onClose,
   onCloseMenus,
   onToggleBaselineMenu,
   onSelectBaseline,
-  onToggleDemo,
+  onCompareBaseline,
+  onSelectMode,
+  onOpenCommandPalette,
   onToggleGate,
-  onTogglePresent,
-  onOpenConfirmApprove,
   onToggleDrawer,
   onShare,
   onToggleMore,
   onCopyUrl,
   onOpenShareUrl,
   onDismissNotice,
-  onAttachGateReport,
-  onOpenGateReport,
-  onCloseGate,
 }: DesktopTopbarProps) {
   const colors = theme.colors;
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
-  const warning = colors.statusWarning ?? accentText;
+  const accentSoft = toneColor(theme, "accent", "soft");
+  const accentLine = toneColor(theme, "accent", "line");
   const success = colors.statusSuccess ?? accentText;
   const danger = colors.statusDanger ?? accentText;
   const topBarPadding = needsMacTrafficLightPadding(fullscreen)
@@ -139,7 +131,7 @@ export function DesktopTopbar({
     : { paddingHorizontal: 14 };
   const menuOpen = baselineMenuOpen || (moreOpen && moreItems.length > 0);
   const dropdownShadow = { boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.18)" } as object;
-  const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
+  const compactBaselineLabel = baselineLabel.split(" · ")[0] ?? baselineLabel;
 
   const countBadge =
     openCommentsCount > 0 ? (
@@ -185,7 +177,7 @@ export function DesktopTopbar({
           overflow: "visible" as never,
           flexDirection: "row",
           alignItems: "center",
-          gap: 8,
+          gap: 6,
           minHeight: 50,
           ...topBarPadding,
           borderBottomWidth: 1,
@@ -193,189 +185,309 @@ export function DesktopTopbar({
           backgroundColor: colors.surface1,
         }}
       >
-        <Icon name="Palette" size={16} color={accentMark} />
-        <Text
-          numberOfLines={1}
-          style={{ flexShrink: 1, maxWidth: 400, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}
-        >
-          {title}
-        </Text>
-        {statusLabel ? (
-          <View
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 9,
-              backgroundColor: toneColor(theme, statusTone, "soft"),
-              borderWidth: 1,
-              borderColor: toneColor(theme, statusTone, "line"),
-            }}
-          >
-            <Text style={{ color: toneColor(theme, statusTone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>
-              {statusLabel}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 160 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 96, overflow: "hidden" }}>
+            <Icon name="Palette" size={16} color={accentMark} />
+            <Text
+              numberOfLines={1}
+              style={{ flexShrink: 1, minWidth: 72, maxWidth: 220, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}
+            >
+              {title}
             </Text>
           </View>
-        ) : null}
-        {workflow ? (
-          <View style={{ position: "relative" as never, zIndex: baselineMenuOpen ? 60 : 1 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("desktopBaselinePicker")}
-              onPress={onToggleBaselineMenu}
+          {statusLabel ? (
+            <View
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                minHeight: 30,
-                paddingHorizontal: 8,
-                borderRadius: 8,
+                flexShrink: 0,
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+                borderRadius: 9,
+                backgroundColor: toneColor(theme, statusTone, "soft"),
                 borderWidth: 1,
-                borderColor: baselineVersion || baselineMenuOpen ? colors.accent : colors.border,
-                backgroundColor: colors.surface0,
+                borderColor: toneColor(theme, statusTone, "line"),
               }}
             >
-              <Text
-                numberOfLines={1}
-                style={{ color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}
-              >
-                {baselineLabel}
+              <Text numberOfLines={1} style={{ color: toneColor(theme, statusTone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+                {statusLabel}
               </Text>
-              <Text style={{ color: muted, fontSize: FONT.meta }}>▾</Text>
-            </Pressable>
-            {baselineMenuOpen ? (
-              <View
-                testID="baseline-dropdown"
+            </View>
+          ) : null}
+          {workflow ? (
+            <View style={{ position: "relative" as never, flexShrink: 0, zIndex: baselineMenuOpen ? 60 : 1 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("desktopBaselinePicker")}
+                onPress={onToggleBaselineMenu}
                 style={{
-                  position: "absolute" as never,
-                  top: 36,
-                  left: 0,
-                  minWidth: 248,
-                  padding: 6,
-                  gap: 2,
-                  borderRadius: 10,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  minHeight: 30,
+                  maxWidth: 148,
+                  paddingHorizontal: 7,
+                  borderRadius: 8,
                   borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface1,
-                  zIndex: 60,
-                  ...dropdownShadow,
+                  borderColor: baselineVersion || baselineMenuOpen ? colors.accent : colors.border,
+                  backgroundColor: colors.surface0,
                 }}
               >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
-                  onPress={() => onSelectBaseline(null)}
+                <Text
+                  numberOfLines={1}
+                  style={{ flexShrink: 1, color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}
+                >
+                  {compactBaselineLabel}
+                </Text>
+                <Text style={{ color: muted, fontSize: FONT.meta }}>▾</Text>
+              </Pressable>
+              {baselineMenuOpen ? (
+                <View
+                  testID="baseline-dropdown"
                   style={{
-                    paddingHorizontal: 10,
-                    minHeight: 32,
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    backgroundColor: baselineVersion === null ? colors.surface2 : "transparent",
+                    position: "absolute" as never,
+                    top: 36,
+                    left: 0,
+                    minWidth: 288,
+                    padding: 6,
+                    gap: 2,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.surface1,
+                    zIndex: 60,
+                    ...dropdownShadow,
                   }}
                 >
-                  <Text
-                    style={{
-                      color: colors.foreground,
-                      fontSize: FONT.small,
-                      fontWeight: baselineVersion === null ? "600" : "400",
-                    }}
-                  >
-                    {t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
-                  </Text>
-                </Pressable>
-                {[...workflow.baselines].reverse().map((baseline) => (
                   <Pressable
-                    key={baseline.version}
                     accessibilityRole="button"
-                    accessibilityLabel={t("desktopBaselineOption", { version: baseline.version })}
-                    onPress={() => onSelectBaseline(baseline.version)}
+                    accessibilityLabel={t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
+                    onPress={() => onSelectBaseline(null)}
                     style={{
                       paddingHorizontal: 10,
                       minHeight: 32,
                       justifyContent: "center",
                       borderRadius: 6,
-                      backgroundColor: baselineVersion === baseline.version ? colors.surface2 : "transparent",
+                      backgroundColor: baselineVersion === null ? colors.surface2 : "transparent",
                     }}
                   >
                     <Text
                       style={{
                         color: colors.foreground,
                         fontSize: FONT.small,
-                        fontWeight: baselineVersion === baseline.version ? "600" : "400",
+                        fontWeight: baselineVersion === null ? "600" : "400",
                       }}
                     >
-                      {t("desktopBaselineOption", { version: baseline.version })}
+                      {t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
                     </Text>
                   </Pressable>
-                ))}
-                {snapshotRounds.length > 0 ? (
-                  <>
-                    <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4, marginHorizontal: 6 }} />
-                    <Text style={{ paddingHorizontal: 10, paddingVertical: 2, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
-                      {t("desktopBaselineRevisionsHeading")}
-                    </Text>
-                    {snapshotRounds.slice(0, 6).map((round) => {
-                      const snapId = round.snapshot!.id;
-                      const optionLabel = t("desktopRevisionOption", {
-                        round: round.round,
-                        time: formatShortTime(round.at),
-                      });
-                      return (
-                        <Pressable
-                          key={snapId}
-                          accessibilityRole="button"
-                          accessibilityLabel={optionLabel}
-                          onPress={() => onSelectBaseline(snapId, true)}
+                  {[...workflow.baselines].reverse().map((baseline) => (
+                    <View
+                      key={baseline.version}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        borderRadius: 6,
+                        backgroundColor: baselineVersion === baseline.version ? colors.surface2 : "transparent",
+                      }}
+                    >
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("desktopBaselineOption", { version: baseline.version })}
+                        onPress={() => onSelectBaseline(baseline.version)}
+                        style={{
+                          flex: 1,
+                          paddingHorizontal: 10,
+                          minHeight: 32,
+                          justifyContent: "center",
+                        }}
+                      >
+                        <Text
+                          numberOfLines={1}
                           style={{
-                            paddingHorizontal: 10,
-                            minHeight: 32,
-                            justifyContent: "center",
-                            borderRadius: 6,
-                            backgroundColor: baselineVersion === snapId ? colors.surface2 : "transparent",
+                            color: colors.foreground,
+                            fontSize: FONT.small,
+                            fontWeight: baselineVersion === baseline.version ? "600" : "400",
                           }}
                         >
-                          <Text
-                            numberOfLines={1}
+                          {t("desktopBaselineOption", { version: baseline.version })}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("compareSelectBaseline", { version: baseline.version })}
+                        onPress={() => onCompareBaseline(baseline.version)}
+                        style={({ pressed }) => ({
+                          minHeight: 24,
+                          paddingHorizontal: 7,
+                          marginRight: 4,
+                          justifyContent: "center",
+                          borderRadius: 5,
+                          borderWidth: 1,
+                          borderColor: accentLine,
+                          backgroundColor: pressed ? colors.surface2 : accentSoft,
+                        })}
+                      >
+                        <Text style={{ color: accentText, fontSize: 11, fontWeight: "600" }}>
+                          {t("compareSelectBaseline", { version: baseline.version })}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                  {snapshotRounds.length > 0 ? (
+                    <>
+                      <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4, marginHorizontal: 6 }} />
+                      <Text style={{ paddingHorizontal: 10, paddingVertical: 2, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                        {t("desktopBaselineRevisionsHeading")}
+                      </Text>
+                      {snapshotRounds.slice(0, 6).map((round) => {
+                        const snapId = round.snapshot!.id;
+                        const optionLabel = t("desktopRevisionOption", {
+                          round: round.round,
+                          time: formatShortTime(round.at),
+                        });
+                        return (
+                          <Pressable
+                            key={snapId}
+                            accessibilityRole="button"
+                            accessibilityLabel={optionLabel}
+                            onPress={() => onSelectBaseline(snapId, true)}
                             style={{
-                              color: colors.foreground,
-                              fontSize: FONT.small,
-                              fontWeight: baselineVersion === snapId ? "600" : "400",
+                              paddingHorizontal: 10,
+                              minHeight: 32,
+                              justifyContent: "center",
+                              borderRadius: 6,
+                              backgroundColor: baselineVersion === snapId ? colors.surface2 : "transparent",
                             }}
                           >
-                            {optionLabel}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </>
-                ) : null}
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-        <View style={{ flex: 1 }} />
-        {actionBusy ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("desktopDemoShort")}
-          disabled={!hasArtboards}
-          onPress={onToggleDemo}
+                            <Text
+                              numberOfLines={1}
+                              style={{
+                                color: colors.foreground,
+                                fontSize: FONT.small,
+                                fontWeight: baselineVersion === snapId ? "600" : "400",
+                              }}
+                            >
+                              {optionLabel}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+
+        <View style={{ flex: 1, minWidth: 4 }} />
+
+        <View
+          testID="topbar-mode-segment"
           style={{
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
-            gap: 5,
-            minHeight: 30,
-            paddingHorizontal: 9,
-            borderRadius: 8,
+            gap: 2,
+            padding: 2,
+            borderRadius: 9,
             borderWidth: 1,
-            borderColor: modeKind === "demo" ? toneColor(theme, "accent", "line") : colors.border,
-            backgroundColor: modeKind === "demo" ? toneColor(theme, "accent", "soft") : colors.surface1,
-            opacity: !hasArtboards ? 0.45 : 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface0,
           }}
         >
-          <Icon name="Play" size={13} color={modeKind === "demo" ? accentMark : colors.foregroundMuted} />
-          <Text style={{ color: modeKind === "demo" ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-            {t("desktopDemoShort")}
-          </Text>
+          {(
+            [
+              { key: "overview" as const, label: t("modeOverviewShort"), icon: "FileText", disabled: false },
+              { key: "present" as const, label: t("modePresentShort"), icon: "Presentation", disabled: false },
+              { key: "board" as const, label: t("modeBoardShort"), icon: "LayoutGrid", disabled: false },
+              { key: "demo" as const, label: t("desktopDemoShort"), icon: "Play", disabled: !hasArtboards },
+            ]
+          ).map((seg) => {
+            const active = modeKind === seg.key && !baselineVersion;
+            return (
+              <Pressable
+                key={seg.key}
+                accessibilityRole="button"
+                accessibilityLabel={seg.label}
+                accessibilityState={{ selected: active, disabled: seg.disabled }}
+                disabled={seg.disabled}
+                onPress={() => {
+                  onCloseMenus();
+                  onSelectMode(seg.key);
+                }}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  minHeight: 26,
+                  paddingHorizontal: 7,
+                  borderRadius: 6,
+                  backgroundColor: active ? accentSoft : pressed ? colors.surface2 : "transparent",
+                  opacity: seg.disabled ? 0.45 : 1,
+                })}
+              >
+                <Icon name={seg.icon} size={13} color={active ? accentMark : muted} />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color: active ? accentText : colors.foreground,
+                    fontSize: FONT.meta,
+                    fontWeight: active ? "600" : "500",
+                  }}
+                >
+                  {seg.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {modeKind === "compare" ? (
+            <View
+              testID="topbar-mode-compare-pill"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                minHeight: 26,
+                paddingHorizontal: 7,
+                borderRadius: 6,
+                backgroundColor: accentSoft,
+              }}
+            >
+              <Icon name="GitCompare" size={13} color={accentMark} />
+              <Text numberOfLines={1} style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                {t("modeCompareShort")}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        <View style={{ flex: 1, minWidth: 4 }} />
+
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
+        {actionBusy ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
+        <Pressable
+          testID="topbar-command-palette-trigger"
+          accessibilityRole="button"
+          accessibilityLabel={t("commandPaletteOpen")}
+          onPress={() => {
+            onCloseMenus();
+            onOpenCommandPalette();
+          }}
+          style={({ pressed }) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3,
+            minHeight: 30,
+            paddingHorizontal: 7,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface0,
+          })}
+        >
+          <Icon name="Search" size={13} color={muted} />
+          <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>⌘K</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -385,22 +497,22 @@ export function DesktopTopbar({
           style={{
             flexDirection: "row",
             alignItems: "center",
-            gap: 5,
+            gap: 4,
             minHeight: 30,
-            paddingHorizontal: 9,
+            paddingHorizontal: 7,
             borderRadius: 8,
             borderWidth: 1,
-            borderColor: gateOpen
+            borderColor: drawerGateActive
               ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "line")
               : colors.border,
-            backgroundColor: gateOpen
+            backgroundColor: drawerGateActive
               ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "soft")
               : colors.surface1,
             opacity: !hasManifest || actionBusy !== null ? 0.5 : 1,
           }}
         >
           <Icon name="ShieldCheck" size={14} color={gateResult ? (gateResult.passed ? success : danger) : colors.foregroundMuted} />
-          <Text style={{ color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
             {t("desktopGateShort")}
           </Text>
           {gateResult ? (
@@ -430,85 +542,24 @@ export function DesktopTopbar({
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={t("desktopPresentShort")}
-          onPress={onTogglePresent}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            minHeight: 30,
-            paddingHorizontal: 9,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: modeKind === "present" ? toneColor(theme, "accent", "line") : colors.border,
-            backgroundColor: modeKind === "present" ? toneColor(theme, "accent", "soft") : colors.surface1,
-          }}
-        >
-          <Icon name="Presentation" size={14} color={modeKind === "present" ? accentMark : colors.foregroundMuted} />
-          <Text style={{ color: modeKind === "present" ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-            {t("desktopPresentShort")}
-          </Text>
-        </Pressable>
-        {!isReadOnly && workflow?.state === "drafting" && starter ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("actionConfirmDesign")}
-            disabled={actionBusy !== null}
-            onPress={onOpenConfirmApprove}
-            style={{
-              minHeight: 30,
-              justifyContent: "center",
-              paddingHorizontal: 9,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface1,
-              opacity: actionBusy ? 0.5 : 1,
-            }}
-          >
-            <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-              {t("actionConfirmDesign")}
-            </Text>
-          </Pressable>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
           accessibilityLabel={t("desktopDrawerToggle")}
           onPress={onToggleDrawer}
           style={{
             flexDirection: "row",
             alignItems: "center",
-            gap: 5,
+            gap: 4,
             minHeight: 30,
-            paddingHorizontal: 9,
+            paddingHorizontal: 7,
             borderRadius: 8,
             borderWidth: 1,
             borderColor: drawerOpen ? colors.accent : colors.border,
             backgroundColor: drawerOpen ? colors.surface2 : colors.surface1,
           }}
         >
-          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
             {t("desktopDrawerToggle")}
           </Text>
           {countBadge}
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("desktopShare")}
-          disabled={!hasManifest || actionBusy !== null}
-          onPress={onShare}
-          style={{
-            minHeight: 30,
-            justifyContent: "center",
-            paddingHorizontal: 9,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface1,
-            opacity: hasManifest ? 1 : 0.5,
-          }}
-        >
-          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopShare")}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -521,13 +572,33 @@ export function DesktopTopbar({
           style={{
             minHeight: 30,
             justifyContent: "center",
-            paddingHorizontal: 12,
+            paddingHorizontal: 10,
             borderRadius: 8,
             backgroundColor: colors.accent,
             opacity: primary.disabled || !workflow ? 0.5 : 1,
           }}
         >
-          <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
+          <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("desktopShare")}
+          disabled={!hasManifest || actionBusy !== null}
+          onPress={onShare}
+          style={({ pressed }) => ({
+            minHeight: 30,
+            minWidth: 30,
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: 7,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface1,
+            opacity: hasManifest ? 1 : 0.5,
+          })}
+        >
+          <Icon name="Share2" size={14} color={accentText} />
         </Pressable>
         {moreItems.length > 0 ? (
           <View style={{ position: "relative" as never, zIndex: moreOpen ? 60 : 1 }}>
@@ -606,8 +677,8 @@ export function DesktopTopbar({
                 accessibilityLabel={fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen")}
                 onPress={onToggleFullscreen}
                 style={({ pressed }) => ({
-                  width: 32,
-                  height: 32,
+                  width: 30,
+                  height: 30,
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: 8,
@@ -623,8 +694,8 @@ export function DesktopTopbar({
                 accessibilityLabel={t("close")}
                 onPress={onClose}
                 style={({ pressed }) => ({
-                  width: 32,
-                  height: 32,
+                  width: 30,
+                  height: 30,
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: 8,
@@ -636,6 +707,7 @@ export function DesktopTopbar({
             ) : null}
           </>
         ) : null}
+        </View>
       </View>
 
       {notice || actionError ? (
@@ -712,108 +784,6 @@ export function DesktopTopbar({
           <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onDismissNotice}>
             <Text style={{ color: muted, fontSize: FONT.meta }}>×</Text>
           </Pressable>
-        </View>
-      ) : null}
-
-      {gateOpen && gateResult && modeKind !== "demo" ? (
-        <View
-          testID="desktop-gate-bar"
-          style={{
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            gap: 8,
-            borderBottomWidth: 1,
-            borderBottomColor: colors.border,
-            backgroundColor: colors.surface1,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-            <View
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 2,
-                borderRadius: 999,
-                backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
-                borderWidth: 1,
-                borderColor: gateResult.passed ? toneColor(theme, "success", "line") : toneColor(theme, "danger", "line"),
-              }}
-            >
-              <Text style={{ color: gateResult.passed ? success : danger, fontSize: FONT.meta, fontWeight: "700" }}>
-                {gateResult.summary || t("gateCleanSummary")}
-              </Text>
-            </View>
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 160, color: muted, fontSize: FONT.meta }}>
-              {gateResult.externalUiGate.message}
-            </Text>
-            {!isReadOnly ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("gateAttachReport")}
-                disabled={actionBusy !== null}
-                onPress={onAttachGateReport}
-                style={{
-                  minHeight: 26,
-                  paddingHorizontal: 9,
-                  justifyContent: "center",
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface0,
-                  opacity: actionBusy ? 0.5 : 1,
-                }}
-              >
-                <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateAttachReport")}</Text>
-              </Pressable>
-            ) : null}
-            {gateResult.reportId ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("gateViewReport")}
-                onPress={() => onOpenGateReport(gateResult.reportId!)}
-                style={{
-                  minHeight: 26,
-                  paddingHorizontal: 9,
-                  justifyContent: "center",
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface0,
-                }}
-              >
-                <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateViewReport")}</Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("close")}
-              onPress={onCloseGate}
-              style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center" }}
-            >
-              <Text style={{ color: muted, fontSize: FONT.body }}>×</Text>
-            </Pressable>
-          </View>
-          {gateResult.issues.length > 0 ? (
-            <View style={{ maxHeight: 150, gap: 4, ...webScrollY }}>
-              {gateResult.issues.slice(0, 10).map((issue, idx) => (
-                <View key={`${issue.code}-${idx}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 3 }}>
-                  <Text
-                    style={{
-                      color: issue.severity === "error" ? danger : warning,
-                      fontSize: FONT.meta,
-                      fontWeight: "700",
-                      minWidth: 36,
-                    }}
-                  >
-                    {issue.severity === "error" ? "ERR" : "WARN"}
-                  </Text>
-                  <Text style={{ color: muted, fontSize: FONT.meta, fontFamily: "monospace" as never }}>
-                    {[issue.artboardId, issue.code].filter(Boolean).join(" · ")}
-                  </Text>
-                  <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta }}>{issue.message}</Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
         </View>
       ) : null}
     </>

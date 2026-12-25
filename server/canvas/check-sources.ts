@@ -126,9 +126,13 @@ export function missingFilesToFindings(missingFiles: readonly MissingCheckFile[]
       line: 1,
       rule: missing.reason === "outside" ? "path-outside-design" : "missing-file",
       level: "error",
+      category: missing.kind === "css" ? "css" : "html",
       message: missing.reason === "outside"
         ? `File escapes the design directory: ${missing.file}`
         : `Artboard file not found: ${missing.file}`,
+      hint: missing.reason === "outside"
+        ? "Keep all referenced HTML and stylesheet assets strictly inside the design folder without symlinks or parent traversal."
+        : `Create ${missing.file} inside the design folder or remove its entry from design.json.`,
     });
   }
   return findings;

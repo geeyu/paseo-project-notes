@@ -1,4 +1,4 @@
-import { type Comment, type CommentStatus, isOpen } from "../../shared/canvas/design";
+import { type Comment, type CommentStatus, effectiveDesignArchetype, isOpen } from "../../shared/canvas/design";
 import { commentsPrompt } from "../../shared/canvas/prompts";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import {
@@ -27,6 +27,7 @@ import {
 import { createFeedController } from "./canvas-feeds";
 import { createCanvasHistory } from "./canvas-history";
 import { createCanvasMenu } from "./canvas-menu";
+import { createCanvasMinimap, MINIMAP_ICON_SVG, type CanvasMinimapController } from "./canvas-minimap";
 import { createCanvasPopover } from "./canvas-popover";
 import { createCanvasStory } from "./canvas-story";
 import { createTweaksController } from "./canvas-tweaks";
@@ -116,34 +117,72 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   penButton.dataset.testid = "design-canvas-pen";
   penButton.setAttribute("aria-pressed", "false");
   const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => menuCtrl.openShortcuts(), "dc-btn dc-icon");
+  const minimapButton = el("button", "dc-btn dc-icon");
+  minimapButton.type = "button";
+  minimapButton.innerHTML = MINIMAP_ICON_SVG;
+  minimapButton.dataset.tip = t("minimapToggle");
+  minimapButton.setAttribute("aria-label", t("minimapToggle"));
+  minimapButton.dataset.testid = "design-canvas-minimap-toggle";
   const deliverButton = button(t("deliver"), "send", () => deliver.toggle(), "dc-btn dc-icon");
   deliverButton.dataset.testid = "design-canvas-deliver";
   const status = el("span", "dc-status");
   const panelButton = button(t("panel"), "sliders", () => togglePanel(), "dc-btn dc-icon");
   panelButton.dataset.testid = "design-canvas-panel";
-  if (!options.embedded && !options.embeddedWorkspace) toolbar.append(picker, el("span", "dc-sep"));
-  toolbar.append(
-    modeSeg,
-    el("span", "dc-sep"),
-    storyButton,
-    laserButton,
-    penButton,
-    el("span", "dc-sep"),
-    zoomOut,
-    zoomLabel,
-    zoomIn,
-    fitButton,
-    readableButton,
-    overviewButton,
-    guidesButton,
-    grayscaleButton,
-    ...(options.embeddedWorkspace ? [] : [deliverButton]),
-    el("span", "dc-spacer"),
-    gestureHint,
-    status,
-    ...(options.embeddedWorkspace ? [] : [panelButton]),
-    shortcutsButton,
-  );
+
+  const dockInk = el("span", "dc-dock-ink");
+  dockInk.hidden = true;
+  const floatDock = el("div", "dc-float-capsule dc-float-dock");
+  floatDock.dataset.testid = "design-canvas-dock";
+  const floatCamera = el("div", "dc-float-capsule dc-float-camera");
+  floatCamera.dataset.testid = "design-canvas-camera";
+  const floatInspect = el("div", "dc-float-capsule dc-float-inspect");
+  floatInspect.dataset.testid = "design-canvas-inspect";
+  const stopCapsulePointer = (event: PointerEvent) => event.stopPropagation();
+  floatDock.addEventListener("pointerdown", stopCapsulePointer);
+  floatCamera.addEventListener("pointerdown", stopCapsulePointer);
+  floatInspect.addEventListener("pointerdown", stopCapsulePointer);
+
+  if (options.embeddedWorkspace) {
+    toolbar.hidden = true;
+    floatDock.append(modeSeg, el("span", "dc-sep"), storyButton, laserButton, penButton, dockInk);
+    floatCamera.append(
+      zoomOut,
+      zoomLabel,
+      zoomIn,
+      el("span", "dc-sep"),
+      fitButton,
+      readableButton,
+      overviewButton,
+      el("span", "dc-sep"),
+      minimapButton,
+    );
+    floatInspect.append(status, guidesButton, grayscaleButton, shortcutsButton);
+  } else {
+    if (!options.embedded) toolbar.append(picker, el("span", "dc-sep"));
+    toolbar.append(
+      modeSeg,
+      el("span", "dc-sep"),
+      storyButton,
+      laserButton,
+      penButton,
+      el("span", "dc-sep"),
+      zoomOut,
+      zoomLabel,
+      zoomIn,
+      fitButton,
+      readableButton,
+      overviewButton,
+      minimapButton,
+      guidesButton,
+      grayscaleButton,
+      deliverButton,
+      el("span", "dc-spacer"),
+      gestureHint,
+      status,
+      panelButton,
+      shortcutsButton,
+    );
+  }
 
   const body = el("div", "dc-body");
   const viewport = el("div", "dc-viewport");
@@ -157,7 +196,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   storyBar.hidden = true;
   const inkBar = el("div", "dc-ink-bar");
   inkBar.hidden = true;
-  viewport.append(world, previewPill, interactPill, storyBar, inkBar);
+  viewport.append(
+    world,
+    previewPill,
+    interactPill,
+    storyBar,
+    inkBar,
+    ...(options.embeddedWorkspace ? [floatDock, floatCamera, floatInspect] : []),
+  );
 
   const side = el("div", "dc-side");
   const sideHead = el("div", "dc-side-head");
@@ -269,6 +315,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
 
   // ---- Sub-controllers ---------------------------------------------------------------------
 
+  let minimapCtrl: CanvasMinimapController | null = null;
+
   const viewportCtrl = createCanvasViewport({
     win,
     root,
@@ -288,13 +336,37 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     hasOpenPopover: () => popoverCtrl.isOpen(),
     closePopover: () => popoverCtrl.close(),
     positionPopover: () => popoverCtrl.position(),
+    onViewChange() {
+      minimapCtrl?.render();
+    },
     onAfterLayout() {
       storyCtrl.renderEdges();
       if (storyCtrl.isActive()) storyCtrl.renderBar();
+      minimapCtrl?.render();
     },
     recordArtboardMove: (boardId, before, after) => history.recordArtboardMove(boardId, before, after),
     toast,
   });
+
+  minimapCtrl = createCanvasMinimap({
+    doc,
+    boards,
+    getView: () => viewportCtrl.getView(),
+    viewportSize: () => viewportCtrl.viewportSize(),
+    setView: (next, byUser) => viewportCtrl.setView(next, byUser),
+    ariaLabel: t("minimapToggle"),
+  });
+  minimapCtrl.setOpen(Boolean(options.embeddedWorkspace));
+  minimapButton.classList.toggle("dc-on", minimapCtrl.isOpen());
+  minimapButton.setAttribute("aria-pressed", String(minimapCtrl.isOpen()));
+  minimapButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!minimapCtrl) return;
+    const nextOpen = minimapCtrl.toggle();
+    minimapButton.classList.toggle("dc-on", nextOpen);
+    minimapButton.setAttribute("aria-pressed", String(nextOpen));
+  });
+  viewport.append(minimapCtrl.element);
 
   const storyCtrl = createCanvasStory({
     doc,
@@ -449,7 +521,43 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     laserButton.setAttribute("aria-pressed", String(activeTool === "laser"));
     penButton.classList.toggle("dc-on", activeTool === "pen" || activeTool === "highlighter");
     penButton.setAttribute("aria-pressed", String(activeTool === "pen" || activeTool === "highlighter"));
-    inkBar.hidden = activeTool === "off" && !ink.hasStrokes();
+    const showControls = activeTool !== "off" || ink.hasStrokes();
+    if (options.embeddedWorkspace) {
+      inkBar.hidden = true;
+      inkBar.replaceChildren();
+      dockInk.hidden = !showControls;
+      dockInk.replaceChildren();
+      if (!showControls) return;
+      if (activeTool === "pen" || activeTool === "highlighter") {
+        dockInk.append(
+          button(
+            t("inkHighlighter"),
+            null,
+            () => toggleInkTool("highlighter"),
+            `dc-btn${activeTool === "highlighter" ? " dc-on" : ""}`,
+          ),
+        );
+        for (const hex of INK_PALETTE) {
+          const sw = el("button", `dc-ink-swatch${ink.getColor() === hex ? " dc-on" : ""}`);
+          sw.type = "button";
+          sw.style.backgroundColor = hex;
+          sw.setAttribute("aria-label", t("inkColorLabel", { color: hex }));
+          sw.addEventListener("click", () => ink.setColor(hex));
+          dockInk.append(sw);
+        }
+      }
+      if (ink.hasStrokes()) {
+        dockInk.append(
+          button(t("inkUndo"), "reopen", () => ink.undo(), "dc-btn dc-icon"),
+          button(t("inkClear"), "trash", () => ink.clear(), "dc-btn dc-icon"),
+        );
+      }
+      if (activeTool !== "off") {
+        dockInk.append(button(t("inkDone"), "close", () => ink.setTool("off"), "dc-btn dc-icon"));
+      }
+      return;
+    }
+    inkBar.hidden = !showControls;
     inkBar.replaceChildren();
     if (inkBar.hidden) return;
     inkBar.append(
@@ -468,7 +576,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         const sw = el("button", `dc-ink-swatch${ink.getColor() === hex ? " dc-on" : ""}`);
         sw.type = "button";
         sw.style.backgroundColor = hex;
-        sw.setAttribute("aria-label", hex);
+        sw.setAttribute("aria-label", t("inkColorLabel", { color: hex }));
         sw.addEventListener("click", () => ink.setColor(hex));
         inkBar.append(sw);
       }
@@ -1225,6 +1333,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       JSON.stringify(previous.tweakValues) !== JSON.stringify(next.tweakValues) ||
       JSON.stringify(previous.manifest?.tweaks ?? []) !== JSON.stringify(next.manifest?.tweaks ?? []);
     const boardsChanged = next.manifest ? syncBoards(next) : (clearBoards(), true);
+    broadcast({ type: "host-options", metaAnnotate: true, hideProtoNav: effectiveDesignArchetype(next.manifest) !== "ui" });
     refreshComments();
     if (tweaksChanged || boardsChanged) {
       tweaks.render();
@@ -1332,7 +1441,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         break;
       case "ready":
         board.ready = true;
-        post(board, { type: "host-options", metaAnnotate: true });
+        post(board, { type: "host-options", metaAnnotate: true, hideProtoNav: effectiveDesignArchetype(design?.manifest) !== "ui" });
         post(board, { type: "mode", mode });
         if (interactHeld) post(board, { type: "interact-hold", on: true });
         post(board, { type: "guides", on: guides });
@@ -1376,6 +1485,20 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         else viewportCtrl.stopMiddlePanIfActive();
         break;
       case "key":
+        if (message.meta && (message.key === "k" || message.key === "K") && options.embeddedWorkspace && typeof KeyboardEvent === "function") {
+          root.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+          break;
+        }
+        if (
+          message.key === "Escape" &&
+          options.embeddedWorkspace &&
+          doc.querySelector('[data-testid="topbar-menu-backdrop"], [data-testid="command-palette"], [data-testid="confirm-backdrop"]')
+        ) {
+          if (typeof KeyboardEvent === "function") {
+            root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          }
+          break;
+        }
         if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") {
           if (options.embeddedWorkspace && typeof KeyboardEvent === "function") {
             root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
@@ -1609,6 +1732,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     destroy() {
       destroyed = true;
       viewportCtrl.destroy();
+      minimapCtrl?.destroy();
       ink.destroy();
       tweaks.destroy();
       history.flushAll();

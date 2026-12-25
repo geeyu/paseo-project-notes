@@ -1,5 +1,23 @@
 # 变更记录
 
+## 0.23.0 · 2026-12-25
+
+- **自治对账工程状态引擎（StateReconciler & WorkspaceStateBus）**：
+  - **6 态设计生命周期 + 4 态决策收敛**：设计稿完整支持 `drafting → in_review → approved → implementing → delivered`（加 `revising`）6 态流转，决策项支持 `open | resolved | converged | dropped` 4 态收敛；全程记录 `actor`、`evidence`、`delivery` 与时间序 `stateHistory`。
+  - **零 LLM 门控两阶段后台对账**：挂钩 `agent.turn.after`、`workspace.archive.after` 与任务完成联动；Stage 1 零 LLM 门控 0ms 过滤闲聊与只读查询，Stage 2A 确定性推进活跃任务/设计状态（`todo → doing`、`approved → implementing`、`done → delivered`），Stage 2B 后台 JSON Planner 克制立项（`origin: "auto"`）并维护 **≤20 行指针式 `TaskSnapshot`**（永不覆写 `body`）；设计库新增「对账」按钮，CLI 新增 `notes reconcile --all [--dry-run|--apply]` 与 `notes design implementing|delivered`。
+  - **人类主权锁与子 Agent 只读隔离**：任务编辑自动记录字段锁（`lockedFields`）；设计自动推进支持一键撤回（`undo_reconcile`）并锁定 `userLockedState`，支持单条决策重开（`reopen_decision`），人类已拍板决策永不被覆盖；子 Agent 与后台助手在 `agent.open.before` 剥离全部写工具并在服务端 `assertWritableActor` 二次拦截。
+  - **多任务 Space 统一事实源与实时推流**：`links.json` 与 `launches/` 统一合并，会话底栏接入 `watchWorkspaceStateSub` 实时更新与 `+N` 多任务切换器，防止跨任务抢占设计稿与误归档。
+- **全面升级的设计画布（桌面三段式 / 手机 390px / 离线分享）**：
+  - **桌面端统一三段式工作台**：顶栏与抽屉信息架构重排；新增命令面板（`⌘K` 快速跳转画板/报告/决策/批注与操作）、版本对比模式（支持历史基线与修订快照的并排对比与叠加对比）、响应式视口切换（原宽 / `1440` / `768` / `390`）、局部放大精读灯箱、无限白板小地图与浮动控制胶囊、右侧独立「质检」标签与评审摘要一键复制。
+  - **手机端 390px 专项阅读体验**：桌面与移动画布客户端分包分离（`design-desktop-chunk` / `design-mobile-chunk`），移动端新增沉浸全屏阅读、单手拇指阅读胶囊、实拍对照透明度滑块、双指捏合缩放与边界滑页、历史版本只读回看、精确选区扩缩（扩大/缩小选区）与三段分组工具箱（看图与排版 / 审阅与历史 / 交付与管理）。
+  - **离线分享重构**：外发单页与嵌入视图去套娃外框，分享运行时统一编译打包（`shared/canvas/generated/share-runtime-source.ts`），适配 6 态生命周期与 4 态决策，移动端采用单行液态玻璃交互栏。
+- **零依赖 SVG 几何与壳体污染质检门禁 + 结构化差异**：
+  - `design_check` / `runDesignGate` 升级为 5 类门禁（`html | css | color | svg | a11y`）并支持按类别与画板过滤，新增零外部依赖 SVG 几何防穿字压框/最小字号间距检查、纯内容画板壳体污染检查与交互控件无障碍命名检查。
+  - `pm_get` 新增 `include: ["diff"]`（`diffFrom`/`diffTo`）支持设计基线与修订差异查询。
+- **架构模块化、安全并发加固与全量服务端 i18n**：
+  - 后端模块化拆分 `server/admin/*`、`server/canvas/*`、`server/launch-*.ts`；以零依赖 `server/timeout.ts` 替换第三方 `p-timeout`；全量补齐服务端对账器与画布双语 i18n 词条（零硬编码债务）；同步升级 `skills/project-notes/SKILL.md`、双语产品文档与可交互双语预览数据。
+- 版本 0.23.0。
+
 ## 0.22.0 · 2026-12-25
 
 - **解耦领域模型与统一 12 工具 / CLI / Stdio MCP**：独立设计稿（`dsn-<8hex>/<slug>`）、全局指令库、Space 双锚点与 `links.json` 关联图，内置 `bin/notes.mjs` 与 `node bin/notes.mjs mcp`。

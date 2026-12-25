@@ -20,6 +20,16 @@ export function fitScale(frameWidth: number, frameHeight: number, viewportWidth:
 }
 
 /**
+ * The scale that fits an artboard's width into the viewer without enlarging above 100%.
+ * Used for non-fixed tall artboards (e.g. 1440×2600 architecture diagrams) on narrow phones
+ * so they fill the 390px viewport width instead of shrinking into a thin vertical strip.
+ */
+export function fitWidthScale(frameWidth: number, viewportWidth: number): number {
+  if (!(frameWidth > 0) || !(viewportWidth > 0)) return 1;
+  return Math.max(PAGE_ZOOM_MIN, Math.min(1, viewportWidth / frameWidth));
+}
+
+/**
  * The artboard document for the viewer: the CSP first, then the esbuild-compiled preview runtime, then the page itself.
  * Note: imports `csp.ts` directly (never `runtime.ts`) so the desktop runtime is never pulled into mobile/UI chunks.
  */

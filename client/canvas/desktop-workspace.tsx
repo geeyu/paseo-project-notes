@@ -19,6 +19,8 @@ import {
 import type { DesignLibraryEntryView } from "../../shared/report";
 import { toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
+import { DesktopCommandPalette, type CommandPaletteItem } from "./desktop-command-palette";
+import { DesktopCompare } from "./desktop-compare";
 import { DesktopDemo } from "./desktop-demo";
 import { DesktopDrawer, type DesktopCommentFilter, type DesktopDrawerTab } from "./desktop-drawer";
 import { DesktopOverview } from "./desktop-overview";
@@ -36,7 +38,13 @@ import {
 } from "./use-design-workflow";
 
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
-type Mode = { kind: "overview" } | { kind: "present" } | { kind: "board" } | { kind: "demo" } | { kind: "report"; id: string };
+type Mode =
+  | { kind: "overview" }
+  | { kind: "present" }
+  | { kind: "board" }
+  | { kind: "demo" }
+  | { kind: "compare"; baselineVersion: string; returnTo: "overview" | "present" | "board" }
+  | { kind: "report"; id: string };
 type ConfirmKind = "approve" | "sync" | "discard";
 
 export interface DesktopWorkspaceProps {
@@ -116,58 +124,97 @@ export function DesktopWorkspace({
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
   const [publishedDemoUrl, setPublishedDemoUrl] = useState<string | null>(null);
   const [gateResult, setGateResult] = useState<RunDesignGateOutput | null>(null);
-  const [gateOpen, setGateOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const lightboxCloseRef = useRef<(() => void) | null>(null);
+  const stageEscapeRef = useRef<(() => boolean) | null>(null);
   const landed = useRef<string | null>(null);
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
   const focusedSelectionRef = useRef<string | null>(null);
 
-  // Escape layering: header menus -> confirm card -> gate bar / review drawer.
   useEffect(() => {
-    if (!baselineMenuOpen && !moreOpen) return;
-    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation?.();
-      setBaselineMenuOpen(false);
-      setMoreOpen(false);
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [baselineMenuOpen, moreOpen]);
+    setCommandPaletteOpen(false);
+    setGateResult(null);
+  }, [workspaceId, entry.slug]);
 
+  // Strict Escape layering (capture tier): headerMenu -> commandPalette -> confirmCard.
   useEffect(() => {
-    if (!confirm) return;
+    if (!baselineMenuOpen && !moreOpen && !commandPaletteOpen && !confirm) return;
+    const target =
+      typeof document !== "undefined" && typeof document.addEventListener === "function"
+        ? document
+        : typeof window !== "undefined" && typeof window.addEventListener === "function"
+          ? window
+          : null;
+    if (!target) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation?.();
-      setConfirm(null);
-      setActionError(null);
+      if (baselineMenuOpen || moreOpen) {
+        setBaselineMenuOpen(false);
+        setMoreOpen(false);
+      } else if (commandPaletteOpen) {
+        setCommandPaletteOpen(false);
+      } else if (confirm) {
+        setConfirm(null);
+        setActionError(null);
+      }
     };
-    const target = typeof window !== "undefined" && typeof window.addEventListener === "function" ? window
-      : typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
-    if (!target) return;
     target.addEventListener("keydown", onKeyDown as EventListener, true);
     return () => target.removeEventListener("keydown", onKeyDown as EventListener, true);
-  }, [confirm]);
+  }, [baselineMenuOpen, moreOpen, commandPaletteOpen, confirm]);
 
+  // Strict Escape layering (bubble tier): lightbox -> stageEscape (presentPopover / annotate) -> compare -> drawer, plus Cmd/Ctrl+K trigger.
   useEffect(() => {
-    if (!gateOpen && !drawerOpen) return;
-    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const target =
+      typeof document !== "undefined" && typeof document.addEventListener === "function"
+        ? document
+        : typeof window !== "undefined" && typeof window.addEventListener === "function"
+          ? window
+          : null;
+    if (!target) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation?.();
-      if (gateOpen) setGateOpen(false);
-      else if (drawerOpen) setDrawerOpen(false);
+      if (event.defaultPrevented) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        setBaselineMenuOpen(false);
+        setMoreOpen(false);
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+      if (event.key !== "Escape") return;
+      if (lightboxCloseRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        lightboxCloseRef.current();
+        return;
+      }
+      if (stageEscapeRef.current?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        return;
+      }
+      if (mode.kind === "compare") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        setMode({ kind: mode.returnTo });
+        return;
+      }
+      if (drawerOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        setDrawerOpen(false);
+      }
     };
-    document.addEventListener("keydown", onKeyDown, false);
-    return () => document.removeEventListener("keydown", onKeyDown, false);
-  }, [gateOpen, drawerOpen]);
+    target.addEventListener("keydown", onKeyDown as EventListener, false);
+    return () => target.removeEventListener("keydown", onKeyDown as EventListener, false);
+  }, [drawerOpen, mode]);
 
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const loadDesign = useCallback(
@@ -244,7 +291,10 @@ export function DesktopWorkspace({
   }, [commentFilter, openComments, resolvedComments, selectedArtboard, view?.comments]);
 
   const tweaks = useMemo<Tweak[]>(() => manifest?.tweaks ?? [], [manifest?.tweaks]);
-  const drawerTabs = useMemo<DesktopDrawerTab[]>(() => (tweaks.length > 0 ? ["comments", "decisions", "baselines", "tweaks"] : ["comments", "decisions", "baselines"]), [tweaks.length]);
+  const drawerTabs = useMemo<DesktopDrawerTab[]>(
+    () => (tweaks.length > 0 ? ["comments", "decisions", "gate", "baselines", "tweaks"] : ["comments", "decisions", "gate", "baselines"]),
+    [tweaks.length],
+  );
   useEffect(() => { if (drawerTab === "tweaks" && tweaks.length === 0) setDrawerTab("comments"); }, [drawerTab, tweaks.length]);
   const changedTweaks = useMemo(() => Object.keys(prune(tweaks, tweakDraft)).length, [tweaks, tweakDraft]);
   useEffect(() => { setTweakDraft(view?.tweakValues ?? {}); }, [view?.version, view?.tweakValues]);
@@ -408,10 +458,11 @@ export function DesktopWorkspace({
 
   const runGateAction = useCallback(async (attachReport = false) => {
     if (!entry.slug || !manifest) return;
+    setDrawerTab("gate");
+    setDrawerOpen(true);
     await runAction(attachReport ? "gate-attach" : "gate", async () => {
       const result = await callRpc(runDesignGate, { workspaceId, slug: entry.slug, includeExternalUiGate: true, attachReport }) as RunDesignGateOutput;
       setGateResult(result);
-      setGateOpen(true);
       if (attachReport && result.reportId) {
         await query.refetch();
         toast?.show(t("gateReportAttached"), { variant: "success" });
@@ -561,9 +612,17 @@ export function DesktopWorkspace({
     setMode({ kind: "present" });
   };
   const openDemo = (artboardId: string | null = null) => {
-    setBaselineVersion(null); setDrawerOpen(false); setGateOpen(false);
+    setBaselineVersion(null); setDrawerOpen(false);
     if (artboardId) setSelectedArtboard(artboardId);
     setMode({ kind: "demo" });
+  };
+  const openCompare = (version: string) => {
+    const returnTo: "overview" | "present" | "board" =
+      mode.kind === "compare" ? mode.returnTo : mode.kind === "present" || mode.kind === "board" ? mode.kind : "overview";
+    setBaselineVersion(null);
+    setBaselineMenuOpen(false);
+    setMoreOpen(false);
+    setMode({ kind: "compare", baselineVersion: version, returnTo });
   };
   const selectCatalogArtboard = (artboardId: string) => {
     if (mode.kind === "present" && !baselineVersion) { setSelectedArtboard(artboardId); setPresentFocusSeq(seq => seq + 1); return; }
@@ -616,6 +675,8 @@ export function DesktopWorkspace({
 
   const moreItems: DesktopMoreItem[] = [
     { key: "refresh", label: t("menuRefresh"), icon: "RefreshCw", danger: false, disabled: actionBusy !== null, onPress: () => { refreshCaches(); void query.refetch(); } },
+    ...(!isReadOnly && workflow?.state === "drafting" && starter
+      ? [{ key: "confirm-design", label: t("actionConfirmDesign"), icon: "CheckCircle2" as const, danger: false, disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } }] : []),
     ...(manifest && canPickFiles ? [{ key: "export-zip", label: t("deliverExportZip"), icon: "Download" as const, danger: false, disabled: actionBusy !== null, onPress: () => void exportZipAction() }] : []),
     ...(onRenameDesign ? [{ key: "rename", label: t("renameDesign"), icon: "Pencil" as const, danger: false, disabled: false, onPress: onRenameDesign }] : []),
     ...(!isReadOnly && (workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")
@@ -623,6 +684,161 @@ export function DesktopWorkspace({
     ...(!isReadOnly && workflow?.state === "revising"
       ? [{ key: "discard-revision", label: t("menuDiscardRevision"), icon: "RotateCcw" as const, danger: true, disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("discard"); } }] : []),
   ];
+
+  const availableBaselines = useMemo(
+    () => [...(workflow?.baselines ?? [])].reverse().map((b) => b.version),
+    [workflow?.baselines],
+  );
+
+  const registerLightboxClose = useCallback((closer: (() => void) | null) => {
+    lightboxCloseRef.current = closer;
+  }, []);
+
+  const registerStageEscape = useCallback((handler: (() => boolean) | null) => {
+    stageEscapeRef.current = handler;
+  }, []);
+
+  const commandItems: CommandPaletteItem[] = useMemo(() => {
+    const list: CommandPaletteItem[] = [
+      { id: "mode-overview", group: "mode", title: t("modeOverviewShort"), subtitle: t("catalogOverview"), icon: "FileText", onSelect: openOverview },
+      { id: "mode-present", group: "mode", title: t("modePresentShort"), subtitle: t("desktopPresentMode"), icon: "Presentation", onSelect: () => openPresent() },
+      { id: "mode-board", group: "mode", title: t("modeBoardShort"), subtitle: t("desktopAllArtboards"), icon: "LayoutGrid", onSelect: () => openBoard(null) },
+    ];
+    if (displayedView && totalArtboards > 0) {
+      list.push({ id: "mode-demo", group: "mode", title: t("desktopDemoShort"), subtitle: t("demoModeLabel"), icon: "Play", onSelect: () => openDemo(selectedArtboard) });
+    }
+    for (const ver of availableBaselines) {
+      list.push({
+        id: `compare-${ver}`,
+        group: "mode",
+        title: t("compareSelectBaseline", { version: ver }),
+        subtitle: t("compareTitle"),
+        badge: ver,
+        icon: "GitCompare",
+        onSelect: () => openCompare(ver),
+      });
+    }
+    for (const board of view?.artboards ?? []) {
+      const stage = view?.stages.find((s) => s.id === board.stageId);
+      const openCount = openByArtboard.get(board.id) ?? 0;
+      list.push({
+        id: `board-${board.id}`,
+        group: "artboard",
+        title: board.title,
+        ...(stage ? { subtitle: stage.title } : {}),
+        ...(openCount > 0 ? { badge: t("desktopCommentBadge", { count: openCount }) } : {}),
+        keywords: `${board.id} ${board.file}`,
+        icon: "Frame",
+        onSelect: () => selectCatalogArtboard(board.id),
+      });
+    }
+    for (const report of reports) {
+      list.push({
+        id: `report-${report.id}`,
+        group: "report",
+        title: report.title,
+        badge: t("directoryReport"),
+        icon: "FileCheck2",
+        onSelect: () => openReport(report.id),
+      });
+    }
+    for (const decision of workflow?.decisions ?? []) {
+      list.push({
+        id: `decision-${decision.id}`,
+        group: "decision",
+        title: decision.title,
+        subtitle: decision.context,
+        badge: decision.status === "open" ? t("overviewDecisionOpen") : t("overviewDecisionResolved"),
+        keywords: decision.id,
+        icon: "CheckSquare",
+        onSelect: () => {
+          setDrawerTab("decisions");
+          setDrawerOpen(true);
+        },
+      });
+    }
+    for (const comment of view?.comments ?? []) {
+      const boardTitle = view?.artboards.find((a) => a.id === comment.anchor.artboardId)?.title ?? comment.anchor.artboardId;
+      list.push({
+        id: `comment-${comment.id}`,
+        group: "comment",
+        title: `#${comment.number ?? "?"} ${comment.body}`,
+        subtitle: boardTitle,
+        badge: comment.status === "resolved" ? t("status_resolved") : t("status_pending"),
+        icon: "MessageSquare",
+        onSelect: () => {
+          setPendingCommentFocus(comment.id);
+          openBoard(comment.anchor.artboardId);
+          setDrawerTab("comments");
+          setDrawerOpen(true);
+        },
+      });
+    }
+    if (manifest) {
+      list.push(
+        {
+          id: "act-gate",
+          group: "action",
+          title: t("desktopGateShort"),
+          subtitle: t("gateReportTitle"),
+          icon: "ShieldCheck",
+          onSelect: () => void runGateAction(false),
+        },
+        {
+          id: "act-drawer",
+          group: "action",
+          title: t("desktopDrawerToggle"),
+          icon: "PanelRight",
+          onSelect: () => setDrawerOpen((v) => !v),
+        },
+        {
+          id: "act-share",
+          group: "action",
+          title: t("desktopShare"),
+          icon: "Share2",
+          onSelect: () => void publishAction(),
+        },
+      );
+    }
+    if (workflow && !primary.disabled) {
+      list.push({
+        id: `act-primary-${primary.key}`,
+        group: "action",
+        title: primary.label,
+        icon: "Sparkles",
+        onSelect: () => primary.onPress(),
+      });
+    }
+    if (onToggleFullscreen) {
+      list.push({
+        id: "act-fullscreen",
+        group: "action",
+        title: fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen"),
+        icon: fullscreen ? "Minimize2" : "Maximize2",
+        onSelect: onToggleFullscreen,
+      });
+    }
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    availableBaselines,
+    displayedView,
+    fullscreen,
+    manifest,
+    onToggleFullscreen,
+    openByArtboard,
+    primary.disabled,
+    primary.key,
+    primary.label,
+    reports,
+    selectedArtboard,
+    t,
+    totalArtboards,
+    view?.artboards,
+    view?.comments,
+    view?.stages,
+    workflow,
+  ]);
 
   const closeMenus = () => { setBaselineMenuOpen(false); setMoreOpen(false); };
   const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
@@ -632,26 +848,47 @@ export function DesktopWorkspace({
       <DesktopTopbar
         theme={theme} t={t} title={manifest?.title ?? entry.title ?? t("panelTitle")} statusLabel={statusLabel} statusTone={statusTone}
         workflow={workflow} hasManifest={Boolean(manifest)} hasArtboards={Boolean(displayedView && totalArtboards > 0)} isReadOnly={isReadOnly}
-        starter={starter} modeKind={mode.kind} baselineVersion={baselineVersion} baselineLabel={baselineLabel} baselineMenuOpen={baselineMenuOpen}
-        snapshotRounds={snapshotRounds} drawerOpen={drawerOpen} openCommentsCount={openComments.length} moreOpen={moreOpen} moreItems={moreItems}
+        modeKind={mode.kind} baselineVersion={baselineVersion} baselineLabel={baselineLabel} baselineMenuOpen={baselineMenuOpen}
+        snapshotRounds={snapshotRounds} drawerOpen={drawerOpen} drawerGateActive={drawerOpen && drawerTab === "gate"}
+        openCommentsCount={openComments.length} moreOpen={moreOpen} moreItems={moreItems}
         primary={primary} actionBusy={actionBusy} actionError={actionError} notice={notice} publishedUrl={publishedUrl} publishedDemoUrl={publishedDemoUrl}
-        gateResult={gateResult} gateOpen={gateOpen} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} onClose={onClose}
+        gateResult={gateResult} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} onClose={onClose}
         onCloseMenus={closeMenus}
         onToggleBaselineMenu={() => { setMoreOpen(false); setBaselineMenuOpen(v => !v); }}
-        onSelectBaseline={(version, openInPresent) => { setBaselineVersion(version); if (openInPresent) setMode({ kind: "present" }); setBaselineMenuOpen(false); }}
-        onToggleDemo={() => { closeMenus(); if (mode.kind === "demo") openPresent(selectedArtboard); else openDemo(selectedArtboard); }}
-        onToggleGate={() => { closeMenus(); if (gateResult && gateOpen) setGateOpen(false); else void runGateAction(false); }}
-        onTogglePresent={() => { closeMenus(); if (mode.kind === "present") openBoard(selectedArtboard); else openPresent(); }}
-        onOpenConfirmApprove={() => { closeMenus(); setActionError(null); setConfirm("approve"); }}
-        onToggleDrawer={() => { closeMenus(); setDrawerOpen(v => !v); }}
+        onSelectBaseline={(version, openInPresent) => { setBaselineVersion(version); if (openInPresent) setMode({ kind: "present" }); else if (mode.kind === "compare") setMode({ kind: mode.returnTo }); setBaselineMenuOpen(false); }}
+        onCompareBaseline={version => openCompare(version)}
+        onSelectMode={next => {
+          if (next === "overview") openOverview();
+          else if (next === "present") openPresent();
+          else if (next === "board") openBoard(selectedArtboard);
+          else openDemo(selectedArtboard);
+        }}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onToggleGate={() => {
+          closeMenus();
+          if (mode.kind === "demo") setMode({ kind: "present" });
+          if (drawerOpen && drawerTab === "gate" && mode.kind !== "demo") {
+            setDrawerOpen(false);
+          } else {
+            setDrawerTab("gate");
+            setDrawerOpen(true);
+            if (!gateResult) void runGateAction(false);
+          }
+        }}
+        onToggleDrawer={() => {
+          closeMenus();
+          if (mode.kind === "demo") {
+            setMode({ kind: "present" });
+            setDrawerOpen(true);
+          } else {
+            setDrawerOpen(v => !v);
+          }
+        }}
         onShare={() => { closeMenus(); void publishAction(); }}
         onToggleMore={() => { setBaselineMenuOpen(false); setMoreOpen(v => !v); }}
         onCopyUrl={(url, demo) => { void copyLinkToClipboard(url).then(ok => { if (ok) toast?.show(demo ? t("demoLinkCopiedToast") : t("publishedCopiedToast"), { variant: "success" }); }); }}
         onOpenShareUrl={url => void openShareUrl(url)}
         onDismissNotice={() => { setNotice(null); setPublishedUrl(null); setPublishedDemoUrl(null); setActionError(null); }}
-        onAttachGateReport={() => void runGateAction(true)}
-        onOpenGateReport={reportId => { setGateOpen(false); openReport(reportId); }}
-        onCloseGate={() => setGateOpen(false)}
       />
 
       {mode.kind === "demo" && displayedView && !baselineVersion ? (
@@ -710,12 +947,29 @@ export function DesktopWorkspace({
                     </Pressable>
                   </View>
                 ) : null}
-                {displayedView && mode.kind === "present" ? (
+                {mode.kind === "compare" && view ? (
+                  <DesktopCompare
+                    theme={theme}
+                    t={t}
+                    workspaceId={workspaceId}
+                    slug={entry.slug}
+                    baselineVersion={mode.baselineVersion}
+                    availableBaselines={availableBaselines}
+                    workingView={view}
+                    initialArtboardId={selectedArtboard}
+                    callRpc={callRpc}
+                    onChangeBaseline={(nextVer) => setMode({ kind: "compare", baselineVersion: nextVer, returnTo: mode.returnTo })}
+                    onExit={() => setMode({ kind: mode.returnTo })}
+                  />
+                ) : displayedView && mode.kind === "present" ? (
                   <DesktopPresent
                     theme={theme} view={displayedView} t={t} openByArtboard={baselineVersion ? new Map() : openByArtboard}
                     readOnly={isReadOnly || baselineVersion !== null} focusArtboardId={selectedArtboard} focusSeq={presentFocusSeq}
                     onActiveArtboardChange={setSelectedArtboard} onAnnotateArtboard={id => openBoard(id)}
                     onAddComment={addCommentInPlace} onUpdateComment={updateCommentInPlace} onDeleteComment={deleteCommentInPlace}
+                    registerLightboxClose={registerLightboxClose}
+                    registerStageEscape={registerStageEscape}
+                    onOpenCommandPalette={() => setCommandPaletteOpen(true)}
                   />
                 ) : (
                   <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
@@ -774,21 +1028,37 @@ export function DesktopWorkspace({
               tweaks={tweaks} tweakDraft={tweakDraft} changedTweaks={changedTweaks} revisionRounds={revisionRounds}
               snapshotRounds={snapshotRounds} roundExpanded={roundExpanded} actionBusy={actionBusy}
               canSendPending={!isReadOnly && Boolean(sendToAgent) && !sendDisabledReason}
+              gateResult={gateResult}
               onSelectTab={setDrawerTab} onClose={() => setDrawerOpen(false)} onSelectCommentFilter={setCommentFilter}
               onLocateComment={(commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); }}
               onMutateComment={(id, action) => void mutateComment(id, action)}
               onSendPendingComments={() => void sendPendingComments()}
+              onSummaryCopied={() => toast?.show(t("drawerSummaryCopied"), { variant: "success" })}
+              onRunGate={() => void runGateAction(false)}
+              onAttachGateReport={() => void runGateAction(true)}
+              onOpenGateReport={reportId => openReport(reportId)}
+              onJumpToArtboard={artboardId => openBoard(artboardId)}
               onResolveDecision={resolveDecisionAction} onReopenDecision={reopenDecisionAction}
               onChangeTweakDraft={(id, value) => setTweakDraft(prev => ({ ...prev, [id]: value }))}
               onCommitTweak={commitTweak}
               onResetTweaks={() => { setTweakDraft({}); saveTweakValues({}); }}
               onViewBaseline={version => { setBaselineVersion(version); setMode({ kind: "overview" }); }}
+              onCompareBaseline={version => openCompare(version)}
               onViewRevisionSnapshot={snapshotId => { setBaselineVersion(snapshotId); setMode({ kind: "present" }); }}
               onToggleRound={(roundId, nextExpanded) => setRoundExpanded(prev => ({ ...prev, [roundId]: nextExpanded }))}
             />
           ) : null}
         </View>
       )}
+
+      {commandPaletteOpen ? (
+        <DesktopCommandPalette
+          theme={theme}
+          t={t}
+          items={commandItems}
+          onClose={() => setCommandPaletteOpen(false)}
+        />
+      ) : null}
     </View>
   );
 }

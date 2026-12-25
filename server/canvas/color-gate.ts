@@ -24,7 +24,9 @@ export interface ColorGateFinding {
   line: number;
   rule: "token-contrast" | "surface-separation";
   level: "error" | "warn";
+  category: "color";
   message: string;
+  hint?: string;
 }
 
 const NAMED_OPAQUE_COLORS: Record<string, RgbColor> = {
@@ -182,7 +184,9 @@ export function auditSemanticTokens(vars: ReadonlyMap<string, CssVarEntry>): Col
         line: fgEntry.line,
         rule: "token-contrast",
         level: "error",
+        category: "color",
         message: `${pair.name} (${pair.fgVar}=${fgVal} on ${pair.bgVar}=${bgVal}) fails contrast floor: APCA Lc ${lc.toFixed(1)} (min ${pair.minLc}), WCAG ${wcag.toFixed(2)}:1 (min ${pair.minWcag}:1)`,
+        hint: `Adjust ${pair.fgVar} or ${pair.bgVar} in :root/tokens.css until APCA Lc >= ${pair.minLc} and WCAG >= ${pair.minWcag}:1.`,
       });
     }
   }
@@ -202,7 +206,9 @@ export function auditSemanticTokens(vars: ReadonlyMap<string, CssVarEntry>): Col
           line: surfaceEntry.line,
           rule: "surface-separation",
           level: "error",
+          category: "color",
           message: `surface/canvas separation too weak for ordinary displays (OKLCH ΔL=${deltaL.toFixed(3)} < 0.025 and border=${borderPx}px < 2px); increase contrast between --color-bg-surface and --color-bg-canvas`,
+          hint: `Increase the lightness difference between --color-bg-surface and --color-bg-canvas (OKLCH ΔL >= 0.025) or use a >= 2px card border.`,
         });
       }
     }
@@ -234,7 +240,9 @@ export function auditRuleContrast(
       line,
       rule: "token-contrast",
       level: "error",
+      category: "color",
       message: `low contrast color pair (${fgVal} on ${bgVal}): WCAG ${wcag.toFixed(2)}:1, APCA Lc ${lc.toFixed(1)}; raise contrast to meet WCAG AA (>= 4.5:1) / APCA Lc >= 60`,
+      hint: `Darken the foreground text color or lighten the background color to achieve WCAG >= 4.5:1 and APCA Lc >= 60.`,
     };
   }
   return null;

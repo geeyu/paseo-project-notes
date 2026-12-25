@@ -6,7 +6,9 @@ import {
   type PresentationInkTool,
 } from "../presentation-ink";
 import { computeStoryOrder, renderEdgesSvg } from "../spatial-flow";
+import { computePinchStep, createShareLightbox, type ShareLightboxController } from "./lightbox";
 import { escapeShareHtml, renderMarkdownToHtml } from "./markdown";
+import { createSharePalette, type PaletteItem, type SharePaletteController } from "./palette";
 
 export type ShareLang = "zh-CN" | "en";
 export type ShareViewKind = "overview" | "deck" | "board" | "report" | "demo" | "spatial";
@@ -117,6 +119,14 @@ export interface ShareRuntimeHandle {
   firstBoardId(): string | null;
   hasCommentsDrawer(): boolean;
   closeOverlays(): boolean;
+  openLightbox(boardId?: string | null): void;
+  closeLightbox(): void;
+  isLightboxOpen(): boolean;
+  openPalette(): void;
+  openShortcuts(): void;
+  toggleTheme(): void;
+  handleOverlayKey(ev: KeyboardEvent): boolean;
+  getLightboxFrame(): HTMLIFrameElement | null;
   getDemoFrame(): HTMLIFrameElement | null;
   getStageFrame(): HTMLIFrameElement | null;
   bindKeyHandler(handler: (ev: KeyboardEvent) => void): void;
@@ -171,6 +181,34 @@ function findByAttr(attr: string, value: string): HTMLElement | null {
     if (list[i]!.getAttribute(attr) === value) return list[i]!;
   }
   return null;
+}
+
+export function dispatchShareOverlayKey(
+  ev: KeyboardEvent,
+  palette: Pick<SharePaletteController, "isPaletteOpen" | "isShortcutsOpen" | "handleKey"> | null,
+  lightbox: Pick<ShareLightboxController, "handleKey"> | null,
+): boolean {
+  if (palette?.isPaletteOpen() || palette?.isShortcutsOpen()) {
+    return palette.handleKey(ev);
+  }
+  if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && (ev.key === "k" || ev.key === "K")) {
+    return Boolean(palette?.handleKey(ev));
+  }
+  if (lightbox?.handleKey(ev)) return true;
+  if (palette?.handleKey(ev)) return true;
+  return false;
+}
+
+export function closeShareTopOverlay(
+  palette: Pick<SharePaletteController, "closeOverlays"> | null,
+  lightbox: Pick<ShareLightboxController, "isOpen" | "close"> | null,
+): boolean {
+  if (palette?.closeOverlays()) return true;
+  if (lightbox?.isOpen()) {
+    lightbox.close();
+    return true;
+  }
+  return false;
 }
 
 function mountShareRuntime(): ShareRuntimeHandle {
@@ -263,6 +301,19 @@ function mountShareRuntime(): ShareRuntimeHandle {
   const commentsToggle = getEl<HTMLButtonElement>("comments-toggle");
   const zoomFit = getEl<HTMLButtonElement>("zoom-fit");
   const zoomActual = getEl<HTMLButtonElement>("zoom-actual");
+  const demoMoreBtn = getEl<HTMLButtonElement>("demo-more-btn");
+  const demoSecondary = getEl<HTMLElement>("demo-secondary");
+  const mZoomOutBtn = getEl<HTMLButtonElement>("m-zoom-out");
+  const mZoomResetBtn = getEl<HTMLButtonElement>("m-zoom-reset");
+  const mZoomInBtn = getEl<HTMLButtonElement>("m-zoom-in");
+  const mBoardLightboxBtn = getEl<HTMLButtonElement>("m-board-lightbox");
+  const boardLightboxBtn = getEl<HTMLButtonElement>("board-lightbox-btn");
+
+  const cardActualZoom = new Set<string>();
+  let singleZoomCustom: number | null = null;
+  let commentFilter: "all" | "pending" | "resolved" = "all";
+  let spatialMoreOpen = false;
+  let demoMoreOpen = false;
 
   const demoStorageKey = `dc-demo-state:${location.pathname || "local"}`;
   let demoState: Record<string, unknown> = {};
@@ -437,8 +488,13 @@ function mountShareRuntime(): ShareRuntimeHandle {
     }
   }
 
+  let resetSpatialPointers = (): void => {};
+
   function showView(view: ShareViewKind): void {
     state.view = view;
+    if (view !== "spatial") {
+      resetSpatialPointers();
+    }
     if (view !== "demo" && view !== "spatial") {
       if (inkTool !== "off") setShareInk("off");
       if (inkStrokeCount > 0) clearShareInk();
@@ -534,18 +590,37 @@ function mountShareRuntime(): ShareRuntimeHandle {
   }
 
   // ---- Deck & Single Artboard Layout ------------------------------------------------------------
+  function syncCardZoomButton(boardId: string): void {
+    const btn = findByAttr("data-card-zoom", boardId);
+    if (!btn) return;
+    const expanded = cardActualZoom.has(boardId);
+    btn.classList.toggle("active", expanded);
+    btn.setAttribute("aria-pressed", expanded ? "true" : "false");
+    const txt = expanded ? label("cardZoomFit", "Fit") : label("zoomActual", "1:1");
+    btn.textContent = txt;
+    const tip = expanded
+      ? label("cardZoomFitTip", "Fit to width")
+      : label("cardZoomActualTip", "Expand 1:1 to pan horizontally");
+    btn.title = tip;
+    btn.setAttribute("aria-label", tip);
+  }
+
   function layoutDeckCard(board: ShareBoardMeta): void {
     const wrap = findByAttr("data-deck-wrap", board.id);
     const scaleBox = findByAttr("data-deck-scale", board.id);
     if (!wrap || !scaleBox) return;
     const width = board.width || 1440;
     const isPhone = width <= 520;
+    const cardExpanded = cardActualZoom.has(board.id);
+    const useActual = state.zoom === "actual" || cardExpanded;
+    wrap.classList.toggle("card-actual", cardExpanded);
+    syncCardZoomButton(board.id);
     if (board.isImage) {
       const img = wrap.querySelector<HTMLImageElement>("img.deck-image");
       if (!img) return;
-      wrap.classList.toggle("actual", state.zoom === "actual");
-      wrap.classList.toggle("phone", state.zoom !== "actual" && isPhone);
-      if (state.zoom === "actual") {
+      wrap.classList.toggle("actual", useActual);
+      wrap.classList.toggle("phone", !useActual && isPhone);
+      if (useActual) {
         scaleBox.style.width = `${width}px`;
         scaleBox.style.height = "auto";
         img.style.width = `${width}px`;
@@ -561,7 +636,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
     const baseHeight = board.height || (isPhone ? 844 : 760);
     const measured = measuredHeights[board.id] || 0;
     const height = Math.min(24000, Math.max(baseHeight, measured));
-    if (state.zoom === "actual") {
+    if (useActual) {
       wrap.classList.remove("phone");
       wrap.classList.add("actual");
       const aw = `${width}px`;
@@ -647,24 +722,58 @@ function mountShareRuntime(): ShareRuntimeHandle {
     if (mobileDrawer) mobileDrawer.hidden = true;
   }
 
+  function syncMobileZoomLabel(effectiveScale?: number): void {
+    if (!mZoomResetBtn) return;
+    if (singleZoomCustom !== null) {
+      mZoomResetBtn.textContent = `${Math.round(singleZoomCustom * 100)}%`;
+      mZoomResetBtn.classList.add("active");
+    } else if (state.zoom === "actual") {
+      mZoomResetBtn.textContent = "100%";
+      mZoomResetBtn.classList.add("active");
+    } else {
+      mZoomResetBtn.textContent =
+        effectiveScale !== undefined && effectiveScale < 0.99
+          ? `${Math.round(effectiveScale * 100)}%`
+          : label("zoomFit", "Fit");
+      mZoomResetBtn.classList.remove("active");
+    }
+  }
+
   function layoutBoard(): void {
     const board = currentBoard();
     if (!board || state.view !== "board" || !stageWrap || !frameScale || !canvasScroll) return;
     const width = board.width || 1440;
     const isPhone = width <= 520;
+    const rect = canvasScroll.getBoundingClientRect();
+    const padX = isPhone ? 24 : rect.width < 640 ? 16 : 40;
+    const padY = 40;
+    const availW = Math.max(200, (rect.width || window.innerWidth) - padX);
+    const availH = Math.max(200, (rect.height || window.innerHeight) - padY);
+
     if (board.isImage && stageImage) {
+      if (singleZoomCustom !== null) {
+        const scaledW = Math.round(width * singleZoomCustom);
+        stageWrap.classList.add("actual");
+        stageWrap.classList.remove("phone");
+        frameScale.style.width = `${scaledW}px`;
+        frameScale.style.height = "auto";
+        stageImage.style.width = `${scaledW}px`;
+        syncMobileZoomLabel(singleZoomCustom);
+        return;
+      }
       stageWrap.classList.toggle("actual", state.zoom === "actual");
       stageWrap.classList.toggle("phone", state.zoom !== "actual" && isPhone);
       if (state.zoom === "actual") {
         frameScale.style.width = `${width}px`;
         frameScale.style.height = "auto";
         stageImage.style.width = `${width}px`;
+        syncMobileZoomLabel(1);
       } else {
-        const imgRect = canvasScroll.getBoundingClientRect();
-        const maxW = Math.max(200, Math.min(width, imgRect.width - (isPhone ? 24 : 40)));
+        const maxW = Math.max(200, Math.min(width, availW));
         frameScale.style.width = `${Math.round(maxW)}px`;
         frameScale.style.height = "auto";
         stageImage.style.width = "100%";
+        syncMobileZoomLabel(maxW / width);
       }
       return;
     }
@@ -672,6 +781,18 @@ function mountShareRuntime(): ShareRuntimeHandle {
     const baseHeight = board.height || (isPhone ? 844 : 900);
     const measured = measuredHeights[board.id] || 0;
     const height = Math.min(24000, Math.max(baseHeight, measured));
+    if (singleZoomCustom !== null) {
+      const z = singleZoomCustom;
+      stageWrap.classList.remove("phone");
+      stageWrap.classList.toggle("actual", width * z > availW);
+      frame.style.width = `${width}px`;
+      frame.style.height = `${height}px`;
+      frame.style.transform = z === 1 ? "none" : `scale(${z})`;
+      frameScale.style.width = `${Math.round(width * z)}px`;
+      frameScale.style.height = `${Math.round(height * z)}px`;
+      syncMobileZoomLabel(z);
+      return;
+    }
     if (state.zoom === "actual") {
       stageWrap.classList.remove("phone");
       stageWrap.classList.add("actual");
@@ -680,13 +801,9 @@ function mountShareRuntime(): ShareRuntimeHandle {
       frame.style.transform = "none";
       frameScale.style.width = `${width}px`;
       frameScale.style.height = `${height}px`;
+      syncMobileZoomLabel(1);
       return;
     }
-    const rect = canvasScroll.getBoundingClientRect();
-    const padX = isPhone ? 24 : 40;
-    const padY = 40;
-    const availW = Math.max(200, rect.width - padX);
-    const availH = Math.max(200, rect.height - padY);
     let scale = Math.min(1, availW / width);
     if (isPhone && height <= baseHeight + 24) scale = Math.min(scale, availH / height);
     scale = Math.max(scale, 0.25);
@@ -697,14 +814,29 @@ function mountShareRuntime(): ShareRuntimeHandle {
     frame.style.transform = scale === 1 ? "none" : `scale(${scale})`;
     frameScale.style.width = `${Math.round(width * scale)}px`;
     frameScale.style.height = `${Math.round(height * scale)}px`;
+    syncMobileZoomLabel(scale);
   }
 
   function setZoom(zoom: ShareZoomMode): void {
     state.zoom = zoom;
+    singleZoomCustom = null;
     zoomFit?.classList.toggle("active", zoom === "fit");
     zoomActual?.classList.toggle("active", zoom === "actual");
     layoutBoard();
     layoutDeck();
+  }
+
+  function stepSingleZoom(delta: number): void {
+    const board = currentBoard();
+    if (!board || state.view !== "board") return;
+    const width = board.width || 1440;
+    const rect = canvasScroll?.getBoundingClientRect();
+    const availW = Math.max(200, (rect?.width || window.innerWidth) - 24);
+    const fitScale = Math.max(0.25, Math.min(1, availW / width));
+    const current = singleZoomCustom ?? (state.zoom === "actual" ? 1 : fitScale);
+    const next = Math.max(0.5, Math.min(3.0, Math.round((current + delta) * 100) / 100));
+    singleZoomCustom = next;
+    layoutBoard();
   }
 
   function selectBoard(id: string, pushHash: boolean): void {
@@ -712,6 +844,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
     if (idx < 0) return;
     const board = boards[idx]!;
     state.boardId = id;
+    singleZoomCustom = null;
     showView("board");
     if (board.isImage && stageImage) {
       if (frame) frame.hidden = true;
@@ -986,8 +1119,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
     zoom: number;
     animRaf: number;
     mounted: boolean;
-    drag: { x: number; y: number; vx: number; vy: number; id: number } | null;
-  } = { x: 48, y: 64, zoom: 0.55, animRaf: 0, mounted: false, drag: null };
+  } = { x: 48, y: 64, zoom: 0.55, animRaf: 0, mounted: false };
 
   const spatialNodes = new Map<string, SpatialNodeRecord>();
   const spatialRects = new Map<string, Rect>();
@@ -1078,11 +1210,13 @@ function mountShareRuntime(): ShareRuntimeHandle {
     const rect = spatialStage.getBoundingClientRect();
     const vw = Math.max(320, rect.width || window.innerWidth);
     const vh = Math.max(320, rect.height || window.innerHeight);
+    const bottomReserve = 76;
+    const usableH = Math.max(200, vh - bottomReserve);
     const b = spatialBounds();
-    const pad = 64;
-    const z = Math.max(0.08, Math.min(1, Math.min((vw - pad * 2) / b.width, (vh - pad * 2) / b.height)));
+    const pad = vw < 640 ? 28 : 64;
+    const z = Math.max(0.08, Math.min(1, Math.min((vw - pad * 2) / b.width, (usableH - pad * 2) / b.height)));
     animateSpatialTo(
-      { zoom: z, x: (vw - b.width * z) / 2 - b.x * z, y: (vh - b.height * z) / 2 - b.y * z },
+      { zoom: z, x: (vw - b.width * z) / 2 - b.x * z, y: (usableH - b.height * z) / 2 - b.y * z },
       animate,
     );
   }
@@ -1093,21 +1227,27 @@ function mountShareRuntime(): ShareRuntimeHandle {
     const rect = spatialStage.getBoundingClientRect();
     const vw = Math.max(320, rect.width || window.innerWidth);
     const vh = Math.max(320, rect.height || window.innerHeight);
-    const padX = 76;
-    const padY = 88;
+    const bottomReserve = 76;
+    const usableH = Math.max(200, vh - bottomReserve);
+    const padX = vw < 640 ? 24 : 76;
+    const padY = vw < 640 ? 36 : 72;
+    const focusH = Math.min(r.height, 920);
     const z = Math.max(
       0.24,
-      Math.min(1.05, Math.min((vw - padX * 2) / r.width, (vh - padY * 2) / Math.min(r.height, 920))),
+      Math.min(1.05, Math.min((vw - padX * 2) / r.width, (usableH - padY * 2) / focusH)),
     );
     animateSpatialTo(
       {
         zoom: z,
         x: (vw - r.width * z) / 2 - r.x * z,
-        y: Math.max(44, (vh - Math.min(r.height, 920) * z) / 2) - r.y * z,
+        y: Math.max(32, (usableH - focusH * z) / 2) - r.y * z,
       },
       animate,
     );
   }
+
+  let palette: SharePaletteController | null = null;
+  let lightbox: ShareLightboxController | null = null;
 
   function renderSpatialEdges(): void {
     const activeId = spatialStory.active ? (spatialStory.visited[spatialStory.cursor] ?? null) : null;
@@ -1127,7 +1267,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
       revealedIds: spatialStory.revealed,
       activeBoardId: activeId,
       newestEdgeId: spatialStory.newestEdgeId,
-      dark: false,
+      dark: palette?.getTheme() === "dark",
       onSelectTarget(toId, edgeId) {
         if (spatialStory.active) revealSpatialStoryNode(toId, edgeId);
         else focusSpatialNode(toId, true);
@@ -1236,6 +1376,9 @@ function mountShareRuntime(): ShareRuntimeHandle {
       return s;
     };
 
+    const secondary = document.createElement("div");
+    secondary.className = `capsule-secondary${spatialMoreOpen ? " is-open" : ""}`;
+
     if (!spatialStory.active) {
       spatialBar.appendChild(mkBtn(label("spatialStoryStart"), "active", startSpatialStory));
       spatialBar.appendChild(mkBtn(label("spatialStoryFit"), "", () => fitSpatial(true)));
@@ -1244,21 +1387,31 @@ function mountShareRuntime(): ShareRuntimeHandle {
       const curBoard = boards[boardIndex(curId)];
       const revCount = spatialStory.revealed.size;
       spatialBar.appendChild(
-        mkBtn(`‹ ${label("spatialStoryPrev")}`, "", () => stepSpatialStory(-1), spatialStory.cursor <= 0),
+        mkBtn(`‹ ${label("spatialStoryPrev")}`, "capsule-compact", () => stepSpatialStory(-1), spatialStory.cursor <= 0),
       );
       const posSpan = document.createElement("span");
-      posSpan.style.cssText =
-        "font:600 12px/1 var(--t-font-sans);padding:0 6px;color:var(--t-text-primary);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-      posSpan.textContent = `${revCount}/${spatialStory.seq.length} · ${curBoard ? curBoard.title : curId}`;
+      posSpan.className = "capsule-pos";
+      posSpan.textContent = `${revCount}/${spatialStory.seq.length} · ${curBoard ? curBoard.displayTitle || curBoard.title : curId}`;
       spatialBar.appendChild(posSpan);
 
       const outgoing = connections.filter((c) => c.from === curId);
       if (outgoing.length >= 2) {
-        for (const edge of outgoing.slice(0, 3)) {
+        const firstEdge = outgoing[0]!;
+        const firstTb = boards[boardIndex(firstEdge.to)];
+        const firstLbl = firstEdge.label || (firstTb ? firstTb.displayTitle || firstTb.title : firstEdge.to);
+        spatialBar.appendChild(
+          mkBtn(`${label("spatialBranchPrefix")}: ${firstLbl} ›`, "active", () =>
+            revealSpatialStoryNode(firstEdge.to, firstEdge.id),
+          ),
+        );
+        for (const edge of outgoing.slice(1, 3)) {
           const tb = boards[boardIndex(edge.to)];
-          const lbl = edge.label || (tb ? tb.title : edge.to);
-          spatialBar.appendChild(
-            mkBtn(`${label("spatialBranchPrefix")}: ${lbl} ›`, "active", () => revealSpatialStoryNode(edge.to, edge.id)),
+          const lbl = edge.label || (tb ? tb.displayTitle || tb.title : edge.to);
+          secondary.appendChild(
+            mkBtn(`${label("spatialBranchPrefix")}: ${lbl} ›`, "active", () => {
+              spatialMoreOpen = false;
+              revealSpatialStoryNode(edge.to, edge.id);
+            }),
           );
         }
       } else {
@@ -1269,15 +1422,33 @@ function mountShareRuntime(): ShareRuntimeHandle {
           ),
         );
       }
-      spatialBar.appendChild(mkSep());
-      spatialBar.appendChild(mkBtn(label("spatialStoryFit"), "", () => fitSpatial(true)));
-      spatialBar.appendChild(mkBtn(label("spatialStoryReset"), "", startSpatialStory));
-      spatialBar.appendChild(mkBtn(label("spatialStoryExit"), "", exitSpatialStory));
+      secondary.appendChild(mkSep());
+      secondary.appendChild(
+        mkBtn(label("spatialStoryFit"), "", () => {
+          spatialMoreOpen = false;
+          renderSpatialBar();
+          fitSpatial(true);
+        }),
+      );
+      secondary.appendChild(
+        mkBtn(label("spatialStoryReset"), "", () => {
+          spatialMoreOpen = false;
+          startSpatialStory();
+        }),
+      );
+      secondary.appendChild(
+        mkBtn(label("spatialStoryExit"), "", () => {
+          spatialMoreOpen = false;
+          exitSpatialStory();
+        }),
+      );
     }
 
-    spatialBar.appendChild(mkSep());
-    spatialBar.appendChild(mkBtn(label("inkLaser"), inkTool === "laser" ? "active" : "", () => toggleShareInk("laser")));
-    spatialBar.appendChild(mkBtn(label("inkPen"), inkTool === "pen" ? "active" : "", () => toggleShareInk("pen")));
+    secondary.appendChild(mkSep());
+    secondary.appendChild(
+      mkBtn(label("inkLaser"), inkTool === "laser" ? "active" : "", () => toggleShareInk("laser")),
+    );
+    secondary.appendChild(mkBtn(label("inkPen"), inkTool === "pen" ? "active" : "", () => toggleShareInk("pen")));
     if (inkTool === "pen") {
       for (const hex of INK_PALETTE) {
         const d = document.createElement("button");
@@ -1289,12 +1460,29 @@ function mountShareRuntime(): ShareRuntimeHandle {
           inkController?.setColor(hex);
           renderSpatialBar();
         });
-        spatialBar.appendChild(d);
+        secondary.appendChild(d);
       }
     }
     if (inkStrokeCount > 0) {
-      spatialBar.appendChild(mkBtn(label("inkClear"), "", clearShareInk));
+      secondary.appendChild(mkBtn(label("inkClear"), "", clearShareInk));
     }
+
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = `demo-btn capsule-more-btn${spatialMoreOpen ? " active" : ""}`;
+    moreBtn.textContent = "⋯";
+    moreBtn.setAttribute("aria-expanded", spatialMoreOpen ? "true" : "false");
+    const moreLabel = label("moreControls", "More controls");
+    moreBtn.title = moreLabel;
+    moreBtn.setAttribute("aria-label", moreLabel);
+    moreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      spatialMoreOpen = !spatialMoreOpen;
+      renderSpatialBar();
+    });
+
+    spatialBar.appendChild(secondary);
+    spatialBar.appendChild(moreBtn);
   }
 
   function layoutSpatialNode(boardId: string): void {
@@ -1329,6 +1517,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
 
       const wrap = document.createElement("div");
       wrap.className = "spatial-node";
+      wrap.setAttribute("data-spatial-board", b.id);
       wrap.style.left = `${bx}px`;
       wrap.style.top = `${by}px`;
       wrap.style.width = `${bw}px`;
@@ -1404,35 +1593,176 @@ function mountShareRuntime(): ShareRuntimeHandle {
       { passive: false },
     );
 
+    const activePointers = new Map<number, { x: number; y: number }>();
+    let pinchPrev: { midX: number; midY: number; dist: number } | null = null;
+    let singleDrag: {
+      id: number;
+      startX: number;
+      startY: number;
+      vx: number;
+      vy: number;
+      moved: boolean;
+      targetBoardId: string | null;
+    } | null = null;
+    let lastSpatialTap: { time: number; x: number; y: number; boardId: string | null } = {
+      time: 0,
+      x: 0,
+      y: 0,
+      boardId: null,
+    };
+
+    const getPinchMetrics = () => {
+      const vals = Array.from(activePointers.values());
+      const p1 = vals[0]!;
+      const p2 = vals[1]!;
+      return {
+        midX: (p1.x + p2.x) / 2,
+        midY: (p1.y + p2.y) / 2,
+        dist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+      };
+    };
+
+    spatialStage.addEventListener("dblclick", (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      const nodeEl = target?.closest<HTMLElement>("[data-spatial-board]");
+      const boardId = nodeEl?.getAttribute("data-spatial-board");
+      if (boardId) {
+        ev.preventDefault();
+        focusSpatialNode(boardId, true);
+      }
+    });
+
     spatialStage.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 && ev.button !== 1) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0 && ev.button !== 1) return;
       const target = ev.target instanceof Element ? ev.target : null;
       if (target?.closest(".spatial-node-label, .spatial-edge, .dc-edge")) return;
-      spatialView.drag = { x: ev.clientX, y: ev.clientY, vx: spatialView.x, vy: spatialView.y, id: ev.pointerId };
-      spatialStage.classList.add("is-dragging");
-      spatialWorld.classList.add("is-dragging");
+      if (spatialView.animRaf) {
+        cancelAnimationFrame(spatialView.animRaf);
+        spatialView.animRaf = 0;
+      }
+      const rect = spatialStage.getBoundingClientRect();
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
+      activePointers.set(ev.pointerId, { x: px, y: py });
       try {
         spatialStage.setPointerCapture?.(ev.pointerId);
       } catch {
         // Ignore capture failure.
       }
+      if (activePointers.size >= 2) {
+        singleDrag = null;
+        pinchPrev = getPinchMetrics();
+      } else {
+        pinchPrev = null;
+        const hitBoard = target?.closest<HTMLElement>("[data-spatial-board]")?.getAttribute("data-spatial-board") ?? null;
+        singleDrag = {
+          id: ev.pointerId,
+          startX: px,
+          startY: py,
+          vx: spatialView.x,
+          vy: spatialView.y,
+          moved: false,
+          targetBoardId: hitBoard,
+        };
+      }
+      spatialStage.classList.add("is-dragging");
+      spatialWorld.classList.add("is-dragging");
     });
 
     spatialStage.addEventListener("pointermove", (ev) => {
-      if (!spatialView.drag || ev.pointerId !== spatialView.drag.id) return;
-      spatialView.x = spatialView.drag.vx + ev.clientX - spatialView.drag.x;
-      spatialView.y = spatialView.drag.vy + ev.clientY - spatialView.drag.y;
-      applySpatialTransform();
+      if (!activePointers.has(ev.pointerId)) return;
+      const rect = spatialStage.getBoundingClientRect();
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
+      activePointers.set(ev.pointerId, { x: px, y: py });
+
+      if (activePointers.size >= 2 && pinchPrev) {
+        const next = getPinchMetrics();
+        const stepped = computePinchStep(
+          { x: spatialView.x, y: spatialView.y, scale: spatialView.zoom },
+          pinchPrev.midX,
+          pinchPrev.midY,
+          pinchPrev.dist,
+          next.midX,
+          next.midY,
+          next.dist,
+          0.08,
+          3.0,
+        );
+        spatialView.x = stepped.x;
+        spatialView.y = stepped.y;
+        spatialView.zoom = stepped.scale;
+        pinchPrev = next;
+        applySpatialTransform();
+      } else if (singleDrag && singleDrag.id === ev.pointerId) {
+        const dx = px - singleDrag.startX;
+        const dy = py - singleDrag.startY;
+        if (Math.hypot(dx, dy) > 5) singleDrag.moved = true;
+        spatialView.x = singleDrag.vx + dx;
+        spatialView.y = singleDrag.vy + dy;
+        applySpatialTransform();
+      }
     });
 
-    const endSpatialDrag = (ev: PointerEvent) => {
-      if (!spatialView.drag || ev.pointerId !== spatialView.drag.id) return;
-      spatialView.drag = null;
+    resetSpatialPointers = () => {
+      activePointers.clear();
+      pinchPrev = null;
+      singleDrag = null;
       spatialStage.classList.remove("is-dragging");
       spatialWorld.classList.remove("is-dragging");
     };
+
+    const endSpatialDrag = (ev: PointerEvent) => {
+      if (!activePointers.has(ev.pointerId)) return;
+      const wasTap =
+        singleDrag &&
+        singleDrag.id === ev.pointerId &&
+        !singleDrag.moved &&
+        activePointers.size === 1 &&
+        ev.type === "pointerup";
+      const tapBoardId = singleDrag?.targetBoardId ?? null;
+      const tapPos = activePointers.get(ev.pointerId);
+      activePointers.delete(ev.pointerId);
+
+      if (activePointers.size >= 2) {
+        pinchPrev = getPinchMetrics();
+        singleDrag = null;
+      } else if (activePointers.size === 1) {
+        const [remainId, remainPos] = Array.from(activePointers.entries())[0]!;
+        pinchPrev = null;
+        singleDrag = {
+          id: remainId,
+          startX: remainPos.x,
+          startY: remainPos.y,
+          vx: spatialView.x,
+          vy: spatialView.y,
+          moved: true,
+          targetBoardId: null,
+        };
+      } else if (activePointers.size === 0) {
+        pinchPrev = null;
+        singleDrag = null;
+        spatialStage.classList.remove("is-dragging");
+        spatialWorld.classList.remove("is-dragging");
+      }
+
+      if (wasTap && tapPos && tapBoardId) {
+        const now = Date.now();
+        if (
+          now - lastSpatialTap.time < 320 &&
+          lastSpatialTap.boardId === tapBoardId &&
+          Math.hypot(tapPos.x - lastSpatialTap.x, tapPos.y - lastSpatialTap.y) < 28
+        ) {
+          lastSpatialTap = { time: 0, x: 0, y: 0, boardId: null };
+          focusSpatialNode(tapBoardId, true);
+        } else {
+          lastSpatialTap = { time: now, x: tapPos.x, y: tapPos.y, boardId: tapBoardId };
+        }
+      }
+    };
     spatialStage.addEventListener("pointerup", endSpatialDrag);
     spatialStage.addEventListener("pointercancel", endSpatialDrag);
+    spatialStage.addEventListener("lostpointercapture", endSpatialDrag);
   }
 
   function selectSpatial(immersive: boolean, pushHash: boolean): void {
@@ -1480,6 +1810,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
     const next = Math.min(24000, Math.max(120, Math.ceil(height)));
     if (measuredHeights[boardId] === next) return false;
     measuredHeights[boardId] = next;
+    lightbox?.onMeasuredHeight(boardId, next);
     if (state.view === "board" && state.boardId === boardId) layoutBoard();
     if (state.view === "deck") {
       const idx = boardIndex(boardId);
@@ -1493,6 +1824,174 @@ function mountShareRuntime(): ShareRuntimeHandle {
       }
     }
     return spatialView.mounted;
+  }
+
+  // ---- Lightbox, Quick Palette, Theme & Comment Filtering ---------------------------------------
+  function buildPaletteItems(): PaletteItem[] {
+    const items: PaletteItem[] = [];
+    for (let i = 0; i < boards.length; i += 1) {
+      const b = boards[i]!;
+      const seq = String(i + 1).padStart(2, "0");
+      items.push({
+        id: `board:${b.id}`,
+        group: "board",
+        title: b.displayTitle || b.title,
+        subtitle: b.note || undefined,
+        badge: seq,
+        keywords: `${b.id} ${b.title} ${b.file}`,
+        run: () => {
+          if (state.view === "deck") {
+            scrollDeckToBoard(b.id, true);
+            setHash(`#deck=${encodeURIComponent(b.id)}`);
+          } else if (state.view === "demo") {
+            loadDemoBoard(b.id, true);
+            setHash(`#demo=${encodeURIComponent(b.id)}`);
+          } else if (state.view === "spatial") {
+            handleSpatialNavBoard(b.id);
+          } else {
+            selectBoard(b.id, true);
+          }
+        },
+      });
+    }
+    const kindDict = data.reportKindLabels?.[currentLang] ?? {};
+    for (const r of reports) {
+      items.push({
+        id: `report:${r.id}`,
+        group: "report",
+        title: r.title,
+        badge: kindDict[r.kind] ?? r.kind,
+        keywords: `${r.id} ${r.kind}`,
+        run: () => selectReport(r.id, true),
+      });
+    }
+    items.push({
+      id: "mode:overview",
+      group: "mode",
+      title: label("navOverview", "Overview & decisions"),
+      shortcut: "1",
+      run: () => selectOverview(true),
+    });
+    if (boards.length) {
+      items.push(
+        {
+          id: "mode:deck",
+          group: "mode",
+          title: label("modeDeck", "Deck"),
+          shortcut: "2",
+          run: () => selectDeck(null, true),
+        },
+        {
+          id: "mode:single",
+          group: "mode",
+          title: label("modeSingle", "Single"),
+          shortcut: "3",
+          run: () => selectBoard(state.boardId ?? boards[0]!.id, true),
+        },
+        {
+          id: "mode:demo",
+          group: "mode",
+          title: label("modeDemo", "Demo"),
+          shortcut: "4",
+          run: () => selectDemo(state.boardId, true),
+        },
+        {
+          id: "mode:spatial",
+          group: "mode",
+          title: label("modeSpatial", "Board"),
+          shortcut: "5",
+          run: () => selectSpatial(false, true),
+        },
+        {
+          id: "action:lightbox",
+          group: "action",
+          title: label("lightboxOpen", "Inspect zoom"),
+          shortcut: "Z",
+          run: () => lightbox?.open(state.boardId ?? boards[0]?.id ?? null),
+        },
+      );
+    }
+    items.push(
+      {
+        id: "action:theme",
+        group: "action",
+        title: label("themeToggle", "Toggle light / dark theme"),
+        shortcut: "T",
+        run: () => palette?.toggleTheme(),
+      },
+      {
+        id: "action:lang",
+        group: "action",
+        title: label("langSwitchTitle", "Switch language"),
+        run: () => setLang(currentLang === "en" ? "zh-CN" : "en", true),
+      },
+      {
+        id: "action:shortcuts",
+        group: "action",
+        title: label("shortcutsTitle", "Keyboard shortcuts"),
+        shortcut: "?",
+        run: () => palette?.openShortcuts(),
+      },
+    );
+    if (commentsDrawer) {
+      items.push({
+        id: "action:comments",
+        group: "action",
+        title: label("comments", "Comments"),
+        shortcut: "C",
+        run: () => toggleComments(),
+      });
+    }
+    return items;
+  }
+
+  lightbox = createShareLightbox({
+    boards,
+    label,
+    getMeasuredHeight: (id) => measuredHeights[id] || 0,
+    requestFrameSize,
+    bindFrameKeys,
+    onActiveBoardChange: (boardId) => {
+      state.boardId = boardId;
+      markActive();
+      updateMobileBar();
+    },
+  });
+
+  palette = createSharePalette({
+    label,
+    getItems: buildPaletteItems,
+    onThemeChange: () => {
+      if (spatialView.mounted) renderSpatialEdges();
+    },
+  });
+
+  function applyCommentFilter(next: "all" | "pending" | "resolved"): void {
+    commentFilter = next;
+    if (!commentsDrawer) return;
+    const btns = commentsDrawer.querySelectorAll<HTMLElement>("[data-comment-filter]");
+    for (let i = 0; i < btns.length; i += 1) {
+      const active = btns[i]!.getAttribute("data-comment-filter") === commentFilter;
+      btns[i]!.classList.toggle("active", active);
+      btns[i]!.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    const cards = commentsDrawer.querySelectorAll<HTMLElement>(".comment-card");
+    let visibleCount = 0;
+    for (let j = 0; j < cards.length; j += 1) {
+      const card = cards[j]!;
+      const st = card.getAttribute("data-comment-status") ?? "pending";
+      const show = commentFilter === "all" || st === commentFilter;
+      card.hidden = !show;
+      if (show) visibleCount += 1;
+    }
+    const emptyEl = getEl<HTMLElement>("comments-empty-filter");
+    if (emptyEl) emptyEl.hidden = visibleCount > 0;
+  }
+
+  function syncDemoMore(): void {
+    demoSecondary?.classList.toggle("is-open", demoMoreOpen);
+    demoMoreBtn?.classList.toggle("active", demoMoreOpen);
+    demoMoreBtn?.setAttribute("aria-expanded", demoMoreOpen ? "true" : "false");
   }
 
   // ---- In-Page Language Switching (zh-CN <-> en) ------------------------------------------------
@@ -1529,6 +2028,15 @@ function mountShareRuntime(): ShareRuntimeHandle {
       if (!key) continue;
       const translated = dict[key];
       if (translated !== undefined) el.setAttribute("aria-label", translated);
+    }
+
+    const phEls = document.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]");
+    for (let i = 0; i < phEls.length; i += 1) {
+      const el = phEls[i]!;
+      const key = el.getAttribute("data-i18n-placeholder");
+      if (!key) continue;
+      const translated = dict[key];
+      if (translated !== undefined) el.placeholder = translated;
     }
 
     const kindEls = document.querySelectorAll<HTMLElement>("[data-report-kind]");
@@ -1574,6 +2082,10 @@ function mountShareRuntime(): ShareRuntimeHandle {
     syncEmbedCrumb();
     updateMobileBar();
     postKeywayNav();
+    for (const board of boards) syncCardZoomButton(board.id);
+    syncMobileZoomLabel();
+    lightbox?.syncLang();
+    palette?.syncLang();
     if (state.view === "spatial") renderSpatialBar();
     if (state.view === "report" && state.reportId) {
       const activeReport = reports.find((r) => r.id === state.reportId);
@@ -1634,6 +2146,24 @@ function mountShareRuntime(): ShareRuntimeHandle {
     const raw = event.target instanceof Element ? event.target : null;
     if (!raw) return;
 
+    if (spatialMoreOpen && !raw.closest("#spatial-bar")) {
+      spatialMoreOpen = false;
+      renderSpatialBar();
+    }
+    if (demoMoreOpen && !raw.closest("#demo-capsule")) {
+      demoMoreOpen = false;
+      syncDemoMore();
+    }
+
+    const commentFilterBtn = raw.closest<HTMLElement>("[data-comment-filter]");
+    if (commentFilterBtn) {
+      const filterVal = commentFilterBtn.getAttribute("data-comment-filter");
+      if (filterVal === "all" || filterVal === "pending" || filterVal === "resolved") {
+        applyCommentFilter(filterVal);
+      }
+      return;
+    }
+
     const inkToggleBtn = raw.closest<HTMLElement>("[data-ink-toggle]");
     if (inkToggleBtn) {
       const tool = inkToggleBtn.getAttribute("data-ink-toggle");
@@ -1645,11 +2175,30 @@ function mountShareRuntime(): ShareRuntimeHandle {
       return;
     }
 
-    const target = raw.closest<HTMLElement>("[data-goto], [data-zoom], [data-single-board], [data-copy-board]");
+    const target = raw.closest<HTMLElement>(
+      "[data-goto], [data-zoom], [data-single-board], [data-copy-board], [data-lightbox-board], [data-card-zoom]",
+    );
     if (!target) return;
+
+    const lightboxBoard = target.getAttribute("data-lightbox-board");
+    if (lightboxBoard) {
+      lightbox?.open(lightboxBoard);
+      return;
+    }
+
+    const cardZoomBoard = target.getAttribute("data-card-zoom");
+    if (cardZoomBoard) {
+      if (cardActualZoom.has(cardZoomBoard)) cardActualZoom.delete(cardZoomBoard);
+      else cardActualZoom.add(cardZoomBoard);
+      const idx = boardIndex(cardZoomBoard);
+      if (idx >= 0) layoutDeckCard(boards[idx]!);
+      return;
+    }
 
     const copyBoard = target.getAttribute("data-copy-board");
     if (copyBoard) {
+      if (target.dataset.copying === "1") return;
+      target.dataset.copying = "1";
       const shareUrl = `${location.origin}${location.pathname}#deck=${encodeURIComponent(copyBoard)}`;
       const showCopied = () => {
         const oldHtml = target.innerHTML;
@@ -1658,6 +2207,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
         window.setTimeout(() => {
           target.innerHTML = oldHtml;
           target.classList.remove("copied");
+          delete target.dataset.copying;
         }, 1300);
       };
       void copyTextToClipboard(shareUrl).then((ok) => {
@@ -1666,7 +2216,10 @@ function mountShareRuntime(): ShareRuntimeHandle {
         } else {
           const prevTitle = target.getAttribute("title") ?? "";
           target.setAttribute("title", label("copyFailed", "Copy failed"));
-          window.setTimeout(() => target.setAttribute("title", prevTitle), 1800);
+          window.setTimeout(() => {
+            target.setAttribute("title", prevTitle);
+            delete target.dataset.copying;
+          }, 1800);
         }
       });
       return;
@@ -1777,6 +2330,8 @@ function mountShareRuntime(): ShareRuntimeHandle {
     }, 10);
   });
   demoCollapseBtn?.addEventListener("click", () => {
+    demoMoreOpen = false;
+    syncDemoMore();
     if (demoCapsule) demoCapsule.hidden = true;
     if (demoExpand) demoExpand.hidden = false;
   });
@@ -1784,7 +2339,98 @@ function mountShareRuntime(): ShareRuntimeHandle {
     if (demoCapsule) demoCapsule.hidden = false;
     if (demoExpand) demoExpand.hidden = true;
   });
+  demoMoreBtn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    demoMoreOpen = !demoMoreOpen;
+    syncDemoMore();
+  });
   demoExitBtn?.addEventListener("click", () => selectDeck(state.boardId, true));
+
+  boardLightboxBtn?.addEventListener("click", () => {
+    if (state.boardId) lightbox?.open(state.boardId);
+  });
+  mBoardLightboxBtn?.addEventListener("click", () => {
+    if (state.boardId) lightbox?.open(state.boardId);
+  });
+  mZoomOutBtn?.addEventListener("click", () => stepSingleZoom(-0.25));
+  mZoomInBtn?.addEventListener("click", () => stepSingleZoom(0.25));
+  mZoomResetBtn?.addEventListener("click", () => {
+    if (singleZoomCustom !== null || state.zoom === "actual") {
+      singleZoomCustom = null;
+      setZoom("fit");
+    } else {
+      singleZoomCustom = 1;
+      layoutBoard();
+    }
+  });
+
+  // Edge horizontal swipe pagination on single-board stage for touch devices
+  if (canvasScroll) {
+    let swipeStart: {
+      x: number;
+      y: number;
+      time: number;
+      atLeftEdge: boolean;
+      atRightEdge: boolean;
+      cancelled: boolean;
+    } | null = null;
+    canvasScroll.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (state.view !== "board" || ev.touches.length !== 1) {
+          swipeStart = null;
+          return;
+        }
+        const t = ev.touches[0]!;
+        const maxLeft = Math.max(0, canvasScroll.scrollWidth - canvasScroll.clientWidth);
+        swipeStart = {
+          x: t.clientX,
+          y: t.clientY,
+          time: Date.now(),
+          atLeftEdge: canvasScroll.scrollLeft <= 2,
+          atRightEdge: canvasScroll.scrollLeft >= maxLeft - 2,
+          cancelled: false,
+        };
+      },
+      { passive: true },
+    );
+    canvasScroll.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (!swipeStart) return;
+        if (ev.touches.length !== 1) swipeStart.cancelled = true;
+      },
+      { passive: true },
+    );
+    canvasScroll.addEventListener(
+      "touchend",
+      (ev) => {
+        if (!swipeStart || swipeStart.cancelled || ev.changedTouches.length !== 1) {
+          swipeStart = null;
+          return;
+        }
+        const t = ev.changedTouches[0]!;
+        const dx = t.clientX - swipeStart.x;
+        const dy = t.clientY - swipeStart.y;
+        const dt = Date.now() - swipeStart.time;
+        const canGoNext = swipeStart.atRightEdge;
+        const canGoPrev = swipeStart.atLeftEdge;
+        swipeStart = null;
+        if (dt < 550 && Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+          if (dx < 0 && canGoNext) step(1);
+          else if (dx > 0 && canGoPrev) step(-1);
+        }
+      },
+      { passive: true },
+    );
+    canvasScroll.addEventListener(
+      "touchcancel",
+      () => {
+        swipeStart = null;
+      },
+      { passive: true },
+    );
+  }
   demoCopyBtn?.addEventListener("click", () => {
     let demoHref = location.href.replace(/index\.html(?:[?#].*)?$/, "demo.html").replace(/[?#].*$/, "");
     if (!/demo\.html$/.test(demoHref)) demoHref = demoHref.replace(/\/?$/, "/demo.html");
@@ -1983,7 +2629,30 @@ function mountShareRuntime(): ShareRuntimeHandle {
     hasBoards: () => boards.length > 0,
     firstBoardId: () => boards[0]?.id ?? null,
     hasCommentsDrawer: () => Boolean(commentsDrawer),
+    openLightbox: (boardId) => lightbox?.open(boardId ?? state.boardId ?? boards[0]?.id ?? null),
+    closeLightbox: () => lightbox?.close(),
+    isLightboxOpen: () => Boolean(lightbox?.isOpen()),
+    openPalette: () => palette?.openPalette(),
+    openShortcuts: () => palette?.openShortcuts(),
+    toggleTheme: () => palette?.toggleTheme(),
+    handleOverlayKey(ev) {
+      return dispatchShareOverlayKey(ev, palette, lightbox);
+    },
+    getLightboxFrame: () => lightbox?.getFrame() ?? null,
     closeOverlays() {
+      if (closeShareTopOverlay(palette, lightbox)) {
+        return true;
+      }
+      if (spatialMoreOpen) {
+        spatialMoreOpen = false;
+        renderSpatialBar();
+        return true;
+      }
+      if (demoMoreOpen) {
+        demoMoreOpen = false;
+        syncDemoMore();
+        return true;
+      }
       let closed = false;
       if (commentsDrawer && !commentsDrawer.hidden) {
         commentsDrawer.hidden = true;

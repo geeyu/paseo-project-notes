@@ -248,7 +248,9 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
         if (data.findings.length === 0) {
           return ok(`Checked ${data.pages} page(s) and ${data.stylesheets} stylesheet(s) of "${data.designId}": 0 findings.`, data);
         }
-        const lines = data.findings.map(f => `${f.file}:${f.line} [${f.level}] ${f.rule}: ${f.message}`);
+        const lines = data.findings.map(
+          f => `${f.file}:${f.line} [${f.level}/${f.category}] ${f.rule}: ${f.message}${f.hint ? `\n  hint: ${f.hint}` : ""}`,
+        );
         return {
           text: `Checked "${data.designId}": ${data.errors} error(s), ${data.warnings} warning(s).\n\n${lines.join("\n")}`,
           structuredContent: data,

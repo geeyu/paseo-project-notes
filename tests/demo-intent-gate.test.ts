@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildDesignLaunchPrompt, inferDesignIntent } from "../shared/canvas/intent";
@@ -46,11 +46,17 @@ describe("auto-intent routing and scope trimming", () => {
     expect(diagram.archetype).toBe("diagram");
     expect(diagram.focus).toBe("diagram");
     expect(diagram.suggestedRepoMode).toBe("none");
+    const diagramPrompt = buildDesignLaunchPrompt("支付回调状态机", diagram);
+    expect(diagramPrompt).toContain("纯内容画板");
+    expect(diagramPrompt).toContain("≥48px");
+    expect(diagramPrompt).toContain("≥80px");
+    expect(diagramPrompt).toContain("aria-label");
 
     const fullSpec = inferDesignIntent("设计完整的跨服务订单结算技术方案（含表结构和 API）");
     expect(fullSpec.archetype).toBe("spec");
     expect(fullSpec.focus).toBe("full-spec");
     expect(fullSpec.maxArtboards).toBe(4);
+    expect(buildDesignLaunchPrompt("订单结算方案", fullSpec)).toContain("严禁在各画板顶部自造 01~06 页签导航条");
 
     const motion = inferDesignIntent("设计一套按钮微交互和弹窗转场动效");
     expect(motion.archetype).toBe("ui");
@@ -91,6 +97,12 @@ describe("design guide refresh", () => {
     expect(guide).toContain("window.__dcState");
     expect(guide).toContain("dc:replay");
     expect(guide).toContain("demo.html");
+    expect(guide).toContain("duplicate-page-shell");
+    expect(guide).toContain("svg-connector-crosses-text");
+    expect(guide).toContain(">= 48px");
+    expect(guide).toContain(">= 80px");
+    expect(guide).toContain("unlabeled-control");
+    expect(guide).toContain('include=["diff"]');
   });
 });
 
@@ -188,6 +200,7 @@ describe("one-click quality gate RPC & demo.html export bundle", () => {
     });
     expect(gate.passed).toBe(true);
     expect(gate.errors).toBe(0);
+    expect(gate.byCategory).toEqual({ html: 0, css: 0, color: 0, svg: 0, a11y: 0 });
     expect(gate.reportId).toBe("r-quality-gate");
     const savedReport = await store.readReportContent(root, slug, "r-quality-gate");
     expect(savedReport.html).toContain("质量门禁报告");
@@ -258,5 +271,55 @@ describe("one-click quality gate RPC & demo.html export bundle", () => {
     expect(html).toContain('id="spatial-edges"');
     expect(html).toContain('id="ink-overlay"');
     expect(html).toContain('"connections":[{"id":"e1"');
+  });
+
+  it("reports path-outside-design errors for both escaped CSS and escaped HTML in runDesignQualityGate", async () => {
+    const home = await tempDir("notes-gate-escape-");
+    process.env.PASEO_HOME = home;
+    const root = "pn:key:test-gate-escape";
+    const slug = "escape-check";
+    const dir = designDir(root, slug);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(designRoot(root), "canvas.json"), JSON.stringify({ version: 1 }));
+
+    const outsideDir = await tempDir("notes-gate-outside-");
+    const outsideCss = join(outsideDir, "secret.css");
+    const outsideHtml = join(outsideDir, "secret.html");
+    await writeFile(outsideCss, "body { background: url(https://evil.example/x.png); }", "utf8");
+    await writeFile(outsideHtml, "<!doctype html><html><body><script>fetch('/x')</script></body></html>", "utf8");
+
+    await symlink(outsideCss, join(dir, "escape.css"));
+    await symlink(outsideHtml, join(dir, "p2.html"));
+    await writeFile(
+      join(dir, "design.json"),
+      JSON.stringify({
+        version: 1,
+        title: "Escape Gate Test",
+        kind: "prototype",
+        archetype: "ui",
+        artboards: [
+          { id: "p1", title: "P1", file: "p1.html", width: 1280 },
+          { id: "p2", title: "P2", file: "p2.html", width: 1280 },
+        ],
+      }),
+    );
+    await writeFile(
+      join(dir, "p1.html"),
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="escape.css"><link rel="stylesheet" href="../traversal.css"><style>@media (max-width: 820px){body{padding:8px}}</style></head><body><main data-dc-id="m"><h1>P1</h1></main></body></html>`,
+      "utf8",
+    );
+
+    const gate = await runDesignQualityGate({
+      root,
+      slug,
+      store,
+      includeExternalUiGate: false,
+    });
+    expect(gate.passed).toBe(false);
+    expect(gate.issues.some((i) => i.code === "path-outside-design" && i.category === "css" && i.file === "escape.css")).toBe(true);
+    expect(gate.issues.some((i) => i.code === "path-outside-design" && i.category === "css" && i.file === "../traversal.css")).toBe(true);
+    expect(gate.issues.some((i) => i.code === "path-outside-design" && i.category === "html" && i.artboardId === "p2")).toBe(true);
+    expect(gate.byCategory?.css).toBeGreaterThanOrEqual(2);
+    expect(gate.byCategory?.html).toBeGreaterThanOrEqual(1);
   });
 });

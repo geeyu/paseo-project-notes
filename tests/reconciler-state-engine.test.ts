@@ -293,7 +293,14 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
 
     const wf1 = await canvasStore.readWorkflow(d1.directory, "auto-deliver", d1.key, env);
     expect(wf1.state).toBe("delivered");
-    expect(wf1.decisions.find(d => d.id === "d-open01")?.status).toBe("converged");
+    expect(wf1.stateHistory?.at(-1)?.reason).toContain("Implement Auto Deliver");
+    expect(wf1.stateHistory?.at(-1)?.reason).not.toContain("reconciler.");
+    expect(wf1.delivery?.summary).toContain("Implement Auto Deliver");
+    expect(wf1.delivery?.summary).not.toContain("reconciler.");
+    const settled1 = wf1.decisions.find(d => d.id === "d-open01");
+    expect(settled1?.status).toBe("converged");
+    expect(settled1?.resolutionNote).toContain("Implement Auto Deliver");
+    expect(settled1?.resolutionNote).not.toContain("reconciler.");
 
     // Case B: Standalone design with passed verify compare report stuck in `in_review` → reconcileAll catches and fixes it.
     const d2 = await admin.createDesign({
@@ -327,6 +334,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(applied.actions.some(a => a.id === d2.designId && a.to === "delivered" && a.applied)).toBe(true);
     const nowDelivered = await canvasStore.readWorkflow(d2.directory, "verified-stale", d2.key, env);
     expect(nowDelivered.state).toBe("delivered");
+    expect(nowDelivered.delivery?.summary).toBe("All viewports matched");
   });
 
   it("unifies workspace notes from links.json, isolates designs across multi-task Spaces, enforces subagent read-only, and prevents lifecycle Space kill", async () => {

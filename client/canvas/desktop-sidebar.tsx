@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useMemo, useState, type ReactNode } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
 import { changeMarkKey, pendingChangeOf } from "../../shared/canvas/view";
@@ -13,7 +13,7 @@ export interface DesktopSidebarProps {
   theme: PluginTheme;
   t: WorkflowTranslate;
   leftOpen: boolean;
-  modeKind: "overview" | "present" | "board" | "demo" | "report";
+  modeKind: "overview" | "present" | "board" | "demo" | "compare" | "report";
   activeReportId: string | null;
   baselineVersion: string | null;
   selectedArtboard: string | null;
@@ -62,6 +62,26 @@ export function DesktopSidebar({
   const accentMark = toneColor(theme, "accent", "mark");
   const warning = colors.statusWarning ?? accentText;
   const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
+  const [searchQuery, setSearchQuery] = useState("");
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+
+  const filtered = useMemo(() => {
+    if (!trimmedQuery) return { groups, other, reports };
+    const matches = (value: string | undefined | null) => Boolean(value && value.toLowerCase().includes(trimmedQuery));
+    const nextGroups = groups
+      .map((group) => {
+        if (matches(group.stage.title)) return group;
+        const matchedBoards = group.artboards.filter((a) => matches(a.title) || matches(a.id));
+        return matchedBoards.length > 0 ? { ...group, artboards: matchedBoards } : null;
+      })
+      .filter((g): g is NonNullable<typeof g> => g !== null);
+    const nextOther = other.filter((a) => matches(a.title) || matches(a.id));
+    const nextReports = reports.filter((r) => matches(r.title) || matches(r.kind));
+    return { groups: nextGroups, other: nextOther, reports: nextReports };
+  }, [groups, other, reports, trimmedQuery]);
+
+  const noSearchMatches =
+    Boolean(trimmedQuery) && filtered.groups.length === 0 && filtered.other.length === 0 && filtered.reports.length === 0;
 
   const navRow = (
     key: string,
@@ -245,6 +265,48 @@ export function DesktopSidebar({
 
       {leftOpen ? (
         <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 8, paddingVertical: 10, gap: 2, ...webScrollY }}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              minHeight: 30,
+              paddingHorizontal: 8,
+              marginBottom: 6,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface0,
+            }}
+          >
+            <Icon name="Search" size={13} color={muted} />
+            <TextInput
+              testID="sidebar-search-input"
+              accessibilityLabel={t("sidebarSearchPlaceholder")}
+              placeholder={t("sidebarSearchPlaceholder")}
+              placeholderTextColor={muted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                minHeight: 26,
+                color: colors.foreground,
+                fontSize: FONT.meta,
+                outlineStyle: "none" as never,
+              }}
+            />
+            {searchQuery ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("cancel")}
+                onPress={() => setSearchQuery("")}
+                style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
+              >
+                <Icon name="X" size={12} color={muted} />
+              </Pressable>
+            ) : null}
+          </View>
           {navRow("overview", t("catalogOverview"), modeKind === "overview" && !baselineVersion, onOpenOverview, {
             leading: (
               <Icon name="FileText" size={14} color={modeKind === "overview" && !baselineVersion ? accentMark : muted} />
@@ -276,7 +338,13 @@ export function DesktopSidebar({
             },
           )}
 
-          {groups.length > 0 || other.length > 0 ? (
+          {noSearchMatches ? (
+            <View style={{ paddingHorizontal: 10, paddingVertical: 14 }}>
+              <Text style={{ color: muted, fontSize: FONT.meta }}>{t("commandPaletteEmpty")}</Text>
+            </View>
+          ) : null}
+
+          {filtered.groups.length > 0 || filtered.other.length > 0 ? (
             <>
               <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
               <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
@@ -285,7 +353,7 @@ export function DesktopSidebar({
             </>
           ) : null}
 
-          {groups.map(({ stage, artboards }) => {
+          {filtered.groups.map(({ stage, artboards }) => {
             const stageParsed = splitChapterNumber(stage.title);
             const stageOnlyMarks = new Set<"added" | "modified" | "deprecated">();
             for (const change of workflow?.pendingChanges ?? []) {
@@ -378,14 +446,14 @@ export function DesktopSidebar({
             );
           })}
 
-          {other.length > 0 ? (
-            <View style={{ gap: 2, marginTop: groups.length > 0 ? 8 : 0 }}>
-              {groups.length > 0 ? (
+          {filtered.other.length > 0 ? (
+            <View style={{ gap: 2, marginTop: filtered.groups.length > 0 ? 8 : 0 }}>
+              {filtered.groups.length > 0 ? (
                 <Text style={{ paddingHorizontal: 10, marginBottom: 2, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
                   {t("catalogOther")}
                 </Text>
               ) : null}
-              {other.map((artboard) => {
+              {filtered.other.map((artboard) => {
                 const active =
                   (modeKind === "board" || modeKind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                 const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
@@ -404,13 +472,13 @@ export function DesktopSidebar({
             </View>
           ) : null}
 
-          {reports.length > 0 ? (
+          {filtered.reports.length > 0 ? (
             <>
               <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
               <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
-                {t("catalogReports", { count: reports.length })}
+                {t("catalogReports", { count: filtered.reports.length })}
               </Text>
-              {reports.map((report) => {
+              {filtered.reports.map((report) => {
                 const active = modeKind === "report" && !baselineVersion && activeReportId === report.id;
                 return navRow(`report:${report.id}`, report.title, active, () => onOpenReport(report.id), {
                   leading: <Icon name="FileCheck2" size={14} color={active ? accentMark : muted} />,
@@ -540,6 +608,34 @@ export function DesktopSidebar({
                         }}
                       />
                     ) : null}
+                  </Pressable>
+                );
+              })}
+            </>
+          ) : null}
+          {reports.length > 0 ? (
+            <>
+              <View style={{ width: 20, height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
+              {reports.map((report) => {
+                const active = modeKind === "report" && !baselineVersion && activeReportId === report.id;
+                return (
+                  <Pressable
+                    key={report.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={report.title}
+                    onPress={() => onOpenReport(report.id)}
+                    style={({ pressed }) => ({
+                      width: 32,
+                      height: 30,
+                      borderRadius: 7,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
+                      borderWidth: 1,
+                      borderColor: active ? toneColor(theme, "accent", "line") : "transparent",
+                    })}
+                  >
+                    <Icon name="FileCheck2" size={14} color={active ? accentMark : muted} />
                   </Pressable>
                 );
               })}

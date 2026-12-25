@@ -788,6 +788,25 @@
     "syncSource": "设计稿同步",
     "syncNotSent": "设计稿同步消息未能发送"
   },
+  "reconciler": {
+    "taskCompletedReason": "关联任务「{{title}}」已完成",
+    "taskCompletedDeliverySummary": "随任务「{{title}}」完成自动标记已落地",
+    "taskCompletedAutoDelivered": "关联任务「{{title}}」已完成，自动收敛为已落地",
+    "taskCompletedAutoDeliveredWithDecisions": "关联任务「{{title}}」已完成，自动收敛为已落地（并收敛 {{count}} 条待拍板决策）",
+    "allLinkedTasksDoneReason": "关联任务「{{title}}」已全部完成",
+    "verifiedReportReason": "设计稿已附通过验收的报告",
+    "reasonWithConvergedDecisions": "{{reason}}（同时收敛 {{count}} 条待拍板决策）",
+    "convergeDeliveredReason": "设计稿已落地，收敛残留待拍板决策",
+    "convergeApprovedReason": "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策",
+    "convergeResolutionAdoptedRecommended": "{{reason}}：采纳推荐项「{{label}}」",
+    "linkedTaskDoingReason": "关联任务「{{title}}」正在施工中",
+    "allDesignsDeliveredReason": "关联设计稿已全部验收交付，自动收口任务状态",
+    "workspaceChangesToDoing": "工作区已有代码改动（{{count}} 个文件），自动推进为进行中",
+    "workspaceChangesWithCommitToDoing": "工作区已有代码改动（{{count}} 个文件 / 新提交），自动推进为进行中",
+    "workspaceCodingImplementing": "关联工作区已开始编码（{{count}} 个文件变更）",
+    "autoRegisterTaskReason": "检测到实质工程推进，自动立项并绑定当前工作区",
+    "autoRegisterTaskDryRunReason": "检测到实质工程推进，拟自动立项并绑定当前工作区"
+  },
   "files": {
     "title": "关联文件（{{count}}）",
     "open": "预览 {{name}}",

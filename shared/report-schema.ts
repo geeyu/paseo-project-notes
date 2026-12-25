@@ -178,6 +178,8 @@ export const reportWorkflowSchema = z.object({
   state: designLifecycleStateSchema,
   activeBaseline: z.string().nullable().optional(),
   workingVersion: z.string().max(40).optional(),
+  lastActor: stateActorSchema.optional(),
+  delivery: designDeliverySchema.nullable().optional(),
   decisions: z.array(reportDecisionSchema).default([]),
 });
 export type ReportWorkflow = z.infer<typeof reportWorkflowSchema>;

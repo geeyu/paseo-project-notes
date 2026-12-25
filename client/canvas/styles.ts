@@ -397,6 +397,35 @@ export const CANVAS_CSS = `
 .dc-ink-bar[hidden] { display: none; }
 .dc-ink-swatch { width: 18px; height: 18px; border-radius: 999px; border: 2px solid transparent; padding: 0; cursor: pointer; }
 .dc-ink-swatch.dc-on { border-color: var(--dc-fg); transform: scale(1.12); }
+.dc-root.dc-embedded-workspace .dc-toolbar { display: none; }
+.dc-float-capsule { position: absolute; z-index: 44; display: inline-flex; align-items: center; gap: 3px;
+  padding: 4px 6px; border-radius: 12px; border: 1px solid var(--dc-border); background: var(--dc-surface);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--dc-fg) 14%, transparent); }
+.dc-float-capsule .dc-sep { width: 1px; height: 16px; align-self: center; margin: 0 4px; background: var(--dc-border); }
+.dc-float-dock { left: 14px; bottom: 14px; max-width: calc(100% - 28px); }
+.dc-dock-ink { display: inline-flex; align-items: center; gap: 4px; }
+.dc-dock-ink[hidden] { display: none; }
+.dc-float-camera { right: 14px; bottom: 14px; }
+.dc-float-camera .dc-zoom { min-width: 42px; font-size: var(--dc-font-sm, 12px); }
+.dc-float-inspect { top: 12px; right: 14px; }
+.dc-float-dock .dc-btn[data-tip]::after, .dc-float-camera .dc-btn[data-tip]::after { top: auto; bottom: calc(100% + 6px); }
+.dc-float-dock .dc-btn[data-tip]:first-child::after { left: 0; transform: none; }
+.dc-float-camera .dc-btn[data-tip]:last-child::after, .dc-float-inspect .dc-btn[data-tip]::after { left: auto; right: 0; transform: none; }
+.dc-root.dc-embedded-workspace .dc-preview-pill, .dc-root.dc-embedded-workspace .dc-interact-pill { bottom: 60px; }
+.dc-root.dc-embedded-workspace .dc-story-bar { bottom: 60px; }
+.dc-root.dc-embedded-workspace .dc-toast { bottom: 62px; }
+.dc-minimap { position: absolute; right: 14px; bottom: 58px; z-index: 43; width: 178px; height: 114px;
+  border-radius: 10px; border: 1px solid var(--dc-border);
+  background: color-mix(in srgb, var(--dc-surface) 95%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--dc-fg) 16%, transparent); overflow: hidden; user-select: none; }
+.dc-minimap[hidden] { display: none; }
+.dc-minimap-svg { display: block; width: 176px; height: 112px; cursor: crosshair; touch-action: none; }
+.dc-minimap-board { fill: color-mix(in srgb, var(--dc-fg) 12%, var(--dc-bg));
+  stroke: color-mix(in srgb, var(--dc-fg) 30%, var(--dc-border)); stroke-width: 1; }
+.dc-minimap-board.dc-active { fill: color-mix(in srgb, var(--dc-accent) 22%, var(--dc-bg));
+  stroke: var(--dc-accent); stroke-width: 1.4; }
+.dc-minimap-viewport { fill: color-mix(in srgb, var(--dc-accent) 16%, transparent);
+  stroke: var(--dc-accent); stroke-width: 1.5; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .dc-edge-draw { animation: none; stroke-dashoffset: 0; }
   .dc-board { transition: none; }

@@ -190,31 +190,31 @@ export function buildDesignLaunchPrompt(brief: string, intent: ResolvedDesignInt
     switch (intent.focus) {
       case "diagram":
         // i18n-ignore
-        return "【自动判型：架构/流程图 · 轻量 1–2 板】请调用 design_create(archetype=\"diagram\", bindCurrentSpace=true) 产出 1–2 张高可读、可点击高亮节点并联动详情卡的矢量 SVG 画板（无需建多余章节或空板），跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
+        return "【自动判型：架构/流程图 · 轻量 1–2 板】请调用 design_create(archetype=\"diagram\", bindCurrentSpace=true) 产出 1–2 张高可读、可点击高亮节点并联动详情卡的矢量 SVG 纯内容画板（壳体归画布，严禁在顶部自造 01~06 页签导航条与冗余重播/主题按钮；SVG 必带 viewBox，节点间距 ≥48px、带标签通道 ≥80px，连线绕行不穿字压框，按钮必带文案或 aria-label），跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
       case "spatial-flow":
         // i18n-ignore
-        return `【自动判型：无限连线讲解画板（Spatial Flow） · 横向分步引出】请调用 design_create(archetype="diagram", theme="${chosenTheme}", bindCurrentSpace=true)，在 design.json 中为每张画板设置清晰的横向空间坐标 (x, y) 与分支连线 connections: [{ id, from, to, label, style, color }]，并填写 storyOrder 讲解顺序，使画布白板模式支持「边讲边引出下一个画框」渐进式平滑镜头聚焦与激光笔标注，跑通 design_check 后调用 design_transition(action="submit_review")：`;
+        return `【自动判型：无限连线讲解画板（Spatial Flow） · 横向分步引出】请调用 design_create(archetype="diagram", theme="${chosenTheme}", bindCurrentSpace=true)，在 design.json 中为每张画板设置清晰的横向空间坐标 (x, y) 与分支连线 connections: [{ id, from, to, label, style, color }]，并填写 storyOrder 讲解顺序，保持纯内容画板（壳体归画布，严禁在顶部自造 01~06 导航条与重播/主题按钮；SVG 节点间距 ≥48px、带标签通道 ≥80px、连线绕行不穿字压框，按钮必带文案或 aria-label），使画布白板模式支持「边讲边引出下一个画框」渐进式平滑镜头聚焦与激光笔标注，跑通 design_check 后调用 design_transition(action="submit_review")：`;
       case "single-api":
         // i18n-ignore
-        return "【自动判型：轻量单板 API 契约 · 1 板直出】请先对齐目标仓既有路由/分页/错误码约定，调用 design_create(archetype=\"spec\", bindCurrentSpace=true) 仅产出 1 张交互式 API Explorer 画板（接口分组、精确入参表、真实 JSON 请求/响应体、业务错误码与幂等/并发边界；禁止硬铺 4 张空板），有取舍用 design_mutate(op=\"add_decision\") 登记，跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
+        return "【自动判型：轻量单板 API 契约 · 1 板直出】请先对齐目标仓既有路由/分页/错误码约定，调用 design_create(archetype=\"spec\", bindCurrentSpace=true) 仅产出 1 张交互式 API Explorer 纯内容画板（接口分组、精确入参表、真实 JSON 请求/响应体、业务错误码与幂等/并发边界；禁止硬铺 4 张空板，严禁顶部自造 01~06 导航条与冗余重播/主题按钮，按钮必带文案或 aria-label），有取舍用 design_mutate(op=\"add_decision\") 登记，跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
       case "single-er":
         // i18n-ignore
-        return "【自动判型：轻量单板数据建模 / DDL · 1 板直出】请先核对既有表与命名规范，调用 design_create(archetype=\"spec\", bindCurrentSpace=true) 仅产出 1 张交互式 ER 图 + 逐表 DDL/索引/迁移顺序画板（禁止硬铺无关章节），关键取舍用 design_mutate(op=\"add_decision\") 登记，跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
+        return "【自动判型：轻量单板数据建模 / DDL · 1 板直出】请先核对既有表与命名规范，调用 design_create(archetype=\"spec\", bindCurrentSpace=true) 仅产出 1 张交互式 ER 图 + 逐表 DDL/索引/迁移顺序纯内容画板（禁止硬铺无关章节，严禁顶部自造 01~06 导航条与冗余重播/主题按钮；SVG 节点间距 ≥48px、带标签通道 ≥80px、连线绕行不穿字压框，按钮必带文案或 aria-label），关键取舍用 design_mutate(op=\"add_decision\") 登记，跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
       case "full-spec":
         // i18n-ignore
-        return "【自动判型：完整技术方案 · 最多 4 张正交画板】请先读目标仓同域实现，调用 design_create(archetype=\"spec\", bindCurrentSpace=true) 按正交画板（01 业务流程时序 / 02 系统架构与隔离边界 / 03 数据库 ER 与 DDL / 04 接口契约 API Explorer）出稿，用 design_mutate(op=\"add_decision\") 登记取舍，跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
+        return "【自动判型：完整技术方案 · 最多 4 张正交画板】请先读目标仓同域实现，调用 design_create(archetype=\"spec\", bindCurrentSpace=true) 按正交纯内容画板（01 业务流程时序 / 02 系统架构与隔离边界 / 03 数据库 ER 与 DDL / 04 接口契约 API Explorer）出稿（壳体归画布，严禁在各画板顶部自造 01~06 页签导航条与冗余重播/主题按钮；SVG 节点间距 ≥48px、带标签通道 ≥80px、连线绕行不穿字压框，按钮必带文案或 aria-label），用 design_mutate(op=\"add_decision\") 登记取舍，跑通 design_check 后调用 design_transition(action=\"submit_review\")：";
       case "motion-lab":
         // i18n-ignore
-        return `【自动判型：动效试验场（Motion Lab） · 1–2 板】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true) 产出可交互动效试验场画板（覆盖入场错峰编排、高频按压与图标微交互、朝向触发源且退场更快的弹层/抽屉、ResizeObserver 实测高度展开与状态切换；严禁 transition: all，仅过渡合成层 transform/opacity，时长乘 var(--dc-motion-scale, 1)，监听 dc:replay 重播并遵循 prefers-reduced-motion 降级），跑通 design_check 后调用 design_transition(action="submit_review")：`;
+        return `【自动判型：动效试验场（Motion Lab） · 1–2 板】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true) 产出可交互动效试验场画板（覆盖入场错峰编排、高频按压与图标微交互、朝向触发源且退场更快的弹层/抽屉、ResizeObserver 实测高度展开与状态切换；严禁 transition: all，仅过渡合成层 transform/opacity，时长乘 var(--dc-motion-scale, 1)，监听 dc:replay 重播并遵循 prefers-reduced-motion 降级，所有按钮必带文案或 aria-label），跑通 design_check 后调用 design_transition(action="submit_review")：`;
       case "app-demo":
         // i18n-ignore
-        return `【自动判型：连贯可体验 UI Demo · App Shell 模式】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true)，优先以单入口连贯应用原型 app.html 呈现（共用顶栏/侧栏外壳 + 内存路由 + 真实业务数据 + 增删改查/筛选/弹窗/空载错态全通；若拆多画板必须通过 window.__dcState 共享跨页状态与 data-dc-link 连通），确保一键演示模式与 390px 手机回流无破版，跑通 design_check 后调用 design_transition(action="submit_review")：`;
+        return `【自动判型：连贯可体验 UI Demo · App Shell 模式】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true)，优先以单入口连贯应用原型 app.html 呈现（共用顶栏/侧栏外壳 + 内存路由 + 真实业务数据 + 增删改查/筛选/弹窗/空载错态全通；若拆多画板必须通过 window.__dcState 共享跨页状态与 data-dc-link 连通；所有按钮必带文案或 aria-label），确保一键演示模式与 390px 手机回流无破版，跑通 design_check 后调用 design_transition(action="submit_review")：`;
       case "single-ui":
         // i18n-ignore
-        return `【自动判型：轻量单屏/组件 UI · 1–2 板】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true) 产出 1–2 张聚焦高保真画板（内置真实数据与空/加载/错误态切换器，严禁硬造空章节），跑通 design_check 后调用 design_transition(action="submit_review")：`;
+        return `【自动判型：轻量单屏/组件 UI · 1–2 板】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true) 产出 1–2 张聚焦高保真画板（内置真实数据与空/加载/错误态切换器，严禁硬造空章节，所有按钮必带文案或 aria-label），跑通 design_check 后调用 design_transition(action="submit_review")：`;
       case "full-ui":
         // i18n-ignore
-        return `【自动判型：完整多阶段 UI 原型】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true) 按 stages 分章出稿（关键业务流主画板采用连贯 App Shell 或通过 window.__dcState 保持跨板状态连通，含 390px 手机回流与完整状态矩阵），开放决策用 design_mutate(op="add_decision") 登记，跑通 design_check 后调用 design_transition(action="submit_review")：`;
+        return `【自动判型：完整多阶段 UI 原型】请调用 design_create(archetype="ui", theme="${chosenTheme}", bindCurrentSpace=true) 按 stages 分章出稿（关键业务流主画板采用连贯 App Shell 或通过 window.__dcState 保持跨板状态连通，含 390px 手机回流、完整状态矩阵且按钮必带文案或 aria-label），开放决策用 design_mutate(op="add_decision") 登记，跑通 design_check 后调用 design_transition(action="submit_review")：`;
     }
   })();
   return `${directive}\n\n${brief.trim()}`;

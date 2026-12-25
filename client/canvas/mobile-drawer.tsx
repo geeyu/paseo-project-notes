@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useState, type ReactNode } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
 import {
   changeMarkKey,
@@ -146,7 +146,7 @@ export interface MobileNavDrawerProps {
   onSelectReport(id: string): void;
 }
 
-/** Chapter directory drawer: overview, chapters with artboards and attached reports. */
+/** Chapter directory drawer: overview, searchable chapters with artboards and attached reports. */
 export function MobileNavDrawer({
   open,
   theme,
@@ -160,7 +160,34 @@ export function MobileNavDrawer({
   onSelectReport,
 }: MobileNavDrawerProps) {
   const { colors } = theme;
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
   const { groups, other } = groupArtboardsByStage(view.stages, view.artboards);
+  const needle = query.trim().toLowerCase();
+  const matchesText = (...fields: Array<string | null | undefined>): boolean =>
+    !needle || fields.some((field) => typeof field === "string" && field.toLowerCase().includes(needle));
+  const showOverview = !needle || matchesText(t("catalogOverview"), view.manifest?.title);
+  const filteredGroups = groups
+    .map(({ stage, artboards }) => {
+      if (!needle) return { stage, artboards };
+      if (matchesText(stage.title)) return { stage, artboards };
+      const matched = artboards.filter((board) => matchesText(board.title, board.note));
+      return { stage, artboards: matched };
+    })
+    .filter(({ artboards }) => !needle || artboards.length > 0);
+  const filteredOther = needle ? other.filter((board) => matchesText(board.title, board.note)) : other;
+  const filteredReports = needle
+    ? view.reports.filter((report) => matchesText(report.title, report.summary, t(`reportKind_${report.kind}`)))
+    : view.reports;
+  const hasAnyMatch =
+    showOverview ||
+    filteredGroups.some((g) => g.artboards.length > 0) ||
+    filteredOther.length > 0 ||
+    filteredReports.length > 0;
+
   const openByArtboard = new Map<string, number>();
   for (const comment of view.comments) {
     if (comment.status === "resolved") continue;
@@ -190,7 +217,7 @@ export function MobileNavDrawer({
   };
   const artboardRow = (artboard: DesignView["artboards"][number]) => {
     const selected = active?.kind === "artboard" && active.id === artboard.id;
-    const open = openByArtboard.get(artboard.id) ?? 0;
+    const openCount = openByArtboard.get(artboard.id) ?? 0;
     return (
       <Pressable
         key={artboard.id}
@@ -209,9 +236,9 @@ export function MobileNavDrawer({
           </View>
           {artboard.note ? <Text numberOfLines={1} style={muted}>{artboard.note}</Text> : null}
         </View>
-        {open > 0 ? (
+        {openCount > 0 ? (
           <View style={{ minWidth: 22, height: 20, paddingHorizontal: 6, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-            <Text style={{ color: colors.foreground, fontSize: font.meta, fontWeight: "600" }}>{open}</Text>
+            <Text style={{ color: colors.foreground, fontSize: font.meta, fontWeight: "600" }}>{openCount}</Text>
           </View>
         ) : null}
         {selected ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
@@ -221,25 +248,73 @@ export function MobileNavDrawer({
 
   return (
     <MobileOverlay open={open} theme={theme} title={t("drawerTitle")} closeLabel={t("close")} onClose={onClose} placement="sheet" zIndex={40}>
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.sm }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("catalogOverview")}
-          accessibilityState={{ selected: active?.kind === "overview" }}
-          onPress={onSelectOverview}
-          style={({ pressed }) => rowStyle(active?.kind === "overview", pressed)}
-        >
-          <Icon name="Layers" size={16} color={toneColor(theme, "accent", "mark")} />
-          <Text style={{ flex: 1, color: colors.foreground, fontSize: font.body, fontWeight: "600" }}>{t("catalogOverview")}</Text>
-          {openDecisions > 0 ? (
-            <View style={{ minWidth: 22, height: 20, paddingHorizontal: 6, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.statusWarning }}>
-              <Text style={{ color: colors.statusWarning, fontSize: font.meta, fontWeight: "700" }}>{openDecisions}</Text>
-            </View>
-          ) : null}
-          {active?.kind === "overview" ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
-        </Pressable>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.sm,
+          paddingHorizontal: space.md,
+          minHeight: 42,
+          borderRadius: radius.md,
+          borderWidth: 1,
+          borderColor: colors.border,
+          backgroundColor: colors.surface1,
+        }}
+      >
+        <Icon name="Search" size={15} color={colors.foregroundMuted} />
+        <TextInput
+          testID="mobile-drawer-search"
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t("mobileDrawerSearch")}
+          placeholderTextColor={colors.foregroundMuted}
+          accessibilityLabel={t("mobileDrawerSearch")}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            paddingVertical: 8,
+            color: colors.foreground,
+            fontSize: 16,
+          }}
+        />
+        {query.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("close")}
+            hitSlop={8}
+            onPress={() => setQuery("")}
+            style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name="X" size={14} color={colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
+      </View>
 
-        {groups.map(({ stage, artboards }) => (
+      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.sm }}>
+        {!hasAnyMatch ? (
+          <Text style={{ ...muted, paddingHorizontal: space.xs, paddingVertical: space.md }}>{t("commandPaletteEmpty")}</Text>
+        ) : null}
+
+        {showOverview ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("catalogOverview")}
+            accessibilityState={{ selected: active?.kind === "overview" }}
+            onPress={onSelectOverview}
+            style={({ pressed }) => rowStyle(active?.kind === "overview", pressed)}
+          >
+            <Icon name="Layers" size={16} color={toneColor(theme, "accent", "mark")} />
+            <Text style={{ flex: 1, color: colors.foreground, fontSize: font.body, fontWeight: "600" }}>{t("catalogOverview")}</Text>
+            {openDecisions > 0 ? (
+              <View style={{ minWidth: 22, height: 20, paddingHorizontal: 6, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.statusWarning }}>
+                <Text style={{ color: colors.statusWarning, fontSize: font.meta, fontWeight: "700" }}>{openDecisions}</Text>
+              </View>
+            ) : null}
+            {active?.kind === "overview" ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
+          </Pressable>
+        ) : null}
+
+        {filteredGroups.map(({ stage, artboards }) => (
           <View key={stage.id} style={{ gap: 4 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600", paddingHorizontal: space.xs, paddingTop: space.sm }}>
               {stage.title}
@@ -252,44 +327,46 @@ export function MobileNavDrawer({
           </View>
         ))}
 
-        {other.length > 0 ? (
+        {filteredOther.length > 0 ? (
           <View style={{ gap: 4 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600", paddingHorizontal: space.xs, paddingTop: space.sm }}>
               {t("catalogOther")}
             </Text>
-            {other.map((artboard) => artboardRow(artboard))}
+            {filteredOther.map((artboard) => artboardRow(artboard))}
           </View>
         ) : null}
 
-        <View style={{ gap: 4, marginTop: space.sm, paddingTop: space.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600", paddingHorizontal: space.xs }}>
-            {t("catalogReports", { count: view.reports.length })}
-          </Text>
-          {view.reports.length === 0 ? (
-            <Text style={{ ...muted, paddingHorizontal: space.xs }}>{t("overviewNoReports")}</Text>
-          ) : (
-            view.reports.map((report) => {
-              const selected = active?.kind === "report" && active.id === report.id;
-              return (
-                <Pressable
-                  key={report.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={report.title}
-                  accessibilityState={{ selected }}
-                  onPress={() => onSelectReport(report.id)}
-                  style={({ pressed }) => rowStyle(selected, pressed)}
-                >
-                  <Icon name="FileText" size={15} color={toneColor(theme, "accent", "mark")} />
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: font.small, fontWeight: selected ? "600" : "400" }}>{report.title}</Text>
-                    <Text numberOfLines={1} style={muted}>{t(`reportKind_${report.kind}`)}</Text>
-                  </View>
-                  {selected ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
-                </Pressable>
-              );
-            })
-          )}
-        </View>
+        {(!needle || filteredReports.length > 0) ? (
+          <View style={{ gap: 4, marginTop: space.sm, paddingTop: space.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600", paddingHorizontal: space.xs }}>
+              {t("catalogReports", { count: filteredReports.length })}
+            </Text>
+            {filteredReports.length === 0 ? (
+              <Text style={{ ...muted, paddingHorizontal: space.xs }}>{t("overviewNoReports")}</Text>
+            ) : (
+              filteredReports.map((report) => {
+                const selected = active?.kind === "report" && active.id === report.id;
+                return (
+                  <Pressable
+                    key={report.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={report.title}
+                    accessibilityState={{ selected }}
+                    onPress={() => onSelectReport(report.id)}
+                    style={({ pressed }) => rowStyle(selected, pressed)}
+                  >
+                    <Icon name="FileText" size={15} color={toneColor(theme, "accent", "mark")} />
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: font.small, fontWeight: selected ? "600" : "400" }}>{report.title}</Text>
+                      <Text numberOfLines={1} style={muted}>{t(`reportKind_${report.kind}`)}</Text>
+                    </View>
+                    {selected ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
+                  </Pressable>
+                );
+              })
+            )}
+          </View>
+        ) : null}
       </ScrollView>
     </MobileOverlay>
   );
@@ -298,6 +375,7 @@ export function MobileNavDrawer({
 export interface MobileMoreAction {
   key: string;
   label: string;
+  section?: string;
   icon?: string;
   hint?: string;
   disabled?: boolean;
@@ -314,42 +392,61 @@ export interface MobileMoreMenuProps {
   onClose(): void;
 }
 
-/** Overflow actions menu for the unique compact top bar. */
+/** Overflow actions menu for the unique compact top bar, supporting optional section headers. */
 export function MobileMoreMenu({ open, theme, title, closeLabel, actions, onClose }: MobileMoreMenuProps) {
   const { colors } = theme;
   return (
     <MobileOverlay open={open} theme={theme} title={title} closeLabel={closeLabel} onClose={onClose} placement="sheet" zIndex={40}>
       <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 2, paddingBottom: 8 }}>
-        {actions.map((action) => {
+        {actions.map((action, index) => {
+          const prevSection = index > 0 ? actions[index - 1]?.section : undefined;
+          const showSectionHeader = Boolean(action.section && action.section !== prevSection);
           const color = action.tone === "danger" ? colors.statusDanger : colors.foreground;
           return (
-            <Pressable
-              key={action.key}
-              accessibilityRole="button"
-              accessibilityLabel={action.label}
-              accessibilityState={{ disabled: !!action.disabled }}
-              disabled={action.disabled}
-              onPress={() => {
-                onClose();
-                action.onPress();
-              }}
-              style={({ pressed }) => ({
-                minHeight: 48,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.md,
-                paddingHorizontal: space.md,
-                borderRadius: radius.md,
-                backgroundColor: pressed ? colors.surface2 : "transparent",
-                opacity: action.disabled ? 0.45 : 1,
-              })}
-            >
-              {action.icon ? <Icon name={action.icon} size={16} color={action.tone === "danger" ? colors.statusDanger : colors.foregroundMuted} /> : null}
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={{ color, fontSize: font.body }}>{action.label}</Text>
-                {action.hint ? <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, lineHeight: 16 }}>{action.hint}</Text> : null}
-              </View>
-            </Pressable>
+            <View key={action.key}>
+              {showSectionHeader ? (
+                <View
+                  style={{
+                    paddingHorizontal: space.md,
+                    paddingTop: index === 0 ? space.xs : space.md,
+                    paddingBottom: space.xs,
+                    marginTop: index === 0 ? 0 : space.xs,
+                    borderTopWidth: index === 0 ? 0 : 1,
+                    borderTopColor: colors.border,
+                  }}
+                >
+                  <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600" }}>
+                    {action.section}
+                  </Text>
+                </View>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={action.label}
+                accessibilityState={{ disabled: !!action.disabled }}
+                disabled={action.disabled}
+                onPress={() => {
+                  onClose();
+                  action.onPress();
+                }}
+                style={({ pressed }) => ({
+                  minHeight: 48,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.md,
+                  paddingHorizontal: space.md,
+                  borderRadius: radius.md,
+                  backgroundColor: pressed ? colors.surface2 : "transparent",
+                  opacity: action.disabled ? 0.45 : 1,
+                })}
+              >
+                {action.icon ? <Icon name={action.icon} size={16} color={action.tone === "danger" ? colors.statusDanger : colors.foregroundMuted} /> : null}
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={{ color, fontSize: font.body }}>{action.label}</Text>
+                  {action.hint ? <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, lineHeight: 16 }}>{action.hint}</Text> : null}
+                </View>
+              </Pressable>
+            </View>
           );
         })}
       </ScrollView>

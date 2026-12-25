@@ -58,6 +58,8 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
   const [reduced, setReduced] = useState(false);
   const [capsuleCollapsed, setCapsuleCollapsed] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [motionMenuOpen, setMotionMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [bootNonce, setBootNonce] = useState(0);
   const [stateKeysCount, setStateKeysCount] = useState(0);
   const [inkTool, setInkTool] = useState<PresentationInkTool>("off");
@@ -166,17 +168,23 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     postToFrame({ type: "motion", speed, reduced });
   }, [postToFrame, speed, reduced]);
 
+  const closeSubMenus = useCallback(() => {
+    setPickerOpen(false);
+    setMotionMenuOpen(false);
+    setToolsMenuOpen(false);
+  }, []);
+
   const handleDemoEscape = useCallback(() => {
     if (inkRef.current && inkRef.current.getTool() !== "off") {
       inkRef.current.setTool("off");
       return;
     }
-    if (pickerOpen) {
-      setPickerOpen(false);
+    if (pickerOpen || motionMenuOpen || toolsMenuOpen) {
+      closeSubMenus();
       return;
     }
     onExit();
-  }, [onExit, pickerOpen]);
+  }, [closeSubMenus, motionMenuOpen, onExit, pickerOpen, toolsMenuOpen]);
 
   // Listen for iframe runtime protocol messages (hello, ready, navigate, dc-state-update, Escape)
   // and top-level demo shortcuts (Esc, L laser, D pen, C clear).
@@ -198,13 +206,13 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
       if (msg.type === "hello") {
         postToFrame({ type: "welcome", rev: RUNTIME_REV, caps: [...HOST_CAPS] });
         postToFrame({ type: "mode", mode: "preview" });
-        postToFrame({ type: "host-options", nativeScroll: true, metaAnnotate: false, showPinsInPreview: false });
+        postToFrame({ type: "host-options", nativeScroll: true, metaAnnotate: false, showPinsInPreview: false, hideProtoNav: false });
         postToFrame({ type: "link-titles", entries: linkTitles });
         postToFrame({ type: "motion", speed, reduced });
         postToFrame({ type: "dc-state-sync", state: sharedStateRef.current });
       } else if (msg.type === "ready") {
         postToFrame({ type: "mode", mode: "preview" });
-        postToFrame({ type: "host-options", nativeScroll: true, metaAnnotate: false, showPinsInPreview: false });
+        postToFrame({ type: "host-options", nativeScroll: true, metaAnnotate: false, showPinsInPreview: false, hideProtoNav: false });
         postToFrame({ type: "motion", speed, reduced });
       } else if (msg.type === "navigate") {
         navigateTo({ ...(msg.artboard ? { artboard: msg.artboard } : {}), ...(msg.file ? { file: msg.file } : {}) });
@@ -218,8 +226,8 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape") {
-        // Let higher-priority confirm dialogs, menus, or Paseo #overlay-root modals handle Escape first.
-        if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) {
+        // Let higher-priority confirm dialogs, menus, command palette, or Paseo #overlay-root modals handle Escape first.
+        if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], [data-testid="command-palette"], [data-testid="topbar-menu-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) {
           return;
         }
         event.preventDefault();
@@ -337,6 +345,16 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
         </View>
       </View>
 
+      {(pickerOpen || motionMenuOpen || toolsMenuOpen) && !capsuleCollapsed ? (
+        <Pressable
+          testID="demo-menu-backdrop"
+          accessibilityRole="button"
+          accessibilityLabel={t("close")}
+          onPress={closeSubMenus}
+          style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 70 }}
+        />
+      ) : null}
+
       {pickerOpen && htmlBoards.length > 1 ? (
         <View style={{
           position: "absolute" as never,
@@ -383,6 +401,89 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
               </Pressable>
             );
           })}
+        </View>
+      ) : null}
+
+      {!capsuleCollapsed ? (
+        <View
+          testID="demo-motion-menu"
+          style={
+            {
+              display: motionMenuOpen ? "flex" : "none",
+              position: "absolute" as never,
+              bottom: 64,
+              left: "50%" as never,
+              transform: [{ translateX: -140 }],
+              flexDirection: "row",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 6,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+              zIndex: 80,
+              boxShadow: "0 14px 36px rgba(15, 23, 42, 0.22)",
+            } as object
+          }
+        >
+          {SPEEDS.map((rate) =>
+            pillBtn(`spd-${rate}`, `${rate}×`, speed === rate && !reduced, () => {
+              setReduced(false);
+              setSpeed(rate);
+            }),
+          )}
+          <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
+          {pillBtn("replay", t("motionReplay"), false, replay, { icon: "RotateCcw" })}
+          {pillBtn("reduced", t("motionReduced"), reduced, () => setReduced((v) => !v), { icon: "EyeOff" })}
+        </View>
+      ) : null}
+
+      {toolsMenuOpen && !capsuleCollapsed ? (
+        <View
+          testID="demo-tools-menu"
+          style={
+            {
+              position: "absolute" as never,
+              bottom: 64,
+              left: "50%" as never,
+              transform: [{ translateX: -90 }],
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 6,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+              zIndex: 80,
+              boxShadow: "0 14px 36px rgba(15, 23, 42, 0.22)",
+            } as object
+          }
+        >
+          {pillBtn(
+            "reset",
+            stateKeysCount > 0 ? `${t("demoResetState")} (${stateKeysCount})` : t("demoResetState"),
+            false,
+            () => {
+              resetDemoState();
+              setToolsMenuOpen(false);
+            },
+            { icon: "RefreshCw" },
+          )}
+          {pillBtn(
+            "copy-demo",
+            busy ? t("loading") : t("demoCopyLink"),
+            false,
+            () => {
+              onCopyDemoLink();
+              setToolsMenuOpen(false);
+            },
+            { icon: "Link", disabled: busy },
+          )}
         </View>
       ) : null}
 
@@ -441,7 +542,11 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={activeBoard.title}
-                onPress={() => setPickerOpen(v => !v)}
+                onPress={() => {
+                  setMotionMenuOpen(false);
+                  setToolsMenuOpen(false);
+                  setPickerOpen((v) => !v);
+                }}
                 style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, maxWidth: 160, paddingHorizontal: 8, borderRadius: 7, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}
               >
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{activeBoard.title}</Text>
@@ -455,9 +560,17 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
 
             <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
 
-            {SPEEDS.map(rate => pillBtn(`spd-${rate}`, `${rate}×`, speed === rate && !reduced, () => { setReduced(false); setSpeed(rate); }))}
-            {pillBtn("replay", t("motionReplay"), false, replay, { icon: "RotateCcw" })}
-            {pillBtn("reduced", t("motionReduced"), reduced, () => setReduced(v => !v), { icon: "EyeOff" })}
+            {pillBtn(
+              "motion-menu",
+              reduced ? `${t("demoMotionMenu")} · ${t("motionReduced")}` : speed !== 1 ? `${t("demoMotionMenu")} · ${speed}×` : t("demoMotionMenu"),
+              motionMenuOpen || reduced || speed !== 1,
+              () => {
+                setPickerOpen(false);
+                setToolsMenuOpen(false);
+                setMotionMenuOpen((v) => !v);
+              },
+              { icon: "Gauge", ariaLabel: t("demoMotionMenu") },
+            )}
 
             <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
 
@@ -484,9 +597,18 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
 
             <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
 
-            {pillBtn("reset", stateKeysCount > 0 ? `${t("demoResetState")} (${stateKeysCount})` : t("demoResetState"), false, resetDemoState, { icon: "RefreshCw" })}
-            {pillBtn("copy-demo", busy ? t("loading") : t("demoCopyLink"), false, onCopyDemoLink, { icon: "Link", disabled: busy })}
-            {pillBtn("collapse", "", false, () => { setPickerOpen(false); setCapsuleCollapsed(true); }, { icon: "ChevronDown", ariaLabel: t("demoCollapseBar") })}
+            {pillBtn(
+              "tools-menu",
+              stateKeysCount > 0 ? `${t("demoToolsMenu")} (${stateKeysCount})` : t("demoToolsMenu"),
+              toolsMenuOpen,
+              () => {
+                setPickerOpen(false);
+                setMotionMenuOpen(false);
+                setToolsMenuOpen((v) => !v);
+              },
+              { icon: "Wrench", ariaLabel: t("demoToolsMenu") },
+            )}
+            {pillBtn("collapse", "", false, () => { closeSubMenus(); setCapsuleCollapsed(true); }, { icon: "ChevronDown", ariaLabel: t("demoCollapseBar") })}
             {pillBtn("exit", t("demoExit"), false, onExit, { icon: "X" })}
           </View>
         )}

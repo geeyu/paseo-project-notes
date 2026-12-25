@@ -244,6 +244,7 @@ export function useRpc(contract) {
 }
 
 const subscriptionRegistry = new Map();
+globalThis.__notesSubscriptions = [];
 globalThis.__emitPreviewSubscription = (name, event) => {
   const listeners = subscriptionRegistry.get(name);
   if (!listeners) return;
@@ -254,6 +255,8 @@ export function useSubscription(contract, input, onEvent) {
   const [state, setState] = useState(() => ({ status: "live" }));
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const inputRef = useRef(input);
+  inputRef.current = input;
   const inputKey = useMemo(() => {
     try { return JSON.stringify(input ?? null); } catch { return ""; }
   }, [input]);
@@ -261,8 +264,20 @@ export function useSubscription(contract, input, onEvent) {
   useEffect(() => {
     if (!contract?.name) return undefined;
     let active = true;
+    const targetWorkspaceId = inputRef.current && typeof inputRef.current === "object" ? inputRef.current.workspaceId : undefined;
+    globalThis.__notesSubscriptions.push({ name: contract.name, input: inputRef.current ?? null });
     const handler = rawEvent => {
       if (!active) return;
+      if (
+        contract.name === "project-notes.watch-workspace-state"
+        && targetWorkspaceId
+        && targetWorkspaceId !== "*"
+        && rawEvent?.workspaceId
+        && rawEvent.workspaceId !== "*"
+        && rawEvent.workspaceId !== targetWorkspaceId
+      ) {
+        return;
+      }
       try {
         const parsed = contract.event ? contract.event.parse(rawEvent) : rawEvent;
         onEventRef.current?.(parsed);

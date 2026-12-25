@@ -374,6 +374,117 @@ describe("single-design share workbench", () => {
       expect(() => new Function(scriptBody)).not.toThrow();
     }
   });
+
+  it("forwards sanitized delivery proof, lastActor and decision evidence into snapshot.json and bilingual overview HTML", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-delivery-"));
+    directories.push(root);
+    const source = path.join(root, "workspace", "checkout");
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, "design.json"), JSON.stringify({
+      version: 1,
+      title: "结账流程",
+      kind: "prototype",
+      archetype: "ui",
+      overview: { goal: "缩短支付链路" },
+      artboards: [{ id: "home", title: "01 结账页", file: "home.html", width: 1440 }],
+    }), "utf8");
+    await writeFile(path.join(source, "home.html"), "<!doctype html><h1>结账页</h1>", "utf8");
+    await writeFile(path.join(source, "workflow.json"), JSON.stringify({
+      version: 1,
+      state: "delivered",
+      activeBaseline: "v1.2",
+      workingVersion: "v1.2",
+      lastActor: "reconciler",
+      delivery: {
+        deliveredAt: "2026-12-25T05:30:00.000Z",
+        commit: "abcdef1234567890",
+        branch: "feat/checkout-v2",
+        taskId: "task-7788",
+        summary: "已完成主干合并，本地目录 /Users/alice/secret/repo <script>alert(1)</script>",
+        actor: "reconciler",
+      },
+      pendingChanges: [],
+      baselines: [],
+      updatedAt: "2026-12-25T05:30:00.000Z",
+      decisions: [{
+        id: "d-ev001",
+        title: "扫码入口位置",
+        blocking: true,
+        status: "converged",
+        chosenOptionId: "top",
+        resolutionNote: "顶部固定入口",
+        actor: "reconciler",
+        evidence: {
+          quote: "就按顶部固定扫码来，<b>不要折叠</b>",
+          commit: "9876543210fedcba",
+          taskId: "task-7788",
+          filesChanged: 5,
+          note: "在 /home/dev/private/checkout 核验通过",
+        },
+        options: [{ id: "top", label: "顶部入口", recommended: true }],
+        createdAt: "2026-12-24T00:00:00.000Z",
+        resolvedAt: "2026-12-25T05:30:00.000Z",
+      }],
+    }), "utf8");
+
+    const library = new DesignLibrary(path.join(root, "designs"));
+    const built = await buildExport({
+      scope: "design", designDir: source, key: "note-77", slug: "checkout",
+      include: { notes: false, designs: true, comments: true },
+    }, { root, library, env: { PASEO_HOME: path.join(root, "home") } });
+
+    const snapshot = JSON.parse(await readFile(path.join(built.dir, "snapshot.json"), "utf8"));
+    const workflow = snapshot.designs[0].workflow;
+    expect(workflow.state).toBe("delivered");
+    expect(workflow.lastActor).toBe("reconciler");
+    expect(workflow.delivery).toMatchObject({
+      deliveredAt: "2026-12-25T05:30:00.000Z",
+      commit: "abcdef1234567890",
+      branch: "feat/checkout-v2",
+      taskId: "task-7788",
+      actor: "reconciler",
+    });
+    expect(workflow.delivery.summary).toContain("<local-path>");
+    expect(workflow.delivery.summary).not.toContain("/Users/alice/secret/repo");
+    expect(workflow.decisions[0]).toMatchObject({
+      actor: "reconciler",
+      evidence: {
+        commit: "9876543210fedcba",
+        taskId: "task-7788",
+        filesChanged: 5,
+      },
+    });
+    expect(workflow.decisions[0].evidence.note).toContain("<local-path>");
+    expect(workflow.decisions[0].evidence.note).not.toContain("/home/dev/private/checkout");
+
+    const html = await readFile(path.join(built.dir, "index.html"), "utf8");
+    expect(html).toContain("data-delivery-record");
+    expect(html).toContain('data-i18n="deliveryRecord"');
+    expect(html).toContain("abcdef123456");
+    expect(html).toContain("feat/checkout-v2");
+    expect(html).toContain("task-7788");
+    expect(html).toContain('data-i18n="actorReconciler"');
+    expect(html).toContain("data-decision-evidence");
+    expect(html).toContain('data-i18n="decisionEvidence"');
+    expect(html).toContain("9876543210fe");
+    expect(html).toContain("5 ");
+    // HTML special chars in summary & quote must be escaped cleanly.
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).not.toContain("<b>不要折叠</b>");
+    expect(html).toContain("&lt;b&gt;不要折叠&lt;/b&gt;");
+    expect(html).not.toContain("/Users/alice/secret/repo");
+    expect(html).not.toContain("/home/dev/private/checkout");
+    expect(html).not.toContain("allow-same-origin");
+
+    const exportedHome = await readFile(path.join(built.dir, "designs", "checkout", "home.html"), "utf8");
+    expect(exportedHome).toContain('window.__DC_SHARE_ARCHETYPE__="ui";');
+    const exportedScripts = [...exportedHome.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(match => match[1]!);
+    expect(exportedScripts.length).toBeGreaterThan(0);
+    for (const scriptBody of exportedScripts) {
+      expect(() => new Function(scriptBody)).not.toThrow();
+    }
+  });
 });
 
 describe("design library hardening", () => {

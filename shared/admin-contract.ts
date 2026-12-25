@@ -100,8 +100,10 @@ export type PmQueryInput = z.input<typeof pmQueryInputSchema>;
 export const pmGetInputSchema = z.object({
   entity: adminEntityGetSchema.describe("Entity type to inspect"),
   id: z.string().min(1).max(512).describe("Entity id (task/idea/prompt UUID, project/pool id, workspaceId, or designId '<key>/<slug>' or unique slug)"),
-  include: z.array(z.enum(["history", "children", "links", "manifest", "workflow", "comments", "resolvedComments", "reports", "tweaks"])).optional()
+  include: z.array(z.enum(["history", "children", "links", "manifest", "workflow", "comments", "resolvedComments", "reports", "tweaks", "diff"])).optional()
     .describe("Optional sub-sections to include"),
+  diffFrom: z.string().max(128).optional().describe("For design diff: baseline version (e.g. 'v1.0') or revision snapshot id; defaults to activeBaseline"),
+  diffTo: z.string().max(128).optional().describe("For design diff: target baseline/revision or 'working' (default)"),
 });
 export type PmGetInput = z.input<typeof pmGetInputSchema>;
 
@@ -409,9 +411,13 @@ export type AdminDesignMutateInput = z.input<typeof adminDesignMutateInputSchema
 
 // ---- 10. design_check ----------------------------------------------------------------
 
+export const adminDesignCheckCategorySchema = z.enum(["html", "css", "color", "svg", "a11y"]);
+
 export const adminDesignCheckInputSchema = z.object({
   designId: z.string().min(1).max(260).optional().describe("Design ref '<key>/<slug>' or unique slug"),
   slug: slugSchema.optional().describe("Legacy alias for designId"),
+  categories: z.array(adminDesignCheckCategorySchema).max(5).optional().describe("Optional finding categories to filter (html, css, color, svg, a11y)"),
+  artboardId: slugSchema.optional().describe("Optional single artboard id to focus findings on"),
 });
 export type AdminDesignCheckInput = z.input<typeof adminDesignCheckInputSchema>;
 

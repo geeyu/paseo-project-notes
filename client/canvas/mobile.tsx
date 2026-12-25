@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
-import { copyText, HtmlFrameHandle, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, HtmlFrameHandle, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { openExternalLink } from "../open-url";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, Text, View } from "react-native";
@@ -22,7 +22,7 @@ import {
   updateComment,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
-import { COMPARE_OPACITIES } from "../../shared/canvas/view";
+import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
@@ -45,9 +45,17 @@ import {
   type ConfirmKind,
 } from "./mobile-dialogs";
 import { MobileBottomBar } from "./mobile-bottom-bar";
-import { MobileAnnotateOffHint, MobileEmptyState, MobileNotice, MobilePublishedBanner, MobileSkeleton, MobileTopBar } from "./mobile-parts";
+import {
+  MobileAnnotateOffHint,
+  MobileEmptyState,
+  MobileHistoryBanner,
+  MobileNotice,
+  MobilePublishedBanner,
+  MobileSkeleton,
+  MobileTopBar,
+} from "./mobile-parts";
 import { PageCanvas, type PageCanvasControl, type ViewMode } from "./mobile-page-canvas";
-import { fitScale, parseRuntimeMessage, previewHtml } from "./preview";
+import { fitScale, fitWidthScale, parseRuntimeMessage, previewHtml } from "./preview";
 import { describeError, type CallRpc } from "./types";
 import {
   approveAndHandoffDesign,
@@ -150,6 +158,8 @@ function MobileCanvasPanelBody({
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [viewMode, setViewMode] = useState<ViewMode>("desktop");
   const [grayscale, setGrayscale] = useState(false);
+  const [immersive, setImmersive] = useState(false);
+  const [viewingVersion, setViewingVersion] = useState<string | null>(null);
   const pendingCenter = useRef<Set<string>>(new Set());
   const [publishing, setPublishing] = useState(false);
   const [published, setPublished] = useState<{ slug: string; url: string; compareUrl: string | null; pdfUrl: string | null } | null>(null);
@@ -162,7 +172,7 @@ function MobileCanvasPanelBody({
   const [annotate, setAnnotate] = useState(false);
   const [annotateOffHint, setAnnotateOffHint] = useState(false);
   const annotateOffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [draft, setDraft] = useState<{ text: string; anchor: Anchor } | null>(null);
+  const [draft, setDraft] = useState<{ text: string; anchor: Anchor; canExpand?: boolean; canShrink?: boolean } | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   // The comment a pin was tapped for.
@@ -195,11 +205,29 @@ function MobileCanvasPanelBody({
   // A reflowing page's measured height per view mode, readable in the same tick its `ready` reports it.
   const measuredHeights = useRef<Record<string, number>>({});
 
+  const baseReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
+
   const {
     designs, listError, setView, designError, refreshing, refresh, loadDesign,
+    liveView, baselineLoading,
     activeSlug, activeSlugRef, current, artboards, workflow, starter,
     mode, setMode, activeBoard, reportMeta,
-  } = useMobileDesign({ callRpc, workspaceId, initialSlug, initialReportId, initialArtboardId });
+  } = useMobileDesign({
+    callRpc,
+    workspaceId,
+    initialSlug,
+    initialReportId,
+    initialArtboardId,
+    baselineVersion: viewingVersion,
+    readOnly: baseReadOnly,
+    onRemoteUpdate: () => notify("success", t("mobileUpdateArrived")),
+    onBaselineError: (message) => {
+      setViewingVersion(null);
+      const text = t("desktopBaselineLoadFailed", { error: message });
+      toast.error(text);
+      notify("error", text);
+    },
+  });
 
   useEffect(() => () => clearTimeout(annotateOffTimer.current ?? undefined), []);
   useEffect(() => () => { clearTimeout(noticeTimer.current ?? undefined); }, []);
@@ -212,6 +240,7 @@ function MobileCanvasPanelBody({
       setAnnotateOffHint(true);
       annotateOffTimer.current = setTimeout(() => setAnnotateOffHint(false), 2500);
     } else {
+      setImmersive(false);
       setAnnotate(true);
       setAnnotateOffHint(false);
     }
@@ -224,6 +253,8 @@ function MobileCanvasPanelBody({
     setHeights({});
     measuredHeights.current = {};
     setViewMode("desktop");
+    setImmersive(false);
+    setViewingVersion(null);
     pendingCenter.current.clear();
     pageScales.current = {};
     pagePans.current = {};
@@ -246,7 +277,7 @@ function MobileCanvasPanelBody({
     setGateOpen(false);
   }, [activeSlug]);
 
-  const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
+  const isReadOnly = baseReadOnly || viewingVersion !== null;
   const openTotal = useMemo(() => (current?.comments ?? []).filter((comment) => comment.status === "pending").length, [current]);
   const pendingComments = useMemo(
     () =>
@@ -279,7 +310,6 @@ function MobileCanvasPanelBody({
     const layout = effectiveArtboardLayout(activeBoard);
     setViewMode(layout === "flow" ? "phone" : "desktop");
     setCompareStep(0);
-    setAnnotate(false);
     // Only an artboard change resets the mode; layout edits keep the reader's choice until remount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBoard?.id]);
@@ -289,8 +319,14 @@ function MobileCanvasPanelBody({
     if (activeBoard?.kind === "image") setAnnotate(false);
   }, [activeBoard?.id, activeBoard?.kind]);
 
+  // Immersive mode only applies while actively viewing an artboard.
+  useEffect(() => {
+    if (mode?.kind !== "artboard") setImmersive(false);
+  }, [mode?.kind]);
+
 
   function openOverview() {
+    setImmersive(false);
     setAnnotate(false);
     setMode({ kind: "overview" });
   }
@@ -301,9 +337,33 @@ function MobileCanvasPanelBody({
   }
 
   function openReport(id: string) {
+    setImmersive(false);
     setAnnotate(false);
     setMode({ kind: "report", id });
   }
+
+  const orderedArtboards = useMemo(() => {
+    if (!current) return [];
+    const { groups, other } = groupArtboardsByStage(current.stages, current.artboards);
+    return [...groups.flatMap((group) => group.artboards), ...other];
+  }, [current]);
+
+  const stepArtboard = useCallback(
+    (delta: -1 | 1) => {
+      if (!activeBoard) return;
+      const index = orderedArtboards.findIndex((board) => board.id === activeBoard.id);
+      if (index < 0) return;
+      const next = orderedArtboards[index + delta];
+      if (next) openArtboard(next.id);
+    },
+    [activeBoard, orderedArtboards],
+  );
+
+  const toggleImmersiveFromCanvas = useCallback(() => {
+    if (annotate || draft || openComment || drawerOpen || menuOpen || commentsOpen || historyOpen || gateOpen || confirm) return;
+    if (mode?.kind !== "artboard") return;
+    setImmersive((prev) => !prev);
+  }, [annotate, commentsOpen, confirm, draft, drawerOpen, gateOpen, historyOpen, menuOpen, mode?.kind, openComment]);
 
   const go = useCallback(
     (index: number) => {
@@ -344,9 +404,14 @@ function MobileCanvasPanelBody({
     };
   }
 
-  /** The scale that shows a whole artboard: fitting shrinks a page to the viewer, never enlarges it. */
+  /**
+   * The scale that fits an artboard comfortably on a phone:
+   * - Non-fixed height artboards (e.g. 1440×2600 diagrams/pages) fit to viewport width so they fill 390px horizontally.
+   * - Fixed-height artboards fit cleanly inside both width and height without clipping.
+   */
   function fitFor(artboard: ArtboardView): number {
     const frame = frameSize(artboard);
+    if (artboard.height == null) return fitWidthScale(frame.width, viewWidth);
     return fitScale(frame.width, frame.height, viewWidth, viewHeight);
   }
 
@@ -417,11 +482,24 @@ function MobileCanvasPanelBody({
       }
       return;
     }
+    if (parsed.type === "tap") {
+      toggleImmersiveFromCanvas();
+      return;
+    }
+    if (parsed.type === "swipe") {
+      stepArtboard(parsed.delta);
+      return;
+    }
     if (parsed.type === "pick") {
       // A pick opens the comment sheet only while the annotate tool is on.
       if (!annotate) return;
       const picked = parsed.anchor ?? parsed.picked;
-      setDraft({ text: "", anchor: { artboardId: artboard.id, ...picked } });
+      setDraft((previous) => ({
+        text: previous && previous.anchor.artboardId === artboard.id ? previous.text : "",
+        anchor: { artboardId: artboard.id, ...picked },
+        canExpand: parsed.canExpand,
+        canShrink: parsed.canShrink,
+      }));
       setDraftError(null);
       return;
     }
@@ -437,13 +515,17 @@ function MobileCanvasPanelBody({
     else toast.show(t("noSuchArtboard", { id: parsed.artboard ?? "" }), { variant: "warning" });
   }
 
-  // A viewer that changed size shows the page's stored zoom inside the new window.
+  // A viewer that changed size or measured height updates the viewport without snapping user pan back to (0, 0).
   useEffect(() => {
     if (canvasWidth <= 0 || !activeBoard) return;
+    const key = scaleKey(activeBoard);
+    const hasStored = pageScales.current[key] !== undefined;
+    const needsCenter = pendingCenter.current.has(activeBoard.id) || !hasStored;
     postCommand(activeBoard, {
       type: "page-zoom",
-      scale: pageScales.current[scaleKey(activeBoard)] ?? defaultScaleFor(activeBoard),
+      scale: pageScales.current[key] ?? defaultScaleFor(activeBoard),
       viewport: zoomViewport(activeBoard),
+      ...(needsCenter ? { center: true } : { preservePan: true }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canvasWidth, canvasHeight, heights, activeBoard?.id, viewMode]);
@@ -455,7 +537,7 @@ function MobileCanvasPanelBody({
     pendingCenter.current.add(activeBoard.id);
     const width = activeBoard.height != null ? activeBoard.width : next === "desktop" ? activeBoard.width : viewWidth;
     const height = activeBoard.height ?? measuredHeights.current[`${activeBoard.id}:${next}`] ?? viewHeight;
-    const fit = fitScale(width, Math.max(1, height), viewWidth, viewHeight);
+    const fit = activeBoard.height == null ? fitWidthScale(width, viewWidth) : fitScale(width, Math.max(1, height), viewWidth, viewHeight);
     const natural = next === "phone" && effectiveArtboardLayout(activeBoard) === "flow" ? 1 : fit;
     pageScales.current = { ...pageScales.current, [`${activeBoard.id}:${next}`]: natural };
     setPageScaleTick((tick) => tick + 1);
@@ -470,7 +552,7 @@ function MobileCanvasPanelBody({
     for (const artboard of artboards) postCommand(artboard, { type: "motion", speed: motionSlow ? 0.25 : 1, reduced: motionReduced });
   }, [motionSlow, motionReduced, artboards]);
 
-  async function runMobileGate() {
+  async function runMobileGate(attachReport = false) {
     if (!activeSlug || gateBusy || !current?.manifest) return;
     const slug = activeSlug;
     setGateBusy(true);
@@ -479,13 +561,20 @@ function MobileCanvasPanelBody({
         workspaceId,
         slug,
         includeExternalUiGate: true,
-        attachReport: false,
+        attachReport,
       }) as RunDesignGateOutput;
       if (activeSlugRef.current !== slug) return;
       setGateResult(result);
-      toast.show(result.summary || t("gateCleanSummary"), { variant: result.passed ? "success" : "warning" });
-      if (!result.passed || result.issues.length > 0) {
-        setGateOpen(true);
+      if (attachReport && result.reportId) {
+        await loadDesign(slug, { force: true });
+        const attachedMsg = t("gateReportAttached");
+        toast.show(attachedMsg, { variant: "success" });
+        notify("success", attachedMsg);
+      } else {
+        toast.show(result.summary || t("gateCleanSummary"), { variant: result.passed ? "success" : "warning" });
+        if (!result.passed || result.issues.length > 0) {
+          setGateOpen(true);
+        }
       }
     } catch (failure) {
       if (activeSlugRef.current === slug) toast.error(describeError(failure));
@@ -576,6 +665,7 @@ function MobileCanvasPanelBody({
       const { comment } = await callRpc(addComment, { workspaceId, slug, body, anchor: pending.anchor });
       if (activeSlugRef.current !== slug) return;
       setDraft(null);
+      if (activeBoard) postCommand(activeBoard, { type: "clear-selection" });
       // Append the new comment in place without reloading the design or disturbing the active artboard frame.
       setView((previous) =>
         previous && previous.slug === slug
@@ -922,7 +1012,7 @@ function MobileCanvasPanelBody({
   }
 
   function documentFor(artboard: ArtboardView): string {
-    const key = `${activeSlug ?? ""}:${artboard.id}:${artboard.version}:${grayscale ? "gray" : "color"}`;
+    const key = `${activeSlug ?? ""}:${viewingVersion ?? "live"}:${artboard.id}:${artboard.version}:${grayscale ? "gray" : "color"}`;
     const cached = documents.current.get(key);
     if (cached !== undefined) return cached;
     let html = artboard.html === null ? "" : previewHtml(artboard.html);
@@ -935,8 +1025,26 @@ function MobileCanvasPanelBody({
     return html;
   }
 
+  const isImmersive = immersive && mode?.kind === "artboard" && Boolean(activeBoard);
+  const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
+  const pagePosition = activeBoard ? `${Math.max(0, activeOrder) + 1}/${Math.max(1, orderedArtboards.length)}` : null;
+
   function pager() {
     const artboard = activeBoard;
+    const currentScale = artboard ? (pageScales.current[scaleKey(artboard)] ?? defaultScaleFor(artboard)) : 1;
+    const currentFit = artboard ? fitFor(artboard) : 1;
+    const isFitted = currentFit < 1 && Math.abs(currentScale - currentFit) < 0.02;
+    const immersiveZoomLabel =
+      currentFit < 1
+        ? isFitted
+          ? t("mobileZoomFit")
+          : Math.abs(currentScale - 1) < 0.02
+            ? t("mobileZoomActual")
+            : `${Math.round(currentScale * 100)}%`
+        : Math.abs(currentScale - 1) < 0.02
+          ? t("mobileZoomActual")
+          : `${Math.round(currentScale * 100)}%`;
+
     return (
       <View style={{ flex: 1 }}>
         <View
@@ -955,6 +1063,7 @@ function MobileCanvasPanelBody({
               viewport={{ width: viewWidth, height: viewHeight }}
               viewMode={viewMode}
               grayscale={grayscale}
+              immersive={isImmersive}
               measuredHeight={heights[heightKey(artboard)]}
               zoom={pageScales.current[scaleKey(artboard)]}
               pan={pagePans.current[scaleKey(artboard)] ?? { x: 0, y: 0 }}
@@ -963,9 +1072,16 @@ function MobileCanvasPanelBody({
               compare={
                 compareBoard?.image ? { source: compareBoard.image, opacity: COMPARE_OPACITIES[compareStep] ?? 0 } : null
               }
+              onCycleCompare={
+                compareBoard?.image
+                  ? () => setCompareStep((step) => (step + 1) % COMPARE_OPACITIES.length)
+                  : undefined
+              }
               onOpenComment={setOpenComment}
-              fit={fitFor(artboard)}
+              fit={currentFit}
               onScale={(scale, center) => sendScale(artboard, scale, center)}
+              onTapStage={toggleImmersiveFromCanvas}
+              onSwipeStage={stepArtboard}
               onRefresh={() => void refresh()}
               onMessage={(message) => handleMessage(artboard, message)}
               onFrame={(handle) => {
@@ -980,10 +1096,81 @@ function MobileCanvasPanelBody({
                 retry: t("retry"),
                 annotateHint: t("annotateHint"),
                 commentPin: (number) => t("commentPin", { number }),
+                zoomFit: t("mobileZoomFit"),
+                zoomActual: t("mobileZoomActual"),
+                zoomReset: t("mobileZoomReset"),
+                compareOff: t("mobileCompareOff"),
+                compareLabel: (pct) => t("mobileCompareLabel", { pct }),
               }}
             />
           ) : null}
         </View>
+        {isImmersive ? (
+          <View
+            testID="mobile-immersive-pill"
+            style={{
+              pointerEvents: "box-none",
+              position: "absolute",
+              right: 14,
+              bottom: 18,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 22,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+              opacity: 0.92,
+            }}
+          >
+            {pagePosition ? (
+              <Text style={{ color: colors.foregroundMuted, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                {pagePosition}
+              </Text>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isFitted ? t("mobileZoomActual") : t("mobileZoomFit")}
+              hitSlop={4}
+              onPress={() => canvasControl.current?.toggleFit()}
+              style={({ pressed }) => ({
+                minHeight: 32,
+                paddingHorizontal: 8,
+                borderRadius: 14,
+                backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                alignItems: "center",
+                justifyContent: "center",
+              })}
+            >
+              <Text style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                {immersiveZoomLabel}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("mobileImmersiveExit")}
+              hitSlop={4}
+              onPress={() => setImmersive(false)}
+              style={({ pressed }) => ({
+                minHeight: 32,
+                paddingHorizontal: 10,
+                borderRadius: 14,
+                backgroundColor: colors.accent,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                opacity: pressed ? 0.8 : 1,
+              })}
+            >
+              <Icon name="Minimize2" size={13} color={colors.accentForeground} />
+              <Text style={{ color: colors.accentForeground, fontSize: size.meta, fontWeight: "600" }}>
+                {t("mobileImmersiveExit")}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -1054,16 +1241,21 @@ function MobileCanvasPanelBody({
   }
 
   const statusLabel = formatWorkflowStatusLabel(workflow, isReadOnly, t);
-
-  const orderedArtboards = useMemo(() => {
-    if (!current) return [];
-    const { groups, other } = groupArtboardsByStage(current.stages, current.artboards);
-    return [...groups.flatMap((group) => group.artboards), ...other];
-  }, [current]);
-  const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
-  const pagePosition = activeBoard ? `${Math.max(0, activeOrder) + 1}/${Math.max(1, orderedArtboards.length)}` : null;
   const directoryTitle = mode?.kind === "report" ? t("directoryReport") : mode?.kind === "artboard" && pagePosition ? pagePosition : t("directoryOverview");
   const showCatalogWord = canvasWidth <= 0 || canvasWidth >= 440;
+
+  const historyWorkflow = liveView?.workflow ?? workflow;
+  const historyComments = liveView?.comments ?? current?.comments ?? [];
+  const historyRevisions = liveView?.revisions ?? current?.revisions ?? [];
+  const viewingVersionLabel = useMemo(() => {
+    if (!viewingVersion) return null;
+    if (isRevisionSnapshotId(viewingVersion)) {
+      const rounds = groupRevisionRounds(historyComments, historyRevisions);
+      const matched = rounds.find((round) => round.snapshot?.id === viewingVersion);
+      if (matched) return t("desktopHistoryRoundTitle", { round: matched.round });
+    }
+    return viewingVersion;
+  }, [historyComments, historyRevisions, t, viewingVersion]);
 
   const topBar = (
     <MobileTopBar
@@ -1074,22 +1266,37 @@ function MobileCanvasPanelBody({
       isReadOnly={isReadOnly}
       reviewing={workflow?.state === "in_review"}
       onClose={onClose}
+      onEnterImmersive={
+        mode?.kind === "artboard" && activeBoard
+          ? () => {
+              setAnnotate(false);
+              setImmersive(true);
+            }
+          : undefined
+      }
       onMore={() => setMenuOpen(true)}
     />
   );
 
   const moreActions = ((): MobileMoreAction[] => {
     const actions: MobileMoreAction[] = [];
+    const sectionView = t("mobileSectionView");
+    const sectionReview = t("mobileSectionReview");
+    const sectionManage = t("mobileSectionManage");
+
     if (mode?.kind === "artboard") {
       actions.push({
         key: "view-phone",
+        section: sectionView,
         label: t("menuViewPhone"),
+        hint: activeBoard?.height != null ? t("mobileFixedWidthHint") : undefined,
         icon: "PenLine",
         disabled: viewMode === "phone",
         onPress: () => switchViewMode("phone"),
       });
       actions.push({
         key: "view-desktop",
+        section: sectionView,
         label: t("menuViewDesktop"),
         icon: "Layers",
         disabled: viewMode === "desktop",
@@ -1097,12 +1304,14 @@ function MobileCanvasPanelBody({
       });
       actions.push({
         key: "toggle-grayscale",
+        section: sectionView,
         label: grayscale ? t("menuGrayscaleOff") : t("menuGrayscaleOn"),
         icon: "Contrast",
         onPress: () => setGrayscale((prev) => !prev),
       });
       actions.push({
         key: "toggle-motion-slow",
+        section: sectionView,
         label: motionSlow ? `${t("motionReplay")} · 1×` : `${t("motionReplay")} · 0.25×`,
         icon: "Play",
         onPress: () => {
@@ -1112,28 +1321,52 @@ function MobileCanvasPanelBody({
       });
       actions.push({
         key: "toggle-motion-reduced",
+        section: sectionView,
         label: motionReduced ? `${t("motionReduced")} ✓` : t("motionReduced"),
         icon: "EyeOff",
         onPress: () => setMotionReduced((prev) => !prev),
       });
     }
-    actions.push({ key: "run-gate", label: gateBusy ? t("gateRunning") : t("desktopGateShort"), icon: "ShieldCheck", disabled: gateBusy || !current?.manifest, onPress: () => void runMobileGate() });
+
+    actions.push({
+      key: "review-stream",
+      section: sectionReview,
+      label: t("streamTitle"),
+      icon: "MessageSquareText",
+      onPress: () => {
+        setCommentsError(null);
+        setCommentsOpen(true);
+      },
+    });
+    actions.push({
+      key: "run-gate",
+      section: sectionReview,
+      label: gateBusy ? t("gateRunning") : t("desktopGateShort"),
+      icon: "ShieldCheck",
+      disabled: gateBusy || !current?.manifest,
+      onPress: () => void runMobileGate(false),
+    });
     if (gateResult) {
       actions.push({
         key: "view-gate-result",
+        section: sectionReview,
         label: t("gateViewResult"),
         hint: gateResult.summary || t("gateCleanSummary"),
         icon: "FileCheck2",
         onPress: () => setGateOpen(true),
       });
     }
-    actions.push({ key: "publish-demo", label: t("demoCopyLink"), icon: "Play", disabled: publishing || !current?.manifest, onPress: () => void deliverDemo() });
-    if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
-    if (onRenameDesign) actions.push({ key: "rename-design", label: t("renameDesign"), icon: "Pencil", onPress: onRenameDesign });
-    actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });
+    actions.push({
+      key: "history",
+      section: sectionReview,
+      label: t("menuHistory"),
+      icon: "History",
+      onPress: () => setHistoryOpen(true),
+    });
     if (!isReadOnly && workflow?.state === "drafting" && starter) {
       actions.push({
         key: "confirm-design",
+        section: sectionReview,
         label: t("actionConfirmDesign"),
         icon: "Check",
         disabled: actionBusy !== null,
@@ -1144,11 +1377,19 @@ function MobileCanvasPanelBody({
       });
     }
     if (!isReadOnly && (workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")) {
-      actions.push({ key: "start-revision", label: t("menuStartRevision"), icon: "PenLine", disabled: actionBusy !== null, onPress: () => void runStartRevision() });
+      actions.push({
+        key: "start-revision",
+        section: sectionReview,
+        label: t("menuStartRevision"),
+        icon: "PenLine",
+        disabled: actionBusy !== null,
+        onPress: () => void runStartRevision(),
+      });
     }
     if (!isReadOnly && workflow?.state === "revising") {
       actions.push({
         key: "discard-revision",
+        section: sectionReview,
         label: t("menuDiscardRevision"),
         icon: "RotateCcw",
         tone: "danger",
@@ -1159,9 +1400,40 @@ function MobileCanvasPanelBody({
         },
       });
     }
-    actions.push({ key: "publish", label: t("menuPublish"), icon: "Link", disabled: publishing || !current?.manifest, onPress: () => void deliver() });
-    actions.push({ key: "refresh", label: t("menuRefresh"), icon: "RefreshCw", disabled: refreshing, onPress: () => void refresh() });
-    if (onOpenLibrary) actions.push({ key: "library", label: t("menuOpenLibrary"), icon: "Library", onPress: onOpenLibrary });
+
+    actions.push({
+      key: "publish-demo",
+      section: sectionManage,
+      label: t("demoCopyLink"),
+      icon: "Play",
+      disabled: publishing || !current?.manifest,
+      onPress: () => void deliverDemo(),
+    });
+    actions.push({
+      key: "publish",
+      section: sectionManage,
+      label: t("menuPublish"),
+      icon: "Link",
+      disabled: publishing || !current?.manifest,
+      onPress: () => void deliver(),
+    });
+    if (onSwitchDesign) {
+      actions.push({ key: "switch-design", section: sectionManage, label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
+    }
+    if (onRenameDesign) {
+      actions.push({ key: "rename-design", section: sectionManage, label: t("renameDesign"), icon: "Pencil", onPress: onRenameDesign });
+    }
+    actions.push({
+      key: "refresh",
+      section: sectionManage,
+      label: t("menuRefresh"),
+      icon: "RefreshCw",
+      disabled: refreshing,
+      onPress: () => void refresh(),
+    });
+    if (onOpenLibrary) {
+      actions.push({ key: "library", section: sectionManage, label: t("menuOpenLibrary"), icon: "Library", onPress: onOpenLibrary });
+    }
     return actions;
   })();
 
@@ -1188,23 +1460,35 @@ function MobileCanvasPanelBody({
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0, position: "relative" }}>
-      {topBar}
-      <MobilePublishedBanner
-        theme={theme}
-        t={t}
-        published={published}
-        activeSlug={activeSlug}
-        onOpenUrl={(url) => void openUrl(url)}
-        onCopyLink={(url) => void copyLink(url)}
-      />
-      {publishError ? (
+      {!isImmersive ? topBar : null}
+      {!isImmersive && viewingVersion && viewingVersionLabel ? (
+        <MobileHistoryBanner
+          theme={theme}
+          t={t}
+          versionLabel={viewingVersionLabel}
+          loading={baselineLoading}
+          onReturn={() => setViewingVersion(null)}
+        />
+      ) : null}
+      {!isImmersive ? (
+        <MobilePublishedBanner
+          theme={theme}
+          t={t}
+          published={published}
+          activeSlug={activeSlug}
+          onOpenUrl={(url) => void openUrl(url)}
+          onCopyLink={(url) => void copyLink(url)}
+          onDismiss={() => setPublished(null)}
+        />
+      ) : null}
+      {!isImmersive && publishError ? (
         <Text style={{ paddingHorizontal: 16, paddingVertical: 8, color: colors.statusDanger, fontSize: size.small }}>
           {publishError}
         </Text>
       ) : null}
       {body()}
-      {annotateOffHint ? <MobileAnnotateOffHint theme={theme} t={t} /> : null}
-      {showChrome && workflow ? (
+      {!isImmersive && annotateOffHint ? <MobileAnnotateOffHint theme={theme} t={t} /> : null}
+      {!isImmersive && showChrome && workflow ? (
         <SafeAreaView style={{ backgroundColor: colors.surface0 }}>
           <MobileBottomBar
             theme={theme}
@@ -1246,6 +1530,12 @@ function MobileCanvasPanelBody({
             onStartImplementation={() => void runStartImplementation()}
             onOpenDevPage={runOpenDevPage}
             onOpenArtboard={openArtboard}
+            onQuickAnnotate={(id) => {
+              setImmersive(false);
+              setMode({ kind: "artboard", id });
+              setAnnotate(true);
+              setAnnotateOffHint(false);
+            }}
           />
         </SafeAreaView>
       ) : null}
@@ -1280,8 +1570,15 @@ function MobileCanvasPanelBody({
         open={historyOpen}
         theme={theme}
         t={t}
-        workflow={workflow}
-        activeBaseline={activeBaseline}
+        workflow={historyWorkflow}
+        activeBaseline={historyWorkflow?.activeBaseline ?? null}
+        comments={historyComments}
+        revisions={historyRevisions}
+        viewingVersion={viewingVersion}
+        onSelectVersion={(version) => {
+          setViewingVersion(version);
+          setAnnotate(false);
+        }}
         onClose={() => setHistoryOpen(false)}
       />
       <MobileConfirmDialog
@@ -1323,15 +1620,20 @@ function MobileCanvasPanelBody({
         draft={draft}
         saving={savingDraft}
         error={draftError}
+        onPickStep={(delta) => {
+          if (activeBoard) postCommand(activeBoard, { type: "pick-step", delta });
+        }}
         onClose={() => {
           if (!savingDraft) {
             setDraft(null);
             setDraftError(null);
+            if (activeBoard) postCommand(activeBoard, { type: "clear-selection" });
           }
         }}
         onCancel={() => {
           setDraft(null);
           setDraftError(null);
+          if (activeBoard) postCommand(activeBoard, { type: "clear-selection" });
         }}
         onChangeText={(text) => setDraft((pending) => (pending ? { ...pending, text } : pending))}
         onSubmit={() => void submitDraft()}
@@ -1359,7 +1661,12 @@ function MobileCanvasPanelBody({
         result={gateResult}
         artboards={artboards}
         busy={gateBusy}
-        onRerun={() => void runMobileGate()}
+        onRerun={() => void runMobileGate(false)}
+        onAttachReport={!isReadOnly ? () => void runMobileGate(true) : undefined}
+        onOpenReport={(reportId) => {
+          setGateOpen(false);
+          openReport(reportId);
+        }}
         onLocateArtboard={(id) => openArtboard(id)}
         onClose={() => setGateOpen(false)}
       />
@@ -1368,6 +1675,7 @@ function MobileCanvasPanelBody({
         theme={theme}
         t={t}
         pendingComments={pendingComments}
+        allComments={current?.comments ?? []}
         artboards={artboards}
         activeBoard={activeBoard}
         openTotal={openTotal}

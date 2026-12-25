@@ -18,11 +18,13 @@ import {
 } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject } from "../../shared/schema";
+import { computeDesignDiffForDir } from "../canvas/baseline-diff";
 import { keyFromDirectory, resolveInside } from "../canvas/paths";
 import * as canvasStore from "../canvas/store";
 import {
   designLibraryRoot,
   listDesigns,
+  listRevisionSnapshots,
   readDesignMeta,
   readDesignState,
   REPORT_LIBRARY_KEY,
@@ -588,13 +590,15 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
 
   if (input.entity === "design") {
     const resolved = await resolveDesign(runtime, input.id, ctx);
-    const [manifestRead, state, comments, tweaks, linkIndex, meta] = await Promise.all([
+    const wantDiff = include.has("diff") || input.diffFrom !== undefined || input.diffTo !== undefined;
+    const [manifestRead, state, comments, tweaks, linkIndex, meta, revisions] = await Promise.all([
       canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, runtime.env),
       readDesignState(resolved.dir),
       readDesignComments(resolved.dir).catch(() => []),
       canvasStore.readTweakValues(resolved.dir, resolved.slug, resolved.key, runtime.env).catch(() => ({})),
       runtime.links.snapshotIndex().catch(() => null),
       readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({})),
+      wantDiff ? listRevisionSnapshots(resolved.dir).catch(() => []) : Promise.resolve([]),
     ]);
     const manifest = manifestRead.manifest;
     const openComments = comments.filter(c => c.status !== "resolved");
@@ -602,6 +606,16 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     const folderNoteId = /^note-(.+)$/.exec(resolved.key)?.[1];
     const linkedTasks = linkIndex?.tasksByDesign.get(resolved.designId) ?? [];
     const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(entryMeta?.noteId ? [entryMeta.noteId] : folderNoteId ? [folderNoteId] : [])])];
+    const diff = wantDiff
+      ? await computeDesignDiffForDir(resolved.dir, {
+          activeBaseline: state.workflow.activeBaseline,
+          availableBaselines: state.workflow.baselines.map(b => b.version),
+          availableRevisions: revisions.map(r => r.id),
+          ...(input.diffFrom !== undefined ? { diffFrom: input.diffFrom } : {}),
+          ...(input.diffTo !== undefined ? { diffTo: input.diffTo } : {}),
+          includeGateDelta: true,
+        })
+      : undefined;
     return {
       designId: resolved.designId,
       key: resolved.key,
@@ -614,6 +628,7 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
       ...(include.has("comments") ? { comments: include.has("resolvedComments") ? comments : openComments } : {}),
       ...(include.has("reports") ? { reports: state.reports } : {}),
       ...(include.has("tweaks") ? { tweakValues: tweaks } : {}),
+      ...(diff !== undefined ? { diff } : {}),
       ...(include.has("links") ? {
         links: {
           projectId: linkIndex?.projectByDesign.get(resolved.designId) ?? entryMeta?.poolId ?? null,

@@ -137,7 +137,7 @@ export function MobileEmptyState({
   );
 }
 
-export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewing, onClose, onMore }: {
+export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewing, onClose, onEnterImmersive, onMore }: {
   theme: PluginTheme;
   t: Translate;
   title: string | null;
@@ -145,6 +145,7 @@ export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewi
   isReadOnly: boolean;
   reviewing: boolean;
   onClose?(): void;
+  onEnterImmersive?(): void;
   onMore(): void;
 }) {
   const colors = theme.colors;
@@ -184,6 +185,16 @@ export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewi
           </View>
         ) : null}
       </View>
+      {onEnterImmersive ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("mobileImmersiveEnter")}
+          onPress={onEnterImmersive}
+          style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
+        >
+          <Icon name="Maximize2" size={17} color={colors.foregroundMuted} />
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("more")}
@@ -196,13 +207,63 @@ export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewi
   );
 }
 
-export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenUrl, onCopyLink }: {
+export function MobileHistoryBanner({ theme, t, versionLabel, loading = false, onReturn }: {
+  theme: PluginTheme;
+  t: Translate;
+  versionLabel: string;
+  loading?: boolean;
+  onReturn(): void;
+}) {
+  const colors = theme.colors;
+  return (
+    <View
+      testID="mobile-history-banner"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface2,
+      }}
+    >
+      {loading ? <ActivityIndicator size="small" color={toneColor(theme, "accent", "mark")} /> : <Icon name="History" size={15} color={toneColor(theme, "accent", "mark")} />}
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+        {t("mobileHistoryViewing", { version: versionLabel })}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("mobileHistoryReturn")}
+        onPress={onReturn}
+        style={({ pressed }) => ({
+          minHeight: 34,
+          paddingHorizontal: 10,
+          borderRadius: radius.md,
+          borderWidth: 1,
+          borderColor: colors.accent,
+          backgroundColor: pressed ? colors.surface1 : colors.surface0,
+          alignItems: "center",
+          justifyContent: "center",
+        })}
+      >
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>
+          {t("mobileHistoryReturn")}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenUrl, onCopyLink, onDismiss }: {
   theme: PluginTheme;
   t: Translate;
   published: { slug: string; url: string; compareUrl: string | null; pdfUrl: string | null } | null;
   activeSlug: string | null;
   onOpenUrl(url: string): void;
   onCopyLink(url: string): void;
+  onDismiss?(): void;
 }) {
   const colors = theme.colors;
   if (!published || published.slug !== activeSlug) return null;
@@ -224,6 +285,17 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
         <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} hitSlop={6} onPress={() => onCopyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
           <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("copyReportLink")}</Text>
         </Pressable>
+        {onDismiss ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("close")}
+            hitSlop={6}
+            onPress={onDismiss}
+            style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center", borderRadius: radius.sm }}
+          >
+            <Icon name="X" size={16} color={colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
       </View>
       {/* The hub's newer fields; a report from before them shows the report link alone. */}
       <View style={{ flexDirection: "row", gap: 16 }}>

@@ -118,6 +118,7 @@ let annotatePointer = false;
 let nativeScroll = false;
 let metaAnnotate = false;
 let showPinsInPreview = false;
+let hideProtoNav = false;
 
 function isModHeld(): boolean {
   return hostInteractHeld || localInteractHeld;
@@ -190,28 +191,179 @@ const PROPERTY_STYLES = [
 
 let nativeScrollPrepared = false;
 
-function isProtoRibbonElement(el: Element): boolean {
+const SHELL_CLASS_RE = /\b(?:page|shell|app|wrapper|container|canvas|frame|layout|root|stage|deck|slide)\b/i;
+const EXPLICIT_RIBBON_CLASS_RE = /\b(?:proto-ribbon|canvas-nav|artboard-nav|deck-nav|prototype-nav|page-tabs|slide-nav|doc-nav)\b/i;
+// i18n-ignore
+const EXPLICIT_RIBBON_ARIA_RE = /画布导航|原型导航|页面切换|页签导航|artboard\s*nav|page\s*switcher/i;
+const EXPLICIT_RIBBON_ID_RE = /^(?:ribbon|proto-ribbon|canvas-nav|top-nav)$/i;
+// i18n-ignore
+const REPLAY_MOTION_TEXT_RE = /^(?:重播动效|重播动画|重新播放|replay\s*(?:motion|animation)?)$/i;
+
+function isSubstantiveChild(el: Element): boolean {
   const tag = el.tagName;
-  if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || isOurs(el)) return false;
+  return tag !== "SCRIPT" && tag !== "STYLE" && tag !== "LINK" && tag !== "META" && tag !== "NOSCRIPT" && !isOurs(el);
+}
+
+function isProtoLinkItem(el: Element): boolean {
+  if (el.hasAttribute("data-dc-link")) return true;
+  if (el.tagName === "A") {
+    const href = (el.getAttribute("href") || "").trim();
+    if (href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && /\.html?(?:[?#].*)?$/i.test(href)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSequentialNumberedTabs(items: Element[], requireMajority: boolean): boolean {
+  const nums = new Set<number>();
+  let matched = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    const text = (items[i]!.textContent || "").replace(/\s+/g, " ").trim();
+    const m = /^0?([1-9])(?:[\s.、·:\-\u2013\u2014]|$)/.exec(text); // i18n-ignore
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 9) {
+      matched += 1;
+      nums.add(n);
+    }
+  }
+  if (matched < 3 || nums.size < 3) return false;
+  if (requireMajority && matched / items.length < 0.65) return false;
+  let consecutive = 0;
+  for (let n = 1; n <= 8; n += 1) {
+    if (nums.has(n) && nums.has(n + 1)) consecutive += 1;
+  }
+  return consecutive >= 2;
+}
+
+function isProtoRibbonElement(el: Element): boolean {
+  if (!isSubstantiveChild(el)) return false;
+  const tag = el.tagName;
+  const role = (el.getAttribute("role") || "").toLowerCase();
   const cls = typeof (el as HTMLElement).className === "string" ? (el as HTMLElement).className : "";
   const aria = el.getAttribute("aria-label") || "";
   const dcId = el.getAttribute("data-dc-id") || "";
-  const explicit = /\b(?:proto-ribbon|canvas-nav|artboard-nav|deck-nav|prototype-nav)\b/i.test(cls)
-    || /画布导航|原型导航|页面切换|artboard\s*nav/i.test(aria) // i18n-ignore
-    || /^(?:ribbon|proto-ribbon|canvas-nav)$/i.test(dcId);
-  if (tag !== "NAV" && !explicit) return false;
-  if (el.querySelector("h1,input,select,textarea")) return false;
-  const links = el.querySelectorAll("a");
-  if (links.length < 2) return false;
-  let hit = 0;
-  for (let i = 0; i < links.length; i += 1) {
-    const a = links[i]!;
-    const href = (a.getAttribute("href") || "").trim();
-    if (a.hasAttribute("data-dc-link") || (href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && /\.html?(?:[?#].*)?$/i.test(href))) {
-      hit += 1;
+  const explicit = EXPLICIT_RIBBON_CLASS_RE.test(cls) || EXPLICIT_RIBBON_ARIA_RE.test(aria) || EXPLICIT_RIBBON_ID_RE.test(dcId);
+  const navLike = tag === "NAV" || tag === "HEADER" || role === "tablist" || explicit;
+  if (!navLike) return false;
+  if (!explicit && el.querySelector("input,select,textarea")) return false;
+  const rect = el.getBoundingClientRect();
+  if (!explicit && rect.height > 200) return false;
+
+  // Always include every <button> (including business controls inside <header>) so product headers
+  // with action buttons are never misclassified as multi-page prototype ribbons.
+  const items = Array.from(el.querySelectorAll('a, button, [role="tab"]')).filter((node) => !isOurs(node));
+  if (items.length < 2) return false;
+
+  let linkHits = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    if (isProtoLinkItem(items[i]!)) linkHits += 1;
+  }
+  if (linkHits >= 2 && linkHits / items.length >= 0.65) return true;
+  if (hasSequentialNumberedTabs(items, tag === "HEADER" && !explicit)) return true;
+  return false;
+}
+
+function hideProtoNode(el: Element): boolean {
+  if (isOurs(el) || el.hasAttribute("data-dc-keep") || el.hasAttribute("data-dc-proto-hidden")) return false;
+  const htmlEl = el as HTMLElement;
+  const prev = htmlEl.style.getPropertyValue("display");
+  const prevPrio = htmlEl.style.getPropertyPriority("display");
+  htmlEl.setAttribute("data-dc-proto-hidden", "1");
+  htmlEl.setAttribute("data-dc-proto-prev-display", prevPrio ? `${prev}|${prevPrio}` : prev);
+  htmlEl.style.setProperty("display", "none", "important");
+  touched.push(el);
+  return true;
+}
+
+function restoreProtoHiddenNodes(): boolean {
+  const hidden = document.querySelectorAll("[data-dc-proto-hidden]");
+  if (hidden.length === 0) return false;
+  for (let i = 0; i < hidden.length; i += 1) {
+    const htmlEl = hidden[i] as HTMLElement;
+    const saved = htmlEl.getAttribute("data-dc-proto-prev-display") || "";
+    htmlEl.removeAttribute("data-dc-proto-hidden");
+    htmlEl.removeAttribute("data-dc-proto-prev-display");
+    if (saved) {
+      const [val, prio] = saved.split("|");
+      htmlEl.style.setProperty("display", val || "", prio || "");
+    } else {
+      htmlEl.style.removeProperty("display");
+    }
+    touched.push(htmlEl);
+  }
+  return true;
+}
+
+function isSingleShellContainer(el: Element, siblingCount: number): boolean {
+  const tag = el.tagName;
+  if (tag !== "DIV" && tag !== "MAIN" && tag !== "SECTION" && tag !== "ARTICLE") return false;
+  if (siblingCount === 1) return true;
+  const cls = typeof (el as HTMLElement).className === "string" ? (el as HTMLElement).className : "";
+  return tag === "MAIN" || SHELL_CLASS_RE.test(cls);
+}
+
+function cleanTopHeaderRedundantControls(header: Element): boolean {
+  let changed = false;
+  const buttons = header.querySelectorAll("button");
+  for (let i = 0; i < buttons.length; i += 1) {
+    const btn = buttons[i]!;
+    if (isOurs(btn) || btn.hasAttribute("data-dc-keep") || btn.hasAttribute("data-dc-proto-hidden")) continue;
+    if (btn.closest("form")) continue;
+    const text = (btn.textContent || "").replace(/\s+/g, " ").trim();
+    const aria = (btn.getAttribute("aria-label") || "").trim();
+    const title = (btn.getAttribute("title") || "").trim();
+    const hasVisualChild = Boolean(btn.querySelector("svg,img,picture,canvas,i,span[class*='icon']"));
+    // 1. Empty pure-color-block button with no text, no aria-label, no title, and no icon.
+    if (!text && !aria && !title && !hasVisualChild && !btn.hasAttribute("data-dc-link")) {
+      if (hideProtoNode(btn)) changed = true;
+      continue;
+    }
+    // 2. Isolated "Replay motion" utility button in top header/nav.
+    if (text && REPLAY_MOTION_TEXT_RE.test(text) && !btn.hasAttribute("data-dc-link")) {
+      if (hideProtoNode(btn)) changed = true;
     }
   }
-  return hit >= 2 && hit / links.length >= 0.75;
+  return changed;
+}
+
+function applyProtoNavVisibility(): boolean {
+  if (!document.body) return false;
+  if (!hideProtoNav) {
+    return restoreProtoHiddenNodes();
+  }
+  let changed = false;
+  const visited = new Set<Element>();
+
+  const scanContainer = (container: Element, depth: number): void => {
+    const children = Array.from(container.children).filter(isSubstantiveChild);
+    const limit = Math.min(children.length, 3);
+    for (let i = 0; i < limit; i += 1) {
+      const el = children[i]!;
+      if (visited.has(el)) continue;
+      visited.add(el);
+      if (isProtoRibbonElement(el)) {
+        if (hideProtoNode(el)) changed = true;
+        continue;
+      }
+      if (el.tagName === "HEADER" || el.tagName === "NAV") {
+        // Check nested switcher bars inside a header before checking stray controls.
+        const nestedNavs = el.querySelectorAll('nav, [role="tablist"]');
+        for (let j = 0; j < nestedNavs.length; j += 1) {
+          const sub = nestedNavs[j]!;
+          if (isProtoRibbonElement(sub) && hideProtoNode(sub)) changed = true;
+        }
+        if (cleanTopHeaderRedundantControls(el)) changed = true;
+      }
+      if (depth < 3 && isSingleShellContainer(el, children.length)) {
+        scanContainer(el, depth + 1);
+      }
+    }
+  };
+
+  scanContainer(document.body, 0);
+  return changed;
 }
 
 function neutralizeRuleList(rules: CSSRuleList | null | undefined): void {
@@ -233,17 +385,14 @@ function neutralizeRuleList(rules: CSSRuleList | null | undefined): void {
 }
 
 /**
- * In presentation (`nativeScroll`) mode, hides top-level redundant prototype-switcher ribbons and
- * neutralizes `100vh` rules so sibling headers never trigger an infinite auto-height feedback loop.
+ * In presentation (`nativeScroll`) mode, neutralizes `100vh` rules so sibling headers never trigger
+ * an infinite auto-height feedback loop, and applies proto-nav cleanup when `hideProtoNav` is enabled.
  */
 function prepareNativeScrollLayout(): void {
   const b = document.body;
   if (!b) return;
-  for (let i = 0; i < b.children.length; i += 1) {
-    const el = b.children[i];
-    if (!el || el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "LINK" || isOurs(el)) continue;
-    if (isProtoRibbonElement(el)) (el as HTMLElement).style.setProperty("display", "none", "important");
-    break;
+  if (hideProtoNav) {
+    applyProtoNavVisibility();
   }
   if (!document.getElementById("__dc_native_vh_fix")) {
     const st = document.createElement("style");
@@ -1189,6 +1338,13 @@ window.addEventListener("message", (event) => {
     if (typeof data.nativeScroll === "boolean") nativeScroll = data.nativeScroll;
     if (typeof data.metaAnnotate === "boolean") metaAnnotate = data.metaAnnotate;
     if (typeof data.showPinsInPreview === "boolean") showPinsInPreview = data.showPinsInPreview;
+    if (typeof data.hideProtoNav === "boolean") {
+      hideProtoNav = data.hideProtoNav;
+      if (applyProtoNavVisibility()) {
+        lastHeight = -1;
+        reportSize();
+      }
+    }
     if (nativeScroll) {
       nativeScrollPrepared = false;
       prepareNativeScrollLayout();
@@ -1614,7 +1770,7 @@ window.addEventListener("keydown", (event) => {
   if (key === "Escape" && selected) { cancelPick(); selected = null; schedule(); }
   const wanted = key === "Escape" || (nativeScroll && !meta && !event.altKey && (key === "ArrowLeft" || key === "ArrowRight")) ||
     (event.shiftKey && (key === "G" || key === "g" || key === "?")) ||
-    (meta && (key === "=" || key === "+" || key === "-" || key === "0" || key === "z" || key === "Z")) ||
+    (meta && (key === "=" || key === "+" || key === "-" || key === "0" || key === "z" || key === "Z" || key === "k" || key === "K")) ||
     (!meta && !event.shiftKey && (key === "c" || key === "v" || key === "h" || key === "p" || key === "P"));
   if (!wanted) return;
   if (meta) event.preventDefault();
@@ -1662,7 +1818,14 @@ function start(): void {
       triggerMutation();
     }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   }
-  window.addEventListener("load", () => { reportTweakUses(); schedule(); });
+  window.addEventListener("load", () => {
+    if (hideProtoNav && applyProtoNavVisibility()) {
+      lastHeight = -1;
+      reportSize();
+    }
+    reportTweakUses();
+    schedule();
+  });
   try { document.fonts?.ready?.then(() => schedule(), () => {}); } catch { /* ignore */ }
   lastHeight = pageHeight();
   postRuntime({ type: "ready", height: lastHeight });

@@ -43,6 +43,8 @@ export interface MobileBottomBarProps {
   onStartImplementation(): void;
   onOpenDevPage(): void;
   onOpenArtboard(id: string): void;
+  /** Jumps straight from overview into the first annotatable artboard with annotate mode enabled. */
+  onQuickAnnotate?(id: string): void;
 }
 
 export function MobileBottomBar({
@@ -50,6 +52,7 @@ export function MobileBottomBar({
   pagePosition, openTotal, annotate, isReadOnly, agentId, sendDisabledReason, starter, devAgents, needsSync,
   publishing, actionBusy, sendingComments, onOpenOverview, onOpenDrawer, onToggleAnnotate, onOpenComments,
   onSendPendingComments, onDeliver, onAskAgentDraft, onConfirm, onStartImplementation, onOpenDevPage, onOpenArtboard,
+  onQuickAnnotate,
 }: MobileBottomBarProps) {
   const colors = theme.colors;
   if (!current?.manifest || !workflow) return null;
@@ -108,12 +111,34 @@ export function MobileBottomBar({
   }
 
   const hasPending = openTotal > 0;
-  const middleDisabled = hasPending ? false : isReadOnly || !activeBoard || activeBoard.kind === "image";
-  const middleLabel = hasPending ? t("pendingSlot", { count: openTotal }) : annotate ? t("annotateDone") : t("commentsSlot");
-  const middleA11y = hasPending ? t("comments") : t("annotate");
+  const firstArtboard = orderedArtboards[0] ?? null;
+  const firstAnnotatable = orderedArtboards.find((board) => board.kind !== "image") ?? null;
+  const isOverview = mode?.kind === "overview";
+  const isOverviewStartReading = isOverview && !hasPending;
+  const middleDisabled = isOverviewStartReading
+    ? !firstArtboard
+    : hasPending
+      ? false
+      : isReadOnly || !activeBoard || activeBoard.kind === "image";
+  const middleLabel = hasPending
+    ? t("pendingSlot", { count: openTotal })
+    : isOverviewStartReading
+      ? t("mobileStartReading")
+      : annotate
+        ? t("annotateDone")
+        : t("commentsSlot");
+  const middleA11y = hasPending
+    ? t("comments")
+    : isOverviewStartReading
+      ? t("mobileStartReading")
+      : t("annotate");
   const onMiddle = () => {
     if (hasPending) onOpenComments();
-    else if (activeBoard && activeBoard.kind !== "image" && !isReadOnly) onToggleAnnotate();
+    else if (isOverviewStartReading) {
+      if (firstArtboard) onOpenArtboard(firstArtboard.id);
+    } else if (activeBoard && activeBoard.kind !== "image" && !isReadOnly) {
+      onToggleAnnotate();
+    }
   };
 
   const primary = (() => {
@@ -265,11 +290,58 @@ export function MobileBottomBar({
         </Pressable>
       ) : null}
 
+      {isOverview && !hasPending && !isReadOnly && firstAnnotatable ? (
+        <Pressable
+          testID="canvas-overview-annotate"
+          accessibilityRole="button"
+          accessibilityLabel={t("annotate")}
+          onPress={() => {
+            if (onQuickAnnotate) onQuickAnnotate(firstAnnotatable.id);
+            else onOpenArtboard(firstAnnotatable.id);
+          }}
+          style={({ pressed }) => ({
+            width: 44,
+            minWidth: 44,
+            height: 44,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface1,
+          })}
+        >
+          <Icon name="PenLine" size={16} color={colors.foreground} />
+        </Pressable>
+      ) : null}
+
+      {isOverview && hasPending && firstArtboard ? (
+        <Pressable
+          testID="canvas-overview-reading"
+          accessibilityRole="button"
+          accessibilityLabel={t("mobileStartReading")}
+          onPress={() => onOpenArtboard(firstArtboard.id)}
+          style={({ pressed }) => ({
+            width: 44,
+            minWidth: 44,
+            height: 44,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface1,
+          })}
+        >
+          <Icon name="BookOpen" size={16} color={colors.foreground} />
+        </Pressable>
+      ) : null}
+
       <Pressable
         testID="canvas-annotate"
         accessibilityRole="button"
         accessibilityLabel={middleA11y}
-        accessibilityState={{ disabled: middleDisabled, selected: annotate && !hasPending }}
+        accessibilityState={{ disabled: middleDisabled, selected: annotate && !hasPending && !isOverviewStartReading }}
         disabled={middleDisabled}
         onPress={onMiddle}
         style={({ pressed }) => ({
@@ -280,19 +352,25 @@ export function MobileBottomBar({
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "center",
-          gap: compactPending ? 4 : 4,
+          gap: 4,
           paddingHorizontal: compactPending ? 6 : space.sm,
           borderRadius: radius.md,
           borderWidth: 1,
-          borderColor: annotate && !hasPending ? colors.accent : colors.border,
-          backgroundColor: hasPending ? colors.surface2 : annotate && !hasPending ? colors.accent : pressed ? colors.surface2 : colors.surface1,
+          borderColor: annotate && !hasPending && !isOverviewStartReading ? colors.accent : colors.border,
+          backgroundColor: hasPending
+            ? colors.surface2
+            : annotate && !hasPending && !isOverviewStartReading
+              ? colors.accent
+              : pressed
+                ? colors.surface2
+                : colors.surface1,
           opacity: middleDisabled ? 0.45 : 1,
         })}
       >
         <Icon
-          name={hasPending ? "MessageSquareText" : "PenLine"}
+          name={hasPending ? "MessageSquareText" : isOverviewStartReading ? "BookOpen" : "PenLine"}
           size={14}
-          color={annotate && !hasPending ? colors.accentForeground : colors.foregroundMuted}
+          color={annotate && !hasPending && !isOverviewStartReading ? colors.accentForeground : colors.foregroundMuted}
         />
         {compactPendingBadge ? (
           <View
@@ -312,7 +390,7 @@ export function MobileBottomBar({
             </Text>
           </View>
         ) : (
-          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: annotate && !hasPending ? colors.accentForeground : colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: annotate && !hasPending && !isOverviewStartReading ? colors.accentForeground : colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
             {middleLabel}
           </Text>
         )}

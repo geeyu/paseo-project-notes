@@ -28,7 +28,7 @@ import {
 import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { escapeHtml } from "../../shared/html-utils";
 import { designRef, parseDesignRef } from "../../shared/links";
-import { checkPages } from "./check";
+import { checkPages, summarizeFindingsByCategory, type FindingCategory } from "./check";
 import { collectDesignCheckSources, missingFilesToFindings } from "./check-sources";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
 import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
@@ -506,9 +506,13 @@ After each round run design_check and fix every error to 0, then call design_sub
     name: "design_check",
     title: "Check a design's pages",
     description:
-      "Run the canvas's deterministic quality floor over a design's HTML pages, including the local stylesheets they link: remote/network resources, localStorage (blocked in the sandbox), icon buttons without an accessible name, missing alt text or data-dc-id, clickable controls without data-dc-id, non-semantic <div onclick>, zoom-disabled viewport, Tailwind arbitrary magic values, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, APCA/WCAG/OKLCH token contrast, UI hardcoded colors outside :root, and phone readability (an artboard without a fixed height reflows to ~390px on a phone and needs a viewport meta and a narrow-screen media query). Read-only. Run it before saying a design is done, and fix every error.",
-    input: z.object({ slug: slugOrRefSchema }),
-    async execute({ slug: rawSlug }, { agent, paseo }) {
+      "Run the canvas's deterministic quality floor over a design's HTML pages, SVG diagrams, and local stylesheets: remote/network resources, localStorage (blocked in the sandbox), unlabeled button controls, duplicate page chrome in diagram/spec artboards, SVG geometry (missing viewBox, tiny text, text overflow, connector crossing text/cards, label overlap), missing alt text or data-dc-id, non-semantic <div onclick>, zoom-disabled viewport, Tailwind arbitrary magic values, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, APCA/WCAG/OKLCH token contrast, UI hardcoded colors outside :root, and phone readability (390px reflow). Read-only. Run it before saying a design is done, and fix every error.",
+    input: z.object({
+      slug: slugOrRefSchema,
+      categories: z.array(z.enum(["html", "css", "color", "svg", "a11y"])).max(5).optional().describe("Optional finding categories to filter"),
+      artboardId: slugSchema.optional().describe("Optional single artboard id to focus findings on"),
+    }),
+    async execute({ slug: rawSlug, categories, artboardId }, { agent, paseo }) {
       let designKey: string | undefined;
       let slug: string;
       try {
@@ -519,22 +523,42 @@ After each round run design_check and fix every error to 0, then call design_sub
       const dir = designDir(agent.cwd, slug, designKey);
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
+      let artboardFile: string | undefined;
+      if (artboardId) {
+        const board = read.manifest.artboards.find((a) => a.id === artboardId);
+        if (!board) return failure(`Artboard not found: ${artboardId}`);
+        artboardFile = board.file;
+      }
       const collected = await collectDesignCheckSources(dir, read.manifest);
+      const categoryFilter = categories?.length ? new Set<FindingCategory>(categories) : null;
+      const missingFindings = missingFilesToFindings(collected.missingFiles).filter(
+        (f) => (!artboardFile || f.file === artboardFile) && (!categoryFilter || categoryFilter.has(f.category)),
+      );
       const findings = [
-        ...missingFilesToFindings(collected.missingFiles),
-        ...checkPages(collected.sources, { archetype: effectiveDesignArchetype(read.manifest) }),
+        ...missingFindings,
+        ...checkPages(collected.sources, {
+          archetype: effectiveDesignArchetype(read.manifest),
+          artboardCount: collected.artboardCount,
+          artboardTargets: collected.activeHtmlFiles,
+          ...(categories?.length ? { categories } : {}),
+          ...(artboardFile ? { artboardFile } : {}),
+        }),
       ];
       const errors = findings.filter((finding) => finding.level === "error").length;
       const warns = findings.length - errors;
+      const byCategory = summarizeFindingsByCategory(findings);
       const pageCount = collected.pages.length;
       const styleCount = collected.stylesheets.length;
       const scope = styleCount === 0 ? `${pageCount} page(s)` : `${pageCount} page(s) and ${styleCount} stylesheet(s)`;
       if (findings.length === 0) {
-        return text(`Checked ${scope} of "${slug}": no findings.`, { findings, pages: pageCount, stylesheets: styleCount });
+        return text(`Checked ${scope} of "${slug}": no findings.`, { findings, byCategory, pages: pageCount, stylesheets: styleCount });
       }
-      const lines = findings.map((finding) => `${finding.file}:${finding.line} [${finding.level}] ${finding.rule}: ${finding.message}`);
+      const lines = findings.map(
+        (finding) =>
+          `${finding.file}:${finding.line} [${finding.level}/${finding.category}] ${finding.rule}: ${finding.message}${finding.hint ? ` (hint: ${finding.hint})` : ""}`,
+      );
       const summary = `Checked ${scope} of "${slug}": ${errors} error(s), ${warns} warning(s).\n\n${lines.join("\n")}`;
-      return { text: summary, structuredContent: { findings, pages: pageCount, stylesheets: styleCount }, isError: errors > 0 };
+      return { text: summary, structuredContent: { findings, byCategory, pages: pageCount, stylesheets: styleCount }, isError: errors > 0 };
     },
   });
 

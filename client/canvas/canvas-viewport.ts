@@ -32,6 +32,7 @@ export interface CanvasViewportDeps {
   hasOpenPopover(): boolean;
   closePopover(): void;
   positionPopover(): void;
+  onViewChange?(): void;
   onAfterLayout(): void;
   recordArtboardMove(
     boardId: string,
@@ -142,6 +143,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       board.label.style.opacity = showLabels ? "1" : "0";
     }
     deps.positionPopover();
+    deps.onViewChange?.();
   }
 
   function cancelViewAnim(): void {
@@ -157,6 +159,8 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     if (byUser) {
       userMoved = true;
       pendingFocusBoardId = null;
+      readableButton.classList.remove("dc-on");
+      overviewButton.classList.remove("dc-on");
     }
     applyView();
   }
@@ -228,7 +232,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     const zoom = Math.max(0.35, Math.min(1.25, (width - 48) / placed.width));
     setView({ x: (width - placed.width * zoom) / 2 - placed.x * zoom, y: 24 - placed.y * zoom, zoom }, true);
     readableButton.classList.add("dc-on");
-    overviewButton.classList.add("dc-on");
+    overviewButton.classList.remove("dc-on");
   }
 
   function restoreOverview(): void {
@@ -239,7 +243,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       fit();
     }
     readableButton.classList.remove("dc-on");
-    overviewButton.classList.remove("dc-on");
+    overviewButton.classList.add("dc-on");
   }
 
   function zoomStep(direction: 1 | -1): void {

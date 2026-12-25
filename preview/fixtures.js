@@ -50,7 +50,7 @@ let sequence = 0;
 const nextUuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, parentId = null, workType } = {}) {
+function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, parentId = null, workType, origin, lockedFields, snapshot } = {}) {
   return {
     id: nextUuid(),
     projectId,
@@ -67,6 +67,9 @@ function note(projectId, kind, title, body, { status = "todo", high = false, pin
     completedAt: status === "done" ? updated : null,
     parentId,
     ...(workType ? { workType } : {}),
+    ...(origin ? { origin } : {}),
+    ...(lockedFields ? { lockedFields } : {}),
+    ...(snapshot ? { snapshot } : {}),
   };
 }
 
@@ -76,8 +79,36 @@ const seed = isEn
       note("prj_web", "task", "Prepare v2.0 migration checklist and rollback runbook", "List package versions, CHANGELOG highlights, and device smoke checks before tagging release.", { updated: days(1), workType: "chore" }),
       note("prj_checkout", "task", "Review checkout-service P99 load test report", "Compare Sep 18 and Sep 20 load test P99 latency to verify whether the connection pool tuning took effect.", { high: true, updated: days(3), workType: "requirement" }),
       note("__inbox__", "task", "Triage three inbox ideas into sprint tasks", "", { updated: days(2), workType: "requirement" }),
-      note("prj_release", "task", "Investigate intermittent nightly build failures in release-pipeline", "Failures cluster during container image pull, likely registry rate limiting. Add structured retry telemetry first, then tune backoff.", { status: "doing", updated: minutes(40), workType: "bug" }),
-      note("prj_monitor", "task", "Rewrite alert severity tiers for infra-monitor", "P0 pages on-call immediately, P1 posts to the ops channel, and P2 aggregates into the daily digest.", { status: "doing", pinned: true, updated: hours(5), workType: "bug" }),
+      note("prj_release", "task", "Investigate intermittent nightly build failures in release-pipeline", "Failures cluster during container image pull, likely registry rate limiting. Add structured retry telemetry first, then tune backoff.", {
+        status: "doing",
+        updated: minutes(40),
+        workType: "bug",
+        snapshot: {
+          updatedAt: minutes(12),
+          goal: "Eliminate intermittent nightly image-pull failures with structured retry telemetry and jittered backoff.",
+          authorityRefs: [
+            "design:note-preview-3/flow",
+            "docs/release-retry-runbook.md",
+          ],
+          repo: "release-pipeline",
+          branch: "fix/nightly-registry-backoff",
+          headCommit: "b2c3d4e",
+          completed: [
+            "Added registry HTTP 429/503 structured telemetry fields",
+            "Confirmed 15s timeout budget & fallback contract in flow baseline v1.0",
+          ],
+          nextSteps: [
+            "Ship capped exponential backoff with jitter in pull worker",
+            "Re-run nightly soak pipeline across 20 consecutive builds",
+          ],
+          pitfalls: [
+            "Do not retry non-idempotent manifest pushes without digest verification",
+          ],
+          verified: "unit retry matrix 18/18 green · waiting on nightly soak",
+          source: "reconciler",
+        },
+      }),
+      note("prj_monitor", "task", "Rewrite alert severity tiers for infra-monitor", "P0 pages on-call immediately, P1 posts to the ops channel, and P2 aggregates into the daily digest.", { status: "doing", pinned: true, updated: hours(5), workType: "bug", origin: "auto" }),
       note("prj_release", "task", "Run v2.4 production release & rollback drill", "", { status: "done", updated: days(4), workType: "requirement" }),
       note("prj_web", "task", "Fix product grid column width on landscape iPad", "Three columns collapsed at 1024px viewport width, clipping product titles to a single line.", { status: "done", updated: days(6), workType: "bug" }),
       note("prj_web", "task", "Document CLI --json output schema", "", { status: "done", updated: days(8), workType: "chore" }),
@@ -100,8 +131,36 @@ const seed = isEn
       note("prj_web", "task", "整理 2.0 迁移后的发布清单", "列出各个包的版本号、CHANGELOG，以及需要在真机上核对的流程。", { updated: days(1), workType: "chore" }),
       note("prj_checkout", "task", "复核 checkout-service 压测报告", "对比 9 月 18 日与 9 月 20 日两次压测的 P99，确认连接池调整是否生效。", { high: true, updated: days(3), workType: "requirement" }),
       note("__inbox__", "task", "从随手记里挑三条想法转成任务", "", { updated: days(2), workType: "requirement" }),
-      note("prj_release", "task", "排查 release-pipeline 夜间构建偶发失败", "失败都发生在拉取镜像阶段，怀疑是镜像仓库限流。先补日志，再看重试策略。", { status: "doing", updated: minutes(40), workType: "bug" }),
-      note("prj_monitor", "task", "重写 infra-monitor 的告警分级", "P0 直接电话，P1 发到值班群，P2 只进日报。", { status: "doing", pinned: true, updated: hours(5), workType: "bug" }),
+      note("prj_release", "task", "排查 release-pipeline 夜间构建偶发失败", "失败都发生在拉取镜像阶段，怀疑是镜像仓库限流。先补日志，再看重试策略。", {
+        status: "doing",
+        updated: minutes(40),
+        workType: "bug",
+        snapshot: {
+          updatedAt: minutes(12),
+          goal: "通过结构化重试日志与抖动退避策略，根治 release-pipeline 夜间拉取镜像偶发失败。",
+          authorityRefs: [
+            "design:note-preview-3/flow",
+            "docs/release-retry-runbook.md",
+          ],
+          repo: "release-pipeline",
+          branch: "fix/nightly-registry-backoff",
+          headCommit: "b2c3d4e",
+          completed: [
+            "已补充镜像仓库 HTTP 429/503 结构化观测日志",
+            "已对照核心链路架构基线 v1.0 锁定 15 秒超时与降级契约",
+          ],
+          nextSteps: [
+            "在镜像拉取 worker 落地带随机抖动的指数退避重试",
+            "连续跑满 20 轮夜间构建回归验证稳定性",
+          ],
+          pitfalls: [
+            "未校验镜像 digest 前禁止对写操作触发盲目重试",
+          ],
+          verified: "重试状态机单测 18/18 通过 · 待夜间全量流水线验收",
+          source: "reconciler",
+        },
+      }),
+      note("prj_monitor", "task", "重写 infra-monitor 的告警分级", "P0 直接电话，P1 发到值班群，P2 只进日报。", { status: "doing", pinned: true, updated: hours(5), workType: "bug", origin: "auto" }),
       note("prj_release", "task", "v2.4 发版与回滚演练", "", { status: "done", updated: days(4), workType: "requirement" }),
       note("prj_web", "task", "修复商品网格在 iPad 横屏下的列宽", "三列在 1024 px 宽时被挤压，商品标题只剩一行。", { status: "done", updated: days(6), workType: "bug" }),
       note("prj_web", "task", "补齐 CLI 的 --json 输出文档", "", { status: "done", updated: days(8), workType: "chore" }),
@@ -283,7 +342,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let dashboardCount = 0;
 
 const agents = [
-  { id: "implementation", name: pick("Implementation", "实现"), provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: pick("Builds features, fixes bugs, and runs test suites directly from task specs.", "用于写代码、改代码、修 bug、跑测试，按任务说明直接开工。") },
+  { id: "implementation", name: pick("Implementation", "实现"), provider: "claude", model: "opus-5.5", modeId: "default", thinkingOptionId: "high", notes: pick("Builds features, fixes bugs, and runs test suites directly from task specs.", "用于写代码、改代码、修 bug、跑测试，按任务说明直接开工。") },
   { id: "review", name: pick("Code Review", "审查"), provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: pick("Reviews diffs for correctness, regressions, and actionable fixes.", "用于代码审查、方案复核与风险排查，给出可执行的修改意见。") },
   { id: "gemini-neon", name: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", modeId: "ask", thinkingOptionId: "medium", notes: pick("Architecture design, technical discovery, and open-ended tradeoff analysis.", "用于架构讨论、资料调研与开放问题分析。") },
 ];
@@ -654,15 +713,27 @@ const previewDesigns = [
     summary: pick("Aligns desktop kanban, standalone filter bar, mobile review sheet, and session lifecycle.", "移动端与桌面端统一设计横条卡、任务详情与会话管理体验。"),
     commit: "c3d4e5f6a7b8",
     createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(),
-    updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(),
+    updatedAt: hours(2),
     archived: false,
     live: true,
     agentId: null,
     poolId: "prj_docs",
     poolName: pick("Design System", "设计文档"),
-    lifecycleState: "approved",
+    lifecycleState: "delivered",
     activeBaseline: "v1.0",
     workingVersion: "v1.0",
+    lastActor: "reconciler",
+    delivery: {
+      deliveredAt: hours(2),
+      commit: "c3d4e5f6a7b8",
+      branch: "feat/plugin-canvas-v023",
+      taskId: uuid(7),
+      summary: pick(
+        "Shipped unified desktop workbench, 390px mobile reader, and de-nested share bundle; verified against baseline v1.0.",
+        "已交付桌面三段式工作台、390px 移动沉浸阅读与去套娃离线分享，已对照基线 v1.0 完成核验。",
+      ),
+      actor: "reconciler",
+    },
     reportCount: 0,
     stageTitles: [pick("Canvas Bar", "画布底栏"), pick("Review Pins", "批注输入"), pick("Card Layout", "卡片重排"), pick("Share Flow", "导出重构")],
     artboardCount: 4,
@@ -688,9 +759,10 @@ const previewDesigns = [
     noteTitle: pick("Card motion choreography", "动效出现位置与权重"),
     poolId: "prj_checkout",
     poolName: pick("Checkout API", "管理平台"),
-    lifecycleState: "revising",
+    lifecycleState: "implementing",
     activeBaseline: "v1.0",
     workingVersion: "v1.1",
+    lastActor: "reconciler",
     reportCount: 0,
     stageTitles: [pick("Hero Enter", "首屏入场"), pick("Card Flip", "卡片翻转"), pick("Done Feedback", "完成反馈")],
     artboardCount: 3,
@@ -837,13 +909,115 @@ function buildInitialWorkflow(target) {
       pendingChanges: [],
     };
   }
+  if (slug === "plugin-rework") {
+    return {
+      version: 1,
+      state: target?.lifecycleState ?? "delivered",
+      workingVersion: "v1.0",
+      activeBaseline: "v1.0",
+      lastActor: "reconciler",
+      userLockedState: false,
+      updatedAt: hours(2),
+      delivery: structuredClone(target?.delivery ?? {
+        deliveredAt: hours(2),
+        commit: "c3d4e5f6a7b8",
+        branch: "feat/plugin-canvas-v023",
+        taskId: uuid(7),
+        summary: pick(
+          "Shipped unified desktop workbench, 390px mobile reader, and de-nested share bundle; verified against baseline v1.0.",
+          "已交付桌面三段式工作台、390px 移动沉浸阅读与去套娃离线分享，已对照基线 v1.0 完成核验。",
+        ),
+        actor: "reconciler",
+      }),
+      stateHistory: [
+        {
+          id: "aud-rework-01",
+          from: "approved",
+          to: "implementing",
+          actor: "reconciler",
+          reason: pick("Workspace coding activity detected across 9 canvas files.", "检测到关联工作区已有 9 个画布文件变更，自动推进为施工中。"),
+          evidence: { filesChanged: 9, taskId: uuid(7) },
+          at: hours(6),
+        },
+        {
+          id: "aud-rework-02",
+          from: "implementing",
+          to: "delivered",
+          actor: "reconciler",
+          reason: pick("Linked task completed and verification passed; automatically marked delivered.", "关联任务已完成且验收通过，自动收敛为已落地。"),
+          evidence: {
+            commit: "c3d4e5f6a7b8",
+            taskId: uuid(7),
+            filesChanged: 9,
+            quote: pick("All desktop workbench and 390px mobile reading acceptance checks passed.", "桌面工作台与 390px 移动端阅读验收条目全部通过。"),
+          },
+          at: hours(2),
+          settledDecisionIds: ["d-mobilebar01"],
+        },
+      ],
+      decisions: [
+        {
+          id: "d-mobilebar01",
+          title: pick("Keep mobile reading controls in a single bottom thumb pill?", "手机端阅读控制是否收口为底部单手拇指胶囊？"),
+          context: pick("A single floating pill preserves 88%+ vertical reading space at 390px while keeping zoom, paging, and comments within thumb reach.", "单条悬浮胶囊在 390px 屏下保留 88% 以上阅读面积，同时单手拇指可达缩放、翻页与批注。"),
+          stageId: "screens",
+          artboardId: "rework",
+          blocking: false,
+          options: [
+            { id: "thumb-pill", label: pick("Single bottom thumb pill", "底部单手拇指胶囊"), description: pick("Keeps artboards unobstructed in immersive reading mode.", "沉浸阅读模式下不遮挡画板主体。"), recommended: true },
+            { id: "two-row-bar", label: pick("Two-row top toolbar", "双行顶部工具栏"), description: pick("Always visible but consumes 96px vertical height.", "常驻可见但额外占用 96px 垂直高度。") },
+          ],
+          status: "converged",
+          chosenOptionId: "thumb-pill",
+          resolutionNote: pick("Auto-converged on delivery: adopted recommended single bottom thumb pill.", "随交付自动收敛：采纳推荐方案「底部单手拇指胶囊」。"),
+          actor: "reconciler",
+          evidence: {
+            turnId: "turn-reconcile-023",
+            commit: "c3d4e5f6a7b8",
+            taskId: uuid(7),
+            filesChanged: 9,
+            quote: pick("Shipped single-row bottom thumb pill in mobile reader and verified at 390px.", "手机端阅读器已按推荐方案落地底部单手拇指胶囊，390px 实测通过。"),
+            note: pick("Converged automatically when linked implementation shipped commit c3d4e5f.", "关联实现提交 c3d4e5f 交付后由状态对账器自动收敛。"),
+          },
+          createdAt: days(2),
+          resolvedAt: hours(2),
+        },
+      ],
+      baselines: [
+        {
+          version: "v1.0",
+          commit: "c3d4e5f6a7b8",
+          approvedAt: days(1),
+          note: pick("Baseline v1.0 locked for desktop & mobile canvas rework.", "v1.0 基线已锁定，用于桌面与移动端画布体验重构。"),
+          changes: [
+            { artboardId: "rework", stageId: "screens", kind: "modified", summary: pick("Consolidated mobile reading bar into single bottom thumb pill.", "手机端阅读控制收口为底部单手拇指胶囊。") },
+          ],
+          syncedAgentIds: [],
+        },
+      ],
+      pendingChanges: [],
+    };
+  }
   if (slug === "motion") {
     return {
       version: 1,
-      state: "revising",
+      state: target?.lifecycleState ?? "implementing",
       workingVersion: "v1.1",
       activeBaseline: "v1.0",
+      lastActor: "reconciler",
+      userLockedState: false,
       updatedAt: hours(1),
+      stateHistory: [
+        {
+          id: "aud-motion-01",
+          from: "approved",
+          to: "implementing",
+          actor: "reconciler",
+          reason: pick("Coding started in linked workspace (4 motion token files changed).", "关联工作区已开始编码（4 个动效令牌文件变更），自动推进为施工中。"),
+          evidence: { filesChanged: 4, commit: "d4e5f6a7b8c9" },
+          at: hours(1),
+        },
+      ],
       decisions: [],
       baselines: [
         { version: "v1.0", commit: "d4e5f6a7b8c9", approvedAt: days(1), note: pick("Initial motion token spec", "首版动效令牌规范"), changes: [], syncedAgentIds: [] },
@@ -1063,6 +1237,94 @@ function buildManifestFor(target, live) {
   };
 }
 
+// ── Revision snapshots & historical artboard diff helpers (for baseline/revision compare in preview) ────
+const previewRevisionsBySlug = {
+  flow: [
+    {
+      id: "r-20260922-01",
+      createdAt: days(1),
+      commit: "99a0b1c2d3e4",
+      trigger: "review",
+      commentNumbers: [1],
+      summary: pick("Before tightening timeout budget from 30s to 15s", "超时预算由 30 秒收紧至 15 秒前的初稿快照"),
+    },
+  ],
+  "plugin-rework": [
+    {
+      id: "r-20260922-02",
+      createdAt: days(1),
+      commit: "88b1c2d3e4f5",
+      trigger: "resolve",
+      commentNumbers: [1],
+      summary: pick("Before consolidating mobile reading controls into a single bottom thumb pill", "收口手机端阅读控制为底部单手拇指胶囊前的修订快照"),
+    },
+  ],
+  motion: [
+    {
+      id: "r-20260922-03",
+      createdAt: days(1),
+      commit: "77c2d3e4f5a6",
+      trigger: "review",
+      commentNumbers: [],
+      summary: pick("Initial 240ms enter curve before tightening to 160ms", "入场时长由 240ms 收紧至 160ms 前的基线快照"),
+    },
+  ],
+};
+
+function buildHistoricalArtboardHtml(html, artboard, versionLabel) {
+  let variant = html;
+  if (artboard.file === "flow.html") {
+    variant = variant
+      .replace(/Budget 15s/g, "Budget 30s")
+      .replace(/超时预算 15s/g, "超时预算 30s")
+      .replace(/at 15s instead of hanging for 30s/g, "at legacy 30s timeout threshold")
+      .replace(/弱网 15 秒触发可重试提示，避免死等 30 秒超时。/g, "弱网沿用旧 30 秒超时阈值后再提示重试。");
+  } else if (artboard.file === "retry-banner.html") {
+    variant = variant
+      .replace(/Inline Retry Banner \(Zero Cart Loss\)/g, "Legacy Toast Timeout Warning (v1.0 Draft)")
+      .replace(/顶部内联重试条（零丢单）/g, "旧版顶部超时提示（基线快照）");
+  } else if (artboard.file === "default.html") {
+    variant = variant
+      .replace(/Diagnostics complete: 3 items need attention/g, "Diagnostics complete: 4 items queued (baseline)")
+      .replace(/已完成检查，共发现 3 处待处理项/g, "已完成检查，共发现 4 处待处理项（历史快照）");
+  }
+  const badgeText = isEn ? `Historical Snapshot · ${versionLabel}` : `历史快照 · ${versionLabel}`;
+  const banner = `<div style="padding:7px 14px;background:#fef3c7;color:#92400e;border-bottom:1px solid #fcd34d;font:600 11.5px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:space-between"><span>${badgeText}</span><span>${artboard.title}</span></div>`;
+  return variant.replace("<body>", `<body>${banner}`);
+}
+
+// ── Live workspace state subscription bridge (no-op empty subscription + in-memory push) ────────────────
+let workspaceStateVersion = 1;
+const workspaceStateListeners = new Set();
+
+function emitWorkspaceState(workspaceId = "*", reason = "reconciled") {
+  workspaceStateVersion += 1;
+  const event = {
+    version: workspaceStateVersion,
+    workspaceId,
+    reason,
+    at: new Date().toISOString(),
+  };
+  for (const listener of [...workspaceStateListeners]) {
+    if (listener.workspaceId === "*" || workspaceId === "*" || listener.workspaceId === workspaceId) {
+      try { listener.onEvent(event); } catch { /* ignore preview listener errors */ }
+    }
+  }
+  globalThis.__emitPreviewSubscription?.("project-notes.watch-workspace-state", event);
+  return event;
+}
+
+/** In-memory subscription stand-in supporting `watchWorkspaceStateSub` (`project-notes.watch-workspace-state`). */
+export function subscribe(contractOrName, input, onEvent) {
+  const name = typeof contractOrName === "string" ? contractOrName : contractOrName?.name ?? "";
+  if (name !== "project-notes.watch-workspace-state" || typeof onEvent !== "function") {
+    return () => {};
+  }
+  const entry = { workspaceId: input?.workspaceId ?? "*", onEvent };
+  workspaceStateListeners.add(entry);
+  return () => workspaceStateListeners.delete(entry);
+}
+
 // ── Read-only LAN share / export fixtures ───────────────────────────────────────────────────────────────
 const previewExports = [
   {
@@ -1103,10 +1365,11 @@ const previewHostCandidates = [
 let previewShareConfig = { mode: "lan" };
 
 function resolveTargetDesign(input) {
-  const live = input.workspaceId.startsWith("pn:key:");
-  const workspaceKey = live ? input.workspaceId.slice(7) : input.workspaceId.startsWith("pn:snap:") ? input.workspaceId.slice(8) : null;
-  const target = previewDesigns.find(design => (workspaceKey ? design.key === workspaceKey : true) && design.slug === input.slug)
-    ?? previewDesigns.find(design => design.slug === input.slug)
+  const wsId = typeof input?.workspaceId === "string" ? input.workspaceId : "";
+  const live = wsId.startsWith("pn:key:");
+  const workspaceKey = live ? wsId.slice(7) : wsId.startsWith("pn:snap:") ? wsId.slice(8) : null;
+  const target = previewDesigns.find(design => (workspaceKey ? design.key === workspaceKey : true) && design.slug === input?.slug)
+    ?? previewDesigns.find(design => design.slug === input?.slug)
     ?? previewDesigns[0];
   return { live, workspaceKey, target };
 }
@@ -1466,16 +1729,111 @@ export async function call(method, input) {
       return { revision: workflowState.revision, config: structuredClone(workflowState.config), defaults: structuredClone(workflowsDefaults), issues: [] };
     }
 
-    case "project-notes.reconcile-now": {
-      const taskCount = [...boards.values()].flatMap(b => b.items).filter(i => !i.deletedAt && i.kind === "task").length;
+    case "project-notes.watch-workspace-state":
       return {
-        scope: input.scope ?? "all",
-        dryRun: Boolean(input.dryRun),
-        checkedTasks: taskCount,
-        checkedDesigns: previewDesigns.length,
-        changedCount: 0,
-        actions: [],
-        ranAt: new Date(NOW).toISOString(),
+        version: workspaceStateVersion,
+        workspaceId: input?.workspaceId ?? "*",
+        reason: "reconciled",
+        at: new Date(NOW).toISOString(),
+      };
+
+    case "project-notes.reconcile-now": {
+      const dryRun = Boolean(input?.dryRun);
+      const scope = input?.scope ?? "all";
+      const allTasks = [...boards.values()].flatMap(b => b.items).filter(i => !i.deletedAt && i.kind === "task");
+      const activeDesigns = previewDesigns.filter(design => !design.archived);
+      const actions = [];
+      const now = new Date().toISOString();
+
+      for (const design of activeDesigns) {
+        const wf = getWorkflowFor(design);
+        if (wf.userLockedState) continue;
+        const linkedTask = design.noteId ? allTasks.find(t => t.id === design.noteId) : null;
+
+        // Deterministic Rule 3: approved design with a linked task in `doing` advances to `implementing`.
+        if (wf.state === "approved" && linkedTask && linkedTask.status === "doing") {
+          const reason = pick(
+            `Linked task “${linkedTask.title}” is in progress`,
+            `关联任务「${linkedTask.title}」正在施工中`,
+          );
+          actions.push({
+            entity: "design",
+            id: `${design.key}/${design.slug}`,
+            title: design.title,
+            action: "transitioned",
+            from: "approved",
+            to: "implementing",
+            reason,
+            applied: !dryRun,
+          });
+          if (!dryRun) {
+            wf.state = "implementing";
+            wf.lastActor = "reconciler";
+            wf.updatedAt = now;
+            wf.stateHistory = [
+              ...(wf.stateHistory ?? []),
+              {
+                id: `aud-rec-${Date.now().toString(36).slice(-6)}`,
+                from: "approved",
+                to: "implementing",
+                actor: "reconciler",
+                reason,
+                evidence: { taskId: linkedTask.id },
+                at: now,
+              },
+            ].slice(-40);
+            design.lifecycleState = "implementing";
+            design.lastActor = "reconciler";
+            design.updatedAt = now;
+          }
+        }
+
+        // Deterministic Rule 2: approved/delivered design converges remaining open decisions not reopened by user.
+        if ((wf.state === "approved" || wf.state === "delivered") && !wf.userLockedState) {
+          for (const decision of wf.decisions) {
+            if (decision.status !== "open" || decision.actor === "user") continue;
+            const rec = decision.options.find(opt => opt.recommended) ?? decision.options[0];
+            const reason = pick(
+              "Design is approved/delivered; converging remaining open decision",
+              "设计稿已定稿/落地，按推荐口径收敛残留待拍板决策",
+            );
+            actions.push({
+              entity: "decision",
+              id: `${design.key}/${design.slug}#${decision.id}`,
+              title: decision.title,
+              action: "converged",
+              from: "open",
+              to: "converged",
+              reason,
+              applied: !dryRun,
+            });
+            if (!dryRun) {
+              decision.status = "converged";
+              decision.actor = "reconciler";
+              decision.chosenOptionId = rec?.id ?? null;
+              decision.resolutionNote = reason;
+              decision.resolvedAt = now;
+              decision.evidence = { note: reason };
+            }
+          }
+          if (!dryRun) {
+            design.openDecisions = wf.decisions.filter(d => d.status === "open").length;
+          }
+        }
+      }
+
+      if (!dryRun && actions.length > 0) {
+        emitWorkspaceState(input?.workspaceId ?? "*", "reconciled");
+      }
+
+      return {
+        scope,
+        dryRun,
+        checkedTasks: allTasks.length,
+        checkedDesigns: activeDesigns.length,
+        changedCount: actions.length,
+        actions,
+        ranAt: now,
       };
     }
 
@@ -1506,11 +1864,27 @@ export async function call(method, input) {
         target.noteTitle = input.noteId ? [...boards.values()].flatMap(b => b.items).find(item => item.id === input.noteId)?.title ?? target.noteTitle : undefined;
       }
       if (input.lifecycleState !== undefined) {
+        const wf = getWorkflowFor(target);
+        const prev = wf.state;
         target.lifecycleState = input.lifecycleState;
-        if (input.lifecycleState === "approved" && !target.activeBaseline) target.activeBaseline = target.workingVersion ?? "v1.0";
+        target.lastActor = "user";
+        wf.state = input.lifecycleState;
+        wf.lastActor = "user";
+        if ((prev === "delivered" || prev === "implementing") && input.lifecycleState !== prev) {
+          wf.userLockedState = true;
+        }
+        if (input.lifecycleState !== "delivered") {
+          wf.delivery = null;
+          target.delivery = null;
+        }
+        if (input.lifecycleState === "approved" && !target.activeBaseline) {
+          target.activeBaseline = target.workingVersion ?? "v1.0";
+          wf.activeBaseline = target.activeBaseline;
+        }
       }
       if (input.archived !== undefined) target.archived = Boolean(input.archived);
       target.updatedAt = new Date(NOW).toISOString();
+      emitWorkspaceState("*", "design");
       return { key: target.key, slug: target.slug, title: target.title, poolId: target.poolId ?? null, noteId: target.noteId ?? null, lifecycleState: target.lifecycleState, archived: Boolean(target.archived), updatedAt: target.updatedAt };
     }
 
@@ -1565,6 +1939,62 @@ export async function call(method, input) {
     case "project-notes.canvas.get_design": {
       const { live, workspaceKey, target } = resolveTargetDesign(input);
       const manifest = buildManifestFor(target, live);
+      const workflow = structuredClone(getWorkflowFor(target));
+      const reports = reportsForDesign(target?.slug ?? input.slug);
+      const revisions = structuredClone(previewRevisionsBySlug[target?.slug ?? input.slug] ?? []);
+      const directory = live
+        ? `~/.paseo/plugin-data/paseo-project-notes/designs/${workspaceKey ?? "note-preview-1"}`
+        : "~/.paseo/plugin-data/paseo-project-notes/designs/note-preview-2";
+      const stages = manifest.stages ?? [{ id: "screens", title: pick("01 Screens", "01 页面设计"), kind: "screens", order: 0 }];
+
+      if (input.baselineVersion) {
+        const revisionMatch = revisions.find(rev => rev.id === input.baselineVersion);
+        const baselineIdx = workflow.baselines.findIndex(b => b.version === input.baselineVersion);
+        const baselineMatch = baselineIdx >= 0 ? workflow.baselines[baselineIdx] : null;
+        if (!revisionMatch && !baselineMatch) {
+          throw new Error(pick(`Baseline or revision not found: ${input.baselineVersion}`, `找不到历史基线或修订快照：${input.baselineVersion}`));
+        }
+        const versionTag = revisionMatch ? `preview-rev-${revisionMatch.id}` : `preview-baseline-${baselineMatch.version}`;
+        const historicalArtboards = manifest.artboards.map(artboard => {
+          const baseHtml = previewArtboardHtml[artboard.file] ?? previewArtboardHtml["default.html"];
+          return {
+            ...artboard,
+            kind: "html",
+            html: buildHistoricalArtboardHtml(baseHtml, artboard, input.baselineVersion),
+            image: null,
+            error: null,
+            version: versionTag,
+            source: `preview-source-${input.baselineVersion}`,
+          };
+        });
+        const snapshotWorkflow = baselineMatch
+          ? {
+              ...workflow,
+              state: "approved",
+              activeBaseline: baselineMatch.version,
+              workingVersion: baselineMatch.version,
+              pendingChanges: [],
+              baselines: workflow.baselines.slice(0, baselineIdx + 1),
+            }
+          : workflow;
+        return {
+          slug: input.slug,
+          directory,
+          manifest,
+          error: null,
+          commentsError: null,
+          artboards: historicalArtboards,
+          comments: [],
+          tweakValues: {},
+          version: versionTag,
+          stages,
+          workflow: snapshotWorkflow,
+          reports,
+          devAgents: [],
+          revisions,
+        };
+      }
+
       const artboards = manifest.artboards.map(artboard => ({
         ...artboard,
         kind: "html",
@@ -1575,16 +2005,12 @@ export async function call(method, input) {
         source: "preview-source",
       }));
       const comments = structuredClone(getCommentsFor(target, live));
-      const workflow = structuredClone(getWorkflowFor(target));
-      const reports = reportsForDesign(target?.slug ?? input.slug);
       const devAgents = target?.slug === "flow"
         ? [{ agentId: "agent_7c21e0", title: pick("Investigate nightly build flake", "排查夜间构建失败"), status: "running", syncedVersion: null }]
         : [];
       return {
         slug: input.slug,
-        directory: live
-          ? `~/.paseo/plugin-data/paseo-project-notes/designs/${workspaceKey ?? "note-preview-1"}`
-          : "~/.paseo/plugin-data/paseo-project-notes/designs/note-preview-2",
+        directory,
         manifest,
         error: null,
         commentsError: null,
@@ -1592,11 +2018,11 @@ export async function call(method, input) {
         comments,
         tweakValues: {},
         version: "preview-v1",
-        stages: manifest.stages ?? [{ id: "screens", title: pick("01 Screens", "01 页面设计"), kind: "screens", order: 0 }],
+        stages,
         workflow,
         reports,
         devAgents,
-        revisions: [],
+        revisions,
       };
     }
 
@@ -1716,20 +2142,82 @@ export async function call(method, input) {
       return { decision: structuredClone(decision), workflow: structuredClone(wf) };
     }
 
-    case "project-notes.canvas.reopen_decision": {
+    case "project-notes.canvas.reopen_decision":
+    case "project-notes.design-reopen-decision": {
       const { target } = resolveTargetDesign(input);
       const wf = getWorkflowFor(target);
       const decision = wf.decisions.find(d => d.id === input.decisionId);
       if (decision) {
         decision.status = "open";
         decision.resolvedAt = null;
+        delete decision.resolutionNote;
+        decision.actor = "user";
       }
+      if (wf.state === "approved" || wf.state === "delivered") {
+        wf.userLockedState = true;
+      }
+      wf.updatedAt = new Date().toISOString();
       if (target) target.openDecisions = wf.decisions.filter(d => d.status === "open").length;
+      emitWorkspaceState("*", "design");
       return { decisionId: input.decisionId, status: "open" };
     }
 
     case "project-notes.canvas.undo_reconcile":
-      return { restoredState: "in_review", reopenedDecisions: 0 };
+    case "project-notes.design-undo-reconcile": {
+      const { target } = resolveTargetDesign(input);
+      const wf = getWorkflowFor(target);
+      const history = wf.stateHistory ?? [];
+      let latestAudit = null;
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i].actor === "reconciler" && history[i].to === wf.state) {
+          latestAudit = history[i];
+          break;
+        }
+      }
+      const prevState = wf.state;
+      const restoredState = latestAudit?.from
+        ?? (wf.state === "delivered" ? "implementing" : wf.state === "implementing" ? "approved" : "in_review");
+      const reopenDecisionsFlag = input?.reopenDecisions !== false;
+      let reopenedDecisions = 0;
+      if (reopenDecisionsFlag && latestAudit?.settledDecisionIds?.length) {
+        const idSet = new Set(latestAudit.settledDecisionIds);
+        for (const d of wf.decisions) {
+          if (idSet.has(d.id) && d.status !== "open") {
+            d.status = "open";
+            d.resolvedAt = null;
+            delete d.resolutionNote;
+            d.actor = "user";
+            reopenedDecisions += 1;
+          }
+        }
+      }
+      const now = new Date().toISOString();
+      wf.state = restoredState;
+      wf.lastActor = "user";
+      wf.userLockedState = true;
+      if (restoredState !== "delivered") wf.delivery = null;
+      wf.updatedAt = now;
+      wf.stateHistory = [
+        ...history,
+        {
+          id: `aud-undo-${Date.now().toString(36).slice(-6)}`,
+          from: prevState,
+          to: restoredState,
+          actor: "user",
+          reason: pick("User undid automatic reconciliation and locked design state.", "用户撤回自动对账推进并锁定设计状态。"),
+          at: now,
+        },
+      ].slice(-40);
+      if (target) {
+        target.lifecycleState = restoredState;
+        target.lastActor = "user";
+        if (restoredState !== "delivered") target.delivery = null;
+        target.openDecisions = wf.decisions.filter(d => d.status === "open").length;
+        target.updatedAt = now;
+      }
+      emitWorkspaceState("*", "design");
+      return { restoredState, reopenedDecisions };
+    }
 
     case "project-notes.canvas.sync_revision_to_dev": {
       const { target } = resolveTargetDesign(input);
@@ -1755,6 +2243,7 @@ export async function call(method, input) {
         artboardCount: count,
         summary: pick(`Quality gate passed across ${count} artboards (0 errors, 0 warnings).`, `质量检查通过：共 ${count} 张画板（0 错误，0 警告）。`),
         checkedAt: new Date(NOW).toISOString(),
+        byCategory: { html: 0, css: 0, color: 0, svg: 0, a11y: 0 },
         externalUiGate: { status: "skipped", message: pick("External UI gate skipped in preview sandbox.", "预览沙箱已跳过外部 UI 门禁。") },
         issues: [],
       };

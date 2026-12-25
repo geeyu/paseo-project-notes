@@ -23,7 +23,14 @@ import {
 import { registerHandlers } from "../server/canvas/handlers";
 import { approveDesign, getDesign, submitReview, syncRevisionToDev } from "../shared/canvas/rpc";
 import { runCli, type CliDeps } from "../server/cli";
+import { AdminService } from "../server/admin-service";
+import * as canvasStore from "../server/canvas/store";
+import { LinkStore } from "../server/links";
+import { StateReconciler } from "../server/reconciler";
+import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
+import { TaxonomyStore } from "../server/taxonomy";
+import { findUntranslated } from "./i18n-audit";
 
 const CJK = /[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿！-｠]/;
 const tempDirs: string[] = [];
@@ -351,5 +358,516 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     } finally {
       store.close();
     }
+  });
+
+  it("keeps cleaned server modules (including server/reconciler.ts) at zero // i18n-ignore debt", async () => {
+    const root = path.resolve(import.meta.dirname, "..");
+    const zeroDebtFiles = [
+      "server/reconciler.ts",
+      "server/files.ts",
+      "server/report-server.ts",
+      "server/report.ts",
+      "server/design-library.ts",
+      "server/canvas/handlers.ts",
+      "server/cli-admin.ts",
+    ];
+    for (const rel of zeroDebtFiles) {
+      const content = await readFile(path.join(root, rel), "utf8");
+      const matches = content.match(/i18n-ignore/g) ?? [];
+      expect(matches, `${rel} must remain at zero i18n-ignore annotations`).toHaveLength(0);
+    }
+    // server/cli.ts retains at most 1 documented legacy Chinese CLI input alias guard.
+    const cliContent = await readFile(path.join(root, "server/cli.ts"), "utf8");
+    expect((cliContent.match(/i18n-ignore/g) ?? []).length).toBeLessThanOrEqual(1);
+    expect(findUntranslated(root, [path.join(root, "server/reconciler.ts")])).toEqual([]);
+  });
+
+  it("outputs bilingual English (zero CJK) and Chinese copy in StateReconciler.onTaskCompleted", async () => {
+    const runScenario = async (lang: "en" | "zh-CN") => {
+      if (lang === "en") useEnglish();
+      else useChinese();
+
+      const home = await makeTemp(`pn-i18n-rec-done-${lang}-`);
+      const env = { ...process.env, PASEO_HOME: home };
+      const pluginData = path.join(home, "plugin-data", "paseo-project-notes");
+      const boards = new BoardStore(path.join(pluginData, "boards"));
+      const taxonomy = new TaxonomyStore(pluginData);
+      const links = new LinkStore({ env });
+      const stateBus = new WorkspaceStateBus();
+      const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+      const reconciler = new StateReconciler({ boards, taxonomy, links, stateBus, env, debounceMs: 0 });
+
+      try {
+        // Case 1: 1 open decision (tests singular pluralization in en)
+        const d1 = await admin.createDesign({
+          slug: "checkout-single",
+          title: "Checkout Single",
+          archetype: "ui",
+          artboards: [{ id: "home", title: "Home", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d1.designId,
+          id: "d-single",
+          title: "Button radius",
+          options: [{ id: "r12", label: "12px", recommended: true }],
+        });
+        await admin.transitionDesign({ designId: d1.designId, action: "submit_review" });
+        const t1 = await admin.mutateTask({
+          action: "create",
+          title: "Ship Checkout Flow",
+          status: "done",
+          linkDesignIds: [d1.designId],
+        });
+        const actions1 = await reconciler.onTaskCompleted(t1.task!.id);
+        const wf1 = await canvasStore.readWorkflow(d1.directory, "checkout-single", d1.key, env);
+
+        // Case 2: 2 open decisions (tests plural form in en)
+        const d2 = await admin.createDesign({
+          slug: "checkout-plural",
+          title: "Checkout Plural",
+          archetype: "ui",
+          artboards: [{ id: "home", title: "Home", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d2.designId,
+          id: "d-plur01",
+          title: "Layout density",
+          options: [{ id: "compact", label: "Compact", recommended: true }],
+        });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d2.designId,
+          id: "d-plur02",
+          title: "Toast timeout",
+          options: [{ id: "t3", label: "3s", recommended: true }],
+        });
+        await admin.transitionDesign({ designId: d2.designId, action: "submit_review" });
+        const t2 = await admin.mutateTask({
+          action: "create",
+          title: "Ship Multi Decision Flow",
+          status: "done",
+          linkDesignIds: [d2.designId],
+        });
+        const actions2 = await reconciler.onTaskCompleted(t2.task!.id);
+
+        // Case 3: 0 open decisions
+        const d3 = await admin.createDesign({
+          slug: "checkout-clean",
+          title: "Checkout Clean",
+          archetype: "ui",
+          artboards: [{ id: "home", title: "Home", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.transitionDesign({ designId: d3.designId, action: "submit_review" });
+        const t3 = await admin.mutateTask({
+          action: "create",
+          title: "Ship Clean Flow",
+          status: "done",
+          linkDesignIds: [d3.designId],
+        });
+        const actions3 = await reconciler.onTaskCompleted(t3.task!.id);
+
+        return { actions1, wf1, actions2, actions3 };
+      } finally {
+        boards.close();
+      }
+    };
+
+    const enRes = await runScenario("en");
+    expect(enRes.actions1).toHaveLength(1);
+    expect(enRes.actions1[0]!.reason).toBe(
+      "Linked task “Ship Checkout Flow” completed; automatically converged to delivered (and settled 1 open decision)",
+    );
+    expect(enRes.actions2[0]!.reason).toBe(
+      "Linked task “Ship Multi Decision Flow” completed; automatically converged to delivered (and settled 2 open decisions)",
+    );
+    expect(enRes.actions3[0]!.reason).toBe(
+      "Linked task “Ship Clean Flow” completed; automatically converged to delivered",
+    );
+    const enHistoryReason = enRes.wf1.stateHistory?.at(-1)?.reason ?? "";
+    const enDeliverySummary = enRes.wf1.delivery?.summary ?? "";
+    const enResolutionNote = enRes.wf1.decisions.find((d) => d.id === "d-single")?.resolutionNote ?? "";
+    expect(enHistoryReason).toBe("Linked task “Ship Checkout Flow” completed");
+    expect(enDeliverySummary).toBe("Automatically marked delivered on completion of task “Ship Checkout Flow”");
+    expect(enResolutionNote).toBe("Automatically marked delivered on completion of task “Ship Checkout Flow”");
+    for (const text of [
+      enRes.actions1[0]!.reason,
+      enRes.actions2[0]!.reason,
+      enRes.actions3[0]!.reason,
+      enHistoryReason,
+      enDeliverySummary,
+      enResolutionNote,
+    ]) {
+      expect(text).not.toMatch(CJK);
+    }
+
+    const zhRes = await runScenario("zh-CN");
+    expect(zhRes.actions1[0]!.reason).toBe(
+      "关联任务「Ship Checkout Flow」已完成，自动收敛为已落地（并收敛 1 条待拍板决策）",
+    );
+    expect(zhRes.actions2[0]!.reason).toBe(
+      "关联任务「Ship Multi Decision Flow」已完成，自动收敛为已落地（并收敛 2 条待拍板决策）",
+    );
+    expect(zhRes.actions3[0]!.reason).toBe("关联任务「Ship Clean Flow」已完成，自动收敛为已落地");
+    expect(zhRes.wf1.stateHistory?.at(-1)?.reason).toBe("关联任务「Ship Checkout Flow」已完成");
+    expect(zhRes.wf1.delivery?.summary).toBe("随任务「Ship Checkout Flow」完成自动标记已落地");
+    expect(zhRes.wf1.decisions.find((d) => d.id === "d-single")?.resolutionNote).toBe(
+      "随任务「Ship Checkout Flow」完成自动标记已落地",
+    );
+  });
+
+  it("outputs bilingual English (zero CJK) and Chinese copy across StateReconciler.reconcileAll and reconcileWorkspace", async () => {
+    const runAllScenario = async (lang: "en" | "zh-CN") => {
+      if (lang === "en") useEnglish();
+      else useChinese();
+
+      const home = await makeTemp(`pn-i18n-rec-all-${lang}-`);
+      const env = { ...process.env, PASEO_HOME: home };
+      const pluginData = path.join(home, "plugin-data", "paseo-project-notes");
+      const boards = new BoardStore(path.join(pluginData, "boards"));
+      const taxonomy = new TaxonomyStore(pluginData);
+      const links = new LinkStore({ env });
+      const stateBus = new WorkspaceStateBus();
+      const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+      const reconciler = new StateReconciler({ boards, taxonomy, links, stateBus, env, debounceMs: 0 });
+
+      try {
+        // Rule 1a: all linked tasks done + 1 open decision
+        const d1a = await admin.createDesign({
+          slug: "rule1-tasks",
+          title: "Rule1 Tasks",
+          archetype: "ui",
+          artboards: [{ id: "home", title: "Home", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d1a.designId,
+          id: "d-r1a01",
+          title: "Pagination size",
+          options: [{ id: "p20", label: "20", recommended: true }],
+        });
+        await admin.transitionDesign({ designId: d1a.designId, action: "submit_review" });
+        await admin.mutateTask({
+          action: "create",
+          title: "Finalize Payment API",
+          status: "done",
+          linkDesignIds: [d1a.designId],
+        });
+
+        // Rule 1b: passed compare report with blank summary + 2 open decisions
+        const d1b = await admin.createDesign({
+          slug: "rule1-verify",
+          title: "Rule1 Verify",
+          archetype: "ui",
+          artboards: [{ id: "home", title: "Home", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d1b.designId,
+          id: "d-r1b01",
+          title: "Font scale",
+          options: [{ id: "m", label: "Medium", recommended: true }],
+        });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d1b.designId,
+          id: "d-r1b02",
+          title: "Badge style",
+          options: [{ id: "pill", label: "Pill", recommended: true }],
+        });
+        await admin.transitionDesign({ designId: d1b.designId, action: "submit_review" });
+        await admin.mutateDesign({
+          op: "add_report",
+          designId: d1b.designId,
+          title: "Visual QA",
+          kind: "verify",
+          format: "compare",
+          compare: { verdict: "pass", summary: "   ", pairs: [], checklist: [] },
+        });
+
+        // Rule 2a: approved design with open decision having recommended option
+        const d2a = await admin.createDesign({
+          slug: "rule2-approved",
+          title: "Rule2 Approved",
+          archetype: "spec",
+          artboards: [{ id: "arch", title: "Arch", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await canvasStore.reconcileDesignWorkflow(
+          d2a.directory,
+          "rule2-approved",
+          { targetState: "approved", actor: "user", reason: "Approved for implementation" },
+          "2026-12-25T09:00:00.000Z",
+          d2a.key,
+          env,
+        );
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d2a.designId,
+          id: "d-r2a01",
+          title: "Storage engine",
+          options: [{ id: "sqlite", label: "SQLite", recommended: true }, { id: "pg", label: "PostgreSQL" }],
+        });
+
+        // Rule 2b: delivered design with open decision without recommended option
+        const d2b = await admin.createDesign({
+          slug: "rule2-delivered",
+          title: "Rule2 Delivered",
+          archetype: "spec",
+          artboards: [{ id: "arch", title: "Arch", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.transitionDesign({ designId: d2b.designId, action: "mark_delivered", summary: "v1 shipped" });
+        await admin.mutateDesign({
+          op: "add_decision",
+          designId: d2b.designId,
+          id: "d-r2b01",
+          title: "Cache provider",
+          options: [{ id: "redis", label: "Redis" }],
+        });
+
+        // Rule 3: approved design with linked doing task
+        const d3 = await admin.createDesign({
+          slug: "rule3-doing",
+          title: "Rule3 Doing",
+          archetype: "ui",
+          artboards: [{ id: "cart", title: "Cart", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await canvasStore.reconcileDesignWorkflow(
+          d3.directory,
+          "rule3-doing",
+          { targetState: "approved", actor: "user", reason: "Approved" },
+          "2026-12-25T09:00:00.000Z",
+          d3.key,
+          env,
+        );
+        await admin.mutateTask({
+          action: "create",
+          title: "Build Cart UI",
+          status: "doing",
+          linkDesignIds: [d3.designId],
+        });
+
+        // Rule 4: doing task whose linked design is already delivered with commit proof
+        const d4 = await admin.createDesign({
+          slug: "rule4-delivered",
+          title: "Rule4 Delivered",
+          archetype: "ui",
+          artboards: [{ id: "hdr", title: "Header", width: 1440 }],
+          bindCurrentSpace: false,
+        });
+        await admin.transitionDesign({
+          designId: d4.designId,
+          action: "mark_delivered",
+          commit: "abc1234",
+          summary: "Header shipped",
+        });
+        const t4 = await admin.mutateTask({
+          action: "create",
+          title: "Close Out Header",
+          status: "doing",
+          linkDesignIds: [d4.designId],
+        });
+
+        const report = await reconciler.reconcileAll({ dryRun: false });
+        const [wf1a, wf1b, wf2a, wf2b, wf3] = await Promise.all([
+          canvasStore.readWorkflow(d1a.directory, "rule1-tasks", d1a.key, env),
+          canvasStore.readWorkflow(d1b.directory, "rule1-verify", d1b.key, env),
+          canvasStore.readWorkflow(d2a.directory, "rule2-approved", d2a.key, env),
+          canvasStore.readWorkflow(d2b.directory, "rule2-delivered", d2b.key, env),
+          canvasStore.readWorkflow(d3.directory, "rule3-doing", d3.key, env),
+        ]);
+
+        // Also test deterministic workspace rules (changedFiles=1, commitChanged, approved->implementing) + auto-register dryRun/applied
+        const dWs = await admin.createDesign({
+          slug: "ws-approved",
+          title: "WS Approved",
+          archetype: "ui",
+          artboards: [{ id: "main", title: "Main", width: 1440 }],
+          workspaceId: "wks_i18n_det",
+          bindCurrentSpace: true,
+        });
+        await canvasStore.reconcileDesignWorkflow(
+          dWs.directory,
+          "ws-approved",
+          { targetState: "approved", actor: "user", reason: "Approved" },
+          "2026-12-25T09:00:00.000Z",
+          dWs.key,
+          env,
+        );
+        const tWs1 = await admin.mutateTask(
+          { action: "create", title: "Todo One", status: "todo", bindCurrentSpace: true },
+          { workspaceId: "wks_i18n_det" },
+        );
+        let probeCalls = 0;
+        const wsReconciler = new StateReconciler({
+          boards,
+          taxonomy,
+          links,
+          stateBus,
+          env,
+          debounceMs: 0,
+          probeGit: async () => {
+            probeCalls += 1;
+            return probeCalls === 1
+              ? { branch: "feat/i18n", headCommit: "1111111", changedFiles: 1, changedPaths: ["a.ts"], repoName: "repo" }
+              : { branch: "feat/i18n", headCommit: "2222222", changedFiles: 3, changedPaths: ["a.ts", "b.ts", "c.ts"], repoName: "repo" };
+          },
+          planWithLlm: async () => null,
+        });
+        const fakePaseo = {
+          workspaces: {
+            list: async () => ({
+              entries: [
+                { id: "wks_i18n_det", workspaceDirectory: "/tmp/repo-det", projectId: "prj_1" },
+                { id: "wks_i18n_auto", workspaceDirectory: "/tmp/repo-auto", projectId: "prj_1" },
+              ],
+            }),
+          },
+          agents: { list: async () => ({ entries: [] }) },
+        } as never;
+        const wsRep1 = await wsReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_det", paseo: fakePaseo });
+
+        const tWs2 = await admin.mutateTask(
+          { action: "create", title: "Todo Two", status: "todo", bindCurrentSpace: true },
+          { workspaceId: "wks_i18n_det" },
+        );
+        const wsRep2 = await wsReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_det", paseo: fakePaseo });
+
+        const autoReconciler = new StateReconciler({
+          boards,
+          taxonomy,
+          links,
+          stateBus,
+          env,
+          debounceMs: 0,
+          probeGit: async () => ({ branch: "feat/auto", headCommit: "3333333", changedFiles: 3, changedPaths: ["a.ts", "b.ts", "c.ts"], repoName: "repo" }),
+          planWithLlm: async () => ({
+            shouldRegisterTask: true,
+            taskCreate: { title: "Auto Task", workType: "requirement", priority: "normal", summary: "Substantive changes" },
+            taskUpdates: [],
+            designUpdates: [],
+          }),
+        });
+        const autoDry = await autoReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_auto", paseo: fakePaseo, dryRun: true });
+        const autoApplied = await autoReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_auto", paseo: fakePaseo, dryRun: false });
+
+        return {
+          ids: { d1a: d1a.designId, d1b: d1b.designId, d2a: d2a.designId, d2b: d2b.designId, d3: d3.designId, t4: t4.task!.id, dWs: dWs.designId, tWs1: tWs1.task!.id, tWs2: tWs2.task!.id },
+          report,
+          wf1a,
+          wf1b,
+          wf2a,
+          wf2b,
+          wf3,
+          wsRep1,
+          wsRep2,
+          autoDry,
+          autoApplied,
+        };
+      } finally {
+        boards.close();
+      }
+    };
+
+    const en = await runAllScenario("en");
+    const enAction = (id: string) => en.report.actions.find((a) => a.id === id)!;
+    expect(enAction(en.ids.d1a).reason).toBe("All linked tasks completed (latest: “Finalize Payment API”) (also converged 1 open decision)");
+    expect(enAction(en.ids.d1b).reason).toBe("Design has a passing verification report (also converged 2 open decisions)");
+    expect(enAction(en.ids.d2a).reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
+    expect(enAction(en.ids.d2b).reason).toBe("Design is delivered; converging remaining open decisions");
+    expect(enAction(en.ids.d3).reason).toBe("Linked task “Build Cart UI” is in progress");
+    expect(enAction(en.ids.t4).reason).toBe("All linked designs are verified and delivered; automatically closing task");
+
+    expect(en.wf1a.stateHistory?.at(-1)?.reason).toBe("All linked tasks completed (latest: “Finalize Payment API”)");
+    expect(en.wf1a.delivery?.summary).toBe("All linked tasks completed (latest: “Finalize Payment API”)");
+    expect(en.wf1a.decisions.find((d) => d.id === "d-r1a01")?.resolutionNote).toBe("All linked tasks completed (latest: “Finalize Payment API”)");
+
+    expect(en.wf1b.stateHistory?.at(-1)?.reason).toBe("Design has a passing verification report");
+    expect(en.wf1b.delivery?.summary).toBe("Design has a passing verification report");
+    expect(en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.resolutionNote).toBe("Design has a passing verification report");
+
+    expect(en.wf2a.stateHistory?.at(-1)?.reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
+    expect(en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote).toBe(
+      "Design is approved; converging remaining open decisions using recommended/default options: adopted recommended option “SQLite”",
+    );
+    expect(en.wf2b.stateHistory?.at(-1)?.reason).toBe("Design is delivered; converging remaining open decisions");
+    expect(en.wf2b.decisions.find((d) => d.id === "d-r2b01")?.resolutionNote).toBe("Design is delivered; converging remaining open decisions");
+    expect(en.wf3.stateHistory?.at(-1)?.reason).toBe("Linked task “Build Cart UI” is in progress");
+
+    expect(en.wsRep1.actions.find((a) => a.id === en.ids.tWs1)?.reason).toBe(
+      "Workspace has code changes (1 file); automatically moved to in progress",
+    );
+    expect(en.wsRep1.actions.find((a) => a.id === en.ids.dWs)?.reason).toBe(
+      "Coding started in linked workspace (1 file changed)",
+    );
+    expect(en.wsRep2.actions.find((a) => a.id === en.ids.tWs2)?.reason).toBe(
+      "Workspace has code changes (3 files / new commit); automatically moved to in progress",
+    );
+    expect(en.autoDry.actions[0]?.reason).toBe(
+      "Substantive engineering progress detected; would automatically create task and bind to current workspace",
+    );
+    expect(en.autoApplied.actions[0]?.reason).toBe(
+      "Substantive engineering progress detected; automatically created task and bound to current workspace",
+    );
+
+    const allEnglishOutputs = [
+      ...en.report.actions.map((a) => a.reason),
+      ...en.wsRep1.actions.map((a) => a.reason),
+      ...en.wsRep2.actions.map((a) => a.reason),
+      ...en.autoDry.actions.map((a) => a.reason),
+      ...en.autoApplied.actions.map((a) => a.reason),
+      en.wf1a.stateHistory?.at(-1)?.reason ?? "",
+      en.wf1a.delivery?.summary ?? "",
+      en.wf1a.decisions.find((d) => d.id === "d-r1a01")?.resolutionNote ?? "",
+      en.wf1b.stateHistory?.at(-1)?.reason ?? "",
+      en.wf1b.delivery?.summary ?? "",
+      en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.resolutionNote ?? "",
+      en.wf2a.stateHistory?.at(-1)?.reason ?? "",
+      en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote ?? "",
+      en.wf2b.stateHistory?.at(-1)?.reason ?? "",
+      en.wf2b.decisions.find((d) => d.id === "d-r2b01")?.resolutionNote ?? "",
+      en.wf3.stateHistory?.at(-1)?.reason ?? "",
+    ];
+    for (const text of allEnglishOutputs) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(text).not.toMatch(CJK);
+    }
+
+    const zh = await runAllScenario("zh-CN");
+    const zhAction = (id: string) => zh.report.actions.find((a) => a.id === id)!;
+    expect(zhAction(zh.ids.d1a).reason).toBe("关联任务「Finalize Payment API」已全部完成（同时收敛 1 条待拍板决策）");
+    expect(zhAction(zh.ids.d1b).reason).toBe("设计稿已附通过验收的报告（同时收敛 2 条待拍板决策）");
+    expect(zhAction(zh.ids.d2a).reason).toBe("设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策");
+    expect(zhAction(zh.ids.d2b).reason).toBe("设计稿已落地，收敛残留待拍板决策");
+    expect(zhAction(zh.ids.d3).reason).toBe("关联任务「Build Cart UI」正在施工中");
+    expect(zhAction(zh.ids.t4).reason).toBe("关联设计稿已全部验收交付，自动收口任务状态");
+
+    expect(zh.wf1a.delivery?.summary).toBe("关联任务「Finalize Payment API」已全部完成");
+    expect(zh.wf1b.delivery?.summary).toBe("设计稿已附通过验收的报告");
+    expect(zh.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote).toBe(
+      "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策：采纳推荐项「SQLite」",
+    );
+    expect(zh.wf2b.decisions.find((d) => d.id === "d-r2b01")?.resolutionNote).toBe("设计稿已落地，收敛残留待拍板决策");
+    expect(zh.wf3.stateHistory?.at(-1)?.reason).toBe("关联任务「Build Cart UI」正在施工中");
+
+    expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.tWs1)?.reason).toBe(
+      "工作区已有代码改动（1 个文件），自动推进为进行中",
+    );
+    expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.dWs)?.reason).toBe(
+      "关联工作区已开始编码（1 个文件变更）",
+    );
+    expect(zh.wsRep2.actions.find((a) => a.id === zh.ids.tWs2)?.reason).toBe(
+      "工作区已有代码改动（3 个文件 / 新提交），自动推进为进行中",
+    );
+    expect(zh.autoDry.actions[0]?.reason).toBe("检测到实质工程推进，拟自动立项并绑定当前工作区");
+    expect(zh.autoApplied.actions[0]?.reason).toBe("检测到实质工程推进，自动立项并绑定当前工作区");
   });
 });

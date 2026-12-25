@@ -31,7 +31,7 @@ import {
 import { inferDesignIntent } from "../../shared/canvas/intent";
 import { escapeHtml } from "../../shared/html-utils";
 import { designRef } from "../../shared/links";
-import { checkPages } from "../canvas/check";
+import { checkPages, summarizeFindingsByCategory, type FindingCategory } from "../canvas/check";
 import { collectDesignCheckSources, missingFilesToFindings } from "../canvas/check-sources";
 import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "../canvas/color-gate";
 import { compressToWebp } from "../canvas/compress";
@@ -410,17 +410,38 @@ export async function checkDesign(runtime: AdminRuntime, raw: AdminDesignCheckIn
   const resolved = await resolveDesign(runtime, target, ctx);
   const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, runtime.env);
   if (!read.manifest) throw new AdminError("NOT_FOUND", read.error);
+  let artboardFile: string | undefined;
+  if (input.artboardId) {
+    const board = read.manifest.artboards.find((a) => a.id === input.artboardId);
+    if (!board) throw new AdminError("NOT_FOUND", `Artboard not found: ${input.artboardId}`);
+    artboardFile = board.file;
+  }
   const collected = await collectDesignCheckSources(resolved.dir, read.manifest);
   const archetype = effectiveDesignArchetype(read.manifest);
-  const findings = [...missingFilesToFindings(collected.missingFiles), ...checkPages(collected.sources, { archetype })];
+  const categoryFilter = input.categories?.length ? new Set<FindingCategory>(input.categories) : null;
+  const missingFindings = missingFilesToFindings(collected.missingFiles).filter(
+    (f) => (!artboardFile || f.file === artboardFile) && (!categoryFilter || categoryFilter.has(f.category)),
+  );
+  const findings = [
+    ...missingFindings,
+    ...checkPages(collected.sources, {
+      archetype,
+      artboardCount: collected.artboardCount,
+      artboardTargets: collected.activeHtmlFiles,
+      ...(input.categories?.length ? { categories: input.categories } : {}),
+      ...(artboardFile ? { artboardFile } : {}),
+    }),
+  ];
   const errors = findings.filter(f => f.level === "error").length;
   const warnings = findings.length - errors;
+  const byCategory = summarizeFindingsByCategory(findings);
   return {
     designId: resolved.designId,
     pages: collected.pages.length,
     stylesheets: collected.stylesheets.length,
     errors,
     warnings,
+    byCategory,
     findings,
   };
 }

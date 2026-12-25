@@ -87,9 +87,10 @@ Match the archetype and board count strictly to the user's request — never dum
 
 Rules shared across all modes:
 
+- **Content-only artboards (canvas owns the chrome)**: for \`diagram\` and \`spec\` designs, the Design Canvas host already renders artboard tabs, chapter navigation, theme chrome, and motion controls. **NEVER** duplicate a \`01~06\` cross-page navigation bar (\`.html\` / \`data-dc-link\` tabs) or redundant replay-motion / theme-toggle buttons at the top of \`diagram\`/\`spec\` artboards (\`duplicate-page-shell\`; in-page \`#anchor\` links remain allowed, and \`ui\` prototypes still build their own real product shell).
 - **Never pack unrelated stages into one giant document.** Declare \`stages\` with \`kind\` one of \`concept\` / \`structure\` / \`flow\` / \`screens\` / \`delivery\` / \`custom\` and set \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
 - Record key open decisions with \`design_mutate(op="add_decision")\` and attach visual or verification reports with \`design_mutate(op="add_report")\` so the user can review them block by block on desktop or phone.
-- After every round, run \`design_check\` and fix every error to 0, then call \`design_transition(action="submit_review")\` so the user's phone bottom bar immediately shows 待确认.
+- After every round, run \`design_check\` (supports optional \`categories\` / \`artboardId\` filters) and fix every error to 0, then call \`design_transition(action="submit_review")\` so the user's phone bottom bar immediately shows 待确认. Inspect baseline/revision diffs with \`pm_get(entity="design", id="<designId>", include=["diff"])\`.
 - When revising, keep existing \`data-dc-id\` values; do not delete obsolete artboards — move them to group \`99 作废\`.
 
 ## Writing pages
@@ -153,10 +154,20 @@ before handing off and fix every error it reports.
   \`storyOrder\`. On the infinite whiteboard (and exported offline share), presenters can press
   \`S\` for progressive "reveal next" camera gliding, \`L\` for the laser pointer, and \`D\` for
   ephemeral drawing ink.
+- SVG geometry & diagram layout: every diagram \`<svg>\` must declare a valid \`viewBox="0 0 W H"\`
+  (\`svg-missing-viewbox\`); keep SVG text >= 10px (prefer 11-14px, < 8px is an error) and sized to
+  fit inside its card/pill without overflowing (\`svg-tiny-text\`, \`svg-text-overflow\`); leave **>= 48px**
+  spacing between node cards (**>= 80px** for channels carrying connector labels); route connectors
+  around cards and labels so lines never cross text or cut through intermediate node cards
+  (\`svg-connector-crosses-text\`, \`svg-connector-crosses-box\`, \`svg-label-overlap\`); if a label sits
+  directly on a connector, paint an opaque background pill \`<rect>\` *after* the connector and *before*
+  the \`<text>\`.
 - Controls: use \`<button>\` for actions and \`<a>\` for navigation (never bare \`<div onclick>\`);
   never disable viewport pinch-zoom (\`user-scalable=no\` / \`maximum-scale=1\`); avoid Tailwind
-  arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); icon-only buttons need \`aria-label\`;
-  \`<img>\` needs \`alt\`; phone touch targets >= 44×44px; clickable controls need \`data-dc-id\`.
+  arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); **every \`<button>\` and \`[role="button"]\` must
+  carry visible text, non-empty \`aria-label\`, \`title\`, \`aria-labelledby\`, \`<img alt>\`, or
+  \`<svg><title>\`** (\`unlabeled-control\` is a blocking error); \`<img>\` needs \`alt\`; phone touch
+  targets >= 44×44px; clickable controls need \`data-dc-id\`.
 - Keyboard and motion: \`:focus-visible\` shows a ring immediately (never \`outline: none\` without
   replacement); animate only \`transform\` and \`opacity\`; never write \`transition: all\`; add a
   \`@media (prefers-reduced-motion: reduce)\` fallback for every animation.

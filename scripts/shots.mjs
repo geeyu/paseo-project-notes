@@ -111,8 +111,17 @@ const views = {
     settleMs: 900,
     act: async (page, device) => {
       if (device !== "desktop") return;
-      // Zoom out to show all 4 connected artboards and directional Bézier connectors in one frame.
-      const overviewBtn = page.getByRole("button", { name: lang === "en" ? "Overview" : "总览", exact: true }).first();
+      // Ensure whiteboard mode is active (avoiding the topbar's Overview mode button), then click the
+      // whiteboard camera capsule's Overview button inside `.dc-root` to frame all 4 connected artboards.
+      const boardRoot = page.locator(".dc-root");
+      if (!(await boardRoot.count())) {
+        const boardModeBtn = page.getByRole("button", { name: lang === "en" ? "Board" : "白板", exact: true }).first();
+        if (await boardModeBtn.count()) {
+          await boardModeBtn.click();
+          await page.waitForTimeout(350);
+        }
+      }
+      const overviewBtn = boardRoot.getByRole("button", { name: lang === "en" ? "Overview" : "总览", exact: true }).first();
       if (await overviewBtn.count()) {
         await overviewBtn.click();
         await page.waitForTimeout(350);

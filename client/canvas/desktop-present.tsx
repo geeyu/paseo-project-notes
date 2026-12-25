@@ -2,12 +2,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
+import { effectiveDesignArchetype, type Anchor, type Comment, type CommentStatus } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
 import type { LinkTitle, Picked, Pin } from "../../shared/canvas/runtime-protocol";
 import { changeMarkKey, groupArtboardsByStage, pendingChangeOf } from "../../shared/canvas/view";
 import { toneColor } from "../kit";
 import { FONT } from "./desktop-report";
+import { DiagramLightbox } from "./diagram-lightbox";
 import { PresentCommentPopover, type PresentPopover } from "./present-popover";
 import {
   SlideFrame,
@@ -44,9 +45,23 @@ export interface DesktopPresentProps {
   onUpdateComment?(id: string, patch: { body?: string; status?: CommentStatus }): Promise<Comment>;
   /** Deletes a comment directly from Presentation Mode. */
   onDeleteComment?(id: string): Promise<void>;
+  /** Registers an Escape-layer closer while the inspection lightbox is open. */
+  registerLightboxClose?(close: (() => void) | null): void;
+  /** Registers a foreground Escape handler (comment popover / annotate tool) above compare & drawer layers. */
+  registerStageEscape?(handler: (() => boolean) | null): void;
+  /** Opens the workspace command palette when triggered from inside a slide iframe. */
+  onOpenCommandPalette?(): void;
 }
 
 const PRESENT_WINDOW_RADIUS = 2;
+
+type ViewportPreset = "native" | "desktop" | "tablet" | "mobile";
+const VIEWPORT_PRESETS: ReadonlyArray<{ key: ViewportPreset; width: number | null; labelKey: string }> = [
+  { key: "native", width: null, labelKey: "viewportNative" },
+  { key: "desktop", width: 1440, labelKey: "viewportDesktop" },
+  { key: "tablet", width: 768, labelKey: "viewportTablet" },
+  { key: "mobile", width: 390, labelKey: "viewportMobile" },
+];
 
 function toPin(comment: Comment): Pin {
   return {
@@ -86,6 +101,9 @@ export function DesktopPresent({
   onAddComment,
   onUpdateComment,
   onDeleteComment,
+  registerLightboxClose,
+  registerStageEscape,
+  onOpenCommandPalette,
 }: DesktopPresentProps) {
   const { colors } = theme;
   const muted = colors.foregroundMuted;
@@ -98,6 +116,8 @@ export function DesktopPresent({
   const canAnnotate = !readOnly && Boolean(onAddComment);
 
   const [zoom, setZoom] = useState<"fit" | "actual">("fit");
+  const [viewportPreset, setViewportPreset] = useState<ViewportPreset>("native");
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [presentTool, setPresentTool] = useState<"preview" | "comment">("preview");
   const [modHeld, setModHeld] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -181,6 +201,44 @@ export function DesktopPresent({
     () => view.artboards.map((board) => ({ file: board.file, artboard: board.id, title: board.title.slice(0, 120) })),
     [view.artboards],
   );
+
+  const viewportOverride = useMemo(
+    () => VIEWPORT_PRESETS.find((preset) => preset.key === viewportPreset)?.width ?? null,
+    [viewportPreset],
+  );
+  const hideProtoNav = useMemo(() => effectiveDesignArchetype(view.manifest) !== "ui", [view.manifest]);
+
+  useEffect(() => {
+    if (!registerLightboxClose) return;
+    registerLightboxClose(lightboxIndex !== null ? () => setLightboxIndex(null) : null);
+    return () => registerLightboxClose(null);
+  }, [lightboxIndex, registerLightboxClose]);
+
+  useEffect(() => {
+    if (!registerStageEscape) return;
+    if (!popover && presentTool !== "comment") {
+      registerStageEscape(null);
+      return;
+    }
+    registerStageEscape(() => {
+      if (popover) {
+        closePopover();
+        return true;
+      }
+      if (presentTool === "comment") {
+        setPresentTool("preview");
+        return true;
+      }
+      return false;
+    });
+    return () => registerStageEscape(null);
+  }, [closePopover, popover, presentTool, registerStageEscape]);
+
+  useEffect(() => {
+    if (lightboxIndex !== null && lightboxIndex >= slides.length) {
+      setLightboxIndex(null);
+    }
+  }, [lightboxIndex, slides.length]);
 
   const slideIndexById = useMemo(
     () => new Map(slides.map((slide) => [slide.artboard.id, slide.index])),
@@ -323,13 +381,15 @@ export function DesktopPresent({
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || lightboxIndex !== null) return;
       const key = event.key;
       if (key === "Escape") {
+        // When hosted inside DesktopWorkspace, unified Escape ordering runs via registerStageEscape.
+        if (registerStageEscape) return;
         if (
           typeof document !== "undefined" &&
           document.querySelector?.(
-            '[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]',
+            '[data-testid="confirm-backdrop"], [data-testid="command-palette"], [data-testid="topbar-menu-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]',
           )
         ) {
           return;
@@ -395,7 +455,7 @@ export function DesktopPresent({
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, [canAnnotate, closePopover, popover, presentTool, stepSlide]);
+  }, [canAnnotate, closePopover, lightboxIndex, popover, presentTool, registerStageEscape, stepSlide]);
 
   useEffect(() => {
     if (Platform.OS !== "web") return;
@@ -455,9 +515,22 @@ export function DesktopPresent({
   );
 
   const handleSlideKey = useCallback(
-    (key: string) => {
+    (key: string, meta = false) => {
+      if (meta && key.toLowerCase() === "k") {
+        onOpenCommandPalette?.();
+        return;
+      }
       if (key === "Escape") {
-        if (popover) closePopover();
+        if (
+          typeof document !== "undefined" &&
+          typeof KeyboardEvent === "function" &&
+          document.querySelector?.('[data-testid="topbar-menu-backdrop"], [data-testid="command-palette"], [data-testid="confirm-backdrop"]')
+        ) {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          return;
+        }
+        if (lightboxIndex !== null) setLightboxIndex(null);
+        else if (popover) closePopover();
         else if (presentTool === "comment") setPresentTool("preview");
       } else if (key === "ArrowLeft") {
         stepSlide(-1);
@@ -465,7 +538,7 @@ export function DesktopPresent({
         stepSlide(1);
       }
     },
-    [closePopover, popover, presentTool, stepSlide],
+    [closePopover, lightboxIndex, onOpenCommandPalette, popover, presentTool, stepSlide],
   );
 
   const handleStepPick = useCallback(
@@ -617,6 +690,52 @@ export function DesktopPresent({
           <Text style={{ color: muted, fontSize: FONT.meta }}>{t("desktopPresentHint")}</Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <View
+            testID="present-viewport-switcher"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 2,
+              padding: 3,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface0,
+            }}
+          >
+            {VIEWPORT_PRESETS.map((preset) => {
+              const selected = viewportPreset === preset.key;
+              const label = t(preset.labelKey);
+              return (
+                <Pressable
+                  key={preset.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                  accessibilityState={{ selected }}
+                  onPress={() => setViewportPreset(preset.key)}
+                  style={{
+                    minHeight: 26,
+                    paddingHorizontal: 8,
+                    borderRadius: 6,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: selected ? accentSoft : "transparent",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: selected ? accentText : muted,
+                      fontSize: FONT.meta,
+                      fontWeight: selected ? "600" : "500",
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
           {canAnnotate ? (
             <View
               style={{
@@ -746,9 +865,9 @@ export function DesktopPresent({
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 8,
-                    minHeight: 46,
-                    paddingHorizontal: 16,
-                    paddingVertical: 8,
+                    minHeight: 40,
+                    paddingHorizontal: 14,
+                    paddingVertical: 6,
                     borderBottomWidth: 1,
                     borderBottomColor: colors.border,
                     borderTopLeftRadius: 13,
@@ -760,7 +879,7 @@ export function DesktopPresent({
               >
                 <View
                   style={{
-                    paddingHorizontal: 8,
+                    paddingHorizontal: 7,
                     paddingVertical: 2,
                     borderRadius: 6,
                     backgroundColor: accentSoft,
@@ -772,8 +891,8 @@ export function DesktopPresent({
                     {pageNum}
                   </Text>
                 </View>
-                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                  <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>
+                <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
+                  <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
                     {artboard.title}
                   </Text>
                   {stageTitle ? (
@@ -799,46 +918,31 @@ export function DesktopPresent({
                     </Text>
                   </View>
                 ) : null}
-                {canAnnotate ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${artboard.title} · ${t("desktopPresentAnnotateToggle")}`}
-                    accessibilityState={{ selected: presentTool === "comment" }}
-                    onPress={() =>
-                      setPresentTool((current) => {
-                        const next = current === "comment" ? "preview" : "comment";
-                        if (next === "preview") closePopover();
-                        return next;
-                      })
-                    }
-                    style={({ pressed }) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 4,
-                      minHeight: 28,
-                      paddingHorizontal: 9,
-                      borderRadius: 7,
-                      borderWidth: 1,
-                      borderColor: presentTool === "comment" ? warningLine : colors.border,
-                      backgroundColor: presentTool === "comment" ? warningSoft : pressed ? colors.surface2 : colors.surface0,
-                    })}
-                  >
-                    <Icon
-                      name="MessageSquarePlus"
-                      size={13}
-                      color={presentTool === "comment" ? warningText : colors.foregroundMuted}
-                    />
-                    <Text
-                      style={{
-                        color: presentTool === "comment" ? warningText : colors.foreground,
-                        fontSize: FONT.meta,
-                        fontWeight: "600",
-                      }}
-                    >
-                      {t("desktopPresentAnnotateToggle")}
-                    </Text>
-                  </Pressable>
-                ) : null}
+                <Pressable
+                  testID={`present-lightbox-${artboard.id}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t("lightboxOpen")} · ${artboard.title}`}
+                  onPress={() => {
+                    closePopover();
+                    setLightboxIndex(index);
+                  }}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    minHeight: 26,
+                    paddingHorizontal: 8,
+                    borderRadius: 7,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                  })}
+                >
+                  <Icon name="ZoomIn" size={13} color={colors.foregroundMuted} />
+                  <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                    {t("lightboxOpen")}
+                  </Text>
+                </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t("desktopPresentAnnotateFor", { title: artboard.title })}
@@ -847,8 +951,8 @@ export function DesktopPresent({
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 5,
-                    minHeight: 28,
-                    paddingHorizontal: 9,
+                    minHeight: 26,
+                    paddingHorizontal: 8,
                     borderRadius: 7,
                     borderWidth: 1,
                     borderColor: colors.border,
@@ -866,6 +970,8 @@ export function DesktopPresent({
                 artboard={artboard}
                 mounted={isSlideMounted(index, artboard.id)}
                 zoom={zoom}
+                viewportOverride={viewportOverride}
+                hideProtoNav={hideProtoNav}
                 readOnly={!canAnnotate}
                 toolMode={presentTool}
                 modHeld={modHeld}
@@ -1088,6 +1194,21 @@ export function DesktopPresent({
           )
         : null,
       popoverOverlay,
+      lightboxIndex !== null ? (
+        <DiagramLightbox
+          theme={theme}
+          t={t}
+          slides={slides}
+          activeIndex={lightboxIndex}
+          hideProtoNav={hideProtoNav}
+          onChangeIndex={(next) => {
+            setLightboxIndex(next);
+            const target = slides[next];
+            if (target) onActiveArtboardChange?.(target.artboard.id);
+          }}
+          onClose={() => setLightboxIndex(null)}
+        />
+      ) : null,
     );
   }
   return (
@@ -1101,6 +1222,21 @@ export function DesktopPresent({
       }}
     >
       <View style={{ width: "100%", maxWidth: 1680 }}>{content}</View>
+      {lightboxIndex !== null ? (
+        <DiagramLightbox
+          theme={theme}
+          t={t}
+          slides={slides}
+          activeIndex={lightboxIndex}
+          hideProtoNav={hideProtoNav}
+          onChangeIndex={(next) => {
+            setLightboxIndex(next);
+            const target = slides[next];
+            if (target) onActiveArtboardChange?.(target.artboard.id);
+          }}
+          onClose={() => setLightboxIndex(null)}
+        />
+      ) : null}
     </View>
   );
 }

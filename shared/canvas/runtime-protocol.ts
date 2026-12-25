@@ -72,6 +72,7 @@ export type ToRuntime =
       scale: number;
       viewport?: { width: number; height: number };
       center?: boolean;
+      preservePan?: boolean;
     }
   /**
    * The phone viewer's annotate mode: a tap that stays a tap names the element under it and posts
@@ -101,8 +102,8 @@ export type ToRuntime =
   | { mark: typeof PROTOCOL_MARK; type: "link-titles"; entries: LinkTitle[] }
   /** Host modifier key (Cmd/Ctrl) held: flips Comment/Move <-> Interact, or Preview -> Temp Annotate. */
   | { mark: typeof PROTOCOL_MARK; type: "interact-hold"; on: boolean }
-  /** Configures host-level interaction behavior (native scrolling, Cmd/Ctrl annotate in Preview, pins in Preview). */
-  | { mark: typeof PROTOCOL_MARK; type: "host-options"; nativeScroll?: boolean; metaAnnotate?: boolean; showPinsInPreview?: boolean }
+  /** Configures host-level interaction behavior (native scrolling, Cmd/Ctrl annotate in Preview, pins in Preview, proto nav cleanup). */
+  | { mark: typeof PROTOCOL_MARK; type: "host-options"; nativeScroll?: boolean; metaAnnotate?: boolean; showPinsInPreview?: boolean; hideProtoNav?: boolean }
   /** Step the active comment pick up (+1) or down (-1) the element granularity chain. */
   | { mark: typeof PROTOCOL_MARK; type: "pick-step"; delta: 1 | -1 }
   /** Live motion inspector controls: playback speed (1 / 0.25 / 0.1), reduced-motion simulation, and replay trigger. */
@@ -220,5 +221,9 @@ export const fromRuntimeSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("interact-hold"), on: z.boolean() }),
   /** Cross-artboard shared prototype state mutated inside the iframe via `window.__dcState`. */
   z.object({ ...base, type: z.literal("dc-state-update"), state: z.record(z.string().max(120), z.unknown()) }),
+  /** Single tap on non-interactive page background (used by mobile viewer to toggle immersive reading mode). */
+  z.object({ ...base, type: z.literal("tap") }),
+  /** Horizontal edge swipe gesture on phone viewer to navigate between artboards. */
+  z.object({ ...base, type: z.literal("swipe"), delta: z.union([z.literal(-1), z.literal(1)]) }),
 ]);
 export type FromRuntime = z.infer<typeof fromRuntimeSchema>;

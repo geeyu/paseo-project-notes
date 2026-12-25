@@ -34,6 +34,8 @@ export interface SlideFrameProps {
   artboard: ArtboardItem;
   mounted: boolean;
   zoom: "fit" | "actual";
+  viewportOverride?: number | null;
+  hideProtoNav?: boolean;
   readOnly: boolean;
   toolMode: "preview" | "comment";
   modHeld: boolean;
@@ -51,7 +53,7 @@ export interface SlideFrameProps {
   onPin(payload: { artboardId: string; id: string; anchorRect: ScreenBox }): void;
   onInteractHold(on: boolean): void;
   onNavigate(dest: { file?: string; artboard?: string }): void;
-  onKey(key: string): void;
+  onKey(key: string, meta?: boolean): void;
 }
 
 export function SlideFrame({
@@ -59,6 +61,8 @@ export function SlideFrame({
   artboard,
   mounted,
   zoom,
+  viewportOverride = null,
+  hideProtoNav = false,
   readOnly,
   toolMode,
   modHeld,
@@ -73,7 +77,12 @@ export function SlideFrame({
   onKey,
 }: SlideFrameProps) {
   const { colors } = theme;
-  const boardWidth = artboard.width && artboard.width > 0 ? artboard.width : 1280;
+  const boardWidth =
+    viewportOverride && viewportOverride > 0
+      ? viewportOverride
+      : artboard.width && artboard.width > 0
+        ? artboard.width
+        : 1280;
   const isPhone = boardWidth <= 520;
   const defaultHeight = isPhone ? 844 : 760;
   const [measuredHeight, setMeasuredHeight] = useState<number>(defaultHeight);
@@ -91,7 +100,7 @@ export function SlideFrame({
   const availW = containerWidth > 0 ? Math.max(280, containerWidth - (isPhone ? 48 : 0)) : boardWidth;
   // Responsive desktop pages (!height) expand smoothly to fill wide cards at native 1:1 sharpness;
   // narrower viewports scale down cleanly without horizontal overflow; fixed slides & phones stay centered.
-  const expandToFill = zoom === "fit" && !isPhone && !artboard.height && availW > boardWidth;
+  const expandToFill = zoom === "fit" && !viewportOverride && !isPhone && !artboard.height && availW > boardWidth;
   const renderWidth = expandToFill ? availW : boardWidth;
   const scale = zoom === "actual" ? 1 : Math.min(1, availW / renderWidth);
   const scaledW = Math.round(renderWidth * scale);
@@ -108,6 +117,7 @@ export function SlideFrame({
   const latestRef = useRef({
     artboardId: artboard.id,
     scale,
+    hideProtoNav,
     readOnly,
     toolMode,
     modHeld,
@@ -123,6 +133,7 @@ export function SlideFrame({
   latestRef.current = {
     artboardId: artboard.id,
     scale,
+    hideProtoNav,
     readOnly,
     toolMode,
     modHeld,
@@ -144,6 +155,7 @@ export function SlideFrame({
       nativeScroll: true,
       metaAnnotate: !cur.readOnly,
       showPinsInPreview: !cur.readOnly,
+      hideProtoNav: cur.hideProtoNav,
     });
     post({ type: "mode", mode: cur.readOnly ? "preview" : cur.toolMode });
     post({ type: "zoom", zoom: cur.scale });
@@ -173,9 +185,10 @@ export function SlideFrame({
       nativeScroll: true,
       metaAnnotate: !readOnly,
       showPinsInPreview: !readOnly,
+      hideProtoNav,
     });
     post({ type: "mode", mode: readOnly ? "preview" : toolMode });
-  }, [post, readOnly, toolMode]);
+  }, [hideProtoNav, post, readOnly, toolMode]);
 
   useEffect(() => {
     if (!readyRef.current) return;
@@ -264,7 +277,7 @@ export function SlideFrame({
           ...(message.artboard ? { artboard: message.artboard } : {}),
         });
       } else if (message.type === "key") {
-        cur.onKey(message.key);
+        cur.onKey(message.key, message.meta);
       }
     };
     window.addEventListener("message", onMessage);

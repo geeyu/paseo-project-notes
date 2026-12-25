@@ -717,7 +717,8 @@ describe("Agent 12-tool contract, links query, dsn-* dev-agent sync, CLI & MCP",
       // Symlinked outside CSS and HTML must NOT be read
       expect(gate.issues.some((i) => i.code === "network-css")).toBe(false);
       expect(gate.issues.some((i) => i.code === "network-fetch")).toBe(false);
-      expect(gate.issues.some((i) => i.code === "missing-file" && i.artboardId === "p2")).toBe(true);
+      expect(gate.issues.some((i) => i.code === "path-outside-design" && i.artboardId === "p2")).toBe(true);
+      expect(gate.issues.some((i) => i.code === "path-outside-design" && i.file === "styles/escape.css")).toBe(true);
 
       // Relative CSS from a nested page resolves against path.dirname(pagePath)
       await writeFile(path.join(dir, "pages", "nested.css"), ".small { font-size: 8px; }", "utf8");

@@ -53,7 +53,7 @@ export const ADMIN_TOOL_DESCRIPTIONS = {
   pm_query:
     "List and filter projects, repos, tasks, ideas, prompts, designs, spaces, links, reports, or active read-only shares.",
   pm_get:
-    "Read full details, body/manifest, workflow/decisions, open comments, reports, and bidirectional links for one project, task, idea, prompt, design, or Space.",
+    "Read full details, body/manifest, workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space.",
   pm_project:
     "Create, update, bind code repositories to, or delete logical projects (pools). Projects may hold 0 repositories for pure planning/design domains. Refuses deleting a project with active tasks or linked designs (PROJECT_IN_USE).",
   pm_task:
@@ -67,7 +67,7 @@ export const ADMIN_TOOL_DESCRIPTIONS = {
   design_mutate:
     "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), or `rename`.",
   design_check:
-    "Run deterministic HTML5/CSS checks over a design's artboards and local stylesheets (offline self-containment, data-dc-id anchors, 390px phone reflow, APCA/WCAG/OKLCH token contrast, accessibility, reduced-motion, font size >= 12px). Fix all errors before submitting for review.",
+    "Run deterministic HTML5/CSS/SVG/a11y checks over a design's artboards and local stylesheets (offline self-containment, duplicate page chrome in diagram/spec, SVG geometry/overflow/crossing/overlap, unlabeled button controls, data-dc-id anchors, 390px phone reflow, APCA/WCAG/OKLCH token contrast, reduced-motion, font size >= 12px). Supports optional `categories` and `artboardId` filters. Fix all errors before submitting for review.",
   design_transition:
     "Move a design to `in_review` (`submit_review`), start a revision (`start_revision`), or toggle manual archive (`archive` / `unarchive`). Agents cannot approve or lock baselines; only the user can.",
   design_share:

@@ -377,30 +377,60 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
   };
 }
 
-/** Reads a design's workflow decisions and attached report bodies for the single-design share workbench. */
+/** Reads a design's workflow decisions, delivery proof and attached report bodies for the single-design share workbench. */
 async function readDesignShareExtras(designDir: string): Promise<{ workflow: ReportWorkflow; reports: ReportAttachedReport[] }> {
   const state = await readDesignState(designDir);
+  const rawDelivery = state.workflow.delivery;
+  const delivery = rawDelivery
+    ? sanitizeLocalPaths({
+        deliveredAt: rawDelivery.deliveredAt,
+        ...(rawDelivery.commit ? { commit: rawDelivery.commit } : {}),
+        ...(rawDelivery.branch ? { branch: rawDelivery.branch } : {}),
+        ...(rawDelivery.taskId ? { taskId: rawDelivery.taskId } : {}),
+        ...(rawDelivery.summary ? { summary: rawDelivery.summary } : {}),
+        actor: rawDelivery.actor ?? "reconciler",
+      })
+    : rawDelivery === null
+      ? null
+      : undefined;
   const workflow: ReportWorkflow = {
     state: state.workflow.state,
     ...(state.workflow.activeBaseline !== undefined ? { activeBaseline: state.workflow.activeBaseline } : {}),
     ...(state.workflow.workingVersion ? { workingVersion: state.workflow.workingVersion } : {}),
-    decisions: state.workflow.decisions.map(decision => ({
-      id: decision.id,
-      title: decision.title,
-      ...(decision.context ? { context: decision.context } : {}),
-      ...(decision.stageId ? { stageId: decision.stageId } : {}),
-      ...(decision.artboardId ? { artboardId: decision.artboardId } : {}),
-      blocking: decision.blocking,
-      options: decision.options.map(option => ({
-        id: option.id,
-        label: option.label,
-        ...(option.description ? { description: option.description } : {}),
-        ...(option.recommended !== undefined ? { recommended: option.recommended } : {}),
-      })),
-      status: decision.status,
-      ...(decision.chosenOptionId !== undefined ? { chosenOptionId: decision.chosenOptionId } : {}),
-      ...(decision.resolutionNote ? { resolutionNote: decision.resolutionNote } : {}),
-    })),
+    ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
+    ...(delivery !== undefined ? { delivery } : {}),
+    decisions: state.workflow.decisions.map(decision => {
+      const rawEv = decision.evidence;
+      const safeEvidence = rawEv
+        ? sanitizeLocalPaths({
+            ...(rawEv.turnId ? { turnId: rawEv.turnId } : {}),
+            ...(rawEv.quote ? { quote: rawEv.quote } : {}),
+            ...(rawEv.commit ? { commit: rawEv.commit } : {}),
+            ...(rawEv.taskId ? { taskId: rawEv.taskId } : {}),
+            ...(typeof rawEv.filesChanged === "number" ? { filesChanged: rawEv.filesChanged } : {}),
+            ...(rawEv.note ? { note: rawEv.note } : {}),
+          })
+        : undefined;
+      return {
+        id: decision.id,
+        title: decision.title,
+        ...(decision.context ? { context: decision.context } : {}),
+        ...(decision.stageId ? { stageId: decision.stageId } : {}),
+        ...(decision.artboardId ? { artboardId: decision.artboardId } : {}),
+        blocking: decision.blocking,
+        options: decision.options.map(option => ({
+          id: option.id,
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.recommended !== undefined ? { recommended: option.recommended } : {}),
+        })),
+        status: decision.status,
+        ...(decision.chosenOptionId !== undefined ? { chosenOptionId: decision.chosenOptionId } : {}),
+        ...(decision.resolutionNote ? { resolutionNote: decision.resolutionNote } : {}),
+        ...(decision.actor ? { actor: decision.actor } : {}),
+        ...(safeEvidence && Object.keys(safeEvidence).length ? { evidence: safeEvidence } : {}),
+      };
+    }),
   };
   const reports: ReportAttachedReport[] = [];
   for (const report of state.reports) {
@@ -687,6 +717,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   let resolvedDesignKey: string | undefined;
   let resolvedDesignSlug: string | undefined;
   const designsToCopy: Array<{ sourceDir: string; target: string }> = [];
+  const designArchetypes = new Map<string, string>();
   let title = request.title?.trim() || t("serverReport.defaultExportTitle");
   let spacePages: ReportSpacePage[] | undefined;
   let launches: ReportLaunch[] | undefined;
@@ -707,6 +738,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     const comments = request.include.comments ? await readDesignComments(sourceDir) : undefined;
     const extras = await readDesignShareExtras(sourceDir);
     const exportPath = `designs/${slug}`;
+    if (manifest.archetype) designArchetypes.set(exportPath, manifest.archetype);
     designs = [{
       key,
       slug,
@@ -799,6 +831,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
         catch { manifest = { title: candidate.title, artboards: [] }; }
         const comments = request.include.comments ? await readDesignComments(candidate.dir) : undefined;
         const exportPath = `designs/${key}/${slug}`;
+        if (manifest.archetype) designArchetypes.set(exportPath, manifest.archetype);
         designs.push({
           key,
           slug,
@@ -834,6 +867,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   // Instrument only the exported HTML copies (never source designs or library snapshots) so the sandboxed
   // share viewer can resize each iframe to its full rendered height instead of clipping at a fixed height.
   for (const design of designs) {
+    const archetype = design.exportPath ? designArchetypes.get(design.exportPath) : undefined;
     for (const artboard of design.artboards) {
       if (artboard.kind === "image" || !/\.html?$/i.test(artboard.file) || !isSafeRelativeFile(artboard.file)) continue;
       const rel = artboard.relPath ?? (design.exportPath ? `${design.exportPath}/${artboard.file}` : "");
@@ -841,7 +875,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       const target = path.join(exportDir, rel);
       const html = await readFile(target, "utf8").catch(() => null);
       if (html === null) continue;
-      const next = injectDesignShareFrameScript(html);
+      const next = injectDesignShareFrameScript(html, archetype ? { archetype } : undefined);
       if (next !== html) await writeFile(target, next, "utf8");
     }
   }

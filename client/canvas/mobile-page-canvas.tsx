@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { HtmlFrame, HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import type { Comment } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
@@ -14,6 +14,7 @@ export type ViewMode = "desktop" | "phone";
 /** The phone's zoom pill drives the page through this handle, since only the page owns its fit. */
 export interface PageCanvasControl {
   toggleFit(): void;
+  resetView(): void;
 }
 
 
@@ -24,6 +25,8 @@ export interface PageCanvasProps {
   viewport: { width: number; height: number };
   viewMode: ViewMode;
   grayscale?: boolean;
+  /** True when the reader is in immersive full-screen reading mode (hides the regular floating pill). */
+  immersive?: boolean;
   measuredHeight: number | undefined;
   /** The page's own scale, as it last reported it; undefined until it first says. */
   zoom: number | undefined;
@@ -35,11 +38,17 @@ export interface PageCanvasProps {
   pins: Comment[];
   /** The paired screenshot laid over the page, at its opacity; null when the artboard has none. */
   compare: { source: string; opacity: number } | null;
+  /** Cycles paired screenshot overlay opacity (0 -> 50% -> 30% -> 70%) when a paired screenshot exists. */
+  onCycleCompare?(): void;
   onOpenComment(comment: Comment): void;
   /** The scale that shows the whole artboard; the readout falls back to 100% before the page reports. */
   fit: number;
   /** The bar asks for a scale; `center` puts the content in the middle of the viewer. */
   onScale(scale: number, center?: boolean): void;
+  /** Single tap on image artboard background (for immersive toggle). */
+  onTapStage?(): void;
+  /** Horizontal edge swipe on image artboard (for artboard paging). */
+  onSwipeStage?(delta: -1 | 1): void;
   /** The page's fit control, since only the page owns its picture stage. */
   controlRef?: { current: PageCanvasControl | null };
   onRefresh(): void;
@@ -52,6 +61,11 @@ export interface PageCanvasProps {
     retry: string;
     annotateHint: string;
     commentPin(number: number): string;
+    zoomFit?: string;
+    zoomActual?: string;
+    zoomReset?: string;
+    compareOff?: string;
+    compareLabel?(pct: number): string;
   };
 }
 
@@ -66,15 +80,19 @@ export function PageCanvas({
   viewport,
   viewMode,
   grayscale = false,
+  immersive = false,
   measuredHeight,
   zoom,
   pan,
   annotate,
   pins,
   compare,
+  onCycleCompare,
   onOpenComment,
   fit,
   onScale,
+  onTapStage,
+  onSwipeStage,
   controlRef,
   onRefresh,
   onMessage,
@@ -95,24 +113,66 @@ export function PageCanvas({
   const offsetY = 0;
   const scale = zoom ?? 1;
   // Fitting only ever shrinks, so a page at 100% toggles to it and a page showing it reads as fitted.
-  const fitted = fit < 1 && Math.abs(scale - fit) < 0.005;
+  const fitted = fit < 1 && Math.abs(scale - fit) < 0.02;
   const dark = contrast(colors.surface0, "#ffffff") > contrast(colors.surface0, "#000000");
   const accentText = contrast(colors.accent, colors.surface0) >= 4.5 ? colors.accent : dark ? "#34D399" : "#047857";
   const pill = { minHeight: 26, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 13, backgroundColor: colors.surface1 };
   const pillText = { color: colors.foregroundMuted, fontSize: size.meta };
 
+  const toggleFit = useCallback(() => {
+    if (fit >= 1) {
+      const next = scale < 1.5 ? 2 : 1;
+      if (image) imageRef.current?.zoomTo(next, true);
+      else onScale(next, true);
+      return;
+    }
+    const next = fitted ? 1 : fit;
+    const center = !fitted;
+    if (image) imageRef.current?.zoomTo(next, center);
+    else onScale(next, center);
+  }, [fit, fitted, image, onScale, scale]);
+
+  const resetView = useCallback(() => {
+    const base = fit < 1 ? fit : 1;
+    if (image) imageRef.current?.zoomTo(base, true);
+    else onScale(base, true);
+  }, [fit, image, onScale]);
+
   useEffect(() => {
     if (!controlRef) return;
-    controlRef.current = {
-      toggleFit: () => {
-        if (image) imageRef.current?.zoomTo(fitted ? 1 : fit, !fitted);
-        else onScale(fitted ? 1 : fit, !fitted);
-      },
-    };
+    controlRef.current = { toggleFit, resetView };
     return () => {
       controlRef.current = null;
     };
-  }, [controlRef, image, fitted, fit, onScale]);
+  }, [controlRef, resetView, toggleFit]);
+
+  const baseScale = fit < 1 ? fit : 1;
+  const expectedCenterX = frameWidth * scale < viewport.width ? (viewport.width - frameWidth * scale) / 2 : 0;
+  const isOffset =
+    Math.abs(scale - baseScale) > 0.03 ||
+    Math.abs(pan.x - expectedCenterX) > 10 ||
+    Math.abs(pan.y) > 10;
+  const showQuickCapsule = !annotate && !immersive && Boolean(image || html) && Boolean(labels.zoomFit && labels.zoomActual);
+  const scalePct = Math.round(scale * 100);
+  const zoomText =
+    fit < 1
+      ? fitted
+        ? `${labels.zoomFit} ${scalePct}%`
+        : Math.abs(scale - 1) < 0.02
+          ? (labels.zoomActual ?? "100%")
+          : `${scalePct}%`
+      : Math.abs(scale - 1) < 0.02
+        ? (labels.zoomActual ?? "100%")
+        : `${scalePct}%`;
+  const zoomA11y =
+    fit < 1
+      ? fitted
+        ? (labels.zoomActual ?? "100%")
+        : (labels.zoomFit ?? "Fit")
+      : scale < 1.5
+        ? (labels.zoomActual ?? "100%")
+        : (labels.zoomFit ?? "Fit");
+  const comparePct = Math.round((compare?.opacity ?? 0) * 100);
 
   return (
     <View style={{ flex: 1, overflow: "hidden", backgroundColor: colors.surface0 }}>
@@ -126,6 +186,8 @@ export function PageCanvas({
           viewport={viewport}
           initialScale={zoom ?? 1}
           onScale={onScale}
+          onTap={onTapStage}
+          onSwipe={onSwipeStage}
         />
       ) : html ? (
         <View
@@ -159,7 +221,7 @@ export function PageCanvas({
               transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale }],
             }}
           >
-            {compare ? (
+            {compare && compare.opacity > 0 ? (
               <View
                 testID="compare-overlay"
                 accessible={false}
@@ -223,6 +285,107 @@ export function PageCanvas({
           <View style={{ ...pill, paddingHorizontal: 10 }}>
             <Text style={pillText}>{labels.annotateHint}</Text>
           </View>
+        </View>
+      ) : null}
+      {showQuickCapsule ? (
+        <View
+          testID="mobile-reading-capsule"
+          style={{
+            pointerEvents: "box-none",
+            position: "absolute",
+            right: 12,
+            bottom: 12,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          {compare && onCycleCompare ? (
+            <Pressable
+              testID="mobile-compare-toggle"
+              accessibilityRole="button"
+              accessibilityLabel={comparePct > 0 ? (labels.compareLabel?.(comparePct) ?? `${comparePct}%`) : (labels.compareOff ?? "Compare")}
+              hitSlop={4}
+              onPress={onCycleCompare}
+              style={({ pressed }) => ({
+                minHeight: 36,
+                paddingHorizontal: 10,
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: comparePct > 0 ? colors.accent : colors.border,
+                backgroundColor: comparePct > 0 ? colors.accent : pressed ? colors.surface2 : colors.surface1,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.85 : 0.94,
+              })}
+            >
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: comparePct > 0 ? colors.accentForeground : colors.foreground,
+                  fontSize: size.meta,
+                  fontWeight: "600",
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {comparePct > 0 ? (labels.compareLabel?.(comparePct) ?? `${comparePct}%`) : (labels.compareOff ?? "Compare")}
+              </Text>
+            </Pressable>
+          ) : null}
+          {isOffset && labels.zoomReset ? (
+            <Pressable
+              testID="mobile-zoom-reset"
+              accessibilityRole="button"
+              accessibilityLabel={labels.zoomReset}
+              hitSlop={4}
+              onPress={resetView}
+              style={({ pressed }) => ({
+                minHeight: 36,
+                paddingHorizontal: 10,
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.85 : 0.94,
+              })}
+            >
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+                {labels.zoomReset}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            testID="mobile-zoom-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={zoomA11y}
+            hitSlop={4}
+            onPress={toggleFit}
+            style={({ pressed }) => ({
+              minHeight: 36,
+              paddingHorizontal: 11,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: pressed ? colors.surface2 : colors.surface1,
+              alignItems: "center",
+              justifyContent: "center",
+              opacity: pressed ? 0.85 : 0.94,
+            })}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                color: colors.foreground,
+                fontSize: size.meta,
+                fontWeight: "600",
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {zoomText}
+            </Text>
+          </Pressable>
         </View>
       ) : null}
     </View>

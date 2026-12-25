@@ -1,7 +1,7 @@
 {
   "id": "paseo-project-notes",
   "name": "Project Notes",
-  "description": "Manage tasks, reusable prompts, ideas, and interactive design canvases across projects, with one-click agent launches and built-in read-only LAN sharing.",
+  "description": "Self-reconciling engineering workspace for Paseo: manage tasks, prompts, ideas, and an upgraded interactive Design Canvas with 6-state lifecycle sync, version compare, 390px mobile reading, SVG geometry gating, and read-only LAN sharing.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-board.png",
@@ -17,7 +17,7 @@
   "translations": {
     "zh-CN": {
       "name": "项目",
-      "description": "跨项目管理任务、指令库、灵感与交互式设计画布：支持子任务与自动整理、关联文件预览、一键启动智能体，以及内置只读局域网分享。",
+      "description": "Paseo 自治对账工程工作台：跨项目管理任务、指令库、灵感与全面升级的交互式设计画布，支持 6 态设计生命周期自动对账、版本对比、手机沉浸阅读、SVG 几何质检门禁、一键启动智能体与只读局域网分享。",
       "media": [
         "assets/screenshot-board-zh.png",
         "assets/screenshot-canvas-zh.png",

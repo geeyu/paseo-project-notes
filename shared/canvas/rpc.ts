@@ -365,11 +365,16 @@ export const getReport = defineRpc({
   }),
 });
 
+export const gateIssueCategorySchema = z.enum(["html", "css", "color", "svg", "a11y"]);
+export type GateIssueCategory = z.infer<typeof gateIssueCategorySchema>;
+
 export const gateIssueSchema = z.object({
   severity: z.enum(["error", "warning"]),
   source: z.enum(["design-check", "ui-gate"]),
   code: z.string().max(80),
+  category: gateIssueCategorySchema.optional(),
   message: z.string().max(500),
+  hint: z.string().max(400).optional(),
   artboardId: z.string().max(128).optional(),
   file: z.string().max(512).optional(),
   selector: z.string().max(240).optional(),
@@ -383,6 +388,7 @@ export const runDesignGateOutputSchema = z.object({
   artboardCount: z.number().int().nonnegative(),
   summary: z.string().max(400),
   checkedAt: z.string(),
+  byCategory: z.record(z.string().max(24), z.number().int().nonnegative()).optional(),
   externalUiGate: z.object({
     status: z.enum(["passed", "failed", "skipped", "unavailable"]),
     message: z.string().max(400),

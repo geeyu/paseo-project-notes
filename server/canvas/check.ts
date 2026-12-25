@@ -10,7 +10,9 @@ import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { DesignArchetype } from "../../shared/canvas/design";
 import { auditRuleContrast, auditSemanticTokens, type CssVarEntry } from "./color-gate";
 import { generateCss, parseCss, walkCss, type CssNode } from "./css-ast";
+import { auditSvgElements } from "./svg-gate";
 
+export type FindingCategory = "html" | "css" | "color" | "svg" | "a11y";
 export type FindingLevel = "error" | "warn";
 
 export interface Finding {
@@ -18,12 +20,37 @@ export interface Finding {
   line: number;
   rule: string;
   level: FindingLevel;
+  category: FindingCategory;
   message: string;
+  hint?: string;
 }
 
 export interface CheckOptions {
-  /** Design archetype: enables UI token discipline rules specifically for `ui` prototypes without false positives on `diagram`/`spec`. */
+  /** Design archetype: enables UI token discipline rules for `ui` and duplicate-shell checks for `diagram`/`spec`. */
   archetype?: DesignArchetype;
+  /** Total HTML artboard count in the design (elevates multi-page `duplicate-page-shell` nav tabs to error). */
+  artboardCount?: number;
+  /** Relative HTML filenames of artboards in the design (helps detect embedded cross-artboard tab shells). */
+  artboardTargets?: readonly string[];
+  /** Optional category allowlist to filter returned findings. */
+  categories?: readonly FindingCategory[];
+  /** Optional single artboard relative file path to filter returned findings to. */
+  artboardFile?: string;
+}
+
+/** Summarizes finding counts across all 5 quality gate categories. */
+export function summarizeFindingsByCategory(findings: readonly Finding[]): Record<FindingCategory, number> {
+  const counts: Record<FindingCategory, number> = {
+    html: 0,
+    css: 0,
+    color: 0,
+    svg: 0,
+    a11y: 0,
+  };
+  for (const finding of findings) {
+    counts[finding.category] += 1;
+  }
+  return counts;
 }
 
 /** A page's HTML or an external stylesheet it links. */
@@ -131,6 +158,7 @@ interface RuleColorPair {
 }
 
 interface CssScanSummary {
+  stylesheetAsts: CssNode[];
   remoteCssLines: number[];
   transitionAllLines: number[];
   outlineNoneLines: number[];
@@ -164,6 +192,7 @@ function parseCssSafe(css: string, context: "stylesheet" | "declarationList"): C
 
 function scanCssBlocks(blocks: readonly CssBlock[], file: string): CssScanSummary {
   const summary: CssScanSummary = {
+    stylesheetAsts: [],
     remoteCssLines: [],
     transitionAllLines: [],
     outlineNoneLines: [],
@@ -182,6 +211,7 @@ function scanCssBlocks(blocks: readonly CssBlock[], file: string): CssScanSummar
   for (const block of blocks) {
     const ast = parseCssSafe(block.css, block.context);
     if (!ast) continue;
+    if (block.context === "stylesheet") summary.stylesheetAsts.push(ast);
     const lineOf = (node: CssNode): number => block.baseLine + ((node.loc?.start.line ?? 1) - 1);
 
     // Inspect rule-level declarations so we know whether a declaration lives in :root and can pair fg/bg cleanly.
@@ -342,7 +372,7 @@ const MESSAGES = {
   networkCss: "references a remote URL from CSS; the canvas blocks it, so use a local asset",
   networkFetch: "calls fetch/XHR; the canvas blocks network requests, so prototype the result in memory",
   webStorage: "uses localStorage/sessionStorage; a sandboxed artboard has an opaque origin and throws SecurityError — keep state in memory or hand it to the canvas",
-  unnamedButton: "icon-only button has no aria-label or title; give it an accessible name",
+  unlabeledControl: "interactive button control has no accessible label; add visible text, aria-label, title, aria-labelledby, <img alt>, or <svg><title>",
   imageAlt: "<img> has no alt attribute; use alt=\"\" for decoration or write the description",
   missingDcId: "page has no data-dc-id; name the sections and controls the user will comment on",
   missingControlDcId: "button/form control has no data-dc-id; every clickable element needs one so the user's comments can anchor on it",
@@ -359,8 +389,283 @@ const MESSAGES = {
   phoneLayout: "artboard has no fixed height, so the phone viewer's 手机 view reflows it to ~390px wide, but the design has no narrow-screen media query; add responsive CSS (e.g. @media (max-width: 820px): grids stack to one column, sidebars become a top bar, tables scroll inside their card, no horizontal body overflow) or give the artboard a height if it must stay at its designed size",
 } as const;
 
+const HINTS = {
+  networkResource: "Inline or bundle local CSS/JS/images/fonts inside the design folder instead of remote URLs.",
+  networkCss: "Replace the remote CSS URL with a local asset or inline data URI.",
+  networkFetch: "Mock the payload in memory or share cross-artboard state via window.__dcState.",
+  webStorage: "Replace localStorage/sessionStorage with in-memory variables or window.__dcState.",
+  unlabeledControl: "Add visible text, a non-empty aria-label/title/aria-labelledby, <img alt>, or <svg><title> to the control.",
+  imageAlt: "Add alt=\"...\" describing the image (or alt=\"\" if purely decorative).",
+  missingDcId: "Add stable data-dc-id attributes to main sections, cards, and interactive controls.",
+  missingControlDcId: "Add data-dc-id=\"<short-id>\" to this interactive control so comments can anchor reliably.",
+  transitionAll: "Transition only compositor-friendly properties such as transform and opacity.",
+  reducedMotion: "Add @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }.",
+  outlineNone: "Add a :focus-visible rule with a visible >= 2px outline or ring.",
+  tinyText: "Raise font-size to at least 12px for labels/captions and >= 14px for body copy.",
+  viewportMeta: "Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"> inside <head>.",
+  zoomDisabled: "Remove user-scalable=no and maximum-scale=1 from the viewport meta content.",
+  nonSemanticClick: "Replace the clickable <div>/<span> with a native <button type=\"button\"> or <a href>, or add an interactive ARIA role.",
+  tailwindArbitrary: "Replace the arbitrary bracket value with a semantic CSS token var(--...) or standard utility scale.",
+  hardcodedColor: "Move the color into :root / tokens.css as a custom property and reference it via var(--...).",
+  phoneLayout: "Add a narrow-screen @media (max-width: 820px) block that stacks multi-column grids and prevents horizontal overflow.",
+} as const;
+
 const INTERACTIVE_ROLES = new Set(["button", "link", "tab", "option", "menuitem", "checkbox", "radio", "switch"]);
 const TAILWIND_ARBITRARY_RE = /(?:^|\s)([a-z0-9:/!-]+-\[(?!var\(--)[^\]]+\])/gi;
+const INERT_LABEL_TAGS = new Set(["script", "style", "defs", "desc", "metadata"]);
+const NON_VISUAL_TAGS = new Set(["script", "style", "template", "link", "meta", "noscript"]);
+const TOP_BAR_HINT_RE = /(?:^|[-_\s])(?:topbar|top-bar|navbar|nav-bar|nav|tabs|tabbar|tab-bar|header|toolbar|masthead|shell|chrome|switcher|page-nav|artboard-nav|doc-nav)(?:$|[-_\s])/i;
+const REPLAY_MOTION_RE = /(?:重播|回放|重新播放|再播|播放).{0,4}(?:动效|动画|演示)|(?:动效|动画).{0,4}(?:重播|回放)|replay[\s_-]*(?:motion|anim(?:ation)?)|restart[\s_-]*(?:motion|anim(?:ation)?)|dc:replay/i;
+const THEME_TOGGLE_RE = /(?:切换|更改|转换).{0,4}(?:主题|深浅|暗黑|夜间|明暗)|(?:深色|浅色|暗黑|夜间|日间|深浅)模式|toggle[\s_-]*theme|switch[\s_-]*theme|theme[\s_-]*toggle|dark[\s/_-]*light/i;
+
+function isButtonRole(attrs: ReadonlyMap<string, string>): boolean {
+  const role = (attrs.get("role") ?? "").trim().toLowerCase();
+  if (!role) return false;
+  return role.split(/\s+/).includes("button");
+}
+
+function hasAccessibleControlLabel(element: HtmlElement, attrs: ReadonlyMap<string, string>): boolean {
+  if ((attrs.get("aria-label") ?? "").trim() !== "") return true;
+  if ((attrs.get("aria-labelledby") ?? "").trim() !== "") return true;
+  if ((attrs.get("title") ?? "").trim() !== "") return true;
+
+  let found = false;
+  const visit = (node: HtmlNode, insideSvg: boolean) => {
+    if (found) return;
+    if (isTextNode(node)) {
+      if (node.value.trim() !== "") found = true;
+      return;
+    }
+    if (!isElement(node)) return;
+    const tag = node.tagName.toLowerCase();
+    if (INERT_LABEL_TAGS.has(tag)) return;
+    const cAttrs = attrMap(node);
+    if (tag === "img") {
+      if ((cAttrs.get("alt") ?? "").trim() !== "") found = true;
+      return;
+    }
+    if (tag === "svg") {
+      if ((cAttrs.get("aria-label") ?? "").trim() !== "" || (cAttrs.get("title") ?? "").trim() !== "") {
+        found = true;
+        return;
+      }
+      if (hasChildNodes(node)) {
+        for (const child of node.childNodes) visit(child, true);
+      }
+      return;
+    }
+    if (insideSvg && tag === "title") {
+      if (visibleText(node).trim() !== "") found = true;
+      return;
+    }
+    if (hasChildNodes(node)) {
+      for (const child of node.childNodes) visit(child, insideSvg);
+    }
+  };
+
+  if (hasChildNodes(element)) {
+    for (const child of element.childNodes) visit(child, false);
+  }
+  return found;
+}
+
+function elementContainsPageContent(root: HtmlElement): boolean {
+  let hit = false;
+  const rootTag = root.tagName.toLowerCase();
+  // A generic wrapper <div> containing <header>/<nav> alongside sibling content blocks is a page container, not a top bar.
+  if (rootTag !== "header" && rootTag !== "nav") {
+    const kids = visualElementChildren(root);
+    if (kids.length >= 2 && kids.some((k) => {
+      const kt = k.tagName.toLowerCase();
+      return kt === "header" || kt === "nav";
+    })) {
+      return true;
+    }
+  }
+  const visit = (node: HtmlElement, depth: number) => {
+    if (hit) return;
+    const tag = node.tagName.toLowerCase();
+    if (depth > 0 && (tag === "main" || tag === "article" || tag === "section" || tag === "table")) {
+      hit = true;
+      return;
+    }
+    if (tag === "svg") {
+      const attrs = attrMap(node);
+      const w = Number.parseFloat(attrs.get("width") ?? "");
+      const vb = attrs.get("viewbox") ?? "";
+      const vbNums = vb.match(/\d+(?:\.\d+)?/g);
+      const vbW = vbNums && vbNums.length === 4 ? Number(vbNums[2]) : 0;
+      const hasText = hasElementDescendantTag(node, "text");
+      if (hasText || (Number.isFinite(w) && w > 100) || vbW > 100) {
+        hit = true;
+        return;
+      }
+    }
+    if (hasChildNodes(node)) {
+      for (const child of node.childNodes) {
+        if (isElement(child)) visit(child, depth + 1);
+      }
+    }
+  };
+  visit(root, 0);
+  return hit;
+}
+
+function hasElementDescendantTag(root: HtmlElement, targetTag: string): boolean {
+  if (!hasChildNodes(root)) return false;
+  for (const child of root.childNodes) {
+    if (!isElement(child)) continue;
+    if (child.tagName.toLowerCase() === targetTag) return true;
+    if (hasElementDescendantTag(child, targetTag)) return true;
+  }
+  return false;
+}
+
+function isDescendantOf(node: HtmlElement, ancestor: HtmlElement): boolean {
+  let cur = node.parentNode;
+  while (cur && isElement(cur)) {
+    if (cur === ancestor) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function visualElementChildren(parent: HtmlElement): HtmlElement[] {
+  if (!hasChildNodes(parent)) return [];
+  const out: HtmlElement[] = [];
+  for (const child of parent.childNodes) {
+    if (!isElement(child)) continue;
+    if (NON_VISUAL_TAGS.has(child.tagName.toLowerCase())) continue;
+    out.push(child);
+  }
+  return out;
+}
+
+function looksLikeTopBar(element: HtmlElement, isFirstChild: boolean): boolean {
+  const tag = element.tagName.toLowerCase();
+  if (tag === "footer" || tag === "main" || tag === "aside") return false;
+  if (elementContainsPageContent(element)) return false;
+  if (tag === "header" || tag === "nav") return true;
+  const attrs = attrMap(element);
+  const role = (attrs.get("role") ?? "").trim().toLowerCase();
+  if (role === "banner" || role === "navigation" || role === "tablist" || role === "toolbar") return true;
+  const ident = `${attrs.get("class") ?? ""} ${attrs.get("id") ?? ""} ${attrs.get("data-dc-id") ?? ""}`;
+  if (TOP_BAR_HINT_RE.test(ident)) return true;
+  return isFirstChild;
+}
+
+function collectTopBarCandidates(body: HtmlElement): HtmlElement[] {
+  const candidates: HtmlElement[] = [];
+  const level1 = visualElementChildren(body);
+  for (let i = 0; i < level1.length; i += 1) {
+    const el1 = level1[i]!;
+    if (looksLikeTopBar(el1, i === 0)) {
+      candidates.push(el1);
+      continue;
+    }
+    // Check Level 2 children inside a top-level wrapper container (e.g. <div class="page"> / <main>).
+    const tag1 = el1.tagName.toLowerCase();
+    if (tag1 === "footer" || tag1 === "aside") continue;
+    const level2 = visualElementChildren(el1);
+    for (let j = 0; j < level2.length; j += 1) {
+      const el2 = level2[j]!;
+      if (looksLikeTopBar(el2, j === 0)) {
+        candidates.push(el2);
+      }
+    }
+  }
+  // Deduplicate nested candidates so `<header><nav>` is inspected once as `<header>`.
+  return candidates.filter((cand) => !candidates.some((other) => other !== cand && isDescendantOf(cand, other)));
+}
+
+function isCrossPageTarget(hrefRaw: string, artboardTargets: ReadonlySet<string>): boolean {
+  const href = hrefRaw.trim();
+  if (!href || href.startsWith("#")) return false;
+  if (/^(?:javascript:|mailto:|tel:|https?:|\/\/)/i.test(href)) return false;
+  const clean = (href.split(/[?#]/, 1)[0] ?? "").trim();
+  if (!clean) return false;
+  if (/\.html?$/i.test(clean)) return true;
+  const base = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
+  return artboardTargets.has(clean) || artboardTargets.has(base);
+}
+
+function checkDuplicatePageShell(
+  elements: readonly HtmlElement[],
+  archetype: DesignArchetype | undefined,
+  artboardCount: number,
+  artboardTargets: readonly string[],
+  push: (line: number, rule: string, level: FindingLevel, category: FindingCategory, message: string, hint?: string) => void,
+): void {
+  // Strictly skip UI prototypes (real app shells, sidebars, tabs, and Motion Lab controls live there).
+  if (archetype !== "diagram" && archetype !== "spec") return;
+  const body = elements.find((el) => el.tagName.toLowerCase() === "body");
+  if (!body) return;
+
+  const targetSet = new Set(artboardTargets);
+  const topBars = collectTopBarCandidates(body);
+
+  for (const bar of topBars) {
+    let crossPageCount = 0;
+    const seenButtons = new Set<HtmlElement>();
+
+    walkElements(bar, (node) => {
+      const tag = node.tagName.toLowerCase();
+      const attrs = attrMap(node);
+
+      const dcLink = (attrs.get("data-dc-link") ?? "").trim();
+      const href = attrs.get("href") ?? "";
+      const hasDcLink = dcLink !== "" && !dcLink.startsWith("#");
+      const hasHtmlHref = tag === "a" && isCrossPageTarget(href, targetSet);
+      if (hasDcLink || hasHtmlHref) {
+        crossPageCount += 1;
+      }
+
+      if ((tag === "button" || isButtonRole(attrs)) && !seenButtons.has(node)) {
+        seenButtons.add(node);
+        const label = (visibleText(node).replace(/\s+/g, " ").trim() || attrs.get("aria-label") || attrs.get("title") || "").trim();
+        const probe = [
+          label,
+          attrs.get("aria-label") ?? "",
+          attrs.get("title") ?? "",
+          attrs.get("data-dc-id") ?? "",
+          attrs.get("id") ?? "",
+          attrs.get("onclick") ?? "",
+        ].join(" ");
+        if (REPLAY_MOTION_RE.test(probe)) {
+          push(
+            elementLine(node),
+            "duplicate-page-shell",
+            "warn",
+            "html",
+            `top bar includes a redundant replay-motion button ("${label || "replay"}") inside a ${archetype} artboard; the canvas host already provides motion playback controls`,
+            "Remove the redundant replay-motion button from the artboard header so the artboard stays focused on content.",
+          );
+        } else if (THEME_TOGGLE_RE.test(probe)) {
+          push(
+            elementLine(node),
+            "duplicate-page-shell",
+            "warn",
+            "html",
+            `top bar includes a redundant theme-toggle button ("${label || "theme"}") inside a ${archetype} artboard; the canvas host already manages theme chrome`,
+            "Remove the redundant theme-toggle button from the artboard header and rely on the canvas host chrome.",
+          );
+        }
+      }
+    });
+
+    if (crossPageCount >= 3) {
+      const level: FindingLevel = artboardCount > 1 ? "error" : "warn";
+      push(
+        elementLine(bar),
+        "duplicate-page-shell",
+        level,
+        "html",
+        `top bar embeds ${crossPageCount} cross-page navigation links (.html / data-dc-link) inside a ${archetype} artboard; the canvas host already provides artboard tabs and chapter switching`,
+        "Remove the duplicated 01..N page tab navigation bar from the artboard; keep only pure diagram/spec content (in-page #anchor links remain allowed).",
+      );
+    }
+  }
+}
 
 interface AnalyzedSource {
   source: CheckSource;
@@ -406,16 +711,28 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
   // media query in any page or linked stylesheet of the design is what makes it readable there.
   const hasNarrowLayout = analyzed.some((entry) => entry.cssSummary.hasNarrowMedia);
   const allCssVars = new Map<string, CssVarEntry>();
+  const sharedStylesheetAsts: CssNode[] = [];
   for (const { source, cssSummary } of analyzed) {
+    if (source.css !== undefined) sharedStylesheetAsts.push(...cssSummary.stylesheetAsts);
     for (const v of cssSummary.cssVars) {
       allCssVars.set(v.name, { value: v.value, file: source.file, line: v.line });
     }
   }
+  const htmlSources = analyzed.filter((entry) => entry.source.css === undefined);
+  const effectiveArtboardCount = options.artboardCount ?? htmlSources.length;
+  const effectiveArtboardTargets = options.artboardTargets ?? htmlSources.map((entry) => entry.source.file);
   const findings: Finding[] = [];
 
   for (const { source, cssSummary, elements } of analyzed) {
-    const push = (line: number, rule: string, level: FindingLevel, message: string) => {
-      findings.push({ file: source.file, line, rule, level, message });
+    const push = (
+      line: number,
+      rule: string,
+      level: FindingLevel,
+      category: FindingCategory,
+      message: string,
+      hint?: string,
+    ) => {
+      findings.push({ file: source.file, line, rule, level, category, message, ...(hint ? { hint } : {}) });
     };
 
     if (source.css === undefined) {
@@ -432,14 +749,14 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
           hasViewportMeta = true;
           const content = attrs.get("content") ?? "";
           if (/user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?\b/i.test(content)) {
-            push(attrLine(element, "content"), "zoom-disabled", "error", MESSAGES.zoomDisabled);
+            push(attrLine(element, "content"), "zoom-disabled", "error", "a11y", MESSAGES.zoomDisabled, HINTS.zoomDisabled);
           }
         }
 
         if ((tag === "div" || tag === "span") && attrs.has("onclick")) {
           const role = (attrs.get("role") ?? "").trim().toLowerCase();
           if (!INTERACTIVE_ROLES.has(role)) {
-            push(attrLine(element, "onclick"), "non-semantic-click", "warn", MESSAGES.nonSemanticClick);
+            push(attrLine(element, "onclick"), "non-semantic-click", "warn", "a11y", MESSAGES.nonSemanticClick, HINTS.nonSemanticClick);
           }
         }
 
@@ -448,7 +765,7 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
           TAILWIND_ARBITRARY_RE.lastIndex = 0;
           let m: RegExpExecArray | null;
           while ((m = TAILWIND_ARBITRARY_RE.exec(classAttr)) !== null) {
-            push(attrLine(element, "class"), "tailwind-arbitrary", "warn", `${MESSAGES.tailwindArbitrary}: "${m[1]}"`);
+            push(attrLine(element, "class"), "tailwind-arbitrary", "warn", "html", `${MESSAGES.tailwindArbitrary}: "${m[1]}"`, HINTS.tailwindArbitrary);
           }
         }
 
@@ -456,7 +773,7 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
           for (const key of ["src", "href"]) {
             const val = attrs.get(key);
             if (val !== undefined && REMOTE_URL.test(val.trim())) {
-              push(attrLine(element, key), "network-resource", "error", MESSAGES.networkResource);
+              push(attrLine(element, key), "network-resource", "error", "html", MESSAGES.networkResource, HINTS.networkResource);
             }
           }
         }
@@ -467,10 +784,10 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
             const baseLine = node.sourceCodeLocation?.startLine ?? elementLine(element);
             const code = stripJsCommentsPreserveLines(node.value);
             for (const line of findLineOffsets(code, /\b(?:fetch|XMLHttpRequest)\s*\(/, baseLine)) {
-              push(line, "network-fetch", "error", MESSAGES.networkFetch);
+              push(line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch);
             }
             for (const line of findLineOffsets(code, /\b(?:localStorage|sessionStorage)\b/, baseLine)) {
-              push(line, "web-storage", "error", MESSAGES.webStorage);
+              push(line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage);
             }
           }
         }
@@ -481,60 +798,68 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
           const baseLine = attrLine(element, key);
           const code = stripJsCommentsPreserveLines(val);
           for (const line of findLineOffsets(code, /\b(?:fetch|XMLHttpRequest)\s*\(/, baseLine)) {
-            push(line, "network-fetch", "error", MESSAGES.networkFetch);
+            push(line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch);
           }
           for (const line of findLineOffsets(code, /\b(?:localStorage|sessionStorage)\b/, baseLine)) {
-            push(line, "web-storage", "error", MESSAGES.webStorage);
+            push(line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage);
           }
         }
 
-        if (tag === "button") {
-          if (!attrs.has("aria-label") && !attrs.has("aria-labelledby") && !attrs.has("title")) {
-            if (visibleText(element).trim() === "") {
-              push(elementLine(element), "unnamed-button", "warn", MESSAGES.unnamedButton);
-            }
+        if (tag === "button" || isButtonRole(attrs)) {
+          if (!hasAccessibleControlLabel(element, attrs)) {
+            push(elementLine(element), "unlabeled-control", "error", "a11y", MESSAGES.unlabeledControl, HINTS.unlabeledControl);
           }
         }
 
         if (tag === "img" && !attrs.has("alt")) {
-          push(elementLine(element), "image-alt", "warn", MESSAGES.imageAlt);
+          push(elementLine(element), "image-alt", "warn", "a11y", MESSAGES.imageAlt, HINTS.imageAlt);
         }
 
         if (CONTROL_TAGS.has(tag) && !attrs.has("data-dc-id")) {
-          push(elementLine(element), "missing-control-dc-id", "warn", MESSAGES.missingControlDcId);
+          push(elementLine(element), "missing-control-dc-id", "warn", "html", MESSAGES.missingControlDcId, HINTS.missingControlDcId);
         }
       }
 
       if (!hasAnyDcId) {
-        push(1, "missing-dc-id", "warn", MESSAGES.missingDcId);
+        push(1, "missing-dc-id", "warn", "html", MESSAGES.missingDcId, HINTS.missingDcId);
       }
 
       if (source.reflow === true) {
         if (!hasViewportMeta) {
-          push(1, "viewport-meta", "warn", MESSAGES.viewportMeta);
+          push(1, "viewport-meta", "warn", "html", MESSAGES.viewportMeta, HINTS.viewportMeta);
         }
         if (!hasNarrowLayout) {
-          push(1, "phone-layout", "error", MESSAGES.phoneLayout);
+          push(1, "phone-layout", "error", "html", MESSAGES.phoneLayout, HINTS.phoneLayout);
         }
       }
+
+      checkDuplicatePageShell(elements, options.archetype, effectiveArtboardCount, effectiveArtboardTargets, push);
+
+      const svgFindings = auditSvgElements(
+        elements,
+        [...sharedStylesheetAsts, ...cssSummary.stylesheetAsts],
+        source.file,
+        { cssVars: allCssVars },
+      );
+      findings.push(...svgFindings);
     }
 
     for (const line of cssSummary.remoteCssLines) {
-      push(line, "network-css", "error", MESSAGES.networkCss);
+      push(line, "network-css", "error", "css", MESSAGES.networkCss, HINTS.networkCss);
     }
     for (const line of cssSummary.transitionAllLines) {
-      push(line, "transition-all", "warn", MESSAGES.transitionAll);
+      push(line, "transition-all", "warn", "css", MESSAGES.transitionAll, HINTS.transitionAll);
     }
     if (cssSummary.hasAnimation && !cssSummary.hasReducedMotion) {
-      push(1, "reduced-motion", "warn", MESSAGES.reducedMotion);
+      push(1, "reduced-motion", "warn", "css", MESSAGES.reducedMotion, HINTS.reducedMotion);
     }
     if (cssSummary.outlineNoneLines.length > 0 && !cssSummary.hasFocusVisible) {
       for (const line of cssSummary.outlineNoneLines) {
-        push(line, "outline-none", "warn", MESSAGES.outlineNone);
+        push(line, "outline-none", "warn", "a11y", MESSAGES.outlineNone, HINTS.outlineNone);
       }
     }
     for (const line of cssSummary.tinyTextLines) {
-      push(line, "tiny-text", "warn", MESSAGES.tinyText);
+      push(line, "tiny-text", "warn", "css", MESSAGES.tinyText, HINTS.tinyText);
     }
     for (const pair of cssSummary.ruleColorPairs) {
       const contrastIssue = auditRuleContrast(pair.fg, pair.bg, allCssVars, source.file, pair.line);
@@ -542,7 +867,7 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
     }
     if (options.archetype === "ui") {
       for (const item of cssSummary.hardcodedColorLines) {
-        push(item.line, "hardcoded-color", "warn", `${MESSAGES.hardcodedColor} (${item.prop}: ${item.value})`);
+        push(item.line, "hardcoded-color", "warn", "color", `${MESSAGES.hardcodedColor} (${item.prop}: ${item.value})`, HINTS.hardcodedColor);
       }
     }
   }
@@ -551,5 +876,14 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
     findings.push(tokenFinding);
   }
 
-  return findings;
+  let filtered = findings;
+  if (options.artboardFile) {
+    filtered = filtered.filter((finding) => finding.file === options.artboardFile);
+  }
+  if (options.categories && options.categories.length > 0) {
+    const allowed = new Set(options.categories);
+    filtered = filtered.filter((finding) => allowed.has(finding.category));
+  }
+
+  return filtered;
 }

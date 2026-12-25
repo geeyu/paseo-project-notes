@@ -27,6 +27,7 @@ import {
   type LockableTaskField,
   type TaskSnapshot,
 } from "../shared/schema";
+import { t } from "../shared/text";
 import type { AnalyzeAgentHandle, AnalyzeAgentRequest } from "./analyze";
 import * as canvasStore from "./canvas/store";
 import { keyFromDirectory } from "./canvas/paths";
@@ -375,7 +376,7 @@ function hasPassedVerifyEvidence(reports: ReadonlyArray<{ id?: string; kind: str
       try {
         const parsed = compareReportBodySchema.safeParse(JSON.parse(raw));
         if (parsed.success && (parsed.data.verdict === "pass" || parsed.data.verdict === "pass_with_notes")) {
-          return { passed: true, summary: parsed.data.summary.slice(0, 300) };
+          return { passed: true, summary: parsed.data.summary.trim().slice(0, 300) };
         }
       } catch { /* ignore malformed */ }
     }
@@ -511,13 +512,14 @@ export class StateReconciler {
       const needsDelivery = wf.state === "in_review" || wf.state === "approved" || wf.state === "implementing";
       const hasOpen = wf.decisions.some(d => d.status === "open");
       if (!needsDelivery && !(wf.state === "delivered" && hasOpen)) continue;
+      const customSummary = options.summary?.trim() || "";
       const res = await canvasStore.reconcileDesignWorkflow(
         dir,
         parsed.slug,
         {
           targetState: "delivered",
           actor: "reconciler",
-          reason: options.summary || `关联任务「${task.title}」已完成`, // i18n-ignore
+          reason: customSummary || t("reconciler.taskCompletedReason", { title: task.title }),
           evidence: {
             taskId: task.id,
             ...(options.commit ?? task.snapshot?.headCommit ? { commit: options.commit ?? task.snapshot?.headCommit } : {}),
@@ -526,7 +528,7 @@ export class StateReconciler {
             taskId: task.id,
             ...(options.commit ?? task.snapshot?.headCommit ? { commit: options.commit ?? task.snapshot?.headCommit } : {}),
             ...(task.snapshot?.branch ? { branch: task.snapshot.branch } : {}),
-            summary: options.summary || `随任务「${task.title}」完成自动标记已落地`, // i18n-ignore
+            summary: customSummary || t("reconciler.taskCompletedDeliverySummary", { title: task.title }),
           },
           convergeRemainingOpen: true,
         },
@@ -542,8 +544,9 @@ export class StateReconciler {
           action: "transitioned",
           from: wf.state,
           to: "delivered",
-          // i18n-ignore
-          reason: `关联任务「${task.title}」已完成，自动收敛为已落地${res.settledDecisionIds.length ? `（并收敛 ${res.settledDecisionIds.length} 条待拍板决策）` : ""}`,
+          reason: res.settledDecisionIds.length
+            ? t("reconciler.taskCompletedAutoDeliveredWithDecisions", { title: task.title, count: res.settledDecisionIds.length })
+            : t("reconciler.taskCompletedAutoDelivered", { title: task.title }),
           applied: true,
         });
         for (const wsId of linkIndex.spacesByDesign.get(ref.designId) ?? []) touchedWorkspaces.add(wsId);
@@ -728,13 +731,14 @@ export class StateReconciler {
       // Rule 1: Linked tasks are all `done` OR design has a passed structured compare verify report → `delivered` + converge open decisions.
       if ((allLinkedTasksDone || verifyProof.passed) && eligibleForDelivery && (wf.state !== "delivered" || autoConvergeableOpen.length > 0)) {
         const reason = allLinkedTasksDone
-          ? `关联任务「${latestDoneTask?.title ?? ""}」已全部完成` // i18n-ignore
-          : (verifyProof.summary || "设计稿已附通过验收的报告"); // i18n-ignore
+          ? t("reconciler.allLinkedTasksDoneReason", { title: latestDoneTask?.title ?? "" })
+          : (verifyProof.summary || t("reconciler.verifiedReportReason"));
         const evidence: StateEvidence = {
           ...(latestDoneTask ? { taskId: latestDoneTask.id } : {}),
           ...(latestDoneTask?.snapshot?.headCommit ? { commit: latestDoneTask.snapshot.headCommit } : {}),
           note: reason,
         };
+        let settledCount = openCount;
         if (!dryRun) {
           const res = await canvasStore.reconcileDesignWorkflow(
             dir,
@@ -756,6 +760,7 @@ export class StateReconciler {
             this.env(),
           ).catch(() => null);
           if (!res?.changed) continue;
+          settledCount = res.settledDecisionIds.length;
           for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
         }
         actions.push({
@@ -765,7 +770,9 @@ export class StateReconciler {
           action: wf.state !== "delivered" ? "transitioned" : "converged",
           from: wf.state,
           to: "delivered",
-          reason: `${reason}${openCount > 0 ? `（同时收敛 ${openCount} 条待拍板决策）` : ""}`, // i18n-ignore
+          reason: settledCount > 0
+            ? t("reconciler.reasonWithConvergedDecisions", { reason, count: settledCount })
+            : reason,
           applied: !dryRun,
         });
         continue;
@@ -774,8 +781,8 @@ export class StateReconciler {
       // Rule 2: Design is already `approved` or `delivered` with lingering `openDecisions` (never auto-re-converge human-reopened decisions).
       if ((wf.state === "approved" || wf.state === "delivered") && autoConvergeableOpen.length > 0) {
         const reason = wf.state === "delivered"
-          ? "设计稿已落地，收敛残留待拍板决策" // i18n-ignore
-          : "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策"; // i18n-ignore
+          ? t("reconciler.convergeDeliveredReason")
+          : t("reconciler.convergeApprovedReason");
         let appliedOk = true;
         if (!dryRun) {
           const res = await canvasStore.reconcileDesignWorkflow(
@@ -785,13 +792,17 @@ export class StateReconciler {
               targetState: wf.state,
               actor: "reconciler",
               reason,
-              decisionUpdates: autoConvergeableOpen.map(d => ({
-                decisionId: d.id,
-                status: "converged" as const,
-                chosenOptionId: d.options.find(o => o.recommended)?.id ?? d.options[0]?.id ?? null,
-                // i18n-ignore
-                resolutionNote: `${reason}${d.options.find(o => o.recommended) ? `：采纳推荐项「${d.options.find(o => o.recommended)!.label}」` : ""}`,
-              })),
+              decisionUpdates: autoConvergeableOpen.map(d => {
+                const recommended = d.options.find(o => o.recommended);
+                return {
+                  decisionId: d.id,
+                  status: "converged" as const,
+                  chosenOptionId: recommended?.id ?? d.options[0]?.id ?? null,
+                  resolutionNote: recommended
+                    ? t("reconciler.convergeResolutionAdoptedRecommended", { reason, label: recommended.label })
+                    : reason,
+                };
+              }),
             },
             nowIso,
             entry.key,
@@ -819,7 +830,7 @@ export class StateReconciler {
       // Rule 3: Design is `approved` and has an actively `doing` linked task → `implementing`.
       if (wf.state === "approved" && anyLinkedTaskDoing) {
         const doingTask = linkedTasks.find(t => t.status === "doing")!;
-        const reason = `关联任务「${doingTask.title}」正在施工中`; // i18n-ignore
+        const reason = t("reconciler.linkedTaskDoingReason", { title: doingTask.title });
         if (!dryRun) {
           const res = await canvasStore.reconcileDesignWorkflow(
             dir,
@@ -871,7 +882,7 @@ export class StateReconciler {
         if (proof.passed || state.workflow.delivery?.commit) verifiedDelivery = true;
       }
       if (allDelivered && verifiedDelivery) {
-        const reason = "关联设计稿已全部验收交付，自动收口任务状态"; // i18n-ignore
+        const reason = t("reconciler.allDesignsDeliveredReason");
         if (!dryRun) {
           const written = await this.deps.boards.write({
             projectId: task.projectId,
@@ -1058,6 +1069,7 @@ export class StateReconciler {
           task.status = "doing";
           task.revision += 1;
         }
+        const changedFiles = probe.git?.changedFiles ?? 0;
         actions.push({
           entity: "task",
           id: task.id,
@@ -1065,8 +1077,9 @@ export class StateReconciler {
           action: "transitioned",
           from: "todo",
           to: "doing",
-          // i18n-ignore
-          reason: `工作区已有代码改动（${probe.git?.changedFiles ?? 0} 个文件${probe.commitChanged ? " / 新提交" : ""}），自动推进为进行中`,
+          reason: probe.commitChanged
+            ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
+            : t("reconciler.workspaceChangesToDoing", { count: changedFiles }),
           applied: !dryRun,
         });
       }
@@ -1076,7 +1089,7 @@ export class StateReconciler {
     if (hasWork) {
       for (const design of probe.linkedDesigns) {
         if (design.workflow.state !== "approved" || design.workflow.userLockedState) continue;
-        const reason = `关联工作区已开始编码（${probe.git?.changedFiles ?? 0} 个文件变更）`; // i18n-ignore
+        const reason = t("reconciler.workspaceCodingImplementing", { count: probe.git?.changedFiles ?? 0 });
         if (!dryRun) {
           const res = await canvasStore.reconcileDesignWorkflow(
             design.dir,
@@ -1228,7 +1241,7 @@ export class StateReconciler {
           title: fields.title,
           action: "created",
           to: "doing",
-          reason: plan.taskCreate.reason || "检测到实质工程推进，自动立项并绑定当前工作区", // i18n-ignore
+          reason: plan.taskCreate.reason?.trim() || t("reconciler.autoRegisterTaskReason"),
           applied: true,
         });
       } else {
@@ -1238,7 +1251,7 @@ export class StateReconciler {
           title: fields.title,
           action: "created",
           to: "doing",
-          reason: plan.taskCreate.reason || "检测到实质工程推进，拟自动立项并绑定当前工作区", // i18n-ignore
+          reason: plan.taskCreate.reason?.trim() || t("reconciler.autoRegisterTaskDryRunReason"),
           applied: false,
         });
       }

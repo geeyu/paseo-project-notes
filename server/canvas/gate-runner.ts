@@ -98,15 +98,34 @@ async function runExternalStaticUiGate(
 function mapFindings(findings: readonly Finding[], fileToBoardId: ReadonlyMap<string, string>): GateIssue[] {
   return findings.map(finding => {
     const artboardId = fileToBoardId.get(finding.file);
+    const rawMsg = finding.line > 0 ? `L${finding.line}: ${finding.message}` : finding.message;
     return {
       severity: finding.level === "error" ? "error" : "warning",
       source: "design-check",
       code: finding.rule,
-      message: finding.line > 0 ? `L${finding.line}: ${finding.message}` : finding.message,
+      category: finding.category,
+      message: rawMsg.slice(0, 500),
+      ...(finding.hint ? { hint: finding.hint.slice(0, 400) } : {}),
       ...(artboardId ? { artboardId } : {}),
       file: finding.file,
     };
   });
+}
+
+function summarizeIssuesByCategory(issues: readonly GateIssue[]): Record<string, number> {
+  const counts: Record<string, number> = {
+    html: 0,
+    css: 0,
+    color: 0,
+    svg: 0,
+    a11y: 0,
+  };
+  for (const issue of issues) {
+    if (issue.category && issue.category in counts) {
+      counts[issue.category] = (counts[issue.category] ?? 0) + 1;
+    }
+  }
+  return counts;
 }
 
 /** Builds a clean, self-contained HTML verification report attached to the design's `delivery` chapter. */
@@ -122,11 +141,13 @@ export function renderGateReportHtml(title: string, output: RunDesignGateOutput)
         const sev = issue.severity === "error" ? "ERR" : "WARN";
         const sevClass = issue.severity === "error" ? "sev-err" : "sev-warn";
         const where = [issue.artboardId, issue.file, issue.selector].filter(Boolean).join(" · ") || "manifest";
+        const ruleCol = [issue.category, issue.source, issue.code].filter(Boolean).join(" / ");
+        const hintHtml = issue.hint ? `<div class="hint">${escapeHtml(issue.hint)}</div>` : "";
         return `<tr>
           <td><span class="sev ${sevClass}">${sev}</span></td>
-          <td class="mono">${escapeHtml(issue.source)} / ${escapeHtml(issue.code)}</td>
+          <td class="mono">${escapeHtml(ruleCol)}</td>
           <td class="mono">${escapeHtml(where)}</td>
-          <td>${escapeHtml(issue.message)}</td>
+          <td>${escapeHtml(issue.message)}${hintHtml}</td>
         </tr>`;
       }).join("\n");
 
@@ -158,6 +179,7 @@ export function renderGateReportHtml(title: string, output: RunDesignGateOutput)
   .sev { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; }
   .sev-err { background: #fee2e2; color: #b91c1c; }
   .sev-warn { background: #fef3c7; color: #b45309; }
+  .hint { margin-top: 4px; font-size: 12px; color: var(--muted); }
   .ok { color: #15803d; font-weight: 600; text-align: center; padding: 18px; }
   @media (max-width: 720px) { body { padding: 12px; } .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
@@ -203,6 +225,7 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
       severity: "error",
       source: "design-check",
       code: "manifest",
+      category: "html",
       // i18n-ignore
       message: read.error || "无法读取 design.json",
       file: "design.json",
@@ -212,29 +235,50 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
     artboardCount = collected.artboardCount;
     activeHtmlFiles.push(...collected.activeHtmlFiles);
     for (const missing of collected.missingFiles) {
+      if (missing.reason === "outside") {
+        issues.push({
+          severity: "error",
+          source: "design-check",
+          code: "path-outside-design",
+          category: missing.kind === "css" ? "css" : "html",
+          // i18n-ignore
+          message: `文件越界（禁止符号链接或目录穿越）：${missing.file}`,
+          hint: "Keep all referenced HTML and stylesheet assets strictly inside the design folder without symlinks or parent traversal.",
+          ...(missing.artboardId ? { artboardId: missing.artboardId } : {}),
+          file: missing.file,
+        });
+        continue;
+      }
       if (missing.kind !== "html") continue;
       issues.push({
         severity: "error",
         source: "design-check",
         code: "missing-file",
+        category: "html",
         // i18n-ignore
         message: `找不到画板文件：${missing.file}`,
+        hint: `Create ${missing.file} inside the design folder or remove its entry from design.json.`,
         ...(missing.artboardId ? { artboardId: missing.artboardId } : {}),
         file: missing.file,
       });
     }
-    const findings = checkPages(collected.sources, { archetype: effectiveDesignArchetype(read.manifest) });
+    const findings = checkPages(collected.sources, {
+      archetype: effectiveDesignArchetype(read.manifest),
+      artboardCount: collected.artboardCount,
+      artboardTargets: collected.activeHtmlFiles,
+    });
     issues.push(...mapFindings(findings, collected.fileToBoardId));
   }
 
   const external: ExternalGateSummary = includeExternalUiGate
     ? await runExternalStaticUiGate(dir, activeHtmlFiles, env)
     // i18n-ignore
-    : { status: "skipped", message: "仅运行画布内置 AST / APCA / OKLCH 门禁", issues: [] };
+    : { status: "skipped", message: "仅运行画布内置 AST / APCA / OKLCH / SVG 门禁", issues: [] };
 
   const allIssues = [...issues, ...external.issues];
   const errors = allIssues.filter(issue => issue.severity === "error").length;
   const warnings = allIssues.filter(issue => issue.severity === "warning").length;
+  const byCategory = summarizeIssuesByCategory(allIssues);
   const passed = errors === 0;
   // i18n-ignore
   const summary = passed
@@ -253,6 +297,7 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
     artboardCount,
     summary,
     checkedAt,
+    byCategory,
     externalUiGate: { status: external.status, message: external.message },
     issues: allIssues,
   };

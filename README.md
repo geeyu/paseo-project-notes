@@ -2,7 +2,7 @@
 
 适用于 [Paseo](https://paseo.sh) 的项目管理、指令库与设计画布插件（版本 **0.23.0**，插件 ID `paseo-project-notes`）。
 
-在 Paseo 内一站式管理跨项目任务、可复用指令、灵感记录与设计画布，支持直接从任务启动或排队编排 Agent，并内置只读设计分享服务与命令行工具 `bin/notes.mjs`——**开箱即用，不依赖任何外部私有工具、账号或额外服务**。
+在 Paseo 内一站式管理跨项目任务、可复用指令、灵感记录与交互式设计画布，内置**自治对账工程状态引擎**、全面升级的**桌面/移动/离线分享设计画布**、只读局域网分享服务与命令行工具 `bin/notes.mjs`——**开箱即用，不依赖任何外部私有工具、账号或额外服务**。
 
 > 插件市场说明页见 [OVERVIEW.md](OVERVIEW.md) / [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -10,15 +10,19 @@
 
 ## 核心功能
 
-- **多项目看板与独立筛选栏**：按项目目录组织任务、指令和灵感，支持三列看板 / 列表切换与移动端分页；工具栏下方提供可折叠的独立筛选栏，高频项（项目目录、需要处理、需求/缺陷/杂项、重点）一键切换。
-- **防误触状态管理**：卡片与列表行上的状态图标为只读指示，避免误点改状态；将任务标记为「已完成」前统一弹窗二次确认，防止意外触发 Space 归档。
-- **基础流程编排（开箱即用，支持按需挂载自定义 Skill）**：内置 **3 套通用工作流**（`direct` 通用直接实现、`design-first` 先设计再实现、`tech-design` 先技术方案再实现），自动按自然语言需求判型（单板 API / ER 建模 / 架构图 / 连线讲解画板 / 动效试验场 / 连贯 UI Demo），默认不绑定任何私有流程；你随时可通过 `$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json` 挂载自己的本地 Skill。
-- **6 套 APCA/WCAG 校验预设皮肤**：内置 `minimal-tool`（极简工具）、`tactile-playful`（温暖触感）、`obsidian-dark`（深邃暗色）、`editorial-paper`（纸感画报）、`glass-ios`（轻透液态）、`high-contrast-pro`（高对比专业），一键生成合规 `tokens.css`。
-- **无限连线讲解画板（Spatial Flow）+ 激光笔/画笔**：支持在 `design.json` 中用 `x/y` 坐标与 `connections` / `storyOrder` 编排分支流程与思维导图式大画板；白板模式与离线分享页均支持 **「分步讲解 (`S`)」边讲边引出下一个画框**、**激光笔 (`L`)** 与 **临时画笔 (`D`)**。
-- **一键演示 + 原生动效调试台 + 一键质检**：零评审壳全屏体验连贯 Demo（支持跨画板 `window.__dcState` 状态桥与 `demo.html` 直达链接），内置 `1× / 0.25× / 0.1×` 慢放、重播、真实 `prefers-reduced-motion` 模拟，以及零外部依赖的 AST / APCA / WCAG / OKLCH 一键质量门禁。
-- **内置通用 Skill + CLI + Stdio MCP**：附带可独立复用的通用 [skills/project-notes/SKILL.md](skills/project-notes/SKILL.md)、命令行工具 `bin/notes.mjs` 与标准 MCP 服务（`node bin/notes.mjs mcp`），运行 `node bin/notes.mjs setup` 即可检查环境并获取配置。
-- **指令库与一键发送胶囊**：支持 `{{变量}}` 模板、原生跨端「填入输入框」（带撤销）、输入框胶囊与常用指令「一键发送」；内置防打断发送队列。
-- **多语言支持**：内置简体中文与英文（默认跟随系统），支持在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/<code>.json` 中添加自定义语言包。
+- **自治对账工程状态引擎（StateReconciler & WorkspaceStateBus）**：
+  - **6 态设计生命周期 + 4 态决策收敛**：设计稿完整支持 `drafting → in_review → approved → implementing → delivered`（加 `revising`）6 态流转，决策项支持 `open / resolved / converged / dropped` 4 态收敛，全程沉淀 `actor`、`evidence`、`delivery` 与 `stateHistory`。
+  - **零 LLM 门控两阶段后台对账**：挂钩 `agent.turn.after`、`workspace.archive.after` 与任务完成事件；闲聊/查资料 0ms 零成本短路，确定性规则推进活跃任务与设计状态，后台语义规划克制立项（`origin: "auto"`）并维护 **≤20 行指针式 `TaskSnapshot`**（永不覆写 `body`）；设计库一键「对账」或 CLI `node bin/notes.mjs reconcile --all --apply`（省略 `--apply` 默认预览）可幂等清理存量状态。
+  - **人类主权锁与子 Agent 只读隔离**：任务字段锁（`lockedFields`）、设计状态锁（`userLockedState`）+ 一键撤回 + 单条决策重开确保人类拍板永不被覆盖；子 Agent 仅开放只读工具（`pm_overview`、`pm_query`、`pm_get`）。
+  - **多任务 Space 统一事实源与实时推流**：统一合并 `links.json` 与 `launches/`，会话底栏经 `watchWorkspaceStateSub` 实时刷新并提供 `+N` 任务切换器，防止跨任务抢占设计稿与误归档。
+- **全面升级的设计画布（桌面 / 手机 390px / 离线分享）**：
+  - **桌面端统一三段式工作台**：整合总览、演讲、无限连线白板与版本对比；支持命令面板 `⌘K` 快速跳转、历史基线/修订并排与叠加对比、响应式视口切换（原宽 / `1440` / `768` / `390`）、局部放大灯箱、无限白板小地图与浮动胶囊、独立「质检」抽屉页与一键复制评审摘要。
+  - **手机端 390px 专项阅读体验**：桌面/移动独立分包，支持沉浸全屏阅读、单手拇指底部阅读胶囊、实拍对照滑块、双指捏合缩放与边界滑页、只读历史版本回看、精确选区扩缩（扩大/缩小选区）与三段分组工具箱。
+  - **离线分享重构**：去套娃外框与编译型单页运行时，移动端单行液态玻璃交互胶囊，同时生成 `index.html` 与零壳直达 `demo.html`。
+- **零依赖 SVG 几何与壳体污染质检门禁**：内置 AST / APCA / WCAG / OKLCH 质检扩展为 `html / css / color / svg / a11y` 五大类别，新增零外部依赖 SVG 几何防穿字压框/最小字号间距检查、纯内容画板壳体污染检查与控件无障碍命名检查；`pm_get` 支持 `include: ["diff"]` 输出结构化差异。
+- **多项目看板与独立筛选栏**：按项目目录组织任务、指令和灵感，支持三列看板 / 列表切换与移动端分页；工具栏下方提供可折叠的独立筛选栏，高频项（项目目录、需要处理、需求/缺陷/杂项、重点）一键切换；状态图标只读防误触，标记「已完成」前二次确认。
+- **基础流程编排、6 套预设皮肤与无限连线讲解**：内置 3 套通用工作流（`direct` / `design-first` / `tech-design`）与 6 套通过 APCA/WCAG/OKLCH 校验的预设皮肤（`minimal-tool`、`tactile-playful`、`obsidian-dark`、`editorial-paper`、`glass-ios`、`high-contrast-pro`）；支持 `connections` 有向连线、分步讲解 (`S`)、激光笔 (`L`)、临时画笔 (`D`) 与零评审壳演示模式（跨画板 `window.__dcState`、`1×/0.25×/0.1×` 慢放、`dc:replay`、真实 `prefers-reduced-motion`）。
+- **内置通用 Skill + CLI + Stdio MCP + 指令库**：附带 [skills/project-notes/SKILL.md](skills/project-notes/SKILL.md)、`bin/notes.mjs` 与 `node bin/notes.mjs mcp`；指令库支持 `{{变量}}` 模板、原生跨端填入草稿、一键发送胶囊与防打断排队队列；内置全量简中/英文服务端与界面 i18n，支持自定义语言包。
 
 ---
 
@@ -77,7 +81,7 @@ paseo plugin ls paseo-project-notes
 - **侧栏 / 工作区面板 / 命令中心 / 快捷键**：打开「项目」主看板、当前工作区面板或指令库；可在 Paseo「设置 → 快捷键」中为打开项目、打开工作区面板、打开指令库自定义快捷键。
 - `/notes`：不带参数打开「项目」面板；`/notes <文字>` 直接保存一条想法到「收集箱」。
 - `/prompt [关键词]`：打开指令库，检索、填参并发送给当前会话。
-- **会话底栏**：由任务启动的对话会在底部展示所属任务状态，可一键回看任务或打开关联设计稿；先创建的 Space 也可直接在此绑定已有任务或新建任务。
+- **会话底栏**：实时订阅 `WorkspaceStateBus`，展示当前 Space 绑定的任务状态、自动立项标识与关联设计稿；多任务共享 Space 时提供 `+N` 切换器，未绑定的 Space 可直接在此绑定已有任务或新建任务。
 
 ### 2. 项目目录、筛选与任务操作
 
@@ -90,12 +94,11 @@ paseo plugin ls paseo-project-notes
 ### 3. 设计画布与一键分享
 
 - **查看与评审**：切换到顶栏「设计」标签页（或在任务详情 / 对话底栏点击设计胶囊）进入设计画布：
-  - 桌面端为「分章目录 + 无限白板/文档双模舞台 + 右侧评审抽屉」三栏工作台；
-  - 移动端为单层沉浸视图，自动根据画板类型选择流式排版或缩放适配。
-  - 支持在画板元素上打点批注、一键发给设计 Agent 修订、拍板决策项并锁定不可变基线版本；标注状态下按住 `⌘ + 点击`（macOS）/ `Ctrl + 点击`（Windows/Linux）可直接穿透点击页面交互或进入二级页面，松开即恢复标注（也可按 `P` 切换完整运行模式）。
-- **一键分享（自动复制链接）**：
-  - 在 **设计列表卡片** 点击「导出分享 / 分享中」，或在 **画布顶栏** 点击「外发只读 / 分享」，都会调用同一套内置分享服务生成只读快照与分享链接，并**自动将链接复制到剪贴板**。
-  - 导出的单设计稿分享页支持动态测量画板真实高度，长页面可完整流畅滚动，不会按固定视口高度截断。
+  - 桌面端为「分章目录 + 无限白板/演讲/版本对比舞台 + 右侧评审与质检抽屉」三段式工作台：支持 `⌘K` 命令面板快速跳转、基线/修订并排与叠加对比、响应式视口切换（原宽/`1440`/`768`/`390`）、局部放大灯箱、小地图与浮动胶囊，以及一键复制评审摘要；
+  - 移动端为独立分包的 390px 专项阅读体验：支持沉浸全屏阅读、单手拇指阅读胶囊、实拍对照滑块、双指捏合缩放与边界翻页、只读历史回看、选区扩缩以及分组工具箱；
+  - 支持在画板元素上打点批注、一键发给设计 Agent 修订、拍板/重开决策项、一键撤回自动对账推进并锁定不可变基线版本；标注状态下按住 `⌘ + 点击`（macOS）/ `Ctrl + 点击`（Windows/Linux）可直接穿透点击页面交互或进入二级页面，松开即恢复标注（也可按 `P` 切换完整运行模式）。
+- **一键分享（去套娃离线包 + 自动复制链接）**：
+  - 在 **设计列表卡片** 点击「导出分享 / 分享中」，或在 **画布顶栏** 点击「外发只读 / 分享」，都会调用同一套内置分享服务生成去套娃只读快照（`index.html` + `demo.html`）与分享链接，并**自动将链接复制到剪贴板**；移动端分享页采用单行液态玻璃交互栏并动态测量画板真实高度，长页面流畅滚动不截断。
 - **分享管理与地址配置**：
   - 点击设计卡片右上角 `··· → 分享` 或顶栏 `··· → 分享管理`，可查看当前所有进行中的分享、随时「停止分享」（链接立即失效）、导出可双击打开的离线静态文件夹，或展开「访问地址设置」切换：
     - **局域网地址**（默认，仅绑定所选局域网网卡 IP，不默认监听 `0.0.0.0`）
@@ -130,8 +133,11 @@ node bin/notes.mjs mcp
 # 4. 常用 CLI 命令（全部支持 --json）
 node bin/notes.mjs --help
 node bin/notes.mjs overview --json
+node bin/notes.mjs reconcile --all --dry-run --json
 node bin/notes.mjs design create --slug my-flow --title "系统连线讲解" --archetype diagram --theme minimal-tool --json
 node bin/notes.mjs design check <designId> --json
+node bin/notes.mjs design implementing <designId> --json
+node bin/notes.mjs design delivered <designId> --json
 node bin/notes.mjs design share <designId> --json
 ```
 
@@ -193,11 +199,13 @@ paseo plugin remove paseo-project-notes
 
 ```text
 $PASEO_HOME/plugin-data/paseo-project-notes/boards/boards.sqlite # 看板数据与历史修改快照（SQLite WAL）
-$PASEO_HOME/plugin-data/paseo-project-notes/designs/           # 设计库与基线快照
+$PASEO_HOME/plugin-data/paseo-project-notes/designs/           # 设计库、工作流与基线/修订快照
+$PASEO_HOME/plugin-data/paseo-project-notes/links.json         # 任务 / Space / 设计稿 M:N 关联图
 $PASEO_HOME/plugin-data/paseo-project-notes/exports/           # 导出与分享快照包
 $PASEO_HOME/plugin-data/paseo-project-notes/launches/          # 任务启动记录（不含正文原文）
 $PASEO_HOME/plugin-data/paseo-project-notes/media/             # 粘贴的图片附件
 $PASEO_HOME/plugin-data/paseo-project-notes/locales/           # 自定义语言包（<code>.json）
+$PASEO_HOME/plugin-data/paseo-project-notes/i18n-state.json    # 服务端与 CLI 语言状态
 $PASEO_HOME/plugin-data/paseo-project-notes/workflows.json     # 个人工作流与角色配置
 $PASEO_HOME/plugin-data/paseo-project-notes/share-config.json  # 分享访问地址设置
 $PASEO_HOME/plugin-settings/paseo-project-notes/               # 一键发送指令列表

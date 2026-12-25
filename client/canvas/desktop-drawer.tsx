@@ -1,17 +1,58 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Comment, DesignWorkflowFile } from "../../shared/canvas/design";
-import type { DesignView } from "../../shared/canvas/rpc";
+import type { DesignView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import type { RevisionRound } from "../../shared/canvas/view";
 import { toneColor } from "../kit";
 import { DesktopDecisionCard } from "./desktop-overview";
 import { FONT } from "./desktop-report";
-import { formatAnchorChip, formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
+import { copyLinkToClipboard, formatAnchorChip, formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
 
-export type DesktopDrawerTab = "comments" | "decisions" | "baselines" | "tweaks";
+export type DesktopDrawerTab = "comments" | "decisions" | "gate" | "baselines" | "tweaks";
 export type DesktopCommentFilter = "pending" | "resolved" | "current" | "all";
+
+function buildReviewSummaryMarkdown(
+  view: DesignView,
+  workflow: DesignWorkflowFile | null,
+  comments: readonly Comment[],
+  t: WorkflowTranslate,
+): string {
+  const title = view.manifest?.title ?? view.slug;
+  const ver = workflow?.workingVersion ?? "v1.0";
+  const lines: string[] = [`# ${title} (${ver})`, ""];
+  const open = comments.filter((c) => c.status !== "resolved");
+  const resolved = comments.filter((c) => c.status === "resolved");
+  lines.push(`- ${t("desktopCommentsFilterPending")}: ${open.length}`);
+  lines.push(`- ${t("desktopCommentsFilterResolved")}: ${resolved.length}`);
+  if (comments.length > 0) {
+    lines.push("", `## ${t("desktopTabComments")}`);
+    for (const comment of comments) {
+      const boardTitle = view.artboards.find((a) => a.id === comment.anchor.artboardId)?.title ?? comment.anchor.artboardId;
+      const statusLabel =
+        comment.status === "resolved"
+          ? t("status_resolved")
+          : comment.status === "sent"
+            ? t("status_sent")
+            : t("status_pending");
+      const anchor = formatAnchorChip(comment.anchor, t);
+      lines.push(`- **#${comment.number ?? "?"}** [${statusLabel}] (${boardTitle} · \`${anchor}\`): ${comment.body}`);
+      if (comment.resolution) {
+        lines.push(`  - ${t("desktopCommentResolutionLabel")}: ${comment.resolution}`);
+      }
+    }
+  }
+  const openDecisions = (workflow?.decisions ?? []).filter((d) => d.status === "open");
+  if (openDecisions.length > 0) {
+    lines.push("", `## ${t("desktopTabDecisions")}`);
+    for (const decision of openDecisions) {
+      lines.push(`- **${decision.id}** ${decision.title}`);
+    }
+  }
+  return lines.join("\n");
+}
 
 export interface DesktopDrawerProps {
   theme: PluginTheme;
@@ -38,18 +79,25 @@ export interface DesktopDrawerProps {
   roundExpanded: Readonly<Record<string, boolean>>;
   actionBusy: string | null;
   canSendPending: boolean;
+  gateResult: RunDesignGateOutput | null;
   onSelectTab(tab: DesktopDrawerTab): void;
   onClose(): void;
   onSelectCommentFilter(filter: DesktopCommentFilter): void;
   onLocateComment(commentId: string, artboardId: string): void;
   onMutateComment(id: string, action: "resolve" | "reopen" | "delete"): void;
   onSendPendingComments(): void;
+  onSummaryCopied?(): void;
+  onRunGate(): void;
+  onAttachGateReport(): void;
+  onOpenGateReport(reportId: string): void;
+  onJumpToArtboard(artboardId: string): void;
   onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
   onReopenDecision(decisionId: string): Promise<void>;
   onChangeTweakDraft(id: string, value: TweakValue): void;
   onCommitTweak(tweak: Tweak, raw: TweakValue): void;
   onResetTweaks(): void;
   onViewBaseline(version: string): void;
+  onCompareBaseline?(version: string): void;
   onViewRevisionSnapshot(snapshotId: string): void;
   onToggleRound(roundId: string, nextExpanded: boolean): void;
 }
@@ -79,18 +127,25 @@ export function DesktopDrawer({
   roundExpanded,
   actionBusy,
   canSendPending,
+  gateResult,
   onSelectTab,
   onClose,
   onSelectCommentFilter,
   onLocateComment,
   onMutateComment,
   onSendPendingComments,
+  onSummaryCopied,
+  onRunGate,
+  onAttachGateReport,
+  onOpenGateReport,
+  onJumpToArtboard,
   onResolveDecision,
   onReopenDecision,
   onChangeTweakDraft,
   onCommitTweak,
   onResetTweaks,
   onViewBaseline,
+  onCompareBaseline,
   onViewRevisionSnapshot,
   onToggleRound,
 }: DesktopDrawerProps) {
@@ -102,7 +157,73 @@ export function DesktopDrawer({
   const danger = colors.statusDanger ?? accentText;
   const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
 
-  const countBadge = (count: number, tone: "warning" | "neutral" = "neutral") =>
+  const [commentQuery, setCommentQuery] = useState("");
+  const [summaryCopied, setSummaryCopied] = useState(false);
+  const [gateCategoryFilter, setGateCategoryFilter] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!summaryCopied) return;
+    const id = setTimeout(() => setSummaryCopied(false), 2000);
+    return () => clearTimeout(id);
+  }, [summaryCopied]);
+
+  useEffect(() => {
+    setGateCategoryFilter(null);
+  }, [gateResult?.checkedAt]);
+
+  const filteredComments = useMemo(() => {
+    const q = commentQuery.trim().toLowerCase();
+    if (!q) return shownComments;
+    return shownComments.filter((comment) => {
+      const boardTitle = view?.artboards.find((a) => a.id === comment.anchor.artboardId)?.title ?? "";
+      const hay = [
+        `#${comment.number ?? ""}`,
+        comment.body,
+        comment.resolution ?? "",
+        comment.anchor.text,
+        comment.anchor.dcId ?? "",
+        boardTitle,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [commentQuery, shownComments, view?.artboards]);
+
+  const gateCategories = useMemo(() => {
+    if (!gateResult) return [];
+    const counts = new Map<string, number>();
+    if (gateResult.byCategory) {
+      for (const [cat, count] of Object.entries(gateResult.byCategory)) {
+        if (count > 0) counts.set(cat, count);
+      }
+    }
+    if (counts.size === 0) {
+      for (const issue of gateResult.issues) {
+        const cat = issue.category ?? issue.source;
+        counts.set(cat, (counts.get(cat) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()];
+  }, [gateResult]);
+
+  const filteredGateIssues = useMemo(() => {
+    if (!gateResult) return [];
+    if (!gateCategoryFilter) return gateResult.issues;
+    return gateResult.issues.filter((issue) => (issue.category ?? issue.source) === gateCategoryFilter);
+  }, [gateCategoryFilter, gateResult]);
+
+  const copySummary = async () => {
+    if (!view) return;
+    const markdown = buildReviewSummaryMarkdown(view, workflow, filteredComments, t);
+    const ok = await copyLinkToClipboard(markdown);
+    if (ok) {
+      setSummaryCopied(true);
+      onSummaryCopied?.();
+    }
+  };
+
+  const countBadge = (count: number, tone: "warning" | "danger" | "neutral" = "neutral") =>
     count > 0 ? (
       <View
         style={{
@@ -112,12 +233,22 @@ export function DesktopDrawer({
           borderRadius: 9,
           alignItems: "center",
           justifyContent: "center",
-          backgroundColor: tone === "warning" ? toneColor(theme, "warning", "soft") : colors.surface2,
+          backgroundColor:
+            tone === "danger"
+              ? toneColor(theme, "danger", "soft")
+              : tone === "warning"
+                ? toneColor(theme, "warning", "soft")
+                : colors.surface2,
         }}
       >
         <Text
           style={{
-            color: tone === "warning" ? toneColor(theme, "warning", "text") : muted,
+            color:
+              tone === "danger"
+                ? toneColor(theme, "danger", "text")
+                : tone === "warning"
+                  ? toneColor(theme, "warning", "text")
+                  : muted,
             fontSize: FONT.meta,
             fontWeight: "600",
             fontVariant: ["tabular-nums"],
@@ -146,18 +277,32 @@ export function DesktopDrawer({
               ? t("desktopTabComments")
               : tab === "decisions"
                 ? t("desktopTabDecisions")
-                : tab === "baselines"
-                  ? t("desktopTabBaselines")
-                  : t("desktopTabTweaks");
+                : tab === "gate"
+                  ? t("drawerTabGate")
+                  : tab === "baselines"
+                    ? t("desktopTabBaselines")
+                    : t("desktopTabTweaks");
           const active = drawerTab === tab;
           const badge =
             tab === "comments"
               ? openComments.length
               : tab === "decisions"
                 ? openDecisionCount
-                : tab === "baselines"
-                  ? (workflow?.baselines.length ?? 0) + revisionRounds.length
-                  : changedTweaks;
+                : tab === "gate"
+                  ? gateResult
+                    ? gateResult.errors + gateResult.warnings
+                    : 0
+                  : tab === "baselines"
+                    ? (workflow?.baselines.length ?? 0) + revisionRounds.length
+                    : changedTweaks;
+          const badgeTone =
+            tab === "gate"
+              ? gateResult && gateResult.errors > 0
+                ? "danger"
+                : "warning"
+              : tab === "comments" || tab === "decisions"
+                ? "warning"
+                : "neutral";
           return (
             <Pressable
               key={tab}
@@ -186,7 +331,7 @@ export function DesktopDrawer({
               >
                 {label}
               </Text>
-              {countBadge(badge, tab === "comments" || tab === "decisions" ? "warning" : "neutral")}
+              {countBadge(badge, badgeTone)}
             </Pressable>
           );
         })}
@@ -245,8 +390,87 @@ export function DesktopDrawer({
                 </Pressable>
               ))}
             </View>
-            {view && shownComments.length > 0 ? (
-              shownComments.map((comment) => {
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <View
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  minHeight: 30,
+                  paddingHorizontal: 8,
+                  borderRadius: 7,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface0,
+                }}
+              >
+                <Icon name="Search" size={13} color={muted} />
+                <TextInput
+                  testID="drawer-comment-search"
+                  accessibilityLabel={t("drawerCommentSearch")}
+                  placeholder={t("drawerCommentSearch")}
+                  placeholderTextColor={muted}
+                  value={commentQuery}
+                  onChangeText={setCommentQuery}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 26,
+                    color: colors.foreground,
+                    fontSize: FONT.meta,
+                    outlineStyle: "none" as never,
+                  }}
+                />
+                {commentQuery ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("cancel")}
+                    onPress={() => setCommentQuery("")}
+                    style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
+                  >
+                    <Icon name="X" size={12} color={muted} />
+                  </Pressable>
+                ) : null}
+              </View>
+              {view ? (
+                <Pressable
+                  testID="drawer-copy-summary"
+                  accessibilityRole="button"
+                  accessibilityLabel={t("drawerCopySummary")}
+                  onPress={() => void copySummary()}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    minHeight: 30,
+                    paddingHorizontal: 8,
+                    borderRadius: 7,
+                    borderWidth: 1,
+                    borderColor: summaryCopied ? toneColor(theme, "success", "line") : colors.border,
+                    backgroundColor: summaryCopied
+                      ? toneColor(theme, "success", "soft")
+                      : pressed
+                        ? colors.surface2
+                        : colors.surface0,
+                  })}
+                >
+                  <Icon name={summaryCopied ? "Check" : "Copy"} size={13} color={summaryCopied ? success : muted} />
+                  <Text
+                    style={{
+                      color: summaryCopied ? success : colors.foreground,
+                      fontSize: FONT.meta,
+                      fontWeight: "600",
+                    }}
+                  >
+                    {summaryCopied ? t("drawerSummaryCopied") : t("drawerCopySummary")}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {view && filteredComments.length > 0 ? (
+              filteredComments.map((comment) => {
                 const artboard = view.artboards.find((candidate) => candidate.id === comment.anchor.artboardId);
                 const statusText =
                   comment.status === "resolved"
@@ -381,7 +605,9 @@ export function DesktopDrawer({
                 );
               })
             ) : (
-              <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopCommentsEmpty")}</Text>
+              <Text style={{ color: muted, fontSize: FONT.small }}>
+                {commentQuery.trim() ? t("commandPaletteEmpty") : t("desktopCommentsEmpty")}
+              </Text>
             )}
           </>
         ) : null}
@@ -405,6 +631,276 @@ export function DesktopDrawer({
                 />
               ))
           )
+        ) : null}
+
+        {drawerTab === "gate" ? (
+          <View testID="desktop-drawer-gate" style={{ gap: 10 }}>
+            {actionBusy === "gate" || actionBusy === "gate-attach" ? (
+              <View
+                style={{
+                  padding: 14,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface0,
+                }}
+              >
+                <Text style={{ color: muted, fontSize: FONT.small }}>{t("gateRunning")}</Text>
+              </View>
+            ) : !gateResult ? (
+              <View
+                style={{
+                  padding: 14,
+                  gap: 10,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface0,
+                }}
+              >
+                <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+                  {t("gateReportTitle")}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("desktopGateShort")}
+                  disabled={!view?.manifest || actionBusy !== null}
+                  onPress={onRunGate}
+                  style={{
+                    minHeight: 32,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: 8,
+                    backgroundColor: colors.accent,
+                    opacity: !view?.manifest || actionBusy !== null ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
+                    {t("desktopGateShort")}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
+              <>
+                <View
+                  style={{
+                    padding: 10,
+                    gap: 8,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: gateResult.passed ? toneColor(theme, "success", "line") : toneColor(theme, "danger", "line"),
+                    backgroundColor: colors.surface0,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <View
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                        borderRadius: 999,
+                        backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
+                      }}
+                    >
+                      <Text style={{ color: gateResult.passed ? success : danger, fontSize: FONT.meta, fontWeight: "700" }}>
+                        {gateResult.passed ? t("gatePassed") : t("gateFailed")}
+                      </Text>
+                    </View>
+                    <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                      {t("gateCounts", { errors: gateResult.errors, warnings: gateResult.warnings })}
+                    </Text>
+                  </View>
+                  {gateResult.externalUiGate?.message ? (
+                    <Text style={{ color: muted, fontSize: FONT.meta, lineHeight: 17 }}>
+                      {gateResult.externalUiGate.message}
+                    </Text>
+                  ) : null}
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("gateRerun")}
+                      disabled={actionBusy !== null}
+                      onPress={onRunGate}
+                      style={{
+                        minHeight: 26,
+                        paddingHorizontal: 9,
+                        justifyContent: "center",
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        backgroundColor: colors.surface1,
+                        opacity: actionBusy ? 0.5 : 1,
+                      }}
+                    >
+                      <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateRerun")}</Text>
+                    </Pressable>
+                    {!isReadOnly ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("gateAttachReport")}
+                        disabled={actionBusy !== null}
+                        onPress={onAttachGateReport}
+                        style={{
+                          minHeight: 26,
+                          paddingHorizontal: 9,
+                          justifyContent: "center",
+                          borderRadius: 6,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface1,
+                          opacity: actionBusy ? 0.5 : 1,
+                        }}
+                      >
+                        <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateAttachReport")}</Text>
+                      </Pressable>
+                    ) : null}
+                    {gateResult.reportId ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("gateViewReport")}
+                        onPress={() => onOpenGateReport(gateResult.reportId!)}
+                        style={{
+                          minHeight: 26,
+                          paddingHorizontal: 9,
+                          justifyContent: "center",
+                          borderRadius: 6,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface1,
+                        }}
+                      >
+                        <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateViewReport")}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+
+                {gateCategories.length > 0 ? (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("desktopCommentsFilterAll")}
+                      accessibilityState={{ selected: gateCategoryFilter === null }}
+                      onPress={() => setGateCategoryFilter(null)}
+                      style={{
+                        minHeight: 24,
+                        paddingHorizontal: 8,
+                        justifyContent: "center",
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: gateCategoryFilter === null ? colors.accent : colors.border,
+                        backgroundColor: gateCategoryFilter === null ? colors.surface2 : colors.surface0,
+                      }}
+                    >
+                      <Text style={{ color: gateCategoryFilter === null ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                        {`${t("desktopCommentsFilterAll")} (${gateResult.issues.length})`}
+                      </Text>
+                    </Pressable>
+                    {gateCategories.map(([cat, count]) => {
+                      const on = gateCategoryFilter === cat;
+                      return (
+                        <Pressable
+                          key={cat}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${cat} (${count})`}
+                          accessibilityState={{ selected: on }}
+                          onPress={() => setGateCategoryFilter(on ? null : cat)}
+                          style={{
+                            minHeight: 24,
+                            paddingHorizontal: 8,
+                            justifyContent: "center",
+                            borderRadius: 999,
+                            borderWidth: 1,
+                            borderColor: on ? colors.accent : colors.border,
+                            backgroundColor: on ? colors.surface2 : colors.surface0,
+                          }}
+                        >
+                          <Text style={{ color: on ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                            {`${cat} (${count})`}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                {filteredGateIssues.length === 0 ? (
+                  <Text style={{ color: muted, fontSize: FONT.small }}>
+                    {t("gateNoIssues", { count: gateResult.artboardCount })}
+                  </Text>
+                ) : (
+                  filteredGateIssues.map((issue, idx) => {
+                    const board = issue.artboardId ? view?.artboards.find((a) => a.id === issue.artboardId) : null;
+                    const body = (
+                      <>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <View
+                            style={{
+                              paddingHorizontal: 5,
+                              paddingVertical: 1,
+                              borderRadius: 4,
+                              backgroundColor: issue.severity === "error" ? toneColor(theme, "danger", "soft") : toneColor(theme, "warning", "soft"),
+                            }}
+                          >
+                            <Text style={{ color: issue.severity === "error" ? danger : warning, fontSize: 11, fontWeight: "700" }}>
+                              {issue.severity === "error" ? "ERR" : "WARN"}
+                            </Text>
+                          </View>
+                          {issue.category ? (
+                            <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{issue.category}</Text>
+                          ) : null}
+                          <Text style={{ color: muted, fontSize: 11, fontFamily: "monospace" as never }}>{issue.code}</Text>
+                          {issue.artboardId ? (
+                            <Text numberOfLines={1} style={{ marginLeft: "auto" as never, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                              {board?.title ?? issue.artboardId}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{issue.message}</Text>
+                        {issue.hint ? (
+                          <Text style={{ color: muted, fontSize: 11.5, lineHeight: 16 }}>{issue.hint}</Text>
+                        ) : null}
+                      </>
+                    );
+                    if (issue.artboardId) {
+                      return (
+                        <Pressable
+                          key={`${issue.code}-${idx}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${issue.code} · ${board?.title ?? issue.artboardId}`}
+                          onPress={() => onJumpToArtboard(issue.artboardId!)}
+                          style={({ pressed }) => ({
+                            padding: 9,
+                            gap: 4,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                          })}
+                        >
+                          {body}
+                        </Pressable>
+                      );
+                    }
+                    return (
+                      <View
+                        key={`${issue.code}-${idx}`}
+                        style={{
+                          padding: 9,
+                          gap: 4,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface0,
+                        }}
+                      >
+                        {body}
+                      </View>
+                    );
+                  })
+                )}
+              </>
+            )}
+          </View>
         ) : null}
 
         {drawerTab === "tweaks" ? (
@@ -596,6 +1092,25 @@ export function DesktopDrawer({
                           </Text>
                         ) : null}
                         <View style={{ flex: 1 }} />
+                        {onCompareBaseline ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t("compareSelectBaseline", { version: baseline.version })}
+                            onPress={() => onCompareBaseline(baseline.version)}
+                            style={{
+                              paddingHorizontal: 7,
+                              minHeight: 24,
+                              justifyContent: "center",
+                              borderRadius: 6,
+                              borderWidth: 1,
+                              borderColor: colors.border,
+                            }}
+                          >
+                            <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                              {t("compareSelectBaseline", { version: baseline.version })}
+                            </Text>
+                          </Pressable>
+                        ) : null}
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={t("desktopViewBaseline")}

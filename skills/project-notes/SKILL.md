@@ -31,14 +31,14 @@ description: >-
 | --- | --- | --- |
 | Read current Space, projects, tasks & designs | `pm_overview` | `notes overview --json` |
 | Search / list entities | `pm_query` | `notes <project\|task\|idea\|prompt\|design\|space> ls --json` |
-| Read full entity details & artboards | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
+| Read full entity details, artboards & version diff (`include: ["diff"]`) | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
 | Create / update / delete projects | `pm_project` | `notes project <create\|update\|delete>` |
 | Manage tasks, statuses & handover snapshots | `pm_task` | `notes task <create\|update\|status\|done\|delete\|restore>` |
 | Manage ideas & prompts | `pm_idea_prompt` | `notes idea ...` / `notes prompt ...` |
 | Maintain links & sync Space designs | `pm_link` | `notes link <ls\|add\|rm>` / `notes space sync-designs` |
 | Create a design (`diagram \| spec \| ui`) | `design_create` | `notes design create --slug <s> --title <t> [--archetype ...] [--theme ...]` |
 | Decisions (add/converge), reports, tweaks, comments, refs | `design_mutate` | *(Tool / MCP)* |
-| Run built-in AST / APCA / WCAG / OKLCH gate | `design_check` | `notes design check <designId> --json` |
+| Run built-in AST / APCA / WCAG / OKLCH + SVG geometry, shell-pollution & a11y gate | `design_check` | `notes design check <designId> --json` |
 | Review / revise / implementing / delivered / archive | `design_transition` | `notes design <submit-review\|start-revision\|implementing\|delivered\|archive>` |
 | Publish read-only share (`index.html` + `demo.html`) | `design_share` | `notes design share <designId> [--local] --json` |
 | Reconcile workspace or stock task/design states | Gallery "Reconcile" | `notes reconcile --all --dry-run\|--apply --json` |
@@ -56,3 +56,6 @@ description: >-
 1. **Human owns approval & locks**: Never mark a design `approved`, overwrite a human-resolved decision, or bypass `lockedFields` / `userLockedState` (never pass `force: true` without explicit user instruction). Subagents are strictly read-only.
 2. **Quality gate before review**: Run `design_check` and clear all errors before `design_transition(action="submit_review")`.
 3. **Offline & accessible**: Zero external CDN fonts/scripts/images; label interactive controls with `data-dc-id`; no hardcoded colors outside `:root`; no `transition: all`; clean reflow at `390px` width.
+4. **Content-only artboards**: Never build top `01`–`06` navigation bars or standalone replay/theme headers inside `diagram`/`spec` artboards—leave navigation and stage chrome to the canvas shell.
+5. **SVG geometry hygiene**: Always set `viewBox`; keep font size `>= 10px`, node spacing `>= 48px`, and labeled channels `>= 80px`; route connectors around nodes without crossing text or overlapping boxes.
+6. **Accessible controls**: Every `<button>` and `[role="button"]` must carry visible text or `aria-label`/`title`; never emit unlabeled color-swatch buttons.
