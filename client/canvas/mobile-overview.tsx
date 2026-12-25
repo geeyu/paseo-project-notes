@@ -11,7 +11,7 @@ export type MobileCanvasMode =
   | { kind: "artboard"; id: string }
   | { kind: "report"; id: string };
 
-import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
+import { changeKindKey, changeMarkKey, groupArtboardsByStage, latestReconcilerTransition, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
 import type { StageGroup } from "../../shared/canvas/view";
 export { blockingOpenDecisions, changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, pendingChangeOf, stageIdOf, type StageGroup } from "../../shared/canvas/view";
 
@@ -31,6 +31,9 @@ export interface MobileOverviewProps {
   onOpenStage(stageId: string): void;
   onOpenReport(id: string): void;
   onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
+  onReopenDecision?(decisionId: string): Promise<void>;
+  onUndoReconcile?(): Promise<void>;
+  actionBusy?: string | null;
 }
 
 /** Native "00 Overview & decisions" page: status banner, goal, decisions, chapters and attached reports. */
@@ -44,6 +47,9 @@ export function MobileOverview({
   onOpenStage,
   onOpenReport,
   onResolveDecision,
+  onReopenDecision,
+  onUndoReconcile,
+  actionBusy = null,
 }: MobileOverviewProps) {
   const { colors } = theme;
   const manifest = view.manifest;
@@ -73,6 +79,7 @@ export function MobileOverview({
   const muted = { color: colors.foregroundMuted, fontSize: font.meta, lineHeight: 17 };
   const bodyText = { color: colors.foreground, fontSize: font.body, lineHeight: 20 };
 
+  const autoAudit = latestReconcilerTransition(workflow);
   const banner = (() => {
     if (readOnly) {
       return {
@@ -103,6 +110,23 @@ export function MobileOverview({
         title: t("overviewAwaitingReview"),
         text: t("overviewAwaitingReviewBody", { version }),
         color: colors.statusWarning,
+        background: colors.surface2,
+      };
+    }
+    if (workflow.state === "delivered") {
+      const summary = [workflow.delivery?.commit ? `commit ${workflow.delivery.commit.slice(0, 7)}` : null, workflow.delivery?.summary ?? null].filter(Boolean).join(" · ");
+      return {
+        title: t("overviewDelivered", { version: baseline ?? version }),
+        text: summary ? t("overviewDeliveredBody", { summary }) : "",
+        color: colors.statusSuccess,
+        background: colors.surface2,
+      };
+    }
+    if (workflow.state === "implementing") {
+      return {
+        title: t("overviewImplementing", { version: baseline ?? version }),
+        text: t("overviewImplementingBody"),
+        color: toneColor(theme, "accent", "text"),
         background: colors.surface2,
       };
     }
@@ -197,9 +221,18 @@ export function MobileOverview({
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 96 }}>
       {banner ? (
-        <View style={{ borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: banner.background, padding: space.md, gap: 4 }}>
-          <Text style={{ color: banner.color, fontSize: font.body, fontWeight: "600" }}>{banner.title}</Text>
+        <View style={{ borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: banner.background, padding: space.md, gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Text style={{ flex: 1, color: banner.color, fontSize: font.body, fontWeight: "600" }}>{banner.title}</Text>
+            {!readOnly && autoAudit && onUndoReconcile ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={t("overviewUndoReconcile")} disabled={actionBusy !== null} onPress={() => void onUndoReconcile()}
+                style={({ pressed }) => ({ paddingHorizontal: 10, minHeight: 32, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.surface1 : colors.surface0, opacity: actionBusy !== null ? 0.5 : 1, justifyContent: "center" })}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600" }}>{t("overviewUndoReconcile")}</Text>
+              </Pressable>
+            ) : null}
+          </View>
           {banner.text ? <Text style={muted}>{banner.text}</Text> : null}
+          {autoAudit ? <Text style={muted}>{t("overviewAutoReconciled", { reason: autoAudit.evidence?.quote || autoAudit.reason })}</Text> : null}
           {workflow.state === "revising" && pending.length > 0 ? (
             <View style={{ gap: 6, marginTop: space.xs }}>
               {pending.map((change, index) => (
@@ -246,7 +279,7 @@ export function MobileOverview({
       {workflow.decisions.length === 0 ? <Text style={compactEmpty}>{`${t("overviewDecisionsTitle", { count: 0 })} · ${t("overviewNoDecisions")}`}</Text> : <View style={section}>
         <Text style={heading}>{t("overviewDecisionsTitle", { count: openDecisions })}</Text>
         {[...workflow.decisions]
-          .sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved"))
+          .sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open"))
           .map((decision) => (
             <DecisionCard
               key={decision.id}
@@ -255,6 +288,7 @@ export function MobileOverview({
               decision={decision}
               readOnly={readOnly}
               onResolve={onResolveDecision}
+              onReopen={onReopenDecision}
             />
           ))}
       </View>}
@@ -398,19 +432,29 @@ function DecisionCard({
   decision,
   readOnly,
   onResolve,
+  onReopen,
 }: {
   theme: PluginTheme;
   t: Translate;
   decision: DesignDecision;
   readOnly: boolean;
   onResolve(decisionId: string, chosenOptionId: string | null): Promise<void>;
+  onReopen?(decisionId: string): Promise<void>;
 }) {
   const { colors } = theme;
   const recommended = decision.options.find((option) => option.recommended) ?? decision.options[0];
   const [selected, setSelected] = useState<string | null>(decision.chosenOptionId ?? recommended?.id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const resolved = decision.status === "resolved";
+  const resolved = decision.status !== "open";
+  const statusLabel = decision.status === "converged"
+    ? t("overviewDecisionConverged")
+    : decision.status === "dropped"
+      ? t("overviewDecisionDropped")
+      : decision.status === "resolved"
+        ? t("overviewDecisionResolved")
+        : t("overviewDecisionOpen");
+  const evidenceText = decision.evidence?.quote || decision.evidence?.note || (decision.actor === "reconciler" ? decision.resolutionNote : undefined);
 
   useEffect(() => {
     setSelected(decision.chosenOptionId ?? recommended?.id ?? null);
@@ -437,7 +481,7 @@ function DecisionCard({
         <Text style={{ color: colors.foreground, fontSize: font.body, fontWeight: "600", flex: 1 }}>{decision.title}</Text>
         <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
           <Text style={{ color: resolved ? colors.statusSuccess : colors.foregroundMuted, fontSize: font.meta, fontWeight: "600" }}>
-            {resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}
+            {statusLabel}
           </Text>
         </View>
       </View>
@@ -445,6 +489,7 @@ function DecisionCard({
         <Text style={{ color: colors.statusWarning, fontSize: font.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text>
       ) : null}
       {decision.context ? <Text style={{ color: colors.foregroundMuted, fontSize: font.small, lineHeight: 18 }}>{decision.context}</Text> : null}
+      {resolved && evidenceText ? <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, lineHeight: 17 }}>{t("overviewDecisionAutoEvidence", { note: evidenceText })}</Text> : null}
       <View style={{ gap: 4 }}>
         {decision.options.map((option) => {
           const on = selected === option.id;
@@ -484,31 +529,59 @@ function DecisionCard({
         })}
       </View>
       {error ? <Text style={{ color: colors.statusDanger, fontSize: font.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}
-        accessibilityState={{ disabled: readOnly || busy, busy }}
-        disabled={readOnly || busy}
-        onPress={() => void submit()}
-        style={({ pressed }) => ({
-          minHeight: 44,
-          alignItems: "center",
-          justifyContent: "center",
-          borderRadius: radius.md,
-          borderWidth: 1,
-          borderColor: readOnly ? colors.border : colors.accent,
-          backgroundColor: readOnly ? colors.surface2 : pressed ? colors.surface2 : "transparent",
-          opacity: readOnly ? 0.5 : pressed || busy ? 0.8 : 1,
-        })}
-      >
-        {busy ? (
-          <ActivityIndicator size="small" color={toneColor(theme, "accent", "text")} />
-        ) : (
-          <Text style={{ color: readOnly ? colors.foregroundMuted : toneColor(theme, "accent", "text"), fontSize: font.body, fontWeight: "600" }}>
-            {resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}
-          </Text>
-        )}
-      </Pressable>
+      <View style={{ flexDirection: "row", gap: space.xs }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}
+          accessibilityState={{ disabled: readOnly || busy, busy }}
+          disabled={readOnly || busy}
+          onPress={() => void submit()}
+          style={({ pressed }) => ({
+            flex: 1,
+            minHeight: 44,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: readOnly ? colors.border : colors.accent,
+            backgroundColor: readOnly ? colors.surface2 : pressed ? colors.surface2 : "transparent",
+            opacity: readOnly ? 0.5 : pressed || busy ? 0.8 : 1,
+          })}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={toneColor(theme, "accent", "text")} />
+          ) : (
+            <Text style={{ color: readOnly ? colors.foregroundMuted : toneColor(theme, "accent", "text"), fontSize: font.body, fontWeight: "600" }}>
+              {resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}
+            </Text>
+          )}
+        </Pressable>
+        {resolved && !readOnly && onReopen ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("overviewReopenDecision")}
+            disabled={busy}
+            onPress={() => {
+              setBusy(true);
+              setError(null);
+              void onReopen(decision.id).catch(failure => setError(failure instanceof Error ? failure.message : String(failure))).finally(() => setBusy(false));
+            }}
+            style={({ pressed }) => ({
+              minHeight: 44,
+              paddingHorizontal: space.md,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: pressed ? colors.surface2 : colors.surface0,
+              opacity: busy ? 0.5 : 1,
+            })}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: font.small, fontWeight: "600" }}>{t("overviewReopenDecision")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }

@@ -58,6 +58,10 @@ import { buildDesignLibraryView } from "./server/design-library-view";
 import { createTaxonomyHelpers } from "./server/taxonomy-helpers";
 import { runReportExport } from "./server/report-export-service";
 import { createAgentWatcher } from "./server/agent-wake";
+import { WorkspaceStateBus } from "./server/state-bus";
+import { StateReconciler } from "./server/reconciler";
+import { reconcileNowRpc, watchWorkspaceStateSub } from "./shared/reconcile";
+import type { LockableTaskField } from "./shared/schema";
 
 /** Stops the recorded share hub after verifying its identity; exported for unload/cleanup tests. */
 export function disposeReportHub(): Promise<void> {
@@ -87,29 +91,80 @@ export default function contribute(server: PluginServerContext) {
   const workflows = new WorkflowStore();
   const spaces = new SpacesService();
   const links = new LinkStore();
-  // Every interactive agent receives the 12 lean orthogonal management + design tools (no ENABLED_LABEL gate);
-  // explicit design-stage agents also keep the legacy granular tool aliases for full backward compatibility.
-  const adminTools = createAdminTools({ boards: store, taxonomy, links, resolveCliPath: paseo => notesCliPath(paseo as never) });
+  const stateBus = new WorkspaceStateBus();
+  const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
+  const launches = new LaunchService(store, projects, undefined, { workflows, spaces, taxonomy, links });
+  const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records, links });
+  const reconciler = new StateReconciler({
+    boards: store,
+    taxonomy,
+    links,
+    stateBus,
+    resolveAgent: paseo => analysisAgent(paseo, INBOX_PROJECT_ID),
+    launchTaskIdsForWorkspace: workspaceId => launches.taskIdsForWorkspace(workspaceId),
+  });
+  const onTaskDone = async (itemId: string) => { await reconciler.onTaskCompleted(itemId); };
+  // Top-level interactive agents receive all 12 management + design tools; background/subagent helpers receive
+  // strictly read-only tools (pm_overview, pm_query, pm_get) so they can inspect context without mutating the board.
+  const adminTools = createAdminTools({ boards: store, taxonomy, links, stateBus, onTaskDone, resolveCliPath: paseo => notesCliPath(paseo as never) });
+  const readOnlyToolNames = new Set(["pm_overview", "pm_query", "pm_get"]);
+  const readOnlyAdminTools = adminTools.filter(tool => readOnlyToolNames.has(tool.name));
   const adminToolNames = new Set(adminTools.map(tool => tool.name));
   const legacyDesignAliases = createDesignTools().filter(tool => !adminToolNames.has(tool.name));
   const stopCanvasHook = typeof server.addHook === "function" ? server.addHook("agent.open.before", async ({ request }) => {
     if (request.purpose !== "interactive") return;
+    const isSubagent = request.background || Boolean(request.labels["paseo.parent-agent-id"]);
     const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
-    const wantLegacyAliases = request.labels[ENABLED_LABEL] === "true" || await isInitializedForWorkspace(request.cwd, designKey);
+    const wantLegacyAliases = !isSubagent && (request.labels[ENABLED_LABEL] === "true" || await isInitializedForWorkspace(request.cwd, designKey));
     const existingNames = new Set(request.tools.map(tool => tool.name));
     const injected = [
-      ...adminTools,
+      ...(isSubagent ? readOnlyAdminTools : adminTools),
       ...(wantLegacyAliases ? legacyDesignAliases : []),
     ].filter(tool => !existingNames.has(tool.name));
-    return { ...request, tools: [...request.tools, ...injected] };
+
+    // Only inject a compact live state block into top-level agents whose Space ALREADY has bound active tasks or designs (zero overhead on fresh chats).
+    let appendSystemPrompt = request.appendSystemPrompt;
+    if (!isSubagent && request.capabilities?.appendSystemPrompt && request.workspaceId) {
+      try {
+        const [wsNotes, cwdKey] = await Promise.all([
+          launches.notesForWorkspace(request.workspaceId).catch(() => []),
+          Promise.resolve(request.cwd && !request.cwd.startsWith("pn:") ? keyFromDirectory(request.cwd) : null),
+        ]);
+        const activeNotes = wsNotes.filter(n => n.status !== "done");
+        const spaceDesign = await designs.statusForWorkspace(request.workspaceId, cwdKey).catch(() => ({ design: null, count: 0 }));
+        const hasPendingDesign = Boolean(
+          spaceDesign.design && (spaceDesign.design.lifecycleState !== "delivered" || (spaceDesign.design.openDecisions ?? 0) > 0),
+        );
+        if (activeNotes.length > 0 || hasPendingDesign) {
+          const allBoards = activeNotes.some(n => n.hasSnapshot) ? await store.readAll().catch(() => []) : [];
+          const snapById = new Map(allBoards.flatMap(b => b.items).map(i => [i.id, i.snapshot]));
+          const lines: string[] = ["[Project Notes · Active Space State]"];
+          for (const note of activeNotes.slice(0, 3)) {
+            lines.push(`- Task [${note.status}] ${note.title} (id=${note.itemId.slice(0, 8)})`);
+            const snap = snapById.get(note.itemId);
+            if (snap?.branch || snap?.headCommit) lines.push(`  Git: ${snap.repo ?? ""}@${snap.branch ?? "-"} HEAD=${snap.headCommit ?? "-"}`);
+            if (snap?.authorityRefs?.length) lines.push(`  Authority: ${snap.authorityRefs.slice(0, 4).join(", ")}`);
+            if (snap?.nextSteps?.length) lines.push(`  Next: ${snap.nextSteps.slice(0, 3).join("; ")}`);
+          }
+          if (spaceDesign.design && hasPendingDesign) {
+            const d = spaceDesign.design;
+            lines.push(`- Design: ${d.key}/${d.slug} "${d.title}" state=${d.lifecycleState ?? "drafting"}${(d.openDecisions ?? 0) > 0 ? ` openDecisions=${d.openDecisions}` : ""}`);
+          }
+          appendSystemPrompt = [...(request.appendSystemPrompt ?? []), lines.join("\n")];
+        }
+      } catch { /* never block agent open */ }
+    }
+    return {
+      ...request,
+      tools: [...request.tools, ...injected],
+      ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
+    };
   }) : () => undefined;
-  const launches = new LaunchService(store, projects, undefined, { workflows, spaces, taxonomy, links });
-  const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records, links });
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
     const state = lifecycleState ? await lifecycleState.read() : null;
     return state?.status === "ready" ? state.values : { archiveOnDone: true, restoreOnReopen: true };
-  }, { spaces, boards: store, workflows: async () => (await workflows.read()).config });
+  }, { spaces, boards: store, links, onTaskDone, workflows: async () => (await workflows.read()).config });
   const composer = new ComposerLibrary(store, projects);
   // One ledger for every prompt sent to an existing agent, sent now or queued for 「等这一轮结束再发」, in one file beside
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
@@ -120,6 +175,22 @@ export default function contribute(server: PluginServerContext) {
   const wake = createAgentWatcher(launches, deferred);
   const stopHooks = wake.attach(server);
   const { watchAgents } = wake;
+  // Event-driven background reconciliation: only top-level interactive sessions trigger it (never background/subagents).
+  if (typeof server.addHook === "function") {
+    try {
+      stopHooks.push(server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+        const labels = (agent as { labels?: Record<string, string> }).labels;
+        if (agent.background || agent.parentAgentId || labels?.["paseo.parent-agent-id"] || !agent.workspaceId) return;
+        if (outcome.kind !== "completed") return;
+        reconciler.scheduleWorkspace({ workspaceId: agent.workspaceId, agentId: agent.id, turnId, trigger: "agent.turn.after", paseo });
+      }));
+    } catch { /* older host without agent.turn.after */ }
+    try {
+      stopHooks.push(server.addHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
+        reconciler.scheduleWorkspace({ workspaceId: workspace.id, trigger: "workspace.archive.after", paseo });
+      }));
+    } catch { /* older host */ }
+  }
   let hubRevived = false;
   const reviveHubOnce = (paseo: PluginHandlerContext["paseo"] | undefined) => {
     if (hubRevived || !paseo) return;
@@ -140,8 +211,28 @@ export default function contribute(server: PluginServerContext) {
   registerCanvasHandlers(wrappedServer, undefined, {
     launchRecords: async () => (await launches.records()).records,
     listActiveAgentIds: paseo => listActiveAgentIds(paseo as PluginHandlerContext["paseo"]),
+    stateBus,
+    links,
     deferredSend: deferred,
     readWorkflowConfig: () => workflows.read().then(read => read.config),
+  });
+  handle(watchWorkspaceStateSub, ({ workspaceId }, { push, signal }) => {
+    const off = stateBus.subscribe(workspaceId, event => { push(event); });
+    if (signal.aborted) { off(); return; }
+    signal.addEventListener("abort", () => off(), { once: true });
+    return off;
+  });
+  handle(reconcileNowRpc, async (input, { paseo }) => {
+    if (input.scope === "workspace" && input.workspaceId) {
+      return reconciler.reconcileWorkspace({
+        workspaceId: input.workspaceId,
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        trigger: "manual",
+        paseo,
+        dryRun: input.dryRun,
+      });
+    }
+    return reconciler.reconcileAll({ dryRun: input.dryRun });
   });
   // 一键发送: the list is a host setting (every app follows a change at once); the server only reads the note to send it.
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
@@ -192,18 +283,18 @@ export default function contribute(server: PluginServerContext) {
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
   handle(workspaceNoteRpc, async ({ workspaceId }, { paseo }) => {
-    const [note, cwdDesignKey] = await Promise.all([
-      launches.noteForWorkspace(workspaceId),
+    const [notes, cwdDesignKey] = await Promise.all([
+      launches.notesForWorkspace(workspaceId),
       workspaceRoot(paseo, workspaceId).then(dir => (dir.startsWith("pn:") ? null : keyFromDirectory(dir)), () => null),
     ]);
     const spaceStatus = await designs.statusForWorkspace(workspaceId, cwdDesignKey).catch(() => ({ design: null, count: 0 }));
     return {
-      note,
+      note: notes[0] ?? null,
+      notes,
       ...(spaceStatus.design ? { spaceDesign: spaceStatus.design, spaceDesignCount: spaceStatus.count } : {}),
     };
   });
   // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
-  const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
   const activeAgents = new ActiveAgentDirectory();
   const listActiveAgentIds = (paseo: PluginHandlerContext["paseo"]): Promise<Set<string> | null> => activeAgents.list(paseo);
   const analysisPrompt = async () => (await workflows.read()).config.templates.analyze;
@@ -315,6 +406,8 @@ export default function contribute(server: PluginServerContext) {
       ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
       ...(archived !== undefined ? { archived } : {}),
     });
+    const linkIdx = await links.snapshotIndex().catch(() => null);
+    stateBus.emit([...(linkIdx?.spacesByDesign.get(ref) ?? []), "*"], "design");
     return {
       key,
       slug,
@@ -391,8 +484,16 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(reportStopRpc, async ({ id }) => stopExport(id, { root: reportRoot() }));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
-  handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
-  handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
+  handle(bindWorkspaceRpc, async (input, { paseo }) => {
+    const res = await launches.bind(input, paseo);
+    stateBus.emit([input.workspaceId, "*"], "launch");
+    return res;
+  });
+  handle(bindNewNoteRpc, async (input, { paseo }) => {
+    const res = await launches.bindNew(input, paseo);
+    stateBus.emit([input.workspaceId, "*"], "launch");
+    return res;
+  });
   handle(spaceDraftRpc, async ({ agentId, refine }, { paseo }) => {
     const library = await taxonomy.read(() => legacyPools(paseo)).catch(() => null);
     const pools = library?.pools.map(({ id, name, repoIds }) => ({ id, name, repoIds })) ?? [];
@@ -401,7 +502,11 @@ export default function contribute(server: PluginServerContext) {
       ...(refine ? { analyze: input => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, INBOX_PROJECT_ID), analysisPrompt).analyze(input, 6_000) } : {}),
     });
   });
-  handle(unbindWorkspaceRpc, async ({ launchId }) => { await launches.unbind(launchId); return { ok: true as const }; });
+  handle(unbindWorkspaceRpc, async ({ launchId }) => {
+    const { workspaceId } = await launches.unbind(launchId);
+    stateBus.emit(workspaceId ? [workspaceId, "*"] : "*", "launch");
+    return { ok: true as const };
+  });
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     await launches.reclaimQueued(paseo).catch(() => undefined);
     const result = await launches.records(itemId ? { itemId, paseo } : {});
@@ -425,13 +530,41 @@ export default function contribute(server: PluginServerContext) {
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
   handle(writeBoardRpc, async (input, { paseo }) => {
     const before = await store.read(input.projectId);
-    const result = await store.write(input);
+    // Record user-locked metadata fields when the human explicitly edits a task in the UI,
+    // so background reconciliation never fights manual pool/title/status choices.
+    let writeInput = input;
+    if (input.operation.type === "update") {
+      const updateOp = input.operation;
+      const prev = before.items.find(item => item.id === updateOp.id);
+      if (prev && prev.kind === "task") {
+        const nextLocked = new Set<LockableTaskField>(prev.lockedFields ?? []);
+        const f = updateOp.fields;
+        if (f.title !== undefined && f.title !== prev.title) nextLocked.add("title");
+        if (f.poolId !== undefined && f.poolId !== (prev.poolId ?? null)) nextLocked.add("poolId");
+        if (f.repoId !== undefined && f.repoId !== (prev.repoId ?? null)) nextLocked.add("repoId");
+        if (f.workType !== undefined && f.workType !== prev.workType) nextLocked.add("workType");
+        if (f.priority !== undefined && f.priority !== prev.priority) nextLocked.add("priority");
+        if (f.status !== undefined && f.status !== prev.status) nextLocked.add("status");
+        if (nextLocked.size > new Set(prev.lockedFields ?? []).size && f.lockedFields === undefined) {
+          writeInput = { ...input, operation: { ...updateOp, fields: { ...f, lockedFields: [...nextLocked] } } };
+        }
+      }
+    }
+    const result = await store.write(writeInput);
     const previous = before.items.find(item => item.id === result.itemId), current = result.board.items.find(item => item.id === result.itemId);
     if (current && previous && current.kind === "task") {
       if (!previous.deletedAt && current.deletedAt) lifecycle.scheduleDelete(current.id, paseo);
       else if (previous.deletedAt && !current.deletedAt) lifecycle.scheduleRestore(current.id, paseo);
       else if (!current.deletedAt && previous.status !== current.status) lifecycle.schedule(current.id, current.status, paseo);
     }
+    const [linkIdx, launchRes] = await Promise.all([
+      links.snapshotIndex().catch(() => null),
+      launches.records({ itemId: result.itemId }).catch(() => ({ records: [] as Array<{ workspaceId: string | null }> })),
+    ]);
+    const affected = new Set<string>(["*"]);
+    for (const wsId of linkIdx?.spacesByTask.get(result.itemId) ?? []) affected.add(wsId);
+    for (const r of launchRes.records) if (r.workspaceId) affected.add(r.workspaceId);
+    stateBus.emit([...affected], "board");
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (current && input.operation.type === "create" && input.operation.organize) {
       const scope: OrganizeScope = { title: false, workType: false, priority: false, pool: false, ...input.operation.organize };
@@ -451,6 +584,8 @@ export default function contribute(server: PluginServerContext) {
     stopCanvasHook();
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
+    await reconciler.stop();
+    stateBus.clear();
     await closeAllWatchers();
     await locales.ready.catch(() => undefined);
     locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); store.close();

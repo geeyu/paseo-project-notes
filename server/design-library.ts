@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { BigIntStats, Stats } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -1040,9 +1040,35 @@ export async function setLibraryDesignState(
       } catch { /* fall back to default workflow */ }
     }
     const nowIso = new Date().toISOString();
+    const order: Record<DesignWorkflowFile["state"], number> = {
+      drafting: 0,
+      in_review: 1,
+      approved: 2,
+      implementing: 3,
+      delivered: 4,
+      revising: 2,
+    };
+    const isManualRollback = order[state] < order[current.state];
+    const delivery = state === "delivered"
+      ? (current.delivery ?? { deliveredAt: nowIso, summary: "手动标记已落地", actor: "user" as const }) // i18n-ignore
+      : state === "drafting" || state === "in_review" || isManualRollback ? null : current.delivery;
     const next = designWorkflowFileSchema.parse({
       ...current,
       state,
+      ...(delivery !== undefined ? { delivery } : {}),
+      lastActor: "user",
+      userLockedState: state === "drafting" || state === "in_review" || isManualRollback,
+      stateHistory: [
+        ...(current.stateHistory ?? []),
+        {
+          id: `t-${randomBytes(4).toString("hex")}`,
+          from: current.state,
+          to: state,
+          actor: "user" as const,
+          reason: `手动切换状态为 ${state}`, // i18n-ignore
+          at: nowIso,
+        },
+      ].slice(-40),
       updatedAt: nowIso,
     });
     await atomicWriteJson(workflowFile, next);

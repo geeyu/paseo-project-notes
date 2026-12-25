@@ -7,6 +7,7 @@ import * as ReactNative from "react-native";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
+import { watchWorkspaceStateSub } from "../shared/reconcile";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { workTypeSchema } from "../shared/schema";
 import { t } from "../shared/text";
@@ -77,11 +78,13 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const workspaceId = agent?.workspaceId ?? null;
   const itemId = agent?.itemId ?? null;
   const agentStatus = agent?.status ?? null;
-  const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
+  const [note, setNote] = useState<ChatNote | null>(null), [notes, setNotes] = useState<ChatNote[]>([]), [picker, setPicker] = useState(false);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [spaceDesign, setSpaceDesign] = useState<SpaceDesignSummary | null>(null);
   const [spaceDesignCount, setSpaceDesignCount] = useState(0);
   const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
   const [designRefresh, setDesignRefresh] = useState(0);
+  const [stateRevision, setStateRevision] = useState(0);
   const foregroundRef = useRef(true);
   const hasDesignRef = useRef(false);
   hasDesignRef.current = Boolean(designStatus ?? spaceDesign);
@@ -93,20 +96,41 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   }, [dialog]);
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
+  // Live subscription: whenever background reconciliation or an agent updates this workspace's task/design bindings, refresh immediately.
   useEffect(() => {
-    if (!workspaceId) { setNote(null); setSpaceDesign(null); setSpaceDesignCount(0); return; }
+    if (!workspaceId || typeof client.subscribe !== "function") return;
+    let active = true;
+    const handle: unknown = client.subscribe(watchWorkspaceStateSub, { workspaceId }, () => {
+      if (!active) return;
+      setStateRevision(value => value + 1);
+    });
+    const maybeReady = handle && typeof handle === "object" ? (handle as { ready?: unknown }).ready : undefined;
+    if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
+      (maybeReady as Promise<unknown>).catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      try {
+        if (typeof handle === "function") (handle as () => void)();
+        else if (handle && typeof handle === "object" && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function") {
+          (handle as { unsubscribe: () => void }).unsubscribe();
+        }
+      } catch { /* ignore */ }
+    };
+  }, [client, workspaceId]);
+  useEffect(() => {
+    if (!workspaceId) { setNote(null); setNotes([]); setSelectedNoteId(null); setSpaceDesign(null); setSpaceDesignCount(0); return; }
     let live = true;
-    // A reused Space holds several agents, each labelled with its own note: anchor on that label first, so a
-    // conversation never adopts the note of the newest launch in the same Space. workspace-note also reports
-    // Space-scoped designs so a task-less Space shows its design pill right in the footer.
-    const readWorkspaceNote = (updateNote = true) => client.rpc(workspaceNoteRpc, { workspaceId }).then(result => {
+    const readWorkspaceNote = () => client.rpc(workspaceNoteRpc, { workspaceId }).then(result => {
       if (!live) return;
-      if (updateNote) setNote(result.note);
+      const list = result.notes?.length ? result.notes : (result.note ? [result.note] : []);
+      setNotes(list);
+      setNote(result.note ?? list[0] ?? null);
       setSpaceDesign(result.spaceDesign ?? null);
       setSpaceDesignCount(result.spaceDesignCount ?? (result.spaceDesign ? 1 : 0));
     }, () => {
       if (!live) return;
-      if (updateNote) setNote(null);
+      setNote(null); setNotes([]);
       setSpaceDesign(null);
       setSpaceDesignCount(0);
     });
@@ -114,25 +138,45 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       client.rpc(readDashboardRpc, {}).then(result => {
         if (!live) return;
         const item = result.unchanged ? undefined : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
-        // The label pointed at a task that was since deleted: fall back to the Space's current binding.
-        if (item) setNote(chatNote(item));
-        else void readWorkspaceNote(true);
+        if (item) {
+          const primary = chatNote(item);
+          setNote(primary);
+          if (stateRevision > 0) {
+            void client.rpc(workspaceNoteRpc, { workspaceId }).then(wsRes => {
+              if (!live) return;
+              const wsList = wsRes.notes?.length ? wsRes.notes : (wsRes.note ? [wsRes.note] : []);
+              const merged = wsList.some(n => n.itemId === primary.itemId) ? wsList : [primary, ...wsList];
+              setNotes(merged);
+              setSpaceDesign(wsRes.spaceDesign ?? null);
+              setSpaceDesignCount(wsRes.spaceDesignCount ?? (wsRes.spaceDesign ? 1 : 0));
+            }, () => { if (live) setNotes([primary]); });
+          } else {
+            setNotes([primary]);
+          }
+        } else {
+          void readWorkspaceNote();
+        }
       }, () => { if (live) setNote(null); });
     } else {
-      void readWorkspaceNote(true);
+      void readWorkspaceNote();
     }
     return () => { live = false; };
-  }, [client, workspaceId, itemId]);
+  }, [client, workspaceId, itemId, stateRevision]);
   useEffect(() => {
-    if (!workspaceId || note || designRefresh === 0) return;
+    if (!workspaceId || designRefresh === 0) return;
     let live = true;
     client.rpc(workspaceNoteRpc, { workspaceId }).then(result => {
       if (!live) return;
+      const list = result.notes?.length ? result.notes : (result.note ? [result.note] : []);
+      if (!itemId && list.length > 0) {
+        setNotes(list);
+        setNote(prev => prev ?? result.note ?? list[0] ?? null);
+      }
       setSpaceDesign(result.spaceDesign ?? null);
       setSpaceDesignCount(result.spaceDesignCount ?? (result.spaceDesign ? 1 : 0));
     }, () => undefined);
     return () => { live = false; };
-  }, [client, workspaceId, note, designRefresh]);
+  }, [client, workspaceId, itemId, designRefresh]);
 
   useEffect(() => {
     const bump = () => setDesignRefresh(value => value + 1);
@@ -160,8 +204,17 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
+  // Derive the active note locally from `notes` + `selectedNoteId` so cycling `+N` is instant and never snaps back.
+  const activeNote = useMemo(() => {
+    if (selectedNoteId) {
+      const picked = notes.find(n => n.itemId === selectedNoteId);
+      if (picked) return picked;
+    }
+    return note ?? notes[0] ?? null;
+  }, [note, notes, selectedNoteId]);
+
   useEffect(() => {
-    const noteId = note?.itemId;
+    const noteId = activeNote?.itemId;
     if (!noteId) { setDesignStatus(null); return; }
     let live = true;
     let inFlight = false;
@@ -204,7 +257,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       live = false;
       if (timer) clearTimeout(timer);
     };
-  }, [client, note?.itemId, agentStatus, designRefresh]);
+  }, [client, activeNote?.itemId, agentStatus, designRefresh, stateRevision]);
 
   const { colors } = theme;
   const accentText = toneColor(theme, "accent", "text");
@@ -217,26 +270,30 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   // The dialog renders for both bound and unbound Spaces: the header design button works before a task is linked.
   const dialogView = dialog ? <DialogQueryBoundary>
     {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
-    {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId ?? note?.itemId} mode="latest" workspaceId={dialog.workspaceId || workspaceId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
+    {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId ?? activeNote?.itemId} mode="latest" workspaceId={dialog.workspaceId || workspaceId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
     {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
   </DialogQueryBoundary> : null;
   const formatDesignPill = (status: Pick<DesignStatus, "lifecycleState" | "activeBaseline" | "workingVersion" | "needsDevSync"> | null, count = 1) => {
     if (!status) return null;
     const base = status.needsDevSync
       ? t("boot.designPillNeedsSync")
-      : status.lifecycleState === "revising"
-        ? t("boot.designPillRevising", { version: status.workingVersion ?? "" })
-        : status.lifecycleState === "in_review"
-          ? t("boot.designPillInReview")
-          : status.lifecycleState === "approved"
-            ? t("boot.designPillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" })
-            : status.lifecycleState === "drafting"
-              ? t("boot.designPillDraft")
-              : t("boot.designLabel");
+      : status.lifecycleState === "delivered"
+        ? t("boot.designPillDelivered")
+        : status.lifecycleState === "implementing"
+          ? t("boot.designPillImplementing")
+          : status.lifecycleState === "revising"
+            ? t("boot.designPillRevising", { version: status.workingVersion ?? "" })
+            : status.lifecycleState === "in_review"
+              ? t("boot.designPillInReview")
+              : status.lifecycleState === "approved"
+                ? t("boot.designPillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" })
+                : status.lifecycleState === "drafting"
+                  ? t("boot.designPillDraft")
+                  : t("boot.designLabel");
     return count > 1 ? `${base} · ${count}` : base;
   };
   const spaceDesignPill = formatDesignPill(spaceDesign, spaceDesignCount);
-  if (!note) return <>
+  if (!activeNote) return <>
     <View style={shell}>
       <View style={row}>
         <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
@@ -254,33 +311,54 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       </View>
     </View>
     <BindPicker theme={theme} client={client} agentId={agentId} workspaceId={workspaceId} spaceDesignCount={spaceDesignCount} open={picker} onOpenChange={setPicker}
-      onBound={bound => { setNote(bound); setDesignRefresh(value => value + 1); }} />
+      onBound={bound => {
+        setNote(bound);
+        setNotes(prev => (prev.some(n => n.itemId === bound.itemId) ? prev : [bound, ...prev]));
+        setSelectedNoteId(bound.itemId);
+        setDesignRefresh(value => value + 1);
+      }} />
     {dialogView}
   </>;
-  const type = note.workType ?? "requirement";
+  const type = activeNote.workType ?? "requirement";
   const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : accentText;
-  const status = note.status === "done" ? colors.statusSuccess : note.status === "doing" ? accentMark : colors.foregroundMuted;
+  const status = activeNote.status === "done" ? colors.statusSuccess : activeNote.status === "doing" ? accentMark : colors.foregroundMuted;
   const effectiveDesign = designStatus ?? spaceDesign;
   const designPill = formatDesignPill(effectiveDesign, designStatus ? 1 : spaceDesignCount);
+  const extraNotesCount = Math.max(0, notes.length - 1);
+  const cycleNextNote = () => {
+    if (notes.length < 2) return;
+    const idx = notes.findIndex(n => n.itemId === activeNote.itemId);
+    const next = notes[(idx + 1) % notes.length];
+    if (next) setSelectedNoteId(next.itemId);
+  };
   return <View style={shell}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterOpen", { title: note.title })}
-      onPress={() => openTaskDialog(note.itemId, agentId)}
+    <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterOpen", { title: activeNote.title })}
+      onPress={() => openTaskDialog(activeNote.itemId, agentId)}
       style={state => ({ ...row, opacity: state.pressed ? 0.7 : 1 })}>
       <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
       <Text style={{ fontSize: small, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>{note.title}</Text>
+      {activeNote.origin === "auto" ? <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
+        <Text style={{ fontSize: 10, fontWeight: "600", color: colors.foregroundMuted }}>{t("boot.chatFooterAutoBadge")}</Text>
+      </View> : null}
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>{activeNote.title}</Text>
+      {extraNotesCount > 0 ? <Pressable testID="chat-footer-task-switcher" accessibilityRole="button"
+        accessibilityLabel={t("boot.chatFooterSwitchTask")}
+        onPress={event => { event?.stopPropagation?.(); cycleNextNote(); }}
+        style={state => ({ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
+        <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{t("boot.chatFooterMoreTasks", { count: extraNotesCount })}</Text>
+      </Pressable> : null}
       {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill}
         onPress={event => {
           event?.stopPropagation?.();
-          if (designStatus) openDesignDialog(note.itemId, agentId);
-          else openLatestDesignDialog(workspaceId, agentId, note.itemId);
+          if (designStatus) openDesignDialog(activeNote.itemId, agentId);
+          else openLatestDesignDialog(workspaceId, agentId, activeNote.itemId);
         }}
         style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
         <Icon name="Palette" size={11} color={accentMark} />
         <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{designPill}</Text>
       </Pressable> : null}
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: status }} />
-      <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>
+      <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t(STATUS_LABEL[activeNote.status])}</Text>
     </Pressable>
     {dialogView}
   </View>;
@@ -430,7 +508,7 @@ function BindPicker({ theme, client, agentId, workspaceId, spaceDesignCount = 0,
         ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}),
       });
       if (!record.itemId) throw new Error(t("launchUi.requestFailed"));
-      onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "todo", workType });
+      onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "doing", workType });
       onOpenChange(false);
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }

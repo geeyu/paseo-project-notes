@@ -24,12 +24,12 @@ export function keyFromDirectory(workspaceRoot: string): string {
  * Both synthetic workspace ids (`pn:key:<key>` and `pn:snap:<key>`) address the same flat
  * library folder `designs/<key>/`. Nothing else is accepted.
  */
-function syntheticRoot(workspaceRoot: string): { dir: string; key: string } | null {
+function syntheticRoot(workspaceRoot: string, env?: NodeJS.ProcessEnv): { dir: string; key: string } | null {
   const match = SYNTHETIC_KEY.exec(workspaceRoot);
   if (!match) return null;
   const key = match[1]!;
   if (!isValidDesignKey(key)) throw new PathError(`Invalid design key: ${key}`);
-  return { dir: path.join(designLibraryRoot(), key), key };
+  return { dir: path.join(designLibraryRoot(env), key), key };
 }
 
 /**
@@ -37,14 +37,14 @@ function syntheticRoot(workspaceRoot: string): { dir: string; key: string } | nu
  * a real workspace uses its explicit key (from agent labels / task id) or the directory-hash key
  * `ws-<sha256(cwd)[:12]>`. Designs never live inside a business code repository.
  */
-export function designRoot(workspaceRoot: string, designKey?: string): string {
-  const synthetic = syntheticRoot(workspaceRoot);
+export function designRoot(workspaceRoot: string, designKey?: string, env?: NodeJS.ProcessEnv): string {
+  const synthetic = syntheticRoot(workspaceRoot, env);
   if (synthetic) return synthetic.dir;
   if (designKey !== undefined) {
     if (!isValidDesignKey(designKey)) throw new PathError(`Invalid design key: ${designKey}`);
-    return path.join(designLibraryRoot(), designKey);
+    return path.join(designLibraryRoot(env), designKey);
   }
-  return path.join(designLibraryRoot(), keyFromDirectory(workspaceRoot));
+  return path.join(designLibraryRoot(env), keyFromDirectory(workspaceRoot));
 }
 
 /** The design key of a workspace, or null when an explicit key is invalid. */
@@ -55,16 +55,20 @@ export function designKeyFor(workspaceRoot: string, designKey?: string): string 
   return keyFromDirectory(workspaceRoot);
 }
 
-export function designDir(workspaceRoot: string, slug: string, designKey?: string): string {
-  return path.join(designRoot(workspaceRoot, designKey), slug);
+export function designDir(workspaceRoot: string, slug: string, designKey?: string, env?: NodeJS.ProcessEnv): string {
+  if (!isValidDesignKey(slug)) throw new PathError(`Invalid design slug: ${slug}`);
+  const root = designRoot(workspaceRoot, designKey, env);
+  const target = path.join(root, slug);
+  if (!within(root, target)) throw new PathError(`Design slug escapes root: ${slug}`);
+  return target;
 }
 
 /** Whether this workspace's key folder has been initialized (canvas.json present). */
-export async function isInitializedForWorkspace(workspaceRoot: string, designKey?: string): Promise<boolean> {
+export async function isInitializedForWorkspace(workspaceRoot: string, designKey?: string, env?: NodeJS.ProcessEnv): Promise<boolean> {
   const key = designKeyFor(workspaceRoot, designKey);
   if (!key) return false;
   try {
-    return (await stat(path.join(designLibraryRoot(), key, CANVAS_FILE))).isFile();
+    return (await stat(path.join(designLibraryRoot(env), key, CANVAS_FILE))).isFile();
   } catch {
     return false;
   }

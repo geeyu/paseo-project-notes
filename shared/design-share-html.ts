@@ -198,6 +198,8 @@ export function renderDemoRedirectHtml(title: string): string {
 const L = {
   stageFallback: "画板", // i18n-ignore
   approved: "已确认", // i18n-ignore
+  implementing: "施工中", // i18n-ignore
+  delivered: "已落地", // i18n-ignore
   pending: "待确认", // i18n-ignore
   revising: "修订中", // i18n-ignore
   draft: "草稿", // i18n-ignore
@@ -244,6 +246,8 @@ const L = {
   recommended: "推荐", // i18n-ignore
   adopted: "已采纳", // i18n-ignore
   decided: "已拍板", // i18n-ignore
+  converged: "已收敛", // i18n-ignore
+  dropped: "已放弃", // i18n-ignore
   pendingDecision: "待拍板", // i18n-ignore
   chosenPrefix: "已选：", // i18n-ignore
   conclusion: "结论", // i18n-ignore
@@ -326,8 +330,10 @@ function artboardSrc(artboard: ReportArtboard, design: ReportDesign): string {
 
 function statusOf(design: ReportDesign): { label: string; tone: "success" | "warning" | "info" | "neutral" } {
   const state = design.workflow?.state;
+  const version = design.workflow?.activeBaseline ?? design.workflow?.workingVersion ?? "";
+  if (state === "delivered") return { label: version ? `${L.delivered} ${version}` : L.delivered, tone: "success" };
+  if (state === "implementing") return { label: version ? `${L.implementing} ${version}` : L.implementing, tone: "info" };
   if (state === "approved") {
-    const version = design.workflow?.activeBaseline ?? design.workflow?.workingVersion ?? "";
     return { label: version ? `${L.approved} ${version}` : L.approved, tone: "success" };
   }
   if (state === "in_review") return { label: L.pending, tone: "warning" };
@@ -463,7 +469,14 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
   const decisions = design.workflow?.decisions ?? [];
   if (decisions.length) {
     const decisionCards = decisions.map(decision => {
-      const resolved = decision.status === "resolved";
+      const resolved = decision.status !== "open";
+      const statusLabel = decision.status === "converged"
+        ? L.converged
+        : decision.status === "dropped"
+          ? L.dropped
+          : decision.status === "resolved"
+            ? L.decided
+            : L.pendingDecision;
       const options = decision.options.map(option => {
         const chosen = resolved && decision.chosenOptionId === option.id;
         return `<div class="decision-option${chosen ? " chosen" : ""}">
@@ -473,7 +486,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
       }).join("");
       const chosenLabel = resolved && decision.chosenOptionId ? decision.options.find(option => option.id === decision.chosenOptionId)?.label : undefined;
       return `<article class="panel decision-card">
-  <div class="decision-head"><h3>${escapeHtml(decision.title)}</h3><span class="tag ${resolved ? "tag-success" : "tag-warning"}">${resolved ? L.decided : L.pendingDecision}</span></div>
+  <div class="decision-head"><h3>${escapeHtml(decision.title)}</h3><span class="tag ${resolved ? "tag-success" : "tag-warning"}">${statusLabel}</span></div>
   ${decision.context ? `<p class="muted">${escapeHtml(decision.context)}</p>` : ""}
   ${options ? `<div class="decision-options">${options}</div>` : ""}
   ${!decision.options.length && chosenLabel ? `<p class="chosen-line">${L.chosenPrefix}${escapeHtml(chosenLabel)}</p>` : ""}

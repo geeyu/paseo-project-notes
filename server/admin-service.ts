@@ -44,11 +44,12 @@ import {
   type DesignArchetype,
   type DesignDecision,
   type DesignKind,
+  type DesignLifecycleState,
   type Manifest,
 } from "../shared/canvas/design";
 import { inferDesignIntent } from "../shared/canvas/intent";
 import { designRef, parseDesignRef, type LinkEdge } from "../shared/links";
-import { INBOX_PROJECT_ID, fieldsSchema, type BoardItem, type BoardProject } from "../shared/schema";
+import { INBOX_PROJECT_ID, fieldsSchema, type BoardItem, type BoardProject, type LockableTaskField } from "../shared/schema";
 import { checkPages } from "./canvas/check";
 import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "./canvas/color-gate";
 import { compressToWebp } from "./canvas/compress";
@@ -68,10 +69,11 @@ import {
 import { buildLinkIndex, generateDesignKey, LinkStore } from "./links";
 import { listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./report";
 import { SpaceStore } from "./space-store";
+import type { WorkspaceStateBus } from "./state-bus";
 import { BoardStore, defaultStorageRoot, PLUGIN_ID, pluginDataRoot } from "./store";
 import { applyTaxonomyOperation, TaxonomyStore } from "./taxonomy";
 
-export const PLUGIN_VERSION = "0.22.0";
+export const PLUGIN_VERSION = "0.23.0";
 
 export class AdminError extends Error {
   constructor(readonly code: AdminErrorCode, message: string) {
@@ -84,6 +86,8 @@ export interface AdminContext {
   workspaceId?: string | null;
   agentId?: string | null;
   cwd?: string | null;
+  parentAgentId?: string | null;
+  background?: boolean;
 }
 
 export interface AdminServiceDeps {
@@ -92,6 +96,8 @@ export interface AdminServiceDeps {
   taxonomy?: TaxonomyStore;
   links?: LinkStore;
   spaces?: SpaceStore;
+  stateBus?: WorkspaceStateBus;
+  onTaskDone?: (itemId: string) => Promise<void>;
   cliPath?: string | null;
   resolveCliPath?: () => Promise<string | null>;
   loadRepos?: () => Promise<BoardProject[]>;
@@ -234,7 +240,7 @@ export interface EnrichedDesignRecord {
   projectName: string | null;
   taskIds: string[];
   workspaceIds: string[];
-  lifecycleState: "drafting" | "in_review" | "approved" | "revising";
+  lifecycleState: DesignLifecycleState;
   activeBaseline: string | null;
   workingVersion: string;
   openDecisions: number;
@@ -271,6 +277,8 @@ export class AdminService {
   readonly taxonomy: TaxonomyStore;
   readonly links: LinkStore;
   readonly spaces: SpaceStore;
+  private readonly stateBus?: WorkspaceStateBus;
+  private readonly onTaskDone?: (itemId: string) => Promise<void>;
   private readonly cliPath: string | null;
   private readonly resolveCliPath?: () => Promise<string | null>;
   private readonly loadRepos: () => Promise<BoardProject[]>;
@@ -284,6 +292,8 @@ export class AdminService {
     this.taxonomy = deps.taxonomy ?? new TaxonomyStore(pluginDataRoot(this.env));
     this.links = deps.links ?? new LinkStore({ env: this.env });
     this.spaces = deps.spaces ?? new SpaceStore(pluginDataRoot(this.env));
+    this.stateBus = deps.stateBus;
+    this.onTaskDone = deps.onTaskDone;
     this.cliPath = deps.cliPath ?? null;
     this.resolveCliPath = deps.resolveCliPath;
     this.loadRepos = deps.loadRepos ?? (async () => []);
@@ -460,7 +470,17 @@ export class AdminService {
       out.currentSpace = {
         workspaceId,
         cwdDesignKey: cwdKey,
-        linkedTasks: spaceTasks.map(t => ({ id: t.id, title: t.title, status: t.status, projectId: t.poolId ?? t.projectId })),
+        linkedTasks: spaceTasks.map(t => ({
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          workType: t.workType ?? "requirement",
+          projectId: t.poolId ?? t.projectId,
+          revision: t.revision,
+          ...(t.origin ? { origin: t.origin } : {}),
+          ...(t.lockedFields?.length ? { lockedFields: t.lockedFields } : {}),
+          ...(t.snapshot ? { snapshot: t.snapshot } : {}),
+        })),
         linkedDesigns: spaceDesigns.map(d => ({
           designId: d.designId, title: d.title, archetype: d.archetype, lifecycleState: d.lifecycleState,
           openDecisions: d.openDecisions, openComments: d.openComments,
@@ -502,6 +522,8 @@ export class AdminService {
           drafting: activeDesigns.filter(d => d.lifecycleState === "drafting").length,
           in_review: activeDesigns.filter(d => d.lifecycleState === "in_review").length,
           approved: activeDesigns.filter(d => d.lifecycleState === "approved").length,
+          implementing: activeDesigns.filter(d => d.lifecycleState === "implementing").length,
+          delivered: activeDesigns.filter(d => d.lifecycleState === "delivered").length,
           revising: activeDesigns.filter(d => d.lifecycleState === "revising").length,
           unlinked: activeDesigns.filter(d => d.taskIds.length === 0).length,
         },
@@ -738,10 +760,10 @@ export class AdminService {
     if (input.entity === "design") {
       const resolved = await this.resolveDesign(input.id, ctx);
       const [manifestRead, state, comments, tweaks, linkIndex, meta] = await Promise.all([
-        canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key),
+        canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, this.env),
         readDesignState(resolved.dir),
         readDesignComments(resolved.dir).catch(() => []),
-        canvasStore.readTweakValues(resolved.dir, resolved.slug, resolved.key).catch(() => ({})),
+        canvasStore.readTweakValues(resolved.dir, resolved.slug, resolved.key, this.env).catch(() => ({})),
         this.links.snapshotIndex().catch(() => null),
         readDesignMeta(this.env).catch((): Record<string, DesignMeta> => ({})),
       ]);
@@ -799,9 +821,16 @@ export class AdminService {
     };
   }
 
+  private assertWritableActor(ctx: AdminContext, domain = "project state"): void {
+    if (ctx.background || ctx.parentAgentId) {
+      throw new AdminError("FORBIDDEN_AGENT_ACTION", `Subagents and background helpers have read-only access to ${domain}`);
+    }
+  }
+
   // ---- 4. pm_project -----------------------------------------------------------------
 
-  async mutateProject(raw: PmProjectInput) {
+  async mutateProject(raw: PmProjectInput, ctx: AdminContext = {}) {
+    this.assertWritableActor(ctx, "projects");
     const input = pmProjectInputSchema.parse(raw);
     const current = await this.taxonomy.read();
     if (input.action === "create") {
@@ -849,12 +878,16 @@ export class AdminService {
   async mutateTask(raw: PmTaskInput, ctx: AdminContext = {}) {
     const input = pmTaskInputSchema.parse(raw);
     const requestId = input.requestId ?? `admin-${randomUUID()}`;
+    this.assertWritableActor(ctx, "project tasks");
 
     if (input.action === "create") {
+      const tax = await this.taxonomy.read().catch(() => null);
       const poolId = input.projectId === "unassigned" ? null : (input.projectId ?? null);
+      if (poolId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === poolId)) {
+        throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${poolId}. Valid ids: ${tax.pools.map(p => p.id).join(", ")}`);
+      }
       let repoId = input.repoId ?? null;
       if (!repoId && poolId) {
-        const tax = await this.taxonomy.read().catch(() => null);
         const pool = tax?.pools.find(p => p.id === poolId);
         repoId = pool?.repoIds[0] ?? null;
       }
@@ -871,6 +904,8 @@ export class AdminService {
         poolId,
         repoId,
         workType: input.workType,
+        ...(input.origin ? { origin: input.origin } : {}),
+        ...(input.snapshot !== undefined ? { snapshot: input.snapshot } : {}),
       });
       // Validate all design links up front so an invalid designId never leaves an orphan task.
       const resolvedDesigns = await Promise.all((input.linkDesignIds ?? []).map(arg => this.resolveDesign(arg, ctx)));
@@ -886,10 +921,25 @@ export class AdminService {
         linkedDesigns.push(resolved.designId);
       }
       if (input.bindCurrentSpace && ctx.workspaceId) {
-        const synced = await this.links.syncSpaceToTask(ctx.workspaceId, written.itemId);
-        for (const id of synced.syncedDesignIds) if (!linkedDesigns.includes(id)) linkedDesigns.push(id);
+        const indexBefore = await this.links.snapshotIndex().catch(() => null);
+        const existingSpaceTaskIds = (indexBefore?.tasksBySpace.get(ctx.workspaceId) ?? []).filter(id => id !== written.itemId);
+        // Prevent cross-task design contamination when a second task is created inside an already-bound Space.
+        const shouldSyncDesigns = input.syncDesigns !== undefined ? input.syncDesigns : existingSpaceTaskIds.length === 0;
+        if (shouldSyncDesigns) {
+          const synced = await this.links.syncSpaceToTask(ctx.workspaceId, written.itemId);
+          for (const id of synced.syncedDesignIds) if (!linkedDesigns.includes(id)) linkedDesigns.push(id);
+        } else {
+          await this.links.link({
+            relation: "space_task",
+            fromType: "space",
+            fromId: ctx.workspaceId,
+            toType: "task",
+            toId: written.itemId,
+          });
+        }
       }
       const item = written.board.items.find(i => i.id === written.itemId)!;
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
       return { task: item, replayed: written.replayed, linkedDesigns };
     }
 
@@ -906,36 +956,86 @@ export class AdminService {
         requestId,
         operation: { type: input.action, id: existing.id, expectedRevision },
       });
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
       return { task: written.board.items.find(i => i.id === existing.id), replayed: written.replayed };
     }
 
     const patch: Record<string, unknown> = {};
+    const locked = new Set<LockableTaskField>(existing.lockedFields ?? []);
     if (input.action === "transition") {
+      if (input.status !== existing.status && locked.has("status") && !input.force) {
+        throw new AdminError("FORBIDDEN_AGENT_ACTION", "Task field 'status' was explicitly locked by the user; pass force=true only on explicit user instruction");
+      }
       patch.status = input.status;
     } else {
-      if (input.title !== undefined) patch.title = input.title;
+      const checkLock = (field: LockableTaskField, changed: boolean) => {
+        if (changed && locked.has(field) && !input.force) {
+          throw new AdminError("FORBIDDEN_AGENT_ACTION", `Task field '${field}' was explicitly locked by the user; pass force=true only on explicit user instruction`);
+        }
+      };
+      if (input.title !== undefined) { checkLock("title", input.title !== existing.title); patch.title = input.title; }
       if (input.body !== undefined) patch.body = input.body;
-      if (input.projectId !== undefined) patch.poolId = input.projectId === "unassigned" ? null : input.projectId;
-      if (input.repoId !== undefined) patch.repoId = input.repoId;
-      if (input.status !== undefined) patch.status = input.status;
-      if (input.workType !== undefined) patch.workType = input.workType;
-      if (input.priority !== undefined) patch.priority = input.priority;
+      if (input.projectId !== undefined) {
+        const nextPoolId = input.projectId === "unassigned" ? null : input.projectId;
+        checkLock("poolId", nextPoolId !== (existing.poolId ?? null));
+        const tax = await this.taxonomy.read().catch(() => null);
+        if (nextPoolId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === nextPoolId)) {
+          throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${nextPoolId}`);
+        }
+        patch.poolId = nextPoolId;
+        if (input.repoId === undefined && nextPoolId && tax) {
+          const nextPool = tax.pools.find(p => p.id === nextPoolId);
+          if (nextPool && (!existing.repoId || !nextPool.repoIds.includes(existing.repoId))) {
+            patch.repoId = nextPool.repoIds[0] ?? null;
+          }
+        }
+      }
+      if (input.repoId !== undefined) { checkLock("repoId", input.repoId !== (existing.repoId ?? null)); patch.repoId = input.repoId; }
+      if (input.status !== undefined) { checkLock("status", input.status !== existing.status); patch.status = input.status; }
+      if (input.workType !== undefined) { checkLock("workType", input.workType !== existing.workType); patch.workType = input.workType; }
+      if (input.priority !== undefined) { checkLock("priority", input.priority !== existing.priority); patch.priority = input.priority; }
       if (input.pinned !== undefined) patch.pinned = input.pinned;
       if (input.due !== undefined) patch.due = input.due;
       if (input.tags !== undefined) patch.tags = input.tags;
       if (input.parentId !== undefined) patch.parentId = input.parentId;
+      if (input.snapshot !== undefined) patch.snapshot = input.snapshot;
     }
     const written = await this.boards.write({
       projectId: existing.projectId,
       requestId,
       operation: { type: "update", id: existing.id, expectedRevision, fields: fieldsSchema.partial().parse(patch) },
     });
-    return { task: written.board.items.find(i => i.id === existing.id), replayed: written.replayed };
+    const updatedTask = written.board.items.find(i => i.id === existing.id);
+    // Keep single-task designs' project ownership aligned when a task moves pools.
+    if (patch.poolId !== undefined && patch.poolId !== existing.poolId) {
+      const nextPoolId = patch.poolId as string | null;
+      const linkIndex = await this.links.snapshotIndex().catch(() => null);
+      for (const link of linkIndex?.designsByTask.get(existing.id) ?? []) {
+        const peerTasks = linkIndex?.tasksByDesign.get(link.designId) ?? [];
+        if (peerTasks.length > 1) continue;
+        const parsed = parseDesignRef(link.designId);
+        if (!parsed) continue;
+        await updateDesignMeta(parsed.key, parsed.slug, { poolId: nextPoolId }, this.env).catch(() => undefined);
+        await this.links.unlink({ relation: "design_project", fromType: "design", fromId: link.designId }).catch(() => undefined);
+        if (nextPoolId) {
+          await this.links.link({ relation: "design_project", fromType: "design", fromId: link.designId, toType: "project", toId: nextPoolId }).catch(() => undefined);
+        }
+      }
+    }
+    const linkIndexAfter = await this.links.snapshotIndex().catch(() => null);
+    const affectedSpaces = [...(linkIndexAfter?.spacesByTask.get(existing.id) ?? [])];
+    if (ctx.workspaceId && !affectedSpaces.includes(ctx.workspaceId)) affectedSpaces.push(ctx.workspaceId);
+    this.stateBus?.emit([...affectedSpaces, "*"], "board");
+    if (existing.status !== "done" && updatedTask?.status === "done") {
+      await this.onTaskDone?.(existing.id).catch(() => undefined);
+    }
+    return { task: updatedTask, replayed: written.replayed };
   }
 
   // ---- 6. pm_idea_prompt -------------------------------------------------------------
 
   async mutateIdeaPrompt(raw: PmIdeaPromptInput, ctx: AdminContext = {}) {
+    this.assertWritableActor(ctx, "ideas and prompts");
     const input = pmIdeaPromptInputSchema.parse(raw);
 
     if (input.action === "idea_create") {
@@ -1069,6 +1169,7 @@ export class AdminService {
 
   async mutateLink(raw: PmLinkInput, ctx: AdminContext = {}) {
     const input = pmLinkInputSchema.parse(raw);
+    if (input.action !== "list") this.assertWritableActor(ctx, "project links");
     if (input.action === "list") {
       const edges = await this.links.list({
         ...(input.relation ? { relation: input.relation } : {}),
@@ -1101,6 +1202,7 @@ export class AdminService {
           await updateDesignMeta(parsed.key, parsed.slug, { noteId: input.taskId, ...(task.poolId ? { poolId: task.poolId } : {}) }, this.env).catch(() => undefined);
         }
       }
+      this.stateBus?.emit([input.workspaceId, "*"], "link");
       return { workspaceId: input.workspaceId, taskId: input.taskId, ...synced };
     }
 
@@ -1129,6 +1231,10 @@ export class AdminService {
           ).catch(() => undefined);
         }
       }
+      if (input.fromType === "space") this.stateBus?.emit([fromId, "*"], "link");
+      else if (input.toType === "space") this.stateBus?.emit([toId, "*"], "link");
+      else if (ctx.workspaceId) this.stateBus?.emit([ctx.workspaceId, "*"], "link");
+      else this.stateBus?.emitAll("link");
       return result;
     }
 
@@ -1145,7 +1251,11 @@ export class AdminService {
       ...(toId ? { toId } : {}),
     });
     const touchedDesigns = new Set<string>();
+    const touchedSpaces = new Set<string>(["*"]);
+    if (ctx.workspaceId) touchedSpaces.add(ctx.workspaceId);
     for (const edge of removed.removedEdges) {
+      if (edge.fromType === "space") touchedSpaces.add(edge.fromId);
+      if (edge.toType === "space") touchedSpaces.add(edge.toId);
       if (edge.fromType === "design" && (edge.relation === "design_project" || edge.relation === "design_task")) {
         touchedDesigns.add(edge.fromId);
       }
@@ -1162,12 +1272,15 @@ export class AdminService {
         }, this.env).catch(() => undefined);
       }
     }
+    if (touchedSpaces.size > 1) this.stateBus?.emit([...touchedSpaces], "link");
+    else this.stateBus?.emitAll("link");
     return { removed: removed.removed };
   }
 
   // ---- 8. design_create --------------------------------------------------------------
 
   async createDesign(raw: AdminDesignCreateInput, ctx: AdminContext = {}) {
+    this.assertWritableActor(ctx, "designs");
     const input = adminDesignCreateInputSchema.parse(raw);
     const inferredIntent = inferDesignIntent(`${input.title} ${input.description ?? ""}`);
     const archetype: DesignArchetype = input.archetype ?? (input.kind === "one-pager" ? (inferredIntent.archetype === "diagram" ? "diagram" : "spec") : inferredIntent.archetype);
@@ -1229,6 +1342,7 @@ export class AdminService {
       ...(projectId ? { poolId: projectId } : {}),
       ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
     }, this.env).catch(() => undefined);
+    this.stateBus?.emit(workspaceId ? [workspaceId, "*"] : "*", "design");
 
     return {
       designId: ref,
@@ -1249,6 +1363,7 @@ export class AdminService {
   // ---- 9. design_mutate --------------------------------------------------------------
 
   async mutateDesign(raw: AdminDesignMutateInput, ctx: AdminContext = {}) {
+    this.assertWritableActor(ctx, "designs");
     const input = adminDesignMutateInputSchema.parse(raw);
     const resolved = await this.resolveDesign(input.designId, ctx);
     const nowMs = this.now();
@@ -1256,7 +1371,34 @@ export class AdminService {
 
     if (input.op === "rename") {
       const renamed = await renameLibraryDesign(resolved.key, resolved.slug, input.title, this.env);
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
       return { designId: resolved.designId, title: renamed.title };
+    }
+
+    if (input.op === "converge_decision") {
+      try {
+        const res = await canvasStore.convergeDecision(
+          resolved.dir,
+          resolved.slug,
+          {
+            decisionId: input.decisionId,
+            status: input.status,
+            ...(input.chosenOptionId !== undefined ? { chosenOptionId: input.chosenOptionId } : {}),
+            resolutionNote: input.resolutionNote,
+            actor: "agent",
+            ...(input.evidence ? { evidence: input.evidence } : {}),
+          },
+          nowIso,
+          resolved.key,
+          this.env,
+        );
+        this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+        return { designId: resolved.designId, ...res };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes("DECISION_RESOLVED")) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
+        throw error;
+      }
     }
 
     if (input.op === "add_decision") {
@@ -1278,7 +1420,7 @@ export class AdminService {
         createdAt: nowIso,
       });
       try {
-        return await canvasStore.addDecision(resolved.dir, resolved.slug, decision, nowIso, resolved.key);
+        return await canvasStore.addDecision(resolved.dir, resolved.slug, decision, nowIso, resolved.key, this.env);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         if (msg.includes("DECISION_RESOLVED")) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
@@ -1298,6 +1440,7 @@ export class AdminService {
         },
         nowIso,
         resolved.key,
+        this.env,
       );
     }
 
@@ -1316,7 +1459,7 @@ export class AdminService {
         if (!input.content?.trim()) throw new AdminError("VALIDATION_ERROR", `format ${input.format} requires non-empty content`);
         content = input.content;
       }
-      const workflow = await canvasStore.readWorkflow(resolved.dir, resolved.slug, resolved.key);
+      const workflow = await canvasStore.readWorkflow(resolved.dir, resolved.slug, resolved.key, this.env);
       const report = await canvasStore.addReport(
         resolved.dir,
         resolved.slug,
@@ -1334,12 +1477,13 @@ export class AdminService {
         },
         nowIso,
         resolved.key,
+        this.env,
       );
       return { designId: resolved.designId, report, reportsDir: REPORTS_DIR };
     }
 
     if (input.op === "resolve_comments") {
-      const result = await canvasStore.resolveComments(resolved.dir, resolved.slug, input.resolutions, nowMs, resolved.key);
+      const result = await canvasStore.resolveComments(resolved.dir, resolved.slug, input.resolutions, nowMs, resolved.key, this.env);
       let revisionId: string | undefined;
       if (result.resolved.length > 0) {
         const summary = input.resolutions.map(r => r.note.trim()).filter(Boolean).slice(0, 3).join("; ").slice(0, 480);
@@ -1348,6 +1492,7 @@ export class AdminService {
           resolved.slug,
           { trigger: "resolve", commentNumbers: result.resolved, ...(summary ? { summary } : {}), now: nowMs },
           resolved.key,
+          this.env,
         ).catch(() => null);
         revisionId = snap?.id;
       }
@@ -1355,7 +1500,7 @@ export class AdminService {
     }
 
     if (input.op === "set_tweaks") {
-      const { unused } = await canvasStore.setTweaks(resolved.dir, resolved.slug, input.tweaks, resolved.key);
+      const { unused } = await canvasStore.setTweaks(resolved.dir, resolved.slug, input.tweaks, resolved.key, this.env);
       return { designId: resolved.designId, count: input.tweaks.length, unused };
     }
 
@@ -1379,7 +1524,7 @@ export class AdminService {
     } finally {
       await fh.close().catch(() => undefined);
     }
-    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key);
+    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, this.env);
     if (!read.manifest) throw new AdminError("NOT_FOUND", read.error);
     const pair = input.pairWith ? read.manifest.artboards.find(a => a.id === input.pairWith) : undefined;
     if (input.pairWith && !pair) throw new AdminError("NOT_FOUND", `Artboard ${input.pairWith} not found in ${resolved.designId}`);
@@ -1399,7 +1544,7 @@ export class AdminService {
       ...(input.pairWith ? { pairWith: input.pairWith } : {}),
       ...(input.note ? { note: input.note } : {}),
     };
-    await canvasStore.addArtboard(resolved.dir, resolved.slug, artboard, input.pairWith, resolved.key);
+    await canvasStore.addArtboard(resolved.dir, resolved.slug, artboard, input.pairWith, resolved.key, this.env);
     return { designId: resolved.designId, artboardId: id, width: compressed.width, height: compressed.height, bytes: compressed.bytes };
   }
 
@@ -1410,7 +1555,7 @@ export class AdminService {
     const target = input.designId ?? input.slug;
     if (!target) throw new AdminError("VALIDATION_ERROR", "designId (or slug) is required");
     const resolved = await this.resolveDesign(target, ctx);
-    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key);
+    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, this.env);
     if (!read.manifest) throw new AdminError("NOT_FOUND", read.error);
     const pages: { file: string; html: string; reflow: boolean }[] = [];
     const styles: { file: string; css: string }[] = [];
@@ -1443,22 +1588,81 @@ export class AdminService {
   // ---- 11. design_transition ---------------------------------------------------------
 
   async transitionDesign(raw: AdminDesignTransitionInput, ctx: AdminContext = {}) {
+    this.assertWritableActor(ctx, "designs");
     const input = adminDesignTransitionInputSchema.parse(raw);
     const resolved = await this.resolveDesign(input.designId, ctx);
     const ts = this.now();
     const nowIso = new Date(ts).toISOString();
 
     if (input.action === "submit_review") {
-      const workflow = await canvasStore.submitReview(resolved.dir, resolved.slug, nowIso, resolved.key);
-      const snap = await canvasStore.captureRevisionSnapshot(resolved.dir, resolved.slug, { trigger: "review", now: ts }, resolved.key).catch(() => null);
+      const workflow = await canvasStore.submitReview(resolved.dir, resolved.slug, nowIso, resolved.key, this.env);
+      const snap = await canvasStore.captureRevisionSnapshot(resolved.dir, resolved.slug, { trigger: "review", now: ts }, resolved.key, this.env).catch(() => null);
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
       return { designId: resolved.designId, state: workflow.state, workflow, ...(snap ? { revisionSnapshotId: snap.id } : {}) };
     }
     if (input.action === "start_revision") {
-      const workflow = await canvasStore.startRevision(resolved.dir, resolved.slug, input.reason, nowIso, resolved.key);
+      const workflow = await canvasStore.startRevision(resolved.dir, resolved.slug, input.reason, nowIso, resolved.key, this.env);
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
       return { designId: resolved.designId, state: workflow.state, workflow };
+    }
+    if (input.action === "start_implementing") {
+      const res = await canvasStore.reconcileDesignWorkflow(
+        resolved.dir,
+        resolved.slug,
+        {
+          targetState: "implementing",
+          actor: "agent",
+          reason: input.reason || input.summary || "Started implementation",
+          evidence: {
+            ...(input.commit ? { commit: input.commit } : {}),
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+          },
+          ...(input.force ? { force: true } : {}),
+        },
+        nowIso,
+        resolved.key,
+        this.env,
+      );
+      if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "implementing") {
+        throw new AdminError("FORBIDDEN_AGENT_ACTION", `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`);
+      }
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+      return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow };
+    }
+    if (input.action === "mark_delivered") {
+      const res = await canvasStore.reconcileDesignWorkflow(
+        resolved.dir,
+        resolved.slug,
+        {
+          targetState: "delivered",
+          actor: "agent",
+          reason: input.summary || input.reason || "Design implemented and verified",
+          evidence: {
+            ...(input.commit ? { commit: input.commit } : {}),
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+          },
+          delivery: {
+            ...(input.commit ? { commit: input.commit } : {}),
+            ...(input.branch ? { branch: input.branch } : {}),
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            summary: input.summary || input.reason || "Design implemented and delivered",
+          },
+          convergeRemainingOpen: input.convergeOpenDecisions !== false,
+          ...(input.force ? { force: true } : {}),
+        },
+        nowIso,
+        resolved.key,
+        this.env,
+      );
+      if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "delivered") {
+        throw new AdminError("FORBIDDEN_AGENT_ACTION", `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`);
+      }
+      this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+      return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow, settledDecisionIds: res.settledDecisionIds };
     }
     const archived = input.action === "archive";
     const meta = await updateDesignMeta(resolved.key, resolved.slug, { archived }, this.env);
+    this.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
     return { designId: resolved.designId, archived: Boolean(meta.archived) };
   }
 
@@ -1466,6 +1670,7 @@ export class AdminService {
 
   async shareDesign(raw: AdminDesignShareInput, ctx: AdminContext = {}) {
     const input = adminDesignShareInputSchema.parse(raw);
+    if (input.action !== "list") this.assertWritableActor(ctx, "design shares");
     const root = reportRoot(this.env);
     if (input.action === "list") {
       const exports = await listExportRecords({ root });

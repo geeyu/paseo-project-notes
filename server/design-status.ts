@@ -123,6 +123,7 @@ export class DesignStatusService {
           openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
           openComments: state.openComments,
           needsDevSync: false,
+          ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
         } : {}),
       },
     };
@@ -205,6 +206,8 @@ export class DesignStatusService {
             openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
             openComments: state.openComments,
             reportCount: state.reports.length,
+            ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
+            ...(state.workflow.delivery !== undefined ? { delivery: state.workflow.delivery } : {}),
           } : {}),
         };
         if (state) {

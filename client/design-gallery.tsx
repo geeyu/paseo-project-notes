@@ -1,17 +1,18 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
-import { useQuery } from "@tanstack/react-query";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
 import { reportListRpc } from "../shared/report-rpc";
+import { reconcileNowRpc } from "../shared/reconcile";
 import { EmptyState, IconButton, ProjectMark, Skeleton, Spacer, StatusDot, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";
 
-export type DesignGalleryStatus = "all" | "in_review" | "approved" | "revising" | "drafting" | "archived" | "report";
-type Lifecycle = "in_review" | "approved" | "revising" | "drafting";
-export type DesignBoardColumnId = "drafting" | "in_review" | "approved";
+export type DesignGalleryStatus = "all" | "in_review" | "approved" | "implementing" | "delivered" | "revising" | "drafting" | "archived" | "report";
+type Lifecycle = "in_review" | "approved" | "implementing" | "delivered" | "revising" | "drafting";
+export type DesignBoardColumnId = "drafting" | "in_review" | "approved" | "delivered";
 
 const BOARD_MIN_WIDTH = 760;
 const HORIZONTAL_LIST_MIN_WIDTH = 820;
@@ -22,7 +23,9 @@ const touch = StyleSheet.create({ through: { pointerEvents: "box-none" }, ignore
 
 export function designLifecycleOf(design: DesignLibraryEntryView): Lifecycle {
   const state = design.lifecycleState;
-  return state === "in_review" || state === "approved" || state === "revising" ? state : "drafting";
+  return state === "in_review" || state === "approved" || state === "implementing" || state === "delivered" || state === "revising"
+    ? state
+    : "drafting";
 }
 
 export function designArtboardCount(design: DesignLibraryEntryView): number {
@@ -66,11 +69,18 @@ function cardShadow(dark: boolean, hovered: boolean): ViewStyle {
 
 function DesignColumnGlyph({ theme, id, size = 14 }: { theme: PluginTheme; id: DesignBoardColumnId; size?: number }) {
   const { colors } = theme;
-  if (id === "approved") {
+  if (id === "delivered") {
     const color = toneColor(theme, "success", "mark");
     return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color, alignItems: "center", justifyContent: "center" }}>
       <Icon name="Check" size={Math.round(size * 0.68)} color={colors.surface0} />
+    </View>;
+  }
+  if (id === "approved") {
+    const color = toneColor(theme, "accent", "mark");
+    return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: toneColor(theme, "accent", "soft"), borderWidth: 1.25, borderColor: toneColor(theme, "accent", "line"), alignItems: "center", justifyContent: "center" }}>
+      <View style={{ width: Math.max(5, Math.round(size * 0.42)), height: Math.max(5, Math.round(size * 0.42)), borderRadius: 4, backgroundColor: color }} />
     </View>;
   }
   if (id === "in_review") {
@@ -92,10 +102,17 @@ function DesignStatusBadge({ theme, design, onPress }: { theme: PluginTheme; des
   const state = designLifecycleOf(design);
   const version = design.activeBaseline ?? design.workingVersion ?? "";
   const label = state === "in_review" ? t("designLibrary.badgePending")
-    : state === "approved" ? (version ? t("designLibrary.badgeApproved", { version }) : t("designGallery.statusApproved"))
-      : state === "revising" ? (version ? t("designLibrary.badgeRevising", { version }) : t("designGallery.statusRevising"))
-        : t("designLibrary.badgeDrafting");
-  const tone: Tone = state === "in_review" ? "warning" : state === "approved" ? "success" : state === "revising" ? "info" : "neutral";
+    : state === "delivered" ? t("designLibrary.badgeDelivered")
+      : state === "implementing" ? t("designLibrary.badgeImplementing")
+        : state === "approved" ? (version ? t("designLibrary.badgeApproved", { version }) : t("designGallery.statusApproved"))
+          : state === "revising" ? (version ? t("designLibrary.badgeRevising", { version }) : t("designGallery.statusRevising"))
+            : t("designLibrary.badgeDrafting");
+  const tone: Tone = state === "in_review" ? "warning"
+    : state === "delivered" ? "success"
+      : state === "implementing" ? "accent"
+        : state === "approved" ? "success"
+          : state === "revising" ? "info"
+            : "neutral";
   const fg = state === "drafting" ? colors.foregroundMuted : toneColor(theme, tone, "text");
   const dot = state === "drafting" ? colors.foregroundMuted : toneColor(theme, tone, "mark");
   const baseBg = state === "drafting" ? colors.surface2 : toneColor(theme, tone, "soft");
@@ -285,6 +302,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
   const signals = <>
     {openDecisions > 0 ? <SignalPill theme={theme} label={t("designGallery.openDecisions", { count: openDecisions })} tone="warning" icon="CircleAlert" /> : null}
     {design.needsDevSync ? <SignalPill theme={theme} label={t("designGallery.needsDevSync")} tone="info" icon="RefreshCw" /> : null}
+    {design.lastActor === "reconciler" ? <SignalPill theme={theme} label={t("designGallery.autoSyncedBadge")} tone="accent" icon="Sparkles" /> : null}
   </>;
   const moreButton = <Pressable testID={`design-card-more-${design.key}-${design.slug}`} accessibilityRole="button"
     accessibilityLabel={t("ui.moreTitle", { title: design.title })} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
@@ -432,10 +450,36 @@ export interface DesignGalleryProps {
 export function DesignGallery({ theme, designs, attachedReports = [], poolFilterId, needle, searchText, width, layout = "list", loading = false, error = null, sharingKey = null, onRetry, poolNameOf, onOpen, onMore, onShare, onStatus, onCreate, onClearFilters, onOpenReport }: DesignGalleryProps) {
   const { colors } = theme;
   const dark = isDarkTheme(theme);
+  const toast = useToast();
+  const queryClient = useQueryClient();
   const listReports = useRpc(reportListRpc);
+  const runReconcile = useRpc(reconcileNowRpc);
+  const [reconciling, setReconciling] = useState(false);
   const reports = useQuery({ queryKey: ["project-notes", "report", "exports"], queryFn: () => listReports({}), retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
   const serving = (reports.data?.exports ?? []).filter(record => record.status === "serving" && record.scope === "design" && record.designSlug);
   const [statusFilter, setStatusFilter] = useState<DesignGalleryStatus>("all");
+  const handleReconcile = async () => {
+    if (reconciling) return;
+    setReconciling(true);
+    try {
+      const report = await runReconcile({ scope: "all", dryRun: false });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "dashboard"] }),
+      ]);
+      toast.show(
+        report.changedCount > 0
+          ? t("designGallery.reconcileDone", { count: report.changedCount })
+          : t("designGallery.reconcileClean"),
+        { variant: "success" },
+      );
+    } catch (failure) {
+      toast.show(t("designGallery.reconcileFailed", { message: failure instanceof Error ? failure.message : String(failure) }), { variant: "error" });
+    } finally {
+      setReconciling(false);
+    }
+  };
   const inPool = (design: DesignLibraryEntryView) => poolFilterId === null || design.poolId === poolFilterId;
   const allDesigns = designs
     .filter(design => design.kind !== "report" && design.key !== "reports")
@@ -453,6 +497,8 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     all: activeDesigns.length,
     in_review: activeDesigns.filter(design => designLifecycleOf(design) === "in_review").length,
     approved: activeDesigns.filter(design => designLifecycleOf(design) === "approved").length,
+    implementing: activeDesigns.filter(design => designLifecycleOf(design) === "implementing").length,
+    delivered: activeDesigns.filter(design => designLifecycleOf(design) === "delivered").length,
     revising: activeDesigns.filter(design => designLifecycleOf(design) === "revising").length,
     drafting: activeDesigns.filter(design => designLifecycleOf(design) === "drafting").length,
     archived: archivedDesigns.length,
@@ -471,6 +517,8 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     { value: "all", label: t("filters.all"), tone: "accent" },
     { value: "in_review", label: t("designLibrary.badgePending"), tone: "warning" },
     { value: "approved", label: t("designGallery.statusApproved"), tone: "success" },
+    { value: "implementing", label: t("designGallery.statusImplementing"), tone: "accent" },
+    { value: "delivered", label: t("designGallery.statusDelivered"), tone: "success" },
     { value: "revising", label: t("designGallery.statusRevising"), tone: "info" },
     { value: "drafting", label: t("designLibrary.badgeDrafting"), tone: "neutral" },
   ];
@@ -492,7 +540,7 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
   const kanbanColumns: Array<{
     id: DesignBoardColumnId;
     label: string;
-    tone: "neutral" | "warning" | "success";
+    tone: "neutral" | "warning" | "accent" | "success";
     items: DesignLibraryEntryView[];
   }> = [
     {
@@ -513,8 +561,17 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     {
       id: "approved",
       label: t("designGallery.columnApproved"),
+      tone: "accent",
+      items: visibleDesigns.filter(design => {
+        const state = designLifecycleOf(design);
+        return state === "approved" || state === "implementing";
+      }),
+    },
+    {
+      id: "delivered",
+      label: t("designGallery.columnDelivered"),
       tone: "success",
-      items: visibleDesigns.filter(design => designLifecycleOf(design) === "approved"),
+      items: visibleDesigns.filter(design => designLifecycleOf(design) === "delivered"),
     },
   ];
   const tightKanban = kanbanActive && width > 0 && width < 1020;
@@ -581,6 +638,30 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
       {primaryStatuses.map(renderStatusTab)}
       <View style={{ width: hairline, height: 15, backgroundColor: colors.border, marginHorizontal: 3 }} />
       {secondaryStatuses.map(renderStatusTab)}
+      <View style={{ width: hairline, height: 15, backgroundColor: colors.border, marginHorizontal: 3 }} />
+      <Pressable testID="design-gallery-reconcile" accessibilityRole="button"
+        accessibilityLabel={t("designGallery.reconcileAction")} disabled={reconciling}
+        onPress={() => void handleReconcile()}
+        style={state => {
+          const { pressed, hovered } = hoverable(state);
+          return {
+            minHeight: width > 0 && width < BOARD_MIN_WIDTH ? 32 : 30,
+            paddingHorizontal: 10,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            borderRadius: radius.full,
+            borderWidth: hairline,
+            borderColor: hovered ? toneColor(theme, "accent", "line") : withAlpha(colors.border, dark ? 0.65 : 0.7),
+            backgroundColor: hovered ? toneColor(theme, "accent", "soft") : "transparent",
+            opacity: reconciling ? 0.55 : pressed ? 0.75 : 1,
+          };
+        }}>
+        <Icon name="RefreshCw" size={12} color={toneColor(theme, "accent", "mark")} />
+        <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "500" }}>
+          {reconciling ? t("designGallery.reconcileRunning") : t("designGallery.reconcileAction")}
+        </Text>
+      </Pressable>
     </ScrollView>
     {kanbanActive
       ? <View testID="design-gallery-board" style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.md }}>

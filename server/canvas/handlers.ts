@@ -32,6 +32,10 @@ import {
   updateComment,
   watchDesign,
 } from "../../shared/canvas/rpc";
+import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
+import { designRef } from "../../shared/links";
+import type { LinkStore } from "../links";
+import type { WorkspaceStateBus } from "../state-bus";
 import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
 import { revisionIdSchema } from "../../shared/canvas/design";
 import {
@@ -58,6 +62,10 @@ export interface CanvasHandlerOptions {
   launchRecords?: () => Promise<DevAgentLaunchRecord[]>;
   /** Live agent ids in Paseo; null when lookup is unavailable and records are trusted as-is. */
   listActiveAgentIds?: (paseo: unknown) => Promise<Set<string> | null>;
+  /** Real-time workspace state bus to notify chat footers & galleries on workflow changes. */
+  stateBus?: WorkspaceStateBus;
+  /** Link graph so design workflow transitions notify every bound Space (not synthetic `pn:key:*` ids). */
+  links?: Pick<LinkStore, "snapshotIndex">;
   /** Shared anti-interrupt send ledger; revision syncs go through it. */
   deferredSend?: Pick<DeferredSend, "enqueue">;
   /** Reads the active workflow config so design handoff carries configured implement-stage skill pointers. */
@@ -440,10 +448,26 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     };
   });
 
+  const emitDesignChanged = async (root: string, workspaceId: string, slug: string) => {
+    if (!options.stateBus) return;
+    const targets = new Set<string>(["*"]);
+    if (!workspaceId.startsWith("pn:")) targets.add(workspaceId);
+    const key = libraryKeyFor(root, workspaceId);
+    if (key && options.links) {
+      const idx = await options.links.snapshotIndex().catch(() => null);
+      const ref = designRef(key, slug);
+      for (const wsId of idx?.spacesByDesign.get(ref) ?? []) targets.add(wsId);
+      for (const t of idx?.tasksByDesign.get(ref) ?? []) {
+        for (const wsId of idx?.spacesByTask.get(t.taskId) ?? []) targets.add(wsId);
+      }
+    }
+    options.stateBus.emit([...targets], "design");
+  };
+
   server.handle(submitReview, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const workflow = await store.submitReview(root, slug, new Date(now()).toISOString());
-
+    await emitDesignChanged(root, workspaceId, slug);
     return { workflow };
   });
 
@@ -469,14 +493,14 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         return { commit: snapshot.commit };
       },
     );
-
+    await emitDesignChanged(root, workspaceId, slug);
     return result;
   });
 
   server.handle(startRevision, async ({ workspaceId, slug, reason }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const workflow = await store.startRevision(root, slug, reason, new Date(now()).toISOString());
-
+    await emitDesignChanged(root, workspaceId, slug);
     return { workflow };
   });
 
@@ -493,7 +517,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         await restoreDesignSnapshot({ key, slug, version, targetDir: designDir(root, slug) });
       },
     );
-
+    await emitDesignChanged(root, workspaceId, slug);
     return { workflow };
   });
 
@@ -509,8 +533,27 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       },
       new Date(now()).toISOString(),
     );
-
+    await emitDesignChanged(root, workspaceId, slug);
     return result;
+  });
+
+  server.handle(reopenDecisionRpc, async ({ workspaceId, slug, decisionId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const result = await store.reopenDecision(root, slug, decisionId, new Date(now()).toISOString());
+    await emitDesignChanged(root, workspaceId, slug);
+    return { decisionId: result.decision.id, status: "open" as const };
+  });
+
+  server.handle(undoReconcileDesignRpc, async ({ workspaceId, slug, reopenDecisions }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const result = await store.undoLastReconcile(
+      root,
+      slug,
+      { reopenDecisions },
+      new Date(now()).toISOString(),
+    );
+    await emitDesignChanged(root, workspaceId, slug);
+    return { restoredState: result.restoredState, reopenedDecisions: result.reopenedDecisions };
   });
 
   server.handle(syncRevisionToDev, async ({ workspaceId, slug, baselineVersion, targetAgentId, requestId }, { paseo }) => {

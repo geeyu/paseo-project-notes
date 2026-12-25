@@ -30,6 +30,7 @@ import { toneColor } from "../kit";
 import { canPickFiles, downloadZipBase64 } from "./files";
 import { openExternalLink } from "../open-url";
 import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRpc, resolveDecisionRpc, startRevisionRpc, syncRevisionToDevRpc } from "./workflow-actions";
+import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
@@ -410,6 +411,23 @@ export function DesktopWorkspace({
     });
   }, [callRpc, entry.slug, updateCachedWorkflow, workspaceId, runAction]);
 
+  const reopenDecisionAction = useCallback(async (decisionId: string) => {
+    if (!entry.slug) return;
+    await runAction(`reopen:${decisionId}`, async () => {
+      await callRpc(reopenDecisionRpc, { workspaceId, slug: entry.slug, decisionId });
+      await query.refetch();
+    });
+  }, [callRpc, entry.slug, query, workspaceId, runAction]);
+
+  const undoReconcileAction = useCallback(async () => {
+    if (!entry.slug) return;
+    await runAction("undo-reconcile", async () => {
+      const res = await callRpc(undoReconcileDesignRpc, { workspaceId, slug: entry.slug, reopenDecisions: true }) as { restoredState: string };
+      await query.refetch();
+      toast?.show(t("overviewUndoSuccess", { state: res.restoredState }), { variant: "success" });
+    });
+  }, [callRpc, entry.slug, query, workspaceId, runAction, toast, t]);
+
   const approveAction = useCallback(async (acceptRecommended: boolean) => {
     if (!entry.slug) return;
     await runAction("approve", async () => {
@@ -772,6 +790,9 @@ export function DesktopWorkspace({
     if (workflow?.state === "revising") {
       return { key: "confirm-revision", label: t("actionConfirmRevision"), disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } };
     }
+    if (workflow?.state === "delivered") {
+      return { key: "share", label: t("actionShare"), disabled: actionBusy !== null, onPress: () => void publishAction() };
+    }
     if ((view?.devAgents.length ?? 0) === 0) {
       return { key: "start-implementation", label: t("actionStartImplementation"), disabled: actionBusy !== null, onPress: () => void startImplementationAction() };
     }
@@ -787,6 +808,8 @@ export function DesktopWorkspace({
     if (workflow.state === "drafting") return t("statusDraft");
     if (workflow.state === "in_review") return t("statusInReview");
     if (workflow.state === "revising") return t("statusRevising", { version: workflow.workingVersion });
+    if (workflow.state === "delivered") return t("statusDelivered", { version: workflow.activeBaseline ?? workflow.workingVersion });
+    if (workflow.state === "implementing") return t("statusImplementing", { version: workflow.activeBaseline ?? workflow.workingVersion });
     return t("statusApproved", { version: workflow.activeBaseline ?? workflow.workingVersion });
   })();
 
@@ -798,7 +821,9 @@ export function DesktopWorkspace({
       return t("desktopViewingBaseline", { version: baselineVersion });
     }
     if (!workflow) return "";
-    if (workflow.state === "approved") return t("desktopCurrentBaseline", { version: workflow.activeBaseline ?? workflow.workingVersion });
+    if (workflow.state === "approved" || workflow.state === "implementing" || workflow.state === "delivered") {
+      return t("desktopCurrentBaseline", { version: workflow.activeBaseline ?? workflow.workingVersion });
+    }
     if (workflow.state === "revising") return t("desktopWorkingRevision", { version: workflow.workingVersion });
     if (workflow.state === "in_review") return t("desktopWorkingReview", { version: workflow.workingVersion });
     return t("desktopWorkingDraft", { version: workflow.workingVersion });
@@ -916,7 +941,7 @@ export function DesktopWorkspace({
     </View>;
   };
 
-  const statusTone = isReadOnly ? "neutral" : workflow?.state === "in_review" ? "warning" : workflow?.state === "approved" ? "success" : "accent";
+  const statusTone = isReadOnly ? "neutral" : workflow?.state === "in_review" ? "warning" : workflow?.state === "approved" || workflow?.state === "delivered" ? "success" : "accent";
   const totalArtboards = displayedView?.artboards.length ?? 0;
   const reports = view?.reports ?? [];
   const topBarPadding = needsMacTrafficLightPadding(fullscreen) ? { paddingLeft: 80, paddingRight: 14 } : { paddingHorizontal: 14 };
@@ -962,7 +987,7 @@ export function DesktopWorkspace({
       disabled: false,
       onPress: onRenameDesign,
     }] : []),
-    ...(!isReadOnly && workflow?.state === "approved" ? [{
+    ...(!isReadOnly && (workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered") ? [{
       key: "start-revision",
       label: t("desktopStartRevision"),
       icon: "GitBranch" as const,
@@ -1417,12 +1442,12 @@ export function DesktopWorkspace({
                 </Text></View>
                   : view && mode.kind === "report" && selectedReport && !baselineVersion
                     ? <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards} load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id })} t={t} />
-                    : <DesktopOverview theme={theme} view={displayedView} readOnly={isReadOnly || baselineVersion !== null} readOnlyReason={isReadOnly ? sendDisabledReason : null} t={t}
+                    : <DesktopOverview theme={theme} view={displayedView} readOnly={isReadOnly || baselineVersion !== null} readOnlyReason={isReadOnly ? sendDisabledReason : null} actionBusy={actionBusy} t={t}
                       onOpenPresent={() => openPresent()}
                       onOpenArtboard={id => openBoard(id)} onOpenStage={stageId => {
                         const first = groupArtboardsByStage(displayedView.stages, displayedView.artboards).groups.find(group => group.stage.id === stageId)?.artboards[0];
                         openBoard(first?.id ?? null);
-                      }} onOpenReport={openReport} onResolveDecision={resolveDecisionAction} />}
+                      }} onOpenReport={openReport} onResolveDecision={resolveDecisionAction} onReopenDecision={reopenDecisionAction} onUndoReconcile={undoReconcileAction} />}
               </View>
             </View>}
           </View> : null}
@@ -1513,8 +1538,8 @@ export function DesktopWorkspace({
               }) : <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopCommentsEmpty")}</Text>}
             </> : null}
             {drawerTab === "decisions" && workflow ? (workflow.decisions.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopDecisionsEmpty")}</Text>
-              : [...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
-                <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={isReadOnly || baselineVersion !== null} busy={actionBusy === `decision:${decision.id}`} onResolve={resolveDecisionAction} />)) : null}
+              : [...workflow.decisions].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open")).map(decision =>
+                <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={isReadOnly || baselineVersion !== null} busy={actionBusy === `decision:${decision.id}` || actionBusy === `reopen:${decision.id}`} onResolve={resolveDecisionAction} onReopen={reopenDecisionAction} />)) : null}
             {drawerTab === "tweaks" ? <>
               {tweaks.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("tweaksEmpty")}</Text> : <>
                 {tweaks.map(tweak => {

@@ -23,11 +23,15 @@ import {
   designBaselineSchema,
   type DesignDecision,
   designDecisionSchema,
+  type DesignDelivery,
+  designDeliverySchema,
+  type DesignLifecycleState,
   type DesignRevisionSnapshot,
   defaultWorkflow,
   designWorkflowFileSchema,
   EMPTY_COMMENTS,
   isOpen,
+  isUserResolvedDecision,
   MANIFEST_FILE,
   type Manifest,
   manifestSchema,
@@ -43,9 +47,12 @@ import {
   reportsFileSchema,
   type ReportsFile,
   slugSchema,
+  type StateActor,
+  type StateEvidence,
   type TextTarget,
   TRASH_DIR,
   type DesignWorkflowFile,
+  type WorkflowTransitionAudit,
   WORKFLOW_FILE,
 } from "../../shared/canvas/design";
 import {
@@ -170,13 +177,13 @@ async function readManifestFromDir(dir: string, slug: string): Promise<ManifestR
   return { manifest: parsed.data, error: null };
 }
 
-export function readManifest(root: string, slug: string, designKey?: string): Promise<ManifestRead> {
-  return readManifestFromDir(designDir(root, slug, designKey), slug);
+export function readManifest(root: string, slug: string, designKey?: string, env?: NodeJS.ProcessEnv): Promise<ManifestRead> {
+  return readManifestFromDir(designDir(root, slug, designKey, env), slug);
 }
 
-export async function writeManifest(root: string, slug: string, manifest: Manifest, designKey?: string): Promise<void> {
+export async function writeManifest(root: string, slug: string, manifest: Manifest, designKey?: string, env?: NodeJS.ProcessEnv): Promise<void> {
   const checked = manifestSchema.parse(manifest);
-  await writeFileAtomic(path.join(designDir(root, slug, designKey), MANIFEST_FILE), `${JSON.stringify(checked, null, 2)}\n`);
+  await writeFileAtomic(path.join(designDir(root, slug, designKey, env), MANIFEST_FILE), `${JSON.stringify(checked, null, 2)}\n`);
 }
 
 // ---- Workflow and attached reports ------------------------------------------------------
@@ -217,8 +224,8 @@ export async function readWorkflowFromDir(dir: string): Promise<DesignWorkflowFi
   return parsed.data;
 }
 
-export function readWorkflow(root: string, slug: string, designKey?: string): Promise<DesignWorkflowFile> {
-  return readWorkflowFromDir(designDir(root, slug, designKey));
+export function readWorkflow(root: string, slug: string, designKey?: string, env?: NodeJS.ProcessEnv): Promise<DesignWorkflowFile> {
+  return readWorkflowFromDir(designDir(root, slug, designKey, env));
 }
 
 async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Promise<void> {
@@ -231,8 +238,9 @@ export function updateWorkflow<T>(
   slug: string,
   change: (current: { file: DesignWorkflowFile }) => { file: DesignWorkflowFile; result: T },
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<T> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
@@ -249,37 +257,46 @@ function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undef
   return ids.slice(-200);
 }
 
-/** approved → revising when an artboard is edited after confirmation. */
-async function enterRevisingIfApproved(root: string, slug: string, designKey?: string): Promise<void> {
+/** approved/implementing/delivered → revising when an artboard is edited after confirmation. */
+async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: NodeJS.ProcessEnv): Promise<void> {
   const nowIso = new Date().toISOString();
   await updateWorkflow(root, slug, ({ file }) => {
-    if (file.state !== "approved" || !file.activeBaseline) return { file, result: undefined };
+    const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
+    if (!confirmed || !file.activeBaseline) return { file, result: undefined };
     return {
-      file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), updatedAt: nowIso },
+      file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), lastActor: "user", userLockedState: false, updatedAt: nowIso },
       result: undefined,
     };
-  }, designKey).catch(() => undefined);
+  }, designKey, env).catch(() => undefined);
 }
 
-/** Sending comments returns an in-review design to drafting; on an approved design it starts a revision. */
+/** Sending comments returns an in-review design to drafting; on an approved/implementing/delivered design it starts a revision. */
 async function transitionAfterCommentsSent(root: string, slug: string, designKey?: string): Promise<void> {
   const nowIso = new Date().toISOString();
   await updateWorkflow(root, slug, ({ file }) => {
-    if (file.state === "approved" && file.activeBaseline) {
+    const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
+    if (confirmed && file.activeBaseline) {
       return {
-        file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), updatedAt: nowIso },
+        file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), lastActor: "user", userLockedState: false, updatedAt: nowIso },
         result: undefined,
       };
     }
     if (file.state === "in_review") {
-      return { file: { ...file, state: "drafting", updatedAt: nowIso }, result: undefined };
+      return { file: { ...file, state: "drafting", lastActor: "user", updatedAt: nowIso }, result: undefined };
     }
     return { file, result: undefined };
   }, designKey).catch(() => undefined);
 }
 
-export async function submitReview(root: string, slug: string, nowIso: string = new Date().toISOString(), designKey?: string): Promise<DesignWorkflowFile> {
-  const read = await readManifest(root, slug, designKey);
+function appendAudit(
+  history: readonly WorkflowTransitionAudit[] | undefined,
+  entry: WorkflowTransitionAudit,
+): WorkflowTransitionAudit[] {
+  return [...(history ?? []), entry].slice(-40);
+}
+
+export async function submitReview(root: string, slug: string, nowIso: string = new Date().toISOString(), designKey?: string, env?: NodeJS.ProcessEnv): Promise<DesignWorkflowFile> {
+  const read = await readManifest(root, slug, designKey, env);
   if (!read.manifest || read.manifest.artboards.length === 0) {
     throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能提交待确认"); // i18n-ignore
   }
@@ -290,7 +307,7 @@ export async function submitReview(root: string, slug: string, nowIso: string = 
     }
     const next: DesignWorkflowFile = { ...file, state: "in_review", updatedAt: nowIso };
     return { file: next, result: next };
-  }, designKey);
+  }, designKey, env);
 }
 
 export interface ApproveDesignInput {
@@ -386,6 +403,16 @@ export function approveDesign(
       pendingChanges: [],
       baselines: [...current.baselines, baselineChecked],
       decisions,
+      lastActor: "user",
+      userLockedState: false,
+      stateHistory: appendAudit(current.stateHistory, {
+        id: `t-${randomBytes(4).toString("hex")}`,
+        from: current.state,
+        to: "approved",
+        actor: "user",
+        reason: input.note?.trim() || `确认定稿 ${version}`, // i18n-ignore
+        at: nowIso,
+      }),
       updatedAt: nowIso,
       processedRequestIds: appendRequestId(current, input.requestId),
     };
@@ -397,24 +424,37 @@ export function approveDesign(
 export function startRevision(
   root: string,
   slug: string,
-  _reason?: string,
+  reason?: string,
   nowIso: string = new Date().toISOString(),
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<DesignWorkflowFile> {
   return updateWorkflow(root, slug, ({ file }) => {
     if (file.state === "revising") return { file, result: file };
-    if (!file.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", "尚未确认过基线，不能发起修订"); // i18n-ignore
-    if (file.state !== "approved") {
-      throw new DesignWorkflowError("INVALID_STATE", `只能从 approved 发起修订，当前为 ${file.state}`); // i18n-ignore
+    if (!file.activeBaseline && file.state !== "implementing" && file.state !== "delivered") {
+      throw new DesignWorkflowError("NO_BASELINE", "尚未确认过基线，不能发起修订"); // i18n-ignore
+    }
+    if (file.state !== "approved" && file.state !== "implementing" && file.state !== "delivered") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能从 approved/implementing/delivered 发起修订，当前为 ${file.state}`); // i18n-ignore
     }
     const next: DesignWorkflowFile = {
       ...file,
       state: "revising",
-      workingVersion: nextMinorVersion(file.activeBaseline),
+      workingVersion: nextMinorVersion(file.activeBaseline ?? file.workingVersion),
+      lastActor: "user",
+      userLockedState: false,
+      stateHistory: appendAudit(file.stateHistory, {
+        id: `t-${randomBytes(4).toString("hex")}`,
+        from: file.state,
+        to: "revising",
+        actor: "user",
+        reason: reason?.trim() || "发起新修订", // i18n-ignore
+        at: nowIso,
+      }),
       updatedAt: nowIso,
     };
     return { file: next, result: next };
-  }, designKey);
+  }, designKey, env);
 }
 
 export interface DiscardRevisionInput {
@@ -466,6 +506,7 @@ export function resolveDecision(
   input: ResolveDecisionInput,
   nowIso: string,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
   return updateWorkflow(root, slug, ({ file }) => {
     const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
@@ -474,6 +515,7 @@ export function resolveDecision(
     const decision: DesignDecision = {
       ...current,
       status: "resolved",
+      actor: "user",
       ...(input.chosenOptionId !== undefined ? { chosenOptionId: input.chosenOptionId } : {}),
       ...(input.resolutionNote !== undefined ? { resolutionNote: input.resolutionNote } : {}),
       resolvedAt: nowIso,
@@ -482,7 +524,250 @@ export function resolveDecision(
     decisions[index] = decision;
     const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
     return { file: next, result: { decision, workflow: next } };
-  }, designKey);
+  }, designKey, env);
+}
+
+/** Reopens a previously resolved/converged/dropped decision back to `open` (human override). */
+export function reopenDecision(
+  root: string,
+  slug: string,
+  decisionId: string,
+  nowIso: string,
+  designKey?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((decision) => decision.id === decisionId);
+    const current = file.decisions[index];
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${decisionId}`); // i18n-ignore
+    const { evidence: _e, resolutionNote: _n, ...rest } = current;
+    const decision: DesignDecision = {
+      ...rest,
+      status: "open",
+      actor: "user",
+      chosenOptionId: null,
+      resolvedAt: null,
+    };
+    const decisions = [...file.decisions];
+    decisions[index] = decision;
+    const lockState = file.state === "approved" || file.state === "delivered" ? true : file.userLockedState;
+    const next: DesignWorkflowFile = { ...file, decisions, ...(lockState !== undefined ? { userLockedState: lockState } : {}), updatedAt: nowIso };
+    return { file: next, result: { decision, workflow: next } };
+  }, designKey, env);
+}
+
+export interface ConvergeDecisionInput {
+  decisionId: string;
+  status: "resolved" | "converged" | "dropped";
+  chosenOptionId?: string | null;
+  resolutionNote: string;
+  actor: StateActor;
+  evidence?: StateEvidence;
+}
+
+/**
+ * Settles an open (or previously reconciler-settled) decision with auditable evidence.
+ * Strictly refuses overwriting any decision explicitly resolved by the human.
+ */
+export function convergeDecision(
+  root: string,
+  slug: string,
+  input: ConvergeDecisionInput,
+  nowIso: string,
+  designKey?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
+    const current = file.decisions[index];
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${input.decisionId}`); // i18n-ignore
+    if (isUserResolvedDecision(current)) {
+      throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${input.decisionId} 已由用户拍板，不能覆盖`); // i18n-ignore
+    }
+    const chosenOptionId = input.chosenOptionId !== undefined
+      ? input.chosenOptionId
+      : (current.options.find(opt => opt.recommended)?.id ?? current.chosenOptionId ?? null);
+    const decision: DesignDecision = {
+      ...current,
+      status: input.status,
+      actor: input.actor,
+      chosenOptionId,
+      resolutionNote: input.resolutionNote,
+      ...(input.evidence ? { evidence: input.evidence } : {}),
+      resolvedAt: nowIso,
+    };
+    const decisions = [...file.decisions];
+    decisions[index] = decision;
+    const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+    return { file: next, result: { decision, workflow: next } };
+  }, designKey, env);
+}
+
+export interface ReconcileDesignInput {
+  targetState?: DesignLifecycleState;
+  actor: StateActor;
+  reason: string;
+  evidence?: StateEvidence;
+  delivery?: Omit<DesignDelivery, "deliveredAt" | "actor"> & { deliveredAt?: string };
+  decisionUpdates?: ReadonlyArray<{
+    decisionId: string;
+    status: "resolved" | "converged" | "dropped";
+    chosenOptionId?: string | null;
+    resolutionNote: string;
+    evidence?: StateEvidence;
+  }>;
+  /** When true on transition to `delivered`, automatically settle any remaining open decisions as `converged`. */
+  convergeRemainingOpen?: boolean;
+  /** Bypass `userLockedState` only when explicitly invoked by the human or explicit CLI transition. */
+  force?: boolean;
+}
+
+/**
+ * Advances a design's lifecycle and/or converges open decisions atomically with an audit trail
+ * that supports one-click undo in the UI.
+ */
+export function reconcileDesignWorkflow(
+  root: string,
+  slug: string,
+  input: ReconcileDesignInput,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }> {
+  return updateWorkflow<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }>(root, slug, ({ file }) => {
+    if (file.userLockedState && !input.force && input.actor !== "user") {
+      return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
+    }
+    const settledDecisionIds: string[] = [];
+    let decisionsChanged = false;
+    const updateMap = new Map((input.decisionUpdates ?? []).map(item => [item.decisionId, item]));
+    const decisions = file.decisions.map(decision => {
+      if (isUserResolvedDecision(decision)) return decision;
+      const explicit = updateMap.get(decision.id);
+      if (explicit) {
+        if (
+          decision.status === explicit.status
+          && (explicit.chosenOptionId === undefined || decision.chosenOptionId === explicit.chosenOptionId)
+          && decision.resolutionNote === explicit.resolutionNote
+        ) return decision;
+        decisionsChanged = true;
+        if (decision.status === "open") settledDecisionIds.push(decision.id);
+        return {
+          ...decision,
+          status: explicit.status,
+          actor: input.actor,
+          ...(explicit.chosenOptionId !== undefined ? { chosenOptionId: explicit.chosenOptionId } : {}),
+          resolutionNote: explicit.resolutionNote,
+          ...(explicit.evidence ?? input.evidence ? { evidence: explicit.evidence ?? input.evidence } : {}),
+          resolvedAt: nowIso,
+        };
+      }
+      if (input.convergeRemainingOpen && input.targetState === "delivered" && decision.status === "open") {
+        const chosen = decision.options.find(opt => opt.recommended)?.id ?? decision.chosenOptionId ?? null;
+        decisionsChanged = true;
+        settledDecisionIds.push(decision.id);
+        return {
+          ...decision,
+          status: "converged" as const,
+          actor: input.actor,
+          chosenOptionId: chosen,
+          resolutionNote: input.delivery?.summary || input.reason || "已随实现落地自动收敛", // i18n-ignore
+          ...(input.evidence ? { evidence: input.evidence } : {}),
+          resolvedAt: nowIso,
+        };
+      }
+      return decision;
+    });
+
+    const nextState = input.targetState ?? file.state;
+    const stateChanged = nextState !== file.state;
+    const delivery = input.targetState === "delivered"
+      ? designDeliverySchema.parse({
+          deliveredAt: input.delivery?.deliveredAt ?? nowIso,
+          ...(input.delivery?.commit ?? input.evidence?.commit ? { commit: input.delivery?.commit ?? input.evidence?.commit } : {}),
+          ...(input.delivery?.branch ? { branch: input.delivery.branch } : {}),
+          ...(input.delivery?.taskId ?? input.evidence?.taskId ? { taskId: input.delivery?.taskId ?? input.evidence?.taskId } : {}),
+          ...(input.delivery?.summary ? { summary: input.delivery.summary } : { summary: input.reason }),
+          actor: input.actor,
+        })
+      : file.delivery;
+
+    if (!stateChanged && !decisionsChanged) {
+      return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
+    }
+    const audit: WorkflowTransitionAudit = {
+      id: `t-${randomBytes(4).toString("hex")}`,
+      from: file.state,
+      to: nextState,
+      actor: input.actor,
+      reason: input.reason,
+      ...(input.evidence ? { evidence: input.evidence } : {}),
+      ...(settledDecisionIds.length > 0 ? { settledDecisionIds } : {}),
+      at: nowIso,
+    };
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: nextState,
+      decisions,
+      ...(delivery !== undefined ? { delivery } : {}),
+      lastActor: input.actor,
+      ...(input.actor === "user" ? { userLockedState: false } : {}),
+      stateHistory: appendAudit(file.stateHistory, audit),
+      updatedAt: nowIso,
+    };
+    return { file: next, result: { changed: true, workflow: next, settledDecisionIds } };
+  }, designKey, env);
+}
+
+/** One-click undo of the latest reconciler transition: restores `from` state, optionally reopens auto-settled decisions, and sets `userLockedState`. */
+export function undoLastReconcile(
+  root: string,
+  slug: string,
+  options: { reopenDecisions?: boolean } = {},
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<{ restoredState: DesignLifecycleState; reopenedDecisions: number; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const history = file.stateHistory ?? [];
+    let target: WorkflowTransitionAudit | null = null;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const entry = history[i]!;
+      if (entry.actor === "reconciler" && entry.to === file.state) {
+        target = entry;
+        break;
+      }
+    }
+    if (!target) {
+      throw new DesignWorkflowError("INVALID_STATE", "没有可撤回的自动状态推进记录"); // i18n-ignore
+    }
+    const reopenSet = new Set(options.reopenDecisions !== false ? (target.settledDecisionIds ?? []) : []);
+    let reopenedDecisions = 0;
+    const decisions = file.decisions.map(decision => {
+      if (!reopenSet.has(decision.id) || isUserResolvedDecision(decision)) return decision;
+      reopenedDecisions += 1;
+      const { evidence: _e, resolutionNote: _n, ...rest } = decision;
+      return { ...rest, status: "open" as const, actor: "user" as const, chosenOptionId: null, resolvedAt: null };
+    });
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: target.from,
+      decisions,
+      ...(target.to === "delivered" ? { delivery: null } : {}),
+      lastActor: "user",
+      userLockedState: true,
+      stateHistory: appendAudit(file.stateHistory, {
+        id: `t-${randomBytes(4).toString("hex")}`,
+        from: file.state,
+        to: target.from,
+        actor: "user",
+        reason: `撤回自动推进（${target.from} → ${target.to}）`, // i18n-ignore
+        at: nowIso,
+      }),
+      updatedAt: nowIso,
+    };
+    return { file: next, result: { restoredState: target.from, reopenedDecisions, workflow: next } };
+  }, designKey, env);
 }
 
 /** Agents register or update open decisions; a decision the person already resolved is never overwritten. */
@@ -492,35 +777,38 @@ export function addDecision(
   decision: DesignDecision,
   nowIso: string,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
   const incoming = designDecisionSchema.parse(decision);
   return updateWorkflow(root, slug, ({ file }) => {
     const index = file.decisions.findIndex((candidate) => candidate.id === incoming.id);
     if (index >= 0) {
       const existing = file.decisions[index]!;
-      if (existing.status === "resolved") {
+      if (isUserResolvedDecision(existing)) {
         throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${incoming.id} 已由用户拍板，Agent 不能覆盖`); // i18n-ignore
       }
       const updated: DesignDecision = {
         ...incoming,
-        status: "open",
+        status: existing.status === "open" ? "open" : existing.status,
         createdAt: existing.createdAt,
         resolvedAt: existing.resolvedAt,
         chosenOptionId: existing.chosenOptionId,
         resolutionNote: existing.resolutionNote,
+        ...(existing.actor ? { actor: existing.actor } : {}),
+        ...(existing.evidence ? { evidence: existing.evidence } : {}),
       };
       const decisions = [...file.decisions];
       decisions[index] = updated;
       const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
       return { file: next, result: { decision: updated, workflow: next } };
     }
-    if (incoming.status === "resolved") {
+    if (incoming.status !== "open") {
       throw new DesignWorkflowError("INVALID_DECISION_STATE", "Agent 只能登记未拍板的决策"); // i18n-ignore
     }
     const decisions = [...file.decisions, incoming];
     const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
     return { file: next, result: { decision: incoming, workflow: next } };
-  }, designKey);
+  }, designKey, env);
 }
 
 /** Records (or replaces) one pending revision change; editing an approved design enters revising first. */
@@ -530,6 +818,7 @@ export function recordRevisionChange(
   item: RevisionChangeItem,
   nowIso: string,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ change: RevisionChangeItem; workflow: DesignWorkflowFile }> {
   const parsed = revisionChangeItemSchema.parse(item);
   return updateWorkflow(root, slug, ({ file }) => {
@@ -546,7 +835,7 @@ export function recordRevisionChange(
     else pending.push(parsed);
     const next: DesignWorkflowFile = { ...base, pendingChanges: pending.slice(-60), updatedAt: nowIso };
     return { file: next, result: { change: parsed, workflow: next } };
-  }, designKey);
+  }, designKey, env);
 }
 
 export interface MarkSyncedInput {
@@ -630,8 +919,9 @@ export function addReport(
   input: AddReportInput,
   nowIso: string,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<AttachedReportMeta> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   return serialize(path.join(dir, REPORTS_FILE), () => withPathLock(externalLockFile(dir, "reports"), async () => {
     await ensureDesignExists(dir, slug);
     const extension = reportExtension(input.format);
@@ -731,10 +1021,11 @@ export function addArtboard(
   artboard: Artboard,
   paired?: string,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
-    const read = await readManifest(root, slug, designKey);
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     if (read.manifest.artboards.some((candidate) => candidate.id === artboard.id)) {
       throw new Error(`Artboard ${artboard.id} already exists`);
@@ -745,9 +1036,9 @@ export function addArtboard(
         : candidate,
     );
     artboards.push(artboard);
-    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey);
+    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
   })).then(async () => {
-    await enterRevisingIfApproved(root, slug, designKey);
+    await enterRevisingIfApproved(root, slug, designKey, env);
   });
 }
 
@@ -787,8 +1078,8 @@ async function readCommentsFromDir(dir: string, slug: string): Promise<CommentsF
   return parsed.data;
 }
 
-export async function readComments(root: string, slug: string, designKey?: string): Promise<CommentsFile> {
-  return readCommentsFromDir(designDir(root, slug, designKey), slug);
+export async function readComments(root: string, slug: string, designKey?: string, env?: NodeJS.ProcessEnv): Promise<CommentsFile> {
+  return readCommentsFromDir(designDir(root, slug, designKey, env), slug);
 }
 
 /** Reads, changes and writes comments.json, one change at a time per design. */
@@ -797,15 +1088,16 @@ export function updateComments<T>(
   slug: string,
   change: (file: CommentsFile) => { file: CommentsFile; result: T },
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<T> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   return serialize(path.join(dir, COMMENTS_FILE), () => withPathLock(externalLockFile(dir, "comments"), async () => {
     try {
       await stat(path.join(dir, MANIFEST_FILE));
     } catch (error) {
       throw isMissing(error) ? new Error(`No design ${slug}`) : error;
     }
-    const { file, result } = change(await readComments(root, slug, designKey));
+    const { file, result } = change(await readComments(root, slug, designKey, env));
     await writeFileAtomic(path.join(dir, COMMENTS_FILE), `${JSON.stringify(commentsFileSchema.parse(file), null, 2)}\n`);
     return result;
   }));
@@ -904,6 +1196,7 @@ export function resolveComments(
   requests: readonly ResolveRequest[],
   now: number,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<Resolution> {
   return updateComments(root, slug, (file) => {
     const resolved: number[] = [];
@@ -922,7 +1215,7 @@ export function resolveComments(
       resolved.push(current.number);
     }
     return { file: { ...file, comments }, result: { resolved, unknown } };
-  }, designKey);
+  }, designKey, env);
 }
 
 async function statKey(file: string): Promise<string> {
@@ -1194,8 +1487,9 @@ export function captureRevisionSnapshot(
   slug: string,
   input: CaptureRevisionInput = {},
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<DesignRevisionSnapshot | null> {
-  return captureDesignRevisionSnapshot(designDir(root, slug, designKey), input);
+  return captureDesignRevisionSnapshot(designDir(root, slug, designKey, env), input);
 }
 
 /** Renders one design directly from a folder (live working dir or `baselines/<version>/`). */
@@ -1378,8 +1672,8 @@ async function readTweakValuesFromDir(dir: string, slug: string): Promise<TweakV
   return parsed.data.values;
 }
 
-export async function readTweakValues(root: string, slug: string, designKey?: string): Promise<TweakValues> {
-  return readTweakValuesFromDir(designDir(root, slug, designKey), slug);
+export async function readTweakValues(root: string, slug: string, designKey?: string, env?: NodeJS.ProcessEnv): Promise<TweakValues> {
+  return readTweakValuesFromDir(designDir(root, slug, designKey, env), slug);
 }
 
 async function writeTweakFiles(
@@ -1388,8 +1682,9 @@ async function writeTweakFiles(
   tweaks: readonly Tweak[],
   values: TweakValues,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   const pruned = prune(tweaks, values);
   await writeFileAtomic(path.join(dir, TWEAKS_FILE), `${JSON.stringify(tweaksFileSchema.parse({ version: 1, values: pruned }), null, 2)}\n`);
   await writeFileAtomic(path.join(dir, TWEAKS_CSS), renderTweaksCss(tweaks, pruned));
@@ -1426,22 +1721,24 @@ export function setTweaks(
   slug: string,
   tweaks: Tweak[],
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ unused: string[] }> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
-    const read = await readManifest(root, slug, designKey);
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     const { tweaks: _old, ...rest } = read.manifest;
     const manifest: Manifest = tweaks.length ? { ...rest, tweaks } : rest;
-    await writeManifest(root, slug, manifest, designKey);
+    await writeManifest(root, slug, manifest, designKey, env);
     await writeTweakFiles(
       root,
       slug,
       tweaks,
-      await readTweakValues(root, slug, designKey).catch(() => ({})),
+      await readTweakValues(root, slug, designKey, env).catch(() => ({})),
       designKey,
+      env,
     );
-    return { unused: await unusedVariables(root, slug, manifest, designKey) };
+    return { unused: await unusedVariables(root, slug, manifest, designKey, env) };
   }));
 }
 
@@ -1451,11 +1748,12 @@ export async function unusedVariables(
   slug: string,
   manifest: Manifest,
   designKey?: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<string[]> {
   if (!manifest.tweaks?.length) return [];
   const artboardLimit = pLimit(8);
   const views = await Promise.all(
-    manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey))),
+    manifest.artboards.map((artboard) => artboardLimit(() => renderArtboardFromDir(designDir(root, slug, designKey, env), artboard))),
   );
   return manifest.tweaks.map((tweak) => tweak.var).filter((name) => !views.some((view) => htmlUsesCssVariable(view.html ?? "", name)));
 }

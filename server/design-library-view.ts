@@ -129,6 +129,8 @@ export async function buildDesignLibraryView(
       openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
       reportCount: state.reports.length,
       needsDevSync: needsDevSyncFor(state.workflow, [...(noteId ? implAgentsByNote.get(noteId) ?? [] : [])]),
+      ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
+      ...(state.workflow.delivery !== undefined ? { delivery: state.workflow.delivery } : {}),
     };
   };
   const attachedReports: AttachedReportSummary[] = [];

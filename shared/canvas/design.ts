@@ -304,11 +304,31 @@ export function isOpen(comment: Comment): boolean {
 
 // ---- Workflow (business state, baselines, decisions, revisions) --------------------------
 
-export const designLifecycleStateSchema = z.enum(["drafting", "in_review", "approved", "revising"]);
+export const designLifecycleStateSchema = z.enum([
+  "drafting",
+  "in_review",
+  "approved",
+  "implementing",
+  "delivered",
+  "revising",
+]);
 export type DesignLifecycleState = z.infer<typeof designLifecycleStateSchema>;
 
-export const decisionStatusSchema = z.enum(["open", "resolved"]);
+export const decisionStatusSchema = z.enum(["open", "resolved", "converged", "dropped"]);
 export type DecisionStatus = z.infer<typeof decisionStatusSchema>;
+
+export const stateActorSchema = z.enum(["user", "reconciler", "agent"]);
+export type StateActor = z.infer<typeof stateActorSchema>;
+
+export const stateEvidenceSchema = z.object({
+  turnId: z.string().max(160).optional(),
+  quote: z.string().max(500).optional(),
+  commit: z.string().max(64).optional(),
+  taskId: z.string().max(160).optional(),
+  filesChanged: z.number().int().nonnegative().optional(),
+  note: z.string().max(500).optional(),
+});
+export type StateEvidence = z.infer<typeof stateEvidenceSchema>;
 
 export const decisionOptionSchema = z.object({
   id: slugSchema,
@@ -329,10 +349,42 @@ export const designDecisionSchema = z.object({
   status: decisionStatusSchema,
   chosenOptionId: slugSchema.nullable().optional(),
   resolutionNote: z.string().max(2000).optional(),
+  /** Who settled this decision; absent on legacy resolved decisions (treated as user). */
+  actor: stateActorSchema.optional(),
+  /** Traceable conversation quote or commit evidence when converged/resolved automatically. */
+  evidence: stateEvidenceSchema.optional(),
   createdAt: z.string(),
   resolvedAt: z.string().nullable().optional(),
 });
 export type DesignDecision = z.infer<typeof designDecisionSchema>;
+
+/** True when a human explicitly settled this decision (legacy resolved without actor counts as human). */
+export function isUserResolvedDecision(decision: Pick<DesignDecision, "status" | "actor">): boolean {
+  return decision.status === "resolved" && decision.actor !== "reconciler" && decision.actor !== "agent";
+}
+
+export const workflowTransitionAuditSchema = z.object({
+  id: z.string().min(4).max(64),
+  from: designLifecycleStateSchema,
+  to: designLifecycleStateSchema,
+  actor: stateActorSchema,
+  reason: z.string().max(500),
+  evidence: stateEvidenceSchema.optional(),
+  at: z.string(),
+  /** Decisions automatically settled in this transition so one-click undo can reopen them too. */
+  settledDecisionIds: z.array(z.string().max(64)).max(100).optional(),
+});
+export type WorkflowTransitionAudit = z.infer<typeof workflowTransitionAuditSchema>;
+
+export const designDeliverySchema = z.object({
+  deliveredAt: z.string(),
+  commit: z.string().max(64).optional(),
+  branch: z.string().max(200).optional(),
+  taskId: z.string().max(160).optional(),
+  summary: z.string().max(800).optional(),
+  actor: stateActorSchema.default("reconciler"),
+});
+export type DesignDelivery = z.infer<typeof designDeliverySchema>;
 
 export const artboardChangeKindSchema = z.enum(["added", "modified", "deprecated"]);
 export type ArtboardChangeKind = z.infer<typeof artboardChangeKindSchema>;
@@ -380,6 +432,14 @@ export const designWorkflowFileSchema = z.object({
   updatedAt: z.string(),
   /** Request ids already applied, so approve/discard/sync replays answer with the same result. */
   processedRequestIds: z.array(z.string().min(1).max(160)).max(200).optional(),
+  /** Delivery proof recorded once implementation ships (commit, taskId, summary). */
+  delivery: designDeliverySchema.nullable().optional(),
+  /** Chronological audit log of automatic and manual lifecycle transitions (capped at 40). */
+  stateHistory: z.array(workflowTransitionAuditSchema).max(40).optional(),
+  /** Actor responsible for the latest lifecycle state change. */
+  lastActor: stateActorSchema.optional(),
+  /** Set when the human manually undid or overrode a reconciler transition, pausing auto-advancement until new explicit user action. */
+  userLockedState: z.boolean().optional(),
 });
 export type DesignWorkflowFile = z.infer<typeof designWorkflowFileSchema>;
 

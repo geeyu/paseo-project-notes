@@ -91,10 +91,14 @@ describe.sequential("linking an existing workspace", () => {
     expect((await launches.records({ itemId: created.itemId, paseo })).records).toHaveLength(0);
   });
 
-  it("hides workspaces that a launch record already links elsewhere", async () => {
-    const created = await store.write({ projectId: "__inbox__", requestId: "create-0002", operation: { type: "create", fields } });
+  it("allows multiple tasks to share one Space while keeping bind idempotent per task", async () => {
+    const first = await store.write({ projectId: "__inbox__", requestId: "create-0002", operation: { type: "create", fields } });
+    const second = await store.write({ projectId: "__inbox__", requestId: "create-0003", operation: { type: "create", fields: { ...fields, title: "第二个任务" } } });
     expect(await launches.bindableWorkspaces(paseo)).toHaveLength(1);
-    await launches.bind({ itemId: created.itemId, sourceProjectId: "__inbox__", workspaceId: workspace.id }, paseo);
-    expect(await launches.bindableWorkspaces(paseo)).toHaveLength(0);
+    await launches.bind({ itemId: first.itemId, sourceProjectId: "__inbox__", workspaceId: workspace.id }, paseo);
+    expect(await launches.bindableWorkspaces(paseo)).toHaveLength(1);
+    await launches.bind({ itemId: second.itemId, sourceProjectId: "__inbox__", workspaceId: workspace.id }, paseo);
+    const notes = await launches.notesForWorkspace(workspace.id);
+    expect(notes.map(n => n.itemId).sort()).toEqual([first.itemId, second.itemId].sort());
   });
 });

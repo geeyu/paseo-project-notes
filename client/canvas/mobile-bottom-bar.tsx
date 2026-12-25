@@ -144,6 +144,9 @@ export function MobileBottomBar({
         onPress: () => onConfirm("approve"),
       };
     }
+    if (workflow.state === "delivered") {
+      return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => onDeliver() };
+    }
     if (devAgents.length === 0) {
       return {
         key: "start-implementation",

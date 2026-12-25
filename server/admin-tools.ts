@@ -18,6 +18,7 @@ import { AdminService, type AdminContext } from "./admin-service";
 import { agentLabels, designKeyFromLabels } from "./canvas/repo";
 import { resolvePluginDirs } from "./canvas/tools";
 import type { LinkStore } from "./links";
+import type { WorkspaceStateBus } from "./state-bus";
 import type { BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
 
@@ -34,6 +35,8 @@ export interface CreateAdminToolsOptions {
   boards?: BoardStore;
   taxonomy?: TaxonomyStore;
   links?: LinkStore;
+  stateBus?: WorkspaceStateBus;
+  onTaskDone?: (itemId: string) => Promise<void>;
   resolveCliPath?: (paseo: unknown) => Promise<string | null>;
   now?: () => number;
 }
@@ -52,6 +55,8 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
       boards: options.boards,
       taxonomy: options.taxonomy,
       links: options.links,
+      stateBus: options.stateBus,
+      onTaskDone: options.onTaskDone,
       resolveCliPath: options.resolveCliPath ? () => options.resolveCliPath!(paseo) : undefined,
       now: options.now,
       loadRepos: async (): Promise<BoardProject[]> => {
@@ -70,8 +75,14 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     });
   }
 
-  function ctxOf(agent: { id: string; workspaceId: string | null; cwd: string }): AdminContext {
-    return { workspaceId: agent.workspaceId, agentId: agent.id, cwd: agent.cwd };
+  function ctxOf(agent: { id: string; workspaceId: string | null; cwd: string; parentAgentId?: string | null; background?: boolean }): AdminContext {
+    return {
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      cwd: agent.cwd,
+      parentAgentId: agent.parentAgentId ?? null,
+      background: Boolean(agent.background),
+    };
   }
 
   const pmOverview = defineAgentTool({
