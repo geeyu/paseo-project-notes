@@ -489,6 +489,19 @@ export function reconcileDesignWorkflow(
   env?: Record<string, string | undefined>,
 ): Promise<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }> {
   return updateWorkflow<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }>(root, slug, ({ file }) => {
+    if (
+      input.targetState !== undefined
+      && input.targetState !== "implementing"
+      && input.targetState !== "delivered"
+      && !(input.targetState === "approved" && file.state === "approved")
+    ) {
+      throw new DesignWorkflowError(
+        "INVALID_STATE",
+        input.targetState === "approved"
+          ? "Cannot directly transition a design to approved without a baseline snapshot; use approveDesign to lock a baseline"
+          : `Reconciler only allows transitioning design state to implementing or delivered, not ${input.targetState}`,
+      );
+    }
     if (file.userLockedState && !input.force && input.actor !== "user") {
       return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
     }

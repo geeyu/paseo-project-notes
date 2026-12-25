@@ -131,6 +131,11 @@ function stripJsCommentsPreserveLines(code: string): string {
   });
 }
 
+/** Replaces JS comments and string/template literals with equal newline counts so assignment checks ignore literal text. */
+function stripJsCommentsAndStringsPreserveLines(code: string): string {
+  return code.replace(JS_TOKEN, (token) => token.replace(/[^\n]/g, ""));
+}
+
 function findLineOffsets(text: string, pattern: RegExp, baseLine: number): number[] {
   const lines: number[] = [];
   const re = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
@@ -372,6 +377,7 @@ const MESSAGES = {
   networkCss: "references a remote URL from CSS; the canvas blocks it, so use a local asset",
   networkFetch: "calls fetch/XHR; the canvas blocks network requests, so prototype the result in memory",
   webStorage: "uses localStorage/sessionStorage; a sandboxed artboard has an opaque origin and throws SecurityError — keep state in memory or hand it to the canvas",
+  dcStateOverwrite: "directly overwrites window.__dcState, breaking the canvas shared state bridge; call window.__dcState.set() or window.__dcState.patch() instead",
   unlabeledControl: "interactive button control has no accessible label; add visible text, aria-label, title, aria-labelledby, <img alt>, or <svg><title>",
   imageAlt: "<img> has no alt attribute; use alt=\"\" for decoration or write the description",
   missingDcId: "page has no data-dc-id; name the sections and controls the user will comment on",
@@ -394,6 +400,7 @@ const HINTS = {
   networkCss: "Replace the remote CSS URL with a local asset or inline data URI.",
   networkFetch: "Mock the payload in memory or share cross-artboard state via window.__dcState.",
   webStorage: "Replace localStorage/sessionStorage with in-memory variables or window.__dcState.",
+  dcStateOverwrite: "Never reassign window.__dcState or globalThis.__dcState; update shared cross-artboard state via window.__dcState.set(key, value) or window.__dcState.patch(partial).",
   unlabeledControl: "Add visible text, a non-empty aria-label/title/aria-labelledby, <img alt>, or <svg><title> to the control.",
   imageAlt: "Add alt=\"...\" describing the image (or alt=\"\" if purely decorative).",
   missingDcId: "Add stable data-dc-id attributes to main sections, cards, and interactive controls.",
@@ -411,6 +418,7 @@ const HINTS = {
 } as const;
 
 const INTERACTIVE_ROLES = new Set(["button", "link", "tab", "option", "menuitem", "checkbox", "radio", "switch"]);
+const DC_STATE_OVERWRITE_RE = /\b(?:window|globalThis)\.__dcState\s*=(?!=)/;
 const TAILWIND_ARBITRARY_RE = /(?:^|\s)([a-z0-9:/!-]+-\[(?!var\(--)[^\]]+\])/gi;
 const INERT_LABEL_TAGS = new Set(["script", "style", "defs", "desc", "metadata"]);
 const NON_VISUAL_TAGS = new Set(["script", "style", "template", "link", "meta", "noscript"]);
@@ -783,11 +791,15 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
           for (const node of textNodes) {
             const baseLine = node.sourceCodeLocation?.startLine ?? elementLine(element);
             const code = stripJsCommentsPreserveLines(node.value);
+            const codeWithoutStrings = stripJsCommentsAndStringsPreserveLines(node.value);
             for (const line of findLineOffsets(code, /\b(?:fetch|XMLHttpRequest)\s*\(/, baseLine)) {
               push(line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch);
             }
             for (const line of findLineOffsets(code, /\b(?:localStorage|sessionStorage)\b/, baseLine)) {
               push(line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage);
+            }
+            for (const line of findLineOffsets(codeWithoutStrings, DC_STATE_OVERWRITE_RE, baseLine)) {
+              push(line, "dc-state-overwrite", "error", "html", MESSAGES.dcStateOverwrite, HINTS.dcStateOverwrite);
             }
           }
         }
@@ -797,11 +809,15 @@ export function checkPages(sources: readonly CheckSource[], options: CheckOption
           if (!key.startsWith("on") || key.length <= 2) continue;
           const baseLine = attrLine(element, key);
           const code = stripJsCommentsPreserveLines(val);
+          const codeWithoutStrings = stripJsCommentsAndStringsPreserveLines(val);
           for (const line of findLineOffsets(code, /\b(?:fetch|XMLHttpRequest)\s*\(/, baseLine)) {
             push(line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch);
           }
           for (const line of findLineOffsets(code, /\b(?:localStorage|sessionStorage)\b/, baseLine)) {
             push(line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage);
+          }
+          for (const line of findLineOffsets(codeWithoutStrings, DC_STATE_OVERWRITE_RE, baseLine)) {
+            push(line, "dc-state-overwrite", "error", "html", MESSAGES.dcStateOverwrite, HINTS.dcStateOverwrite);
           }
         }
 

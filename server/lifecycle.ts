@@ -18,7 +18,7 @@ const defaults: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true
 
 export interface TaskLifecycleDeps {
   spaces?: SpacesService;
-  boards?: Pick<BoardStore, "readAll">;
+  boards?: Partial<Pick<BoardStore, "getItemsByIds" | "getItem" | "readAll">>;
   links?: Pick<LinkStore, "snapshotIndex"> & Partial<Pick<LinkStore, "migrateWorkspaceLinks">>;
   workflows?: () => Promise<WorkflowConfig>;
   onTaskDone?: (itemId: string) => Promise<void>;
@@ -91,6 +91,33 @@ export class TaskLifecycle {
     await Promise.allSettled([...this.queues.values()]);
   }
 
+  /** Loads only the requested task IDs via indexed lookup, with safe fallbacks for minimal test mocks. */
+  private async loadItemsByIds(ids: ReadonlySet<string>): Promise<Map<string, BoardItem>> {
+    const out = new Map<string, BoardItem>();
+    if (!this.deps.boards || ids.size === 0) return out;
+    if (typeof this.deps.boards.getItemsByIds === "function") {
+      const hits = await this.deps.boards.getItemsByIds(ids, { includeDeleted: true }).catch(() => new Map());
+      for (const [id, entry] of hits) out.set(id, entry.item);
+      return out;
+    }
+    if (typeof this.deps.boards.getItem === "function") {
+      const hits = await Promise.all([...ids].map(id => this.deps.boards!.getItem!(id).catch(() => null)));
+      for (const hit of hits) {
+        if (hit) out.set(hit.item.id, hit.item);
+      }
+      return out;
+    }
+    if (typeof this.deps.boards.readAll === "function") {
+      const boards = await this.deps.boards.readAll().catch(() => []);
+      for (const board of boards) {
+        for (const item of board.items) {
+          if (ids.has(item.id)) out.set(item.id, item);
+        }
+      }
+    }
+    return out;
+  }
+
   private async settle(itemId: string, action: Action, paseo: Paseo): Promise<void> {
     const settings = await this.settings().catch(() => defaults);
     const archiving = action === "done" || action === "delete";
@@ -102,19 +129,35 @@ export class TaskLifecycle {
     if (action === "done" && !settings.archiveOnDone) return;
     if (action === "reopen" && !settings.restoreOnReopen) return;
     if (!archiving && !restoring) return;
-    const boards = this.deps.boards ? await this.deps.boards.readAll().catch(() => []) : [];
-    const note = boards.flatMap(board => board.items).find(item => item.id === itemId) ?? null;
-    const config = await this.deps.workflows?.().catch(() => undefined);
-    const allRecords = (await this.launches.records()).records;
-    const linkIndex = this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null;
+    const [config, allRecords, linkIndex, entries] = await Promise.all([
+      this.deps.workflows?.().catch(() => undefined) ?? Promise.resolve(undefined),
+      this.launches.records().then(result => result.records),
+      this.deps.links ? this.deps.links.snapshotIndex().catch(() => null) : Promise.resolve(null),
+      this.deps.spaces ? this.deps.spaces.read().then(file => Object.values(file.entries)) : Promise.resolve([]),
+    ]);
     const taskRecords = allRecords.filter(record => record.itemId === itemId);
-    const entries = this.deps.spaces ? Object.values((await this.deps.spaces.read()).entries) : [];
+    const candidateIds = new Set<string>([itemId]);
+    const sharedWorkspaceIds = new Set<string>();
+    for (const record of taskRecords) {
+      if (record.workspaceId) sharedWorkspaceIds.add(record.workspaceId);
+    }
+    for (const wsId of sharedWorkspaceIds) {
+      for (const r of allRecords) {
+        if (r.workspaceId === wsId && r.itemId) candidateIds.add(r.itemId);
+      }
+      for (const linkedId of linkIndex?.tasksBySpace.get(wsId) ?? []) {
+        candidateIds.add(linkedId);
+      }
+    }
+    const loadedItems = await this.loadItemsByIds(candidateIds);
+    const note = loadedItems.get(itemId) ?? null;
     const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
-    const activeById = new Set(
-      boards.flatMap(board => board.items)
-        .filter(item => item.deletedAt === null && item.status !== "done" && item.id !== itemId)
-        .map(item => item.id),
-    );
+    const activeById = new Set<string>();
+    for (const [id, item] of loadedItems) {
+      if (id !== itemId && item.deletedAt === null && item.status !== "done") {
+        activeById.add(id);
+      }
+    }
     const hasOtherActiveTaskInWorkspace = (workspaceId: string | null | undefined): boolean => {
       if (!workspaceId) return false;
       for (const r of allRecords) {
@@ -146,7 +189,7 @@ export class TaskLifecycle {
     }
     if (archiving && (action === "done" || action === "delete") && config?.space.mode !== "per-task") {
       // Recompute the Space only after the task's pages are archived; it archives when no active task remains.
-      await this.reconcileSpace(itemId, paseo, true, boards, config, taskEntries, allRecords, linkIndex);
+      await this.reconcileSpace(itemId, paseo, true, undefined, config, taskEntries, allRecords, linkIndex, loadedItems);
     }
   }
 
@@ -175,25 +218,47 @@ export class TaskLifecycle {
     entriesIn?: readonly SpaceEntry[],
     allRecordsIn?: readonly LaunchRecord[],
     linkIndexIn?: LinkIndex | null,
+    loadedItemsIn?: Map<string, BoardItem>,
   ): Promise<void> {
     if (!this.deps.spaces) return;
     const config = configIn ?? await this.deps.workflows?.().catch(() => undefined);
     if (!config || config.space.mode === "per-task") return;
-    const boards = boardsIn ?? (this.deps.boards ? await this.deps.boards.readAll().catch(() => []) : []);
-    const note = boards.flatMap(board => board.items).find(item => item.id === itemId) ?? null;
     const allRecords = allRecordsIn ?? (await this.launches.records()).records;
     const taskRecords = allRecords.filter(record => record.itemId === itemId);
+    const loadedItems = loadedItemsIn ?? new Map<string, BoardItem>();
+    const note = loadedItemsIn !== undefined
+      ? (loadedItemsIn.get(itemId) ?? null)
+      : boardsIn
+        ? (boardsIn.flatMap(board => board.items).find(item => item.id === itemId) ?? null)
+        : (await this.loadItemsByIds(new Set([itemId]))).get(itemId) ?? null;
     const entries = entriesIn ?? Object.values((await this.deps.spaces.read()).entries);
     const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
+    const activeEntries = taskEntries.filter(entry => archived && entry.state === "active");
+    if (activeEntries.length === 0) return;
     const linkIndex = linkIndexIn !== undefined
       ? linkIndexIn
       : (this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null);
-    for (const entry of taskEntries) {
-      if (!archived || entry.state !== "active") continue;
+    let boards: readonly BoardSnapshot[] | null = boardsIn ?? null;
+    for (const entry of activeEntries) {
       const linked = new Set([
         ...allRecords.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!),
         ...(linkIndex?.tasksBySpace.get(entry.workspaceId) ?? []),
       ]);
+      if (!boards && linked.size > 0) {
+        const missingLinked = new Set([...linked].filter(id => !loadedItems.has(id)));
+        if (missingLinked.size > 0) {
+          const extra = await this.loadItemsByIds(missingLinked);
+          for (const [id, item] of extra) loadedItems.set(id, item);
+        }
+        const hasActiveLinked = [...linked].some(id => {
+          const item = loadedItems.get(id);
+          return Boolean(item && item.kind === "task" && item.deletedAt === null && item.status !== "done");
+        });
+        if (hasActiveLinked) continue;
+      }
+      if (!boards) {
+        boards = this.deps.boards?.readAll ? await this.deps.boards.readAll().catch(() => []) : [];
+      }
       const active = countActiveTasksForSpace(entry, boards, config.space.mode, linked);
       if (active > 0) continue;
       const pages = allRecords.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;

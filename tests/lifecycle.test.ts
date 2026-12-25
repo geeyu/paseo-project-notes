@@ -227,4 +227,82 @@ describe("Space lifecycle linked to tasks", () => {
       await linkedLaunches.stop();
     }
   });
+
+  it("loads only minimal workspace candidate task IDs via getItemsByIds / getItem fallback without calling boards.readAll in settle hot path", async () => {
+    const ITEM_PEER = "00000000-0000-4000-8000-0000000000d4";
+    const ITEM_UNRELATED = "00000000-0000-4000-8000-0000000000e5";
+    const itemsById = new Map<string, BoardItem>([
+      [ITEM_A, note(ITEM_A, "done")],
+      [ITEM_PEER, note(ITEM_PEER, "doing")],
+      [ITEM_UNRELATED, note(ITEM_UNRELATED, "doing")],
+    ]);
+    await journal("launch-indexed-0001", { itemId: ITEM_A, workspaceId: "ws-per-task", spaceId: null, agentId: "agent-idx" });
+    const links = new LinkStore({ file: join(dir, "links-indexed.json") });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "ws-per-task", toType: "task", toId: ITEM_PEER });
+
+    const readAllSpy = vi.fn(async () => { throw new Error("readAll must not be called"); });
+    const getItemsByIdsSpy = vi.fn(async (ids: Iterable<string>) => {
+      const map = new Map<string, { item: BoardItem; projectId: string }>();
+      for (const id of ids) {
+        const hit = itemsById.get(id);
+        if (hit) map.set(id, { item: hit, projectId: hit.projectId });
+      }
+      return map;
+    });
+
+    const indexedBoards = { readAll: readAllSpy, getItemsByIds: getItemsByIdsSpy } as unknown as BoardStore;
+    const indexedLaunches = new LaunchService(indexedBoards, undefined, join(dir, "launches"), { links });
+    const indexedLifecycle = new TaskLifecycle(indexedLaunches, async () => settings, {
+      boards: indexedBoards,
+      links,
+      workflows: async () => DEFAULT_WORKFLOW_CONFIG,
+    });
+    try {
+      const paseo = fakePaseo();
+      indexedLifecycle.schedule(ITEM_A, "done", paseo);
+      await indexedLifecycle.stop();
+
+      expect(readAllSpy).not.toHaveBeenCalled();
+      expect(getItemsByIdsSpy).toHaveBeenCalledTimes(1);
+      const queried = new Set(getItemsByIdsSpy.mock.calls[0]![0]);
+      expect(queried).toEqual(new Set([ITEM_A, ITEM_PEER]));
+      expect(queried.has(ITEM_UNRELATED)).toBe(false);
+      // Shared workspace is protected because ITEM_PEER is still active; only the page is archived.
+      expect(archivedAgents).toEqual(["agent-idx"]);
+      expect(archivedWorkspaces).toEqual([]);
+    } finally {
+      await indexedLifecycle.stop();
+      await indexedLaunches.stop();
+    }
+
+    // Fallback when mock only exposes `getItem`: still avoids `readAll`.
+    archivedAgents.length = 0;
+    const getItemSpy = vi.fn(async (id: string) => {
+      const hit = itemsById.get(id);
+      return hit ? { item: hit, projectId: hit.projectId } : null;
+    });
+    const fallbackBoards = { readAll: readAllSpy, getItem: getItemSpy } as unknown as BoardStore;
+    const fallbackLaunches = new LaunchService(fallbackBoards, undefined, join(dir, "launches"), { links });
+    const fallbackLifecycle = new TaskLifecycle(fallbackLaunches, async () => settings, {
+      boards: fallbackBoards,
+      links,
+      workflows: async () => DEFAULT_WORKFLOW_CONFIG,
+      restoreWorkspace: async id => { restored.push(id); },
+      unarchiveAgent: async id => { unarchived.push(id); },
+    });
+    try {
+      const paseo = fakePaseo();
+      itemsById.set(ITEM_A, note(ITEM_A, "doing"));
+      fallbackLifecycle.schedule(ITEM_A, "doing", paseo);
+      await fallbackLifecycle.stop();
+      expect(readAllSpy).not.toHaveBeenCalled();
+      expect(getItemSpy).toHaveBeenCalledWith(ITEM_A);
+      expect(getItemSpy).toHaveBeenCalledWith(ITEM_PEER);
+      expect(getItemSpy).not.toHaveBeenCalledWith(ITEM_UNRELATED);
+      expect(unarchived).toEqual(["agent-idx"]);
+    } finally {
+      await fallbackLifecycle.stop();
+      await fallbackLaunches.stop();
+    }
+  });
 });

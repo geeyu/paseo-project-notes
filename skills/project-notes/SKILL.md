@@ -24,7 +24,7 @@ description: >-
   - **Right-Split Space Cockpit (`project-notes`)**: Isomorphic 2-tab panel (`Current Space | Global`) featuring project affiliation bar, Space designs, infinite-depth task tree, AI Organize, dismissible `NeedsYouStrip`, and embedded live `<AgentChat />`.
   - **Native Single-Slot Side Peek (`page-peek`)**: Reuses one workspace tab in place with ancestor breadcrumbs, pinned properties, AI live telemetry, subtask Rollup tree, and Design/Space backlinks.
   - **Optional Sidebar (`project-tree`)** & **Fullscreen 4-View Workbench** (`Outline Tree | Board | Inbox | Design`) + standalone Prompt Library entry.
-  - **Slash Commands & StateReconciler**: `/summary` (AI workspace organization) and `/design` (open/create design); event-driven background reconciliation (`agent.turn.after`, `workspace.archive.after`, task completion) with zero-LLM casual-chat gate.
+  - **Slash Commands & StateReconciler**: `/notes [text]` (capture a quick Inbox WorkNode, or open the Space Cockpit when text is omitted), `/prompt [keywords]` (open and filter the Prompt Library for the active agent), `/summary` (trigger manual AI workspace reconciliation and state sync), and `/design` (open the Space's latest design canvas or Design view); event-driven background reconciliation (`agent.turn.after`, `workspace.archive.after`, task completion) with zero-LLM casual-chat gate.
 
 ## 2. Three Equivalent Access Paths
 

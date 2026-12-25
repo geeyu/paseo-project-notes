@@ -1,7 +1,7 @@
 {
   "name": "paseo-project-notes",
   "private": true,
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "Manage tasks, reusable prompts, ideas, and interactive design canvases across Paseo projects, with one-click agent launches, built-in read-only LAN sharing, CLI, and Stdio MCP server.",
   "license": "MIT",
   "scripts": {

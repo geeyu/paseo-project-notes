@@ -22,6 +22,7 @@ import {
   updateDesignMeta,
 } from "../server/design-library";
 import { buildDesignLibraryView } from "../server/design-library-view";
+import { approveDesign, readWorkflow } from "../server/canvas/workflow-store";
 import { buildExport } from "../server/report";
 
 const directories: string[] = [];
@@ -626,7 +627,7 @@ describe("design library hardening", () => {
     }
   });
 
-  it("sets lifecycle state and manual archive override without creating baseline snapshots or mutating tasks", async () => {
+  it("sets lifecycle state and manual archive override without creating baseline snapshots or mutating tasks, while rejecting unapproved -> approved bypass", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-design-manual-state-"));
     directories.push(root);
     const previous = process.env.PASEO_HOME;
@@ -637,17 +638,35 @@ describe("design library hardening", () => {
       await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "旧已实现稿", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 1440 }] }), "utf8");
       await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
 
-      const updated = await setLibraryDesignState("ws-manual", "legacy-ui", "approved");
-      expect(updated.state).toBe("approved");
+      // Direct jump from drafting -> approved without a baseline snapshot is forbidden.
+      await expect(setLibraryDesignState("ws-manual", "legacy-ui", "approved")).rejects.toThrow(/approveDesign/);
+      expect((await readWorkflow(designDir, "legacy-ui", "ws-manual")).state).toBe("drafting");
+      expect(await stat(path.join(designDir, "baselines")).catch(() => null)).toBeNull();
+
+      // Non-approved manual states (e.g. delivered) work without creating baseline snapshots or mutating tasks.
+      const updated = await setLibraryDesignState("ws-manual", "legacy-ui", "delivered");
+      expect(updated.state).toBe("delivered");
       expect(await stat(path.join(designDir, "baselines")).catch(() => null)).toBeNull();
 
       await updateDesignMeta("ws-manual", "legacy-ui", { archived: true });
       let view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
-      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "approved", archived: true });
+      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "delivered", archived: true });
 
       await updateDesignMeta("ws-manual", "legacy-ui", { archived: false });
       view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
-      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "approved", archived: false });
+      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "delivered", archived: false });
+
+      // Once legitimately approved via approveDesign, calling setLibraryDesignState(..., "approved") stays idempotent.
+      const approved = await approveDesign(
+        designDir,
+        "legacy-ui",
+        { requestId: "req-approve-manual-1" },
+        "2026-12-25T10:00:00.000Z",
+        async () => ({ commit: "abcdef123456" }),
+        "ws-manual",
+      );
+      const idempotent = await setLibraryDesignState("ws-manual", "legacy-ui", "approved");
+      expect(idempotent).toEqual({ state: "approved", updatedAt: approved.workflow.updatedAt });
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }

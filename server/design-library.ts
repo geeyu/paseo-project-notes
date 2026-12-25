@@ -1069,6 +1069,12 @@ export async function setLibraryDesignState(
         if (parsed.success) current = parsed.data;
       } catch { /* fall back to default workflow */ }
     }
+    if (state === "approved") {
+      if (current.state === "approved") {
+        return { state: current.state, updatedAt: current.updatedAt };
+      }
+      throw new Error("VALIDATION_ERROR: Cannot set design state directly to approved without locking a baseline snapshot; use approveDesign instead");
+    }
     const nowIso = new Date().toISOString();
     const order: Record<DesignWorkflowFile["state"], number> = {
       drafting: 0,

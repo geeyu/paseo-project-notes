@@ -181,6 +181,9 @@ describe("workflow store state machine", () => {
 
     const id = "d-aaaa1111";
     await store.addDecision(root, "checkout", decision(id), "2026-12-19T02:00:00.000Z");
+    await expect(
+      store.reconcileDesignWorkflow(root, "checkout", { targetState: "approved", actor: "reconciler", reason: "Skip baseline" }, "2026-12-19T02:30:00.000Z"),
+    ).rejects.toThrow(/INVALID_STATE/);
     await expect(store.approveDesign(root, "checkout", { requestId: "r-blocked" }, "2026-12-19T03:00:00.000Z", async () => ({ commit: "abcdef1234567" }))).rejects.toThrow(/BLOCKING_DECISIONS_OPEN/);
     await store.resolveDecision(root, "checkout", { decisionId: id, chosenOptionId: "overview" }, "2026-12-19T03:00:00.000Z");
     const approved = await store.approveDesign(root, "checkout", { requestId: "r-approve", note: "初版" }, "2026-12-19T04:00:00.000Z", async () => ({ commit: "abcdef1234567" }));

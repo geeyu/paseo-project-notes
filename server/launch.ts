@@ -946,17 +946,10 @@ export class LaunchService {
 
   /** All active (non-deleted) notes linked to a workspace, unifying `links.json` (`space_task`) and launch journals. */
   async notesForWorkspace(workspaceId: string): Promise<ChatNote[]> {
-    const [records, linkIndex, allBoards] = await Promise.all([
+    const [records, linkIndex] = await Promise.all([
       this.scanRecords().catch(() => []),
       this.links.snapshotIndex().catch(() => null),
-      this.boards.readAll().catch(() => []),
     ]);
-    const itemById = new Map<string, { projectId: string; item: (typeof allBoards)[number]["items"][number] }>();
-    for (const board of allBoards) {
-      for (const item of board.items) {
-        if (item.deletedAt === null) itemById.set(item.id, { projectId: board.projectId, item });
-      }
-    }
     const order = new Map<string, string>();
     for (const record of records) {
       if (record.workspaceId !== workspaceId || !record.itemId) continue;
@@ -964,15 +957,40 @@ export class LaunchService {
       if (!prev || record.at > prev) order.set(record.itemId, record.at);
     }
     for (const taskId of linkIndex?.tasksBySpace.get(workspaceId) ?? []) {
-      if (!order.has(taskId)) {
-        const entry = itemById.get(taskId);
-        order.set(taskId, entry?.item.updatedAt ?? "");
-      }
+      if (!order.has(taskId)) order.set(taskId, "");
     }
+    if (order.size === 0) return [];
+
+    const taskIds = [...order.keys()];
+    let itemById: Map<string, { projectId: string; item: BoardItem }>;
+    if (typeof this.boards.getItemsByIds === "function") {
+      itemById = await this.boards.getItemsByIds(taskIds, { includeDeleted: false }).catch(() => new Map());
+    } else if (typeof this.boards.getItem === "function") {
+      const foundList = await Promise.all(taskIds.map(id => this.boards.getItem(id).catch(() => null)));
+      itemById = new Map();
+      for (const found of foundList) {
+        if (found && found.item.deletedAt === null) {
+          itemById.set(found.item.id, found);
+        }
+      }
+    } else if (typeof this.boards.readAll === "function") {
+      const snapshots = await this.boards.readAll().catch(() => []);
+      itemById = new Map();
+      for (const snapshot of snapshots) {
+        for (const item of snapshot.items) {
+          if (order.has(item.id) && item.deletedAt === null) {
+            itemById.set(item.id, { projectId: snapshot.projectId, item });
+          }
+        }
+      }
+    } else {
+      itemById = new Map();
+    }
+
     const results: Array<{ sortKey: string; note: ChatNote }> = [];
     for (const [taskId, fallbackAt] of order.entries()) {
       const found = itemById.get(taskId);
-      if (!found) continue;
+      if (!found || found.item.deletedAt !== null) continue;
       const { projectId, item } = found;
       const sortKey = `${item.status === "done" ? "0" : "1"}:${item.updatedAt || fallbackAt}`;
       results.push({

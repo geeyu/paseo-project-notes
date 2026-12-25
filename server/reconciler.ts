@@ -8,9 +8,7 @@ import { z } from "zod";
 import type { AnalyzeInput } from "../shared/analyze";
 import {
   compareReportBodySchema,
-  designLifecycleStateSchema,
   isUserResolvedDecision,
-  type DesignLifecycleState,
   type DesignWorkflowFile,
   type StateEvidence,
 } from "../shared/canvas/design";
@@ -148,7 +146,7 @@ const llmDecisionUpdateSchema = z.object({
 
 const llmDesignUpdateSchema = z.object({
   designId: z.string().min(1).max(260),
-  targetState: z.enum(["approved", "implementing", "delivered"]).nullable().optional(),
+  targetState: z.enum(["implementing", "delivered"]).nullable().optional(),
   reason: z.string().min(1).max(400),
   evidenceQuote: z.string().max(300).optional(),
   convergeRemainingOpen: z.boolean().optional(),
@@ -170,7 +168,7 @@ const llmTaskUpdateSchema = z.object({
   poolId: z.string().max(512).nullable().optional(),
   status: statusSchema.optional(),
   workType: workTypeSchema.optional(),
-  autoSummary: z.string().max(240).optional(),
+  autoSummary: z.string().max(300).optional(),
   snapshot: llmSnapshotSchema.optional(),
   reason: z.string().max(300).optional(),
 });
@@ -259,7 +257,7 @@ const RECONCILE_OUTPUT_SCHEMA: Record<string, unknown> = {
         type: "object",
         properties: {
           designId: { type: "string" },
-          targetState: { type: "string", enum: ["approved", "implementing", "delivered"] },
+          targetState: { type: "string", enum: ["implementing", "delivered"] },
           reason: { type: "string" },
           evidenceQuote: { type: "string" },
           convergeRemainingOpen: { type: "boolean" },
@@ -366,9 +364,10 @@ function parseJsonResponse(text: string): unknown {
   return JSON.parse(slice);
 }
 
-function buildReconcilePrompt(
+export function buildReconcilePrompt(
   probe: WorkspaceProbe,
   pools: ReadonlyArray<{ id: string; name: string; repoIds: string[] }>,
+  isManual = false,
 ): string {
   const poolLines = pools.map(p => `- id=${p.id} name="${p.name}" repos=[${p.repoIds.join(",")}]`).join("\n") || "(none)";
   const taskLines = probe.linkedTasks.map(task => {
@@ -394,19 +393,24 @@ function buildReconcilePrompt(
     .join("\n\n")
     .slice(-MAX_TRANSCRIPT_CHARS);
 
+  const taskRegistrationRule = isManual
+    ? "   - Only when NO active linked task exists in this Space AND there is concrete substantive engineering/design work (never for trivial greetings or simple Q&A), you may set `shouldRegisterTask=true` and provide `taskCreate`."
+    : "   - Automatic background turn: creating new task cards is FORBIDDEN. Always set `shouldRegisterTask=false` and omit `taskCreate`.";
+
   return [
     "You are Paseo's background project StateReconciler. Emit strict structured JSON grounded only in objective evidence; never guess or fabricate. Write human-facing titles/summaries/reasons in the same language as the user's conversation.",
     "",
     "Strict Rules:",
     "1. WORKNODE TASK RECONCILIATION:",
     "   - If linked tasks already exist in this Space, keep `shouldRegisterTask=false` and update the matching task(s) in `taskUpdates` (`autoSummary`, pointer-only `snapshot`, and `status` when clearly progressed or completed).",
-    "   - Only when NO active linked task exists in this Space AND there is concrete substantive engineering/design work (never for trivial greetings or simple Q&A), set `shouldRegisterTask=true` and provide `taskCreate`.",
-    "   - Always emit a concise 1-line `summaryText` (<=240 chars) capturing real progress.",
+    taskRegistrationRule,
+    "   - Always emit a concise 1-line `summaryText` (<=300 chars) capturing real progress.",
     "2. RESPECT HUMAN LOCKS: Never include any field listed in a task's `locked=[...]` inside `taskUpdates`. Never include any design with `userLockedState=true` inside `designUpdates`.",
     "3. CONVERGE DESIGNS & DECISIONS:",
-    "   - If the user clearly approved a plan/option or instructed implementation in the transcript, mark matching open decisions as `resolved` (with `evidenceQuote` quoting the user) and advance `in_review`/`drafting` designs to `approved` or `implementing`.",
+    "   - `approved` can ONLY be triggered by the human through baseline approval (`approveDesign`); the background planner MUST NEVER emit `targetState: \"approved\"` and may ONLY set `targetState` to `\"implementing\"` or `\"delivered\"`.",
+    "   - If the user clearly resolved an option or instructed implementation in the transcript, mark matching open decisions as `resolved` (with `evidenceQuote` quoting the user) and advance the design to `implementing` (never `approved`).",
     "   - If the transcript or git evidence confirms implementation is complete, verified, or merged, advance the design to `delivered` with `convergeRemainingOpen=true`.",
-    "4. COMPACT HANDOVER SNAPSHOT & 1-LINE SUMMARY: When a bound task makes real progress, emit a concise 1-line `autoSummary` (<=240 chars) and pointer-only `snapshot` (<=20 lines).",
+    "4. COMPACT HANDOVER SNAPSHOT & 1-LINE SUMMARY: When a bound task makes real progress, emit a concise 1-line `autoSummary` (<=300 chars) and pointer-only `snapshot` (<=20 lines).",
     "5. ACCURATE POOL ROUTING: Choose `poolId` strictly from the available pools list below (omit `poolId` when unsure).",
     "",
     `## Workspace\nworkspaceId=${probe.workspaceId} cwd=${probe.cwd ?? "-"} repoId=${probe.repoId ?? "-"}\nGit: ${gitStr}`,
@@ -644,22 +648,55 @@ export class StateReconciler {
     this.inFlight.set(key, run);
   }
 
+  /** Loads only the requested active (non-deleted) task IDs via indexed lookup, with safe fallbacks for minimal mocks. */
+  private async loadActiveItemsByIds(ids: ReadonlySet<string>): Promise<Map<string, BoardItem>> {
+    const out = new Map<string, BoardItem>();
+    if (ids.size === 0) return out;
+    const boards = this.deps.boards as Partial<Pick<BoardStore, "getItemsByIds" | "getItem" | "readAll">>;
+    if (typeof boards.getItemsByIds === "function") {
+      const hits = await boards.getItemsByIds(ids, { includeDeleted: false }).catch(() => new Map());
+      for (const [id, entry] of hits) {
+        if (entry.item.deletedAt === null) out.set(id, entry.item);
+      }
+      return out;
+    }
+    if (typeof boards.getItem === "function") {
+      const hits = await Promise.all([...ids].map(id => boards.getItem!(id).catch(() => null)));
+      for (const hit of hits) {
+        if (hit && hit.item.deletedAt === null) out.set(hit.item.id, hit.item);
+      }
+      return out;
+    }
+    if (typeof boards.readAll === "function") {
+      const snapshots = await boards.readAll().catch(() => []);
+      for (const board of snapshots) {
+        for (const item of board.items) {
+          if (item.deletedAt === null && ids.has(item.id)) out.set(item.id, item);
+        }
+      }
+    }
+    return out;
+  }
+
   /** Called immediately when a task transitions to `done` so linked designs converge to `delivered` without waiting for a turn. */
   async onTaskCompleted(taskId: string, options: { commit?: string; summary?: string } = {}): Promise<ReconcileActionItem[]> {
     if (this.stopped) return [];
     const actions: ReconcileActionItem[] = [];
     const nowIso = new Date(this.now()).toISOString();
-    const [boards, linkIndex] = await Promise.all([
-      this.deps.boards.readAll().catch(() => []),
-      this.deps.links.snapshotIndex().catch(() => null),
-    ]);
+    const linkIndex = await this.deps.links.snapshotIndex().catch(() => null);
     if (!linkIndex) return actions;
-    const task = boards.flatMap(b => b.items).find(i => i.id === taskId && i.deletedAt === null);
-    if (!task || task.status !== "done") return actions;
     const linkedDesigns = linkIndex.designsByTask.get(taskId) ?? [];
     if (!linkedDesigns.length) return actions;
+    const candidateTaskIds = new Set<string>([taskId]);
+    for (const ref of linkedDesigns) {
+      for (const peer of linkIndex.tasksByDesign.get(ref.designId) ?? []) {
+        if (peer.taskId) candidateTaskIds.add(peer.taskId);
+      }
+    }
+    const taskById = await this.loadActiveItemsByIds(candidateTaskIds);
+    const task = taskById.get(taskId);
+    if (!task || task.status !== "done") return actions;
     const root = designLibraryRoot(this.env());
-    const taskById = new Map(boards.flatMap(b => b.items).filter(i => i.deletedAt === null).map(i => [i.id, i]));
     const touchedWorkspaces = new Set<string>(linkIndex.spacesByTask.get(taskId) ?? []);
 
     for (const ref of linkedDesigns) {
@@ -1086,7 +1123,6 @@ export class StateReconciler {
             dir,
             entry.slug,
             {
-              targetState: wf.state,
               actor: "reconciler",
               reason,
               decisionUpdates: autoConvergeableOpen.map(d => {
@@ -1191,7 +1227,7 @@ export class StateReconciler {
               fields: {
                 status: "done",
                 lastActor: "reconciler",
-                autoSummary: reason.slice(0, 240),
+                autoSummary: reason.slice(0, 300),
                 lastAutoTransition: {
                   from: task.status,
                   to: "done",
@@ -1422,7 +1458,7 @@ export class StateReconciler {
         const reason = probe.commitChanged
           ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
           : t("reconciler.workspaceChangesToDoing", { count: changedFiles });
-        const autoSummary = reason.slice(0, 240);
+        const autoSummary = reason.slice(0, 300);
         const snapshot = mergeSnapshot(targetTask.snapshot, undefined, probe.git, probe.linkedDesigns.map(d => d.designId), nowIso);
         const reconcileCursor = {
           ...(turnId ? { turnId } : {}),
@@ -1531,7 +1567,7 @@ export class StateReconciler {
             to: "implementing",
             undoable: true,
           });
-          runOutcome.newSummaryText ??= reason.slice(0, 240);
+          runOutcome.newSummaryText ??= reason.slice(0, 300);
         }
         actions.push({
           entity: "design",
@@ -1588,7 +1624,7 @@ export class StateReconciler {
         toolPolicy: { preapproved: [], unmatched: "deny" },
       },
       outputSchema: RECONCILE_OUTPUT_SCHEMA,
-      prompt: buildReconcilePrompt(probe, pools),
+      prompt: buildReconcilePrompt(probe, pools, isManual),
     };
     try {
       const create = this.deps.createBackgroundAgent ?? ((p, r) => {
@@ -1658,7 +1694,7 @@ export class StateReconciler {
         ?? null;
       const repoId = probe.repoId ?? (poolId ? poolById.get(poolId)?.repoIds[0] ?? null : null);
       const snapshot = mergeSnapshot(null, spec.snapshot, probe.git, designIds, nowIso);
-      const autoSummary = (spec.summary.trim() || summaryText || spec.title).slice(0, 240);
+      const autoSummary = (spec.summary.trim() || summaryText || spec.title).slice(0, 300);
       const reason = (spec.reason?.trim() || spec.summary.trim() || summaryText || t("reconciler.manualTaskCreatedReason")).slice(0, 300);
 
       let createdId = "new";
@@ -1769,7 +1805,7 @@ export class StateReconciler {
         || upd.snapshot?.completed?.[0]?.trim()
         || summaryText
         || ""
-      ).slice(0, 240);
+      ).slice(0, 300);
       if (candidateAutoSummary && (Object.keys(patch).length > 0 || upd.autoSummary?.trim())) {
         patch.autoSummary = candidateAutoSummary;
         if (!changes.length) changes.push("autoSummary updated");
@@ -1853,7 +1889,12 @@ export class StateReconciler {
     for (const upd of plan.designUpdates) {
       const design = designById.get(upd.designId);
       if (!design || design.workflow.userLockedState) continue;
-      const targetState = upd.targetState ? designLifecycleStateSchema.parse(upd.targetState) : undefined;
+      // Only `"implementing" | "delivered"` transitions are permitted; `"approved"` requires human baseline approval.
+      const rawTargetState: string | null | undefined = upd.targetState;
+      const targetState: "implementing" | "delivered" | undefined =
+        rawTargetState === "implementing" || rawTargetState === "delivered"
+          ? rawTargetState
+          : undefined;
       const decisionUpdates = (upd.decisionUpdates ?? []).filter(du => {
         const current = design.workflow.decisions.find(d => d.id === du.decisionId);
         return Boolean(current && !isUserResolvedDecision(current));

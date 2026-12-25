@@ -610,11 +610,12 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
           artboards: [{ id: "arch", title: "Arch", width: 1440 }],
           bindCurrentSpace: false,
         });
-        await canvasStore.reconcileDesignWorkflow(
+        await canvasStore.approveDesign(
           d2a.directory,
           "rule2-approved",
-          { targetState: "approved", actor: "user", reason: "Approved for implementation" },
+          { requestId: `i18n-approve-d2a-${lang}`, note: "Approved for implementation" },
           "2026-12-25T09:00:00.000Z",
+          async () => ({ commit: "a1b2c3d4e5f6" }),
           d2a.key,
           env,
         );
@@ -651,11 +652,12 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
           artboards: [{ id: "cart", title: "Cart", width: 1440 }],
           bindCurrentSpace: false,
         });
-        await canvasStore.reconcileDesignWorkflow(
+        await canvasStore.approveDesign(
           d3.directory,
           "rule3-doing",
-          { targetState: "approved", actor: "user", reason: "Approved" },
+          { requestId: `i18n-approve-d3-${lang}`, note: "Approved" },
           "2026-12-25T09:00:00.000Z",
+          async () => ({ commit: "b2c3d4e5f6a1" }),
           d3.key,
           env,
         );
@@ -705,11 +707,12 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
           workspaceId: "wks_i18n_det",
           bindCurrentSpace: true,
         });
-        await canvasStore.reconcileDesignWorkflow(
+        await canvasStore.approveDesign(
           dWs.directory,
           "ws-approved",
-          { targetState: "approved", actor: "user", reason: "Approved" },
+          { requestId: `i18n-approve-dws-${lang}`, note: "Approved" },
           "2026-12-25T09:00:00.000Z",
+          async () => ({ commit: "c3d4e5f6a1b2" }),
           dWs.key,
           env,
         );

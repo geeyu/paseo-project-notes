@@ -9,7 +9,7 @@ import { undoReconcileDesignInputSchema, reopenDecisionRpc } from "../shared/rec
 import { LaunchService } from "../server/launch";
 import { TaskLifecycle } from "../server/lifecycle";
 import { LinkStore } from "../server/links";
-import { StateReconciler } from "../server/reconciler";
+import { buildReconcilePrompt, reconcilePlanSchema, StateReconciler } from "../server/reconciler";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
@@ -575,5 +575,183 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     noArchiveLifecycle.schedule(lockedTask.task!.id, "done", {} as never);
     await noArchiveLifecycle.stop();
     expect(onTaskDoneSpy).toHaveBeenCalledWith(lockedTask.task!.id);
+  });
+
+  it("blocks baseline-less approved transitions across schema, prompt, applyReconcilePlan, and workflow store; supports 300-char autoSummary; and avoids boards.readAll in notesForWorkspace", async () => {
+    const { dir, env, boards, taxonomy, links, stateBus } = await makeEnv();
+    const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+
+    // 1. llmDesignUpdateSchema rejects `"approved"` and allows `"implementing" | "delivered"`; autoSummary allows up to 300 chars.
+    expect(
+      reconcilePlanSchema.safeParse({
+        shouldRegisterTask: false,
+        taskUpdates: [],
+        designUpdates: [{ designId: "dsn-1/spec", targetState: "approved", reason: "User said LGTM" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      reconcilePlanSchema.safeParse({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: "11111111-1111-4111-8111-111111111111", autoSummary: "a".repeat(300) }],
+        designUpdates: [{ designId: "dsn-1/spec", targetState: "implementing", reason: "Started coding" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      reconcilePlanSchema.safeParse({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: "11111111-1111-4111-8111-111111111111", autoSummary: "a".repeat(301) }],
+        designUpdates: [],
+      }).success,
+    ).toBe(false);
+
+    // 2. buildReconcilePrompt forbids `"approved"` and gates `shouldRegisterTask / taskCreate` strictly on `isManual`.
+    const sampleProbe = {
+      workspaceId: "wks_prompt",
+      agentId: null,
+      cwd: "/tmp/repo",
+      repoId: "prj_1",
+      git: null,
+      commitChanged: false,
+      excerpts: [],
+      linkedTasks: [],
+      linkedDesigns: [],
+    };
+    const autoPrompt = buildReconcilePrompt(sampleProbe, [], false);
+    const manualPrompt = buildReconcilePrompt(sampleProbe, [], true);
+    expect(autoPrompt).not.toMatch(/to `approved`/);
+    expect(autoPrompt).toContain("approveDesign");
+    expect(autoPrompt).toMatch(/FORBIDDEN/i);
+    expect(autoPrompt).toContain("<=300 chars");
+    expect(manualPrompt).not.toMatch(/FORBIDDEN/i);
+    expect(manualPrompt).toContain("shouldRegisterTask=true");
+    expect(manualPrompt).toContain("taskCreate");
+
+    // 3. Direct reconcileDesignWorkflow & applyReconcilePlan both refuse setting a non-approved design to `"approved"`.
+    const draftDesign = await admin.createDesign({
+      slug: "no-bypass-approve",
+      title: "No Bypass Approve",
+      archetype: "spec",
+      artboards: [{ id: "arch", title: "Arch", width: 1440 }],
+      workspaceId: "wks_guard",
+      bindCurrentSpace: true,
+    });
+    await admin.transitionDesign({ designId: draftDesign.designId, action: "submit_review" });
+
+    await expect(
+      canvasStore.reconcileDesignWorkflow(
+        draftDesign.directory,
+        "no-bypass-approve",
+        { targetState: "approved", actor: "reconciler", reason: "Skip baseline" },
+        "2026-12-25T12:00:00.000Z",
+        draftDesign.key,
+        env,
+      ),
+    ).rejects.toThrow(/INVALID_STATE.*approveDesign/);
+    expect((await canvasStore.readWorkflow(draftDesign.directory, "no-bypass-approve", draftDesign.key, env)).state).toBe("in_review");
+
+    // 4. applyReconcilePlan rejects unauthorized `"approved"` targetState AND preserves 300-char autoSummary on taskUpdates.
+    const longTask = await admin.mutateTask(
+      { action: "create", title: "Long Summary Task", status: "doing", bindCurrentSpace: true },
+      { workspaceId: "wks_guard" },
+    );
+    const longSummary = "S".repeat(285);
+    const guardedReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "feat/guard", headCommit: "1234abc", changedFiles: 2, changedPaths: ["a.ts", "b.ts"], repoName: "repo" }),
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: longTask.task!.id, autoSummary: longSummary }],
+        designUpdates: [{ designId: draftDesign.designId, targetState: "approved" as never, reason: "Sneaky approve" }],
+      }),
+    });
+    const guardReport = await guardedReconciler.reconcileWorkspace({ workspaceId: "wks_guard" });
+    expect(guardReport.actions.some(a => a.entity === "design" && a.to === "approved")).toBe(false);
+    const wfAfterPlan = await canvasStore.readWorkflow(draftDesign.directory, "no-bypass-approve", draftDesign.key, env);
+    expect(wfAfterPlan.state).toBe("in_review");
+    expect(wfAfterPlan.activeBaseline).toBeNull();
+
+    const updatedLongTask = (await boards.getItem(longTask.task!.id))!.item;
+    expect(updatedLongTask.autoSummary).toBe(longSummary);
+    expect(updatedLongTask.autoSummary?.length).toBe(285);
+
+    // 5. LaunchService.notesForWorkspace uses indexed `getItemsByIds` (and `getItem` fallback), NEVER `boards.readAll()`.
+    const readAllSpy = vi.spyOn(boards, "readAll");
+    const getItemsByIdsSpy = vi.spyOn(boards, "getItemsByIds");
+    const launchesDir = path.join(dir, "plugin-data", "paseo-project-notes", "launches");
+    const launches = new LaunchService(boards, { list: async () => [] } as never, launchesDir, { links });
+    const indexedNotes = await launches.notesForWorkspace("wks_guard");
+    expect(indexedNotes.map(n => n.itemId)).toEqual([longTask.task!.id]);
+    expect(readAllSpy).not.toHaveBeenCalled();
+    expect(getItemsByIdsSpy).toHaveBeenCalledTimes(1);
+
+    // Fallback path when a minimal board store only exposes `getItem` (still never calls `readAll`).
+    const fallbackReadAll = vi.fn(async () => { throw new Error("readAll must not be called"); });
+    const fallbackGetItem = vi.fn(async (id: string) => boards.getItem(id));
+    const fallbackLaunches = new LaunchService(
+      { readAll: fallbackReadAll, getItem: fallbackGetItem } as unknown as BoardStore,
+      { list: async () => [] } as never,
+      launchesDir,
+      { links },
+    );
+    const fallbackNotes = await fallbackLaunches.notesForWorkspace("wks_guard");
+    expect(fallbackNotes.map(n => n.itemId)).toEqual([longTask.task!.id]);
+    expect(fallbackReadAll).not.toHaveBeenCalled();
+    expect(fallbackGetItem).toHaveBeenCalledWith(longTask.task!.id);
+
+    // 6. StateReconciler.onTaskCompleted uses indexed `getItemsByIds` (and `getItem` fallback), NEVER `boards.readAll()`.
+    const peerDesign = await admin.createDesign({
+      slug: "indexed-on-complete",
+      title: "Indexed On Complete",
+      archetype: "spec",
+      artboards: [{ id: "arch", title: "Arch", width: 1440 }],
+      bindCurrentSpace: false,
+    });
+    await admin.transitionDesign({ designId: peerDesign.designId, action: "submit_review" });
+    const peerTask1 = await admin.mutateTask({
+      action: "create",
+      title: "Peer Task 1",
+      status: "done",
+      linkDesignIds: [peerDesign.designId],
+    });
+    const peerTask2 = await admin.mutateTask({
+      action: "create",
+      title: "Peer Task 2",
+      status: "doing",
+      linkDesignIds: [peerDesign.designId],
+    });
+
+    readAllSpy.mockClear();
+    getItemsByIdsSpy.mockClear();
+    const indexedReconciler = new StateReconciler({ boards, taxonomy, links, stateBus, env, debounceMs: 0 });
+    // Peer Task 2 is still doing, so design stays in_review — and readAll is never called.
+    const blockedActions = await indexedReconciler.onTaskCompleted(peerTask1.task!.id);
+    expect(blockedActions).toEqual([]);
+    expect(readAllSpy).not.toHaveBeenCalled();
+    expect(getItemsByIdsSpy).toHaveBeenCalledTimes(1);
+    expect(new Set(getItemsByIdsSpy.mock.calls[0]![0])).toEqual(new Set([peerTask1.task!.id, peerTask2.task!.id]));
+
+    // Complete Peer Task 2 and run via a getItem-only fallback store: delivers design without calling readAll.
+    await admin.mutateTask({ action: "transition", id: peerTask2.task!.id, status: "done" });
+    fallbackReadAll.mockClear();
+    fallbackGetItem.mockClear();
+    const fallbackReconciler = new StateReconciler({
+      boards: { readAll: fallbackReadAll, getItem: fallbackGetItem } as unknown as BoardStore,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+    });
+    const deliveredActions = await fallbackReconciler.onTaskCompleted(peerTask2.task!.id);
+    expect(deliveredActions).toHaveLength(1);
+    expect(deliveredActions[0]).toMatchObject({ entity: "design", id: peerDesign.designId, to: "delivered" });
+    expect(fallbackReadAll).not.toHaveBeenCalled();
+    expect(fallbackGetItem).toHaveBeenCalledWith(peerTask1.task!.id);
+    expect(fallbackGetItem).toHaveBeenCalledWith(peerTask2.task!.id);
   });
 });

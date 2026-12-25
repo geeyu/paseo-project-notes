@@ -7,6 +7,7 @@ import {
   PROJECT_ACTION_TIMELINE_KIND,
   WORKSPACE_META_KEYS,
   projectActionTimelineSchema,
+  spaceNeedsYouMetaSchema,
   spaceTaskStatsSchema,
   type ProjectActionTimelineData,
   type SpaceTaskStats,
@@ -357,12 +358,19 @@ export async function syncWorkspaceTaskStatsMetadata(
   return stats;
 }
 
+const MAX_NEEDS_YOU_COUNT = 100_000;
+
+function clampNeedsCount(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(MAX_NEEDS_YOU_COUNT, Math.trunc(value)));
+}
+
 function parseAgentNeedsMeta(metadata: unknown): { reason?: string; count?: number } | null {
   if (!isRecord(metadata)) return null;
   const raw = metadata[AGENT_META_KEYS.NEEDS_YOU];
   if (!isRecord(raw)) return null;
   const reason = nonEmptyString(raw.reason) ?? undefined;
-  const count = typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : undefined;
+  const count = typeof raw.count === "number" && Number.isFinite(raw.count) ? clampNeedsCount(raw.count) : undefined;
   return { reason, count };
 }
 
@@ -419,7 +427,7 @@ export async function recomputeWorkspaceNeedsYou(
     const pendingLen = Array.isArray(agent.pendingPermissions) ? agent.pendingPermissions.length : 0;
     const pendingNum =
       typeof agent.pendingPermissionCount === "number" && Number.isFinite(agent.pendingPermissionCount)
-        ? Math.max(0, Math.floor(agent.pendingPermissionCount))
+        ? clampNeedsCount(agent.pendingPermissionCount)
         : 0;
     const status = nonEmptyString(agent.status);
     const attention = nonEmptyString(agent.attentionReason) ?? nonEmptyString(agent.attention);
@@ -453,17 +461,16 @@ export async function recomputeWorkspaceNeedsYou(
     }
   }
 
-  const count = permissionCount + errorCount;
+  const count = clampNeedsCount(permissionCount + errorCount);
   const nowIso = new Date().toISOString();
   await syncWorkspaceMetadataSafe(paseo, wsId, {
     [WORKSPACE_META_KEYS.NEEDS_YOU]:
       count > 0
-        ? {
+        ? spaceNeedsYouMetaSchema.parse({
             count,
             reason: permissionCount > 0 ? "permission" : "error",
             at: nowIso,
-            updatedAt: nowIso,
-          }
+          })
         : null,
   });
 

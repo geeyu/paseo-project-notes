@@ -331,6 +331,57 @@ describe("AST-backed canvas checkPages & htmlUsesCssVariable", () => {
     const diagramFindings = checkPages([{ file: "arch.html", html: badUiHtml, reflow: true }], { archetype: "diagram" });
     expect(diagramFindings.some((f) => f.rule === "hardcoded-color")).toBe(false);
   });
+
+  it("flags direct window/globalThis.__dcState overwrite as dc-state-overwrite error while allowing .set(), .patch(), comparisons, and comments", () => {
+    const badHtml = [
+      "<!doctype html>",
+      "<html><head>",
+      `<meta name="viewport" content="width=device-width, initial-scale=1">`,
+      "<style>@media (max-width: 820px) { body { padding: 8px; } }</style>",
+      "</head><body>",
+      `<main data-dc-id="root">`,
+      `  <button data-dc-id="reset" onclick="window.__dcState = {}">Reset</button>`,
+      "</main>",
+      "<script>",
+      "window.__dcState = { tab: 'home' };",
+      "globalThis.__dcState = Object.assign({}, { tab: 'next' });",
+      "</script>",
+      "</body></html>",
+    ].join("\n");
+
+    const badFindings = checkPages([{ file: "bad-state.html", html: badHtml, reflow: true }]);
+    const stateFindings = badFindings.filter((f) => f.rule === "dc-state-overwrite");
+    expect(stateFindings).toHaveLength(3);
+    expect(stateFindings.every((f) => f.level === "error" && f.category === "html" && Boolean(f.hint))).toBe(true);
+    expect(stateFindings.map((f) => f.line).sort((a, b) => a - b)).toEqual([7, 10, 11]);
+
+    const cleanHtml = [
+      "<!doctype html>",
+      "<html><head>",
+      `<meta name="viewport" content="width=device-width, initial-scale=1">`,
+      "<style>@media (max-width: 820px) { body { padding: 8px; } }</style>",
+      "</head><body>",
+      `<main data-dc-id="root">`,
+      `  <button data-dc-id="set-btn" onclick="window.__dcState.set('tab', 'detail')">Detail</button>`,
+      `  <button data-dc-id="patch-btn" onclick="globalThis.__dcState.patch({ tab: 'list', filter: 'open' })">List</button>`,
+      `  <button data-dc-id="info-btn" onclick="console.info('Avoid window.__dcState = {}')">Info</button>`,
+      "</main>",
+      "<script>",
+      "// window.__dcState = { ignored: true };",
+      "/* globalThis.__dcState = { alsoIgnored: true }; */",
+      `const docDouble = "Never overwrite window.__dcState = {} directly";`,
+      `const docSingle = 'Avoid globalThis.__dcState = {}';`,
+      "const docTemplate = `Rule: window.__dcState = { forbidden: true }`;",
+      "if (window.__dcState == null || globalThis.__dcState === undefined) { /* guard */ }",
+      "window.__dcState.set('tab', 'home');",
+      "window.__dcState.patch({ tab: 'home', step: 2 });",
+      "globalThis.__dcState.set('ready', true);",
+      "</script>",
+      "</body></html>",
+    ].join("\n");
+
+    expect(checkPages([{ file: "clean-state.html", html: cleanHtml, reflow: true }])).toEqual([]);
+  });
 });
 
 describe("cross-platform image compression (sharp)", () => {

@@ -24,7 +24,7 @@ import { BoardStore } from "../server/store";
 import { TaxonomyStore, applyTaxonomyOperation } from "../server/taxonomy";
 import { flushPendingProjectAction, recomputeWorkspaceNeedsYou } from "../server/workspace-sync";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
-import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
+import { WORKSPACE_META_KEYS, spaceNeedsYouMetaSchema } from "../shared/space-checklist-schema";
 import {
   MAX_COLLAPSED_NODE_IDS,
   clearWorkbenchStoreCache,
@@ -265,7 +265,11 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
     };
     const res = await recomputeWorkspaceNeedsYou(paseo, "wks_multi");
     expect(res).toEqual({ count: 2, needsYou: true });
-    expect(written[0]?.[WORKSPACE_META_KEYS.NEEDS_YOU]).toMatchObject({ count: 2 });
+    const needsMeta = written[0]?.[WORKSPACE_META_KEYS.NEEDS_YOU] as Record<string, unknown>;
+    expect(needsMeta).toMatchObject({ count: 2, reason: "permission" });
+    expect(spaceNeedsYouMetaSchema.strict().safeParse(needsMeta).success).toBe(true);
+    expect(Object.keys(needsMeta).sort()).toEqual(["at", "count", "reason"]);
+    expect("updatedAt" in needsMeta).toBe(false);
   });
 
   it("persists pool reorder via taxonomy pool.move", async () => {
