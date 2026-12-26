@@ -19,12 +19,21 @@ import {
  */
 const ZOOM_MIN = PAGE_ZOOM_MIN;
 const ZOOM_MAX = PAGE_ZOOM_MAX;
-const DRAG_THRESHOLD = 6;
+const DRAG_THRESHOLD = 8;
+const AXIS_LOCK_RATIO = 1.5;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 const SWIPE_MIN_DX = 56;
 const SWIPE_AXIS_RATIO = 1.8;
 const BOTTOM_BREATHING_PX = 48;
+const Y_OVERSCROLL_SLACK_PX = 36;
+const Y_OVERSCROLL_DAMP = 0.35;
+const VELOCITY_WINDOW_MS = 100;
+const VELOCITY_STALE_MS = 110;
+const MOMENTUM_MIN_SPEED = 0.14;
+const MOMENTUM_STOP_SPEED = 0.03;
+const MOMENTUM_MAX_SPEED = 4.5;
+const MOMENTUM_DECAY_60HZ = 0.95;
 const INTERACTIVE_TAP_SELECTOR =
   'a, button, input, textarea, select, option, label, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="switch"], [role="checkbox"], [role="radio"], [role="option"], [tabindex]:not([tabindex="-1"]), [contenteditable], [data-dc-link], [onclick]';
 
@@ -48,14 +57,36 @@ let interactHeld = false;
 let interactPointer = false;
 let tapTimer = 0;
 let lastTouchEndAt = 0;
+let momentumId = 0;
+let momentumLastTime = 0;
+let momentumVx = 0;
+let momentumVy = 0;
+let momentumScroller: HTMLElement | null = null;
+
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
+
+function scheduleFrame(cb: FrameRequestCallback): number {
+  return typeof window.requestAnimationFrame === "function"
+    ? window.requestAnimationFrame(cb)
+    : window.setTimeout(() => cb(nowMs()), 16);
+}
+
+function cancelFrame(id: number): void {
+  if (typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(id);
+  else window.clearTimeout(id);
+}
 
 function contentSize(): { width: number; height: number } {
   const body = document.body;
   if (!body) return { width: 0, height: 0 };
-  return {
-    width: Math.max(body.offsetWidth, body.scrollWidth),
-    height: Math.max(body.offsetHeight, body.scrollHeight),
-  };
+  // `body` is laid out at the artboard's exact target width (viewport width in phone view,
+  // designed width in desktop view) and clipped horizontally. Using `offsetWidth` prevents
+  // clipped overflow or 1-3px subpixel shadows from unlocking unwanted horizontal drift.
+  const width = body.offsetWidth > 0 ? body.offsetWidth : body.scrollWidth;
+  const height = Math.max(body.offsetHeight, body.scrollHeight);
+  return { width, height };
 }
 
 function visibleViewport(): { width: number; height: number } {
@@ -65,43 +96,49 @@ function visibleViewport(): { width: number; height: number } {
   };
 }
 
-/**
- * Elastic viewport boundary constraint: keeps at least 20% of the artboard visible inside the
- * viewport during gestures so the reader can never pan the artboard off-screen into empty space.
- */
-function clampAxis(offset: number, scaledSize: number, viewSize: number, extraEndSlack = 0): number {
-  if (!(scaledSize > 0) || !(viewSize > 0)) return 0;
-  if (scaledSize >= viewSize) {
-    const slack = Math.min(viewSize * 0.2, 48);
-    const min = viewSize - scaledSize - extraEndSlack - slack;
-    const max = slack;
-    return clamp(offset, min, max);
-  }
-  const keep = Math.max(scaledSize * 0.2, Math.min(scaledSize, 40));
-  const min = keep - scaledSize;
-  const max = viewSize - keep;
-  return clamp(offset, min, max);
+function hasHorizontalOverflow(content: { width: number }, viewport: { width: number }): boolean {
+  return content.width * zoom > viewport.width + 2;
 }
 
-function clampPanToViewport(): void {
-  const content = contentSize();
-  const viewport = visibleViewport();
-  if (!(content.width > 0) || !(content.height > 0) || !(viewport.width > 0) || !(viewport.height > 0)) return;
-  panX = clampAxis(panX, content.width * zoom, viewport.width, 0);
-  panY = clampAxis(panY, content.height * zoom, viewport.height, BOTTOM_BREATHING_PX);
-}
-
-/** Settles elastic overscroll back onto the comfortable reading bounds after a gesture ends. */
-function settlePan(): void {
-  const content = contentSize();
-  const viewport = visibleViewport();
-  if (!(content.width > 0) || !(content.height > 0) || !(viewport.width > 0) || !(viewport.height > 0)) return;
+function settledBounds(content: { width: number; height: number }, viewport: { width: number; height: number }) {
   const sw = content.width * zoom;
   const sh = content.height * zoom;
-  panX = sw <= viewport.width ? (viewport.width - sw) / 2 : clamp(panX, viewport.width - sw, 0);
-  panY = sh <= viewport.height
-    ? clamp(panY, 0, Math.max(0, viewport.height - sh))
-    : clamp(panY, viewport.height - sh - BOTTOM_BREATHING_PX, 0);
+  const fitsX = sw <= viewport.width + 2;
+  const centeredX = sw < viewport.width ? (viewport.width - sw) / 2 : 0;
+  const minX = fitsX ? centeredX : viewport.width - sw;
+  const maxX = fitsX ? centeredX : 0;
+  const minY = sh <= viewport.height ? 0 : viewport.height - sh - BOTTOM_BREATHING_PX;
+  const maxY = 0;
+  return { sw, sh, fitsX, minX, maxX, minY, maxY };
+}
+
+function rubberBand(offset: number, min: number, max: number, slack: number): number {
+  if (offset < min) return min - Math.min(slack, (min - offset) * Y_OVERSCROLL_DAMP);
+  if (offset > max) return max + Math.min(slack, (offset - max) * Y_OVERSCROLL_DAMP);
+  return offset;
+}
+
+/**
+ * Viewport boundary constraint:
+ * - X is strictly locked to the content width (centered with zero sideways wobble when the page
+ *   fits the viewport, and clamped cleanly to `[viewport.width - scaledWidth, 0]` when zoomed in).
+ * - Y allows subtle damped vertical rubber-banding during an active finger drag on tall pages,
+ *   and clamps tightly to settled reading bounds during momentum or after release.
+ */
+function clampPanToViewport(allowRubberBandY = false): void {
+  const content = contentSize();
+  const viewport = visibleViewport();
+  if (!(content.width > 0) || !(content.height > 0) || !(viewport.width > 0) || !(viewport.height > 0)) return;
+  const b = settledBounds(content, viewport);
+  panX = clamp(panX, b.minX, b.maxX);
+  panY = allowRubberBandY && b.sh > viewport.height
+    ? rubberBand(panY, b.minY, b.maxY, Y_OVERSCROLL_SLACK_PX)
+    : clamp(panY, b.minY, b.maxY);
+}
+
+/** Settles any vertical overscroll back onto the comfortable reading bounds after a gesture ends. */
+function settlePan(): void {
+  clampPanToViewport(false);
 }
 
 /** Fits artboard width to viewport without enlarging above 100% (so 390px flow pages have fit === 1). */
@@ -115,20 +152,92 @@ function fitZoom(): number {
 function centerPan(): void {
   const content = contentSize();
   const viewport = visibleViewport();
-  panX = (viewport.width - content.width * zoom) / 2;
+  const sw = content.width * zoom;
+  panX = sw < viewport.width ? (viewport.width - sw) / 2 : 0;
   panY = 0;
 }
 
-function applyZoom(): void {
+function applyZoom(allowRubberBandY = false): void {
   const body = document.body;
   if (!body) return;
-  clampPanToViewport();
+  clampPanToViewport(allowRubberBandY);
   body.style.transformOrigin = "0 0";
-  body.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  body.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`;
   document.documentElement.style.overflow = "hidden";
+  document.documentElement.style.overscrollBehavior = "none";
   document.documentElement.style.touchAction = "none";
-  body.style.overflow = "hidden";
+  body.style.overflowX = "hidden";
+  body.style.overscrollBehavior = "none";
   drawAnnotate();
+}
+
+function stopMomentum(): boolean {
+  if (!momentumId) return false;
+  cancelFrame(momentumId);
+  momentumId = 0;
+  momentumVx = 0;
+  momentumVy = 0;
+  momentumScroller = null;
+  return true;
+}
+
+function stepMomentum(frameNow: number): void {
+  momentumId = 0;
+  const dt = Math.max(1, Math.min(48, frameNow - momentumLastTime));
+  momentumLastTime = frameNow;
+  const decay = Math.pow(MOMENTUM_DECAY_60HZ, dt / 16.667);
+
+  if (momentumScroller) {
+    const prevLeft = momentumScroller.scrollLeft;
+    momentumScroller.scrollLeft = prevLeft - momentumVx * dt;
+    const moved = Math.abs(momentumScroller.scrollLeft - prevLeft) > 0.2;
+    momentumVx *= decay;
+    if (moved && Math.abs(momentumVx) >= MOMENTUM_STOP_SPEED) {
+      momentumId = scheduleFrame(stepMomentum);
+    } else {
+      momentumScroller = null;
+      momentumVx = 0;
+    }
+    return;
+  }
+
+  const prevX = panX;
+  const prevY = panY;
+  panX += momentumVx * dt;
+  panY += momentumVy * dt;
+  applyZoom(false);
+  if (Math.abs(panX - prevX) < 0.05) momentumVx = 0;
+  if (Math.abs(panY - prevY) < 0.05) momentumVy = 0;
+  momentumVx *= decay;
+  momentumVy *= decay;
+
+  if (Math.hypot(momentumVx, momentumVy) >= MOMENTUM_STOP_SPEED) {
+    momentumId = scheduleFrame(stepMomentum);
+  } else {
+    momentumVx = 0;
+    momentumVy = 0;
+    settlePan();
+    applyZoom(false);
+    reportScale(false);
+  }
+}
+
+function startMomentum(vx: number, vy: number, scroller: HTMLElement | null = null): void {
+  stopMomentum();
+  const speed = scroller ? Math.abs(vx) : Math.hypot(vx, vy);
+  if (!(speed >= MOMENTUM_MIN_SPEED)) {
+    if (!scroller) {
+      settlePan();
+      applyZoom(false);
+      reportScale(false);
+    }
+    return;
+  }
+  momentumVx = clamp(vx, -MOMENTUM_MAX_SPEED, MOMENTUM_MAX_SPEED);
+  momentumVy = scroller ? 0 : clamp(vy, -MOMENTUM_MAX_SPEED, MOMENTUM_MAX_SPEED);
+  momentumScroller = scroller;
+  momentumLastTime = nowMs();
+  momentumId = scheduleFrame(stepMomentum);
 }
 
 function reportScale(active: boolean): void {
@@ -367,25 +476,95 @@ window.addEventListener("message", (event) => {
   let scale = typeof message.scale === "number" && Number.isFinite(message.scale) ? message.scale : Number.NaN;
   if (!(scale >= ZOOM_MIN)) scale = ZOOM_MIN;
   if (scale > ZOOM_MAX) scale = ZOOM_MAX;
+  stopMomentum();
   zoom = scale;
   if (message.preservePan === true) {
-    // Preserve current scroll/pan offset (only clamped to the updated bounds by applyZoom).
+    if (!drag && !pinch) settlePan();
   } else if (message.center === true) {
     centerPan();
   } else {
     panX = 0;
     panY = 0;
   }
-  applyZoom();
+  applyZoom(false);
   reportScale(false);
 });
 
+type DragAxis = "pending" | "y" | "x" | "free" | "x-edge" | "inner-x";
+interface TouchSample {
+  t: number;
+  x: number;
+  y: number;
+}
+interface DragState {
+  x: number;
+  y: number;
+  curX: number;
+  curY: number;
+  panX: number;
+  panY: number;
+  active: boolean;
+  axis: DragAxis;
+  target: EventTarget | null;
+  hScroller: HTMLElement | null;
+  hScrollStart: number;
+  stoppedMomentum: boolean;
+  samples: TouchSample[];
+}
+
 let pinch: { scale: number; distance: number; anchorX: number; anchorY: number } | null = null;
-let drag: { x: number; y: number; curX: number; curY: number; panX: number; panY: number; active: boolean; target: EventTarget | null } | null = null;
+let drag: DragState | null = null;
 let suppressClick = false;
 let lastTap: { time: number; x: number; y: number } | null = null;
 
+function findHorizontalScroller(el: EventTarget | null): HTMLElement | null {
+  for (
+    let node: Element | null = el instanceof Element ? el : null;
+    node && node !== document.body && node !== document.documentElement;
+    node = node.parentElement
+  ) {
+    if (isOurs(node)) return null;
+    const htmlEl = node as HTMLElement;
+    if (!(htmlEl.scrollWidth > htmlEl.clientWidth + 2)) continue;
+    try {
+      const ox = getComputedStyle(htmlEl).overflowX;
+      if (ox === "auto" || ox === "scroll") return htmlEl;
+    } catch {
+      /* ignore detached node */
+    }
+  }
+  return null;
+}
+
+function canScrollHorizontally(el: HTMLElement, dx: number): boolean {
+  const maxLeft = el.scrollWidth - el.clientWidth;
+  if (maxLeft <= 2) return false;
+  return dx < 0 ? el.scrollLeft < maxLeft - 1 : el.scrollLeft > 1;
+}
+
+function recordSample(samples: TouchSample[], x: number, y: number): void {
+  const t = nowMs();
+  samples.push({ t, x, y });
+  while (samples.length > 2 && t - samples[0]!.t > VELOCITY_WINDOW_MS) {
+    samples.shift();
+  }
+}
+
+function computeVelocity(samples: TouchSample[]): { vx: number; vy: number } {
+  if (samples.length < 2) return { vx: 0, vy: 0 };
+  const newest = samples[samples.length - 1]!;
+  if (nowMs() - newest.t > VELOCITY_STALE_MS) return { vx: 0, vy: 0 };
+  const oldest = samples[0]!;
+  const dt = newest.t - oldest.t;
+  if (dt < 8) return { vx: 0, vy: 0 };
+  return {
+    vx: clamp((newest.x - oldest.x) / dt, -MOMENTUM_MAX_SPEED, MOMENTUM_MAX_SPEED),
+    vy: clamp((newest.y - oldest.y) / dt, -MOMENTUM_MAX_SPEED, MOMENTUM_MAX_SPEED),
+  };
+}
+
 function toggleZoomAt(clientX: number, clientY: number): void {
+  stopMomentum();
   const fit = fitZoom();
   if (fit >= 1) {
     if (zoom < 1.5) {
@@ -409,7 +588,7 @@ function toggleZoomAt(clientX: number, clientY: number): void {
     centerPan();
   }
   settlePan();
-  applyZoom();
+  applyZoom(false);
   reportScale(false);
 }
 
@@ -426,6 +605,7 @@ function touchMidpoint(a: Touch, b: Touch): { x: number; y: number } {
 function beginPinch(touches: TouchList): void {
   const a = touches[0], b = touches[1];
   if (!a || !b) return;
+  stopMomentum();
   cancelTapTimer();
   const mid = touchMidpoint(a, b);
   pinch = {
@@ -447,7 +627,7 @@ function movePinch(touches: TouchList): void {
   zoom = clamp(pinch.scale * ratio, ZOOM_MIN, ZOOM_MAX);
   panX = mid.x - pinch.anchorX * zoom;
   panY = mid.y - pinch.anchorY * zoom;
-  applyZoom();
+  applyZoom(false);
   reportScale(true);
 }
 
@@ -455,7 +635,7 @@ function endPinch(): void {
   if (!pinch) return;
   pinch = null;
   settlePan();
-  applyZoom();
+  applyZoom(false);
   reportScale(false);
 }
 
@@ -484,6 +664,7 @@ function maybeEmitEdgeSwipe(finished: { x: number; y: number; curX: number; curY
 document.addEventListener("touchstart", (event) => {
   suppressClick = false;
   cancelTapTimer();
+  const stoppedMomentum = stopMomentum();
   if (event.touches.length >= 2) {
     drag = null;
     event.preventDefault();
@@ -492,6 +673,7 @@ document.addEventListener("touchstart", (event) => {
   }
   const t0 = event.touches[0];
   if (t0) {
+    const hScroller = findHorizontalScroller(event.target);
     drag = {
       x: t0.clientX,
       y: t0.clientY,
@@ -500,7 +682,12 @@ document.addEventListener("touchstart", (event) => {
       panX,
       panY,
       active: false,
+      axis: "pending",
       target: event.target,
+      hScroller,
+      hScrollStart: hScroller ? hScroller.scrollLeft : 0,
+      stoppedMomentum,
+      samples: [{ t: nowMs(), x: t0.clientX, y: t0.clientY }],
     };
   }
 }, { capture: true, passive: false });
@@ -516,6 +703,7 @@ document.addEventListener("touchmove", (event) => {
   if (!drag || pinch || !t0) return;
   drag.curX = t0.clientX;
   drag.curY = t0.clientY;
+  recordSample(drag.samples, t0.clientX, t0.clientY);
   const dx = t0.clientX - drag.x;
   const dy = t0.clientY - drag.y;
   if (!drag.active) {
@@ -523,21 +711,57 @@ document.addEventListener("touchmove", (event) => {
     drag.active = true;
     suppressClick = true;
     cancelTapTimer();
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
+    const canPanX = hasHorizontalOverflow(contentSize(), visibleViewport());
+    if (!canPanX) {
+      if (drag.hScroller && adx > ady * AXIS_LOCK_RATIO && canScrollHorizontally(drag.hScroller, dx)) {
+        drag.axis = "inner-x";
+      } else if (adx > ady * SWIPE_AXIS_RATIO) {
+        drag.axis = "x-edge";
+      } else {
+        drag.axis = "y";
+      }
+    } else if (ady >= adx * AXIS_LOCK_RATIO) {
+      drag.axis = "y";
+    } else if (adx >= ady * AXIS_LOCK_RATIO) {
+      drag.axis = "x";
+    } else {
+      drag.axis = "free";
+    }
   }
   event.preventDefault();
+  if (drag.axis === "inner-x" && drag.hScroller) {
+    drag.hScroller.scrollLeft = drag.hScrollStart - dx / Math.max(zoom, 0.1);
+    return;
+  }
+  if (drag.axis === "x-edge") {
+    return;
+  }
+  if (drag.axis === "y") {
+    panY = drag.panY + dy;
+    applyZoom(true);
+    return;
+  }
+  if (drag.axis === "x") {
+    panX = drag.panX + dx;
+    applyZoom(false);
+    return;
+  }
   panX = drag.panX + dx;
   panY = drag.panY + dy;
-  applyZoom();
+  applyZoom(true);
 }, { capture: true, passive: false });
 
 function lift(event: TouchEvent): void {
   if (event.type === "touchcancel") {
+    stopMomentum();
     cancelTapTimer();
     pinch = null;
     drag = null;
     lastTap = null;
     settlePan();
-    applyZoom();
+    applyZoom(false);
     reportScale(false);
     return;
   }
@@ -554,14 +778,50 @@ function lift(event: TouchEvent): void {
   if (activeDrag.active) {
     event.preventDefault();
     drag = null;
-    maybeEmitEdgeSwipe(activeDrag);
-    settlePan();
-    applyZoom();
-    reportScale(false);
     lastTap = null;
+    if (activeDrag.axis === "inner-x" && activeDrag.hScroller) {
+      const { vx } = computeVelocity(activeDrag.samples);
+      startMomentum(vx / Math.max(zoom, 0.1), 0, activeDrag.hScroller);
+      return;
+    }
+    if (activeDrag.axis === "x-edge") {
+      maybeEmitEdgeSwipe(activeDrag);
+      settlePan();
+      applyZoom(false);
+      reportScale(false);
+      return;
+    }
+    const swiped = activeDrag.axis === "x" && maybeEmitEdgeSwipe(activeDrag);
+    if (swiped) {
+      settlePan();
+      applyZoom(false);
+      reportScale(false);
+      return;
+    }
+    const b = settledBounds(contentSize(), visibleViewport());
+    const overscrolledY = panY > b.maxY + 0.5 || panY < b.minY - 0.5;
+    if (overscrolledY) {
+      settlePan();
+      applyZoom(false);
+      reportScale(false);
+      return;
+    }
+    const velocity = computeVelocity(activeDrag.samples);
+    const vx = activeDrag.axis === "y" ? 0 : velocity.vx;
+    const vy = activeDrag.axis === "x" ? 0 : velocity.vy;
+    startMomentum(vx, vy);
     return;
   }
   drag = null;
+  if (activeDrag.stoppedMomentum) {
+    // Tapping during inertial scroll only arrests motion (native iOS behavior) without activating links/immersive.
+    event.preventDefault();
+    suppressClick = true;
+    lastTap = null;
+    cancelTapTimer();
+    reportScale(false);
+    return;
+  }
   if (event.touches.length === 0) {
     const touch = event.changedTouches[0];
     if (annotate && touch) {
@@ -680,10 +940,23 @@ window.addEventListener("keyup", (event) => {
   }
 }, true);
 
-window.addEventListener("blur", () => {
+function recoverGestureState(): void {
   interactHeld = false;
   interactPointer = false;
   cancelTapTimer();
+  stopMomentum();
+  if (drag || pinch) {
+    drag = null;
+    pinch = null;
+    settlePan();
+    applyZoom(false);
+    reportScale(false);
+  }
+}
+
+window.addEventListener("blur", recoverGestureState);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) recoverGestureState();
 });
 
 function report(): void {
@@ -694,6 +967,15 @@ function report(): void {
 }
 
 function start(): void {
+  if (document.documentElement) {
+    document.documentElement.style.overflow = "hidden";
+    document.documentElement.style.overscrollBehavior = "none";
+    document.documentElement.style.touchAction = "none";
+  }
+  if (document.body) {
+    document.body.style.overflowX = "hidden";
+    document.body.style.overscrollBehavior = "none";
+  }
   hideProtoRibbon();
   handshake.sendHello();
   if (window.ResizeObserver) {

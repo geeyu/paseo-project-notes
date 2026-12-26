@@ -33,12 +33,15 @@ export interface ImageStageProps {
 
 type StagePoint = { x: number; y: number };
 
+type PanAxis = "pending" | "y" | "x" | "free" | "x-edge";
+
 type StageGesture =
-  | { mode: "pan"; from: StagePoint; last: StagePoint; pan: StagePoint; moved: boolean }
+  | { mode: "pan"; from: StagePoint; last: StagePoint; pan: StagePoint; moved: boolean; axis: PanAxis }
   | { mode: "pinch"; scale: number; distance: number; anchor: StagePoint };
 
 /** How far a finger travels before the gesture is a pan and no longer a tap. */
-const TAP_SLOP = 6;
+const TAP_SLOP = 8;
+const AXIS_LOCK_RATIO = 1.5;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 const SWIPE_MIN_DX = 56;
@@ -62,17 +65,29 @@ const clampValue = (value: number, min: number, max: number): number =>
 const clampImageScale = (scale: number): number => Math.min(PAGE_ZOOM_MAX, Math.max(PAGE_ZOOM_MIN, scale));
 
 /**
- * Elastic viewport boundary clamp: keeps at least 20% of the scaled image visible inside
- * the viewport so dragging or zooming never loses the image off-screen.
+ * Viewport boundary clamp:
+ * - X locks centered when the scaled image fits the viewport width (zero sideways wobble),
+ *   and clamps cleanly to `[viewSize - scaledSize, 0]` when zoomed wider.
+ * - Y clamps tightly when shorter than viewport and allows subtle 36px damped rubber-band slack when taller.
  */
-function clampAxis(screenOffset: number, scaledSize: number, viewSize: number): number {
+function clampHorizontal(screenOffset: number, scaledSize: number, viewSize: number): number {
   if (!(scaledSize > 0) || !(viewSize > 0)) return 0;
-  if (scaledSize >= viewSize) {
-    const slack = Math.min(viewSize * 0.2, 48);
-    return clampValue(screenOffset, viewSize - scaledSize - slack, slack);
+  if (scaledSize <= viewSize + 2) {
+    return scaledSize < viewSize ? (viewSize - scaledSize) / 2 : 0;
   }
-  const keep = Math.max(scaledSize * 0.2, Math.min(scaledSize, 40));
-  return clampValue(screenOffset, keep - scaledSize, viewSize - keep);
+  return clampValue(screenOffset, viewSize - scaledSize, 0);
+}
+
+function clampVertical(screenOffset: number, scaledSize: number, viewSize: number): number {
+  if (!(scaledSize > 0) || !(viewSize > 0)) return 0;
+  if (scaledSize <= viewSize) {
+    return (viewSize - scaledSize) / 2;
+  }
+  const min = viewSize - scaledSize;
+  const slack = 36;
+  if (screenOffset < min) return min - Math.min(slack, (min - screenOffset) * 0.35);
+  if (screenOffset > 0) return Math.min(slack, screenOffset * 0.35);
+  return screenOffset;
 }
 
 /**
@@ -115,8 +130,8 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
 
   function clampCoords(scale: number, x: number, y: number): { scale: number; x: number; y: number } {
     const { frame: area, viewport: visible, offsetX: shiftX, offsetY: shiftY } = box.current;
-    const clampedX = clampAxis(x + shiftX, area.width * scale, visible.width) - shiftX;
-    const clampedY = clampAxis(y + shiftY, area.height * scale, visible.height) - shiftY;
+    const clampedX = clampHorizontal(x + shiftX, area.width * scale, visible.width) - shiftX;
+    const clampedY = clampVertical(y + shiftY, area.height * scale, visible.height) - shiftY;
     return { scale, x: clampedX, y: clampedY };
   }
 
@@ -165,7 +180,7 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
     }
     if (touches.length !== 1) return;
     const pt = stagePoint(touches[0]!);
-    gesture.current = { mode: "pan", from: pt, last: pt, pan: { x: base.x, y: base.y }, moved: false };
+    gesture.current = { mode: "pan", from: pt, last: pt, pan: { x: base.x, y: base.y }, moved: false, axis: "pending" };
   }
 
   function move(touches: NativeTouchEvent[]): void {
@@ -190,9 +205,27 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
     pan.last = point;
     const dx = point.x - pan.from.x;
     const dy = point.y - pan.from.y;
-    if (!pan.moved && dx * dx + dy * dy < TAP_SLOP * TAP_SLOP) return;
-    pan.moved = true;
-    apply({ scale: latest.current.scale, x: pan.pan.x + dx, y: pan.pan.y + dy });
+    if (!pan.moved) {
+      if (dx * dx + dy * dy < TAP_SLOP * TAP_SLOP) return;
+      pan.moved = true;
+      const adx = Math.abs(dx);
+      const ady = Math.abs(dy);
+      const { frame: area, viewport: visible } = box.current;
+      const canPanX = area.width * latest.current.scale > visible.width + 2;
+      if (!canPanX) {
+        pan.axis = adx > ady * SWIPE_AXIS_RATIO ? "x-edge" : "y";
+      } else if (ady >= adx * AXIS_LOCK_RATIO) {
+        pan.axis = "y";
+      } else if (adx >= ady * AXIS_LOCK_RATIO) {
+        pan.axis = "x";
+      } else {
+        pan.axis = "free";
+      }
+    }
+    if (pan.axis === "x-edge") return;
+    const nextX = pan.axis === "y" ? pan.pan.x : pan.pan.x + dx;
+    const nextY = pan.axis === "x" ? pan.pan.y : pan.pan.y + dy;
+    apply({ scale: latest.current.scale, x: nextX, y: nextY });
     reportScale(true);
   }
 

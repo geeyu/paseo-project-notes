@@ -225,7 +225,7 @@ export function MobileBottomBar({
             accessibilityRole="button"
             accessibilityLabel={t("catalog")}
             onPress={onOpenDrawer}
-            style={({ pressed }) => ({ flex: 1, minWidth: 38, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}
+            style={({ pressed }) => ({ minWidth: 40, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 4, backgroundColor: pressed ? colors.surface2 : "transparent" })}
           >
             <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{pagePosition}</Text>
             {showCatalogWord ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text> : null}
