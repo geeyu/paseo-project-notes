@@ -9,7 +9,7 @@ import {
 } from "../shared/spaces";
 import { renderSpaceTitle, type SpaceConfig, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
-import { fetchDaemonWorkspace, restoreWorkspace, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
+import { fetchDaemonWorkspace, invalidateDaemonWorkspaceCache, restoreWorkspace, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
 import { SpaceStore } from "./space-store";
 
 export { SpaceStore } from "./space-store";
@@ -127,6 +127,7 @@ export class SpacesService {
       if (existing.state === "archived") {
         try {
           await this.restore(existing.workspaceId);
+          invalidateDaemonWorkspaceCache(existing.workspaceId);
           if (await this.workspaceUsable(paseo, existing.workspaceId)) {
             const updated = await this.touch(plan.key, entry => ({ ...entry, state: "active", updatedAt: new Date().toISOString() }));
             return { entry: updated, created: false, restored: true };
@@ -199,6 +200,26 @@ export class SpacesService {
         }
       }
     });
+    invalidateDaemonWorkspaceCache(wsId);
+    return updated;
+  }
+
+  /** Marks any active Space entry matching `workspaceId` to `"archived"` after an external archive event. */
+  async markArchivedByWorkspaceId(workspaceId: string, reason = "external-archive"): Promise<boolean> {
+    const wsId = workspaceId.trim();
+    if (!wsId) return false;
+    let updated = false;
+    await this.store.update(current => {
+      const at = new Date().toISOString();
+      for (const [key, entry] of Object.entries(current.entries)) {
+        if (entry.workspaceId === wsId && entry.state === "active") {
+          current.entries[key] = spaceEntrySchema.parse({ ...entry, state: "archived", updatedAt: at });
+          current.log.push({ at, workspaceId: wsId, key, reason, archivedPages: 0 });
+          updated = true;
+        }
+      }
+    });
+    invalidateDaemonWorkspaceCache(wsId);
     return updated;
   }
 
@@ -251,6 +272,7 @@ export class SpacesService {
       const result = await paseo.workspaces.ref(entry.workspaceId).archive();
       assertWorkspaceArchived(result);
     }
+    invalidateDaemonWorkspaceCache(entry.workspaceId);
     const at = new Date().toISOString();
     const next: SpaceEntry = { ...entry, state: "archived", updatedAt: at };
     await this.store.update(current => {
@@ -269,6 +291,7 @@ export class SpacesService {
       const result = await paseo.workspaces.ref(current.workspaceId).archive();
       assertWorkspaceArchived(result);
     }
+    invalidateDaemonWorkspaceCache(entry.workspaceId);
     const at = new Date().toISOString();
     await this.store.update(latest => {
       const existing = latest.entries[entry.key];
@@ -288,9 +311,14 @@ export class SpacesService {
     let workspaceId = entry.workspaceId;
     try {
       await this.restore(entry.workspaceId);
+      invalidateDaemonWorkspaceCache(entry.workspaceId);
       if (!(await this.workspaceUsable(paseo, entry.workspaceId))) throw new Error(t("spaces.restoreFailed"));
     } catch {
       workspaceId = await recreate(entry);
+    }
+    invalidateDaemonWorkspaceCache(entry.workspaceId);
+    if (workspaceId !== entry.workspaceId) {
+      invalidateDaemonWorkspaceCache(workspaceId);
     }
     const updated = await this.touch(key, current => ({ ...current, workspaceId, state: "active", updatedAt: new Date().toISOString() }));
     return updated;

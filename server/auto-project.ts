@@ -122,7 +122,8 @@ const PLACEHOLDER_WORKSPACE_NAME = /^(?:新对话|new chat|未命名(?:对话|�
 const SCRATCH_SLUG_PATTERN = /^(?:notes|design|task|space|tmp|temp|ws|worktree)-[a-f0-9]{6,}$/i;
 const MANAGED_WORKSPACE_ID_PATTERN = /^wks_[a-z0-9]{6,}$/i;
 const PASEO_PLUGIN_INTERNAL_PATH = /[\\/]\.paseo[\\/]plugin-data(?:[\\/]|$)/i;
-const PLUGIN_INTERNAL_SUBDIR_PATH = /[\\/]plugin-data[\\/]paseo-project-notes[\\/](?:reconcile|analyze|managed-workspaces|design-workspaces)(?:[\\/]|$)/i;
+const PLUGIN_INTERNAL_SUBDIR_PATH = /[\\/]plugin-data[\\/]paseo-project-notes[\\/](?:reconcile|analyze)(?:[\\/]|$)/i;
+const PLUGIN_MANAGED_FALLBACK_PATH = /[\\/]plugin-data[\\/]paseo-project-notes[\\/](?:managed-workspaces|design-workspaces)(?:[\\/]|$)/i;
 const PASEO_USER_MANAGED_PATH = /[\\/]\.paseo[\\/]workspaces(?:[\\/]|$)/i;
 const PASEO_WORKTREE_PATH = /[\\/]\.paseo[\\/]worktrees(?:[\\/]|$)/i;
 const TMP_ROOT_PATH = /^(?:\/tmp|\/var\/tmp|\/private\/tmp)(?:[\\/]|$)/i;
@@ -146,8 +147,29 @@ function isPaseoWorktreePath(
 }
 
 /**
+ * True when `dirPath` points inside fallback user task/design workspaces under
+ * `plugin-data/paseo-project-notes/{managed-workspaces,design-workspaces}` (used when older
+ * daemons fall back from `managed_directory` to a directory workspace).
+ */
+export function isPluginManagedWorkspaceFallbackPath(
+  dirPath: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!dirPath) return false;
+  const trimmed = dirPath.trim();
+  if (!trimmed || trimmed.startsWith("pn:")) return false;
+  const resolved = path.resolve(trimmed);
+  if (PLUGIN_MANAGED_FALLBACK_PATH.test(resolved)) return true;
+  const dataRoot = pluginDataRoot(env);
+  if (isInsideDir(path.join(dataRoot, "managed-workspaces"), resolved)) return true;
+  if (isInsideDir(path.join(dataRoot, "design-workspaces"), resolved)) return true;
+  return false;
+}
+
+/**
  * True ONLY when `dirPath` points inside Paseo plugin internal data directories
- * (`$PASEO_HOME/plugin-data/*`, `pluginDataRoot(env)`, or `plugin-data/paseo-project-notes/{reconcile,analyze,...}`).
+ * (`$PASEO_HOME/plugin-data/*`, `pluginDataRoot(env)`, or `plugin-data/paseo-project-notes/{reconcile,analyze}`).
+ * Fallback user task/design Spaces (`managed-workspaces`, `design-workspaces`) return `false`.
  */
 export function isPluginInternalPath(
   dirPath: string | null | undefined,
@@ -156,6 +178,7 @@ export function isPluginInternalPath(
   if (!dirPath) return false;
   const trimmed = dirPath.trim();
   if (!trimmed || trimmed.startsWith("pn:")) return false;
+  if (isPluginManagedWorkspaceFallbackPath(trimmed, env)) return false;
   const resolved = path.resolve(trimmed);
   if (PASEO_PLUGIN_INTERNAL_PATH.test(resolved) || PLUGIN_INTERNAL_SUBDIR_PATH.test(resolved)) return true;
   const home = paseoHome(env);
@@ -167,7 +190,7 @@ export function isPluginInternalPath(
 
 /**
  * True ONLY when `dirPath` points inside Paseo's user projectless managed workspaces directory
- * (`$PASEO_HOME/workspaces/*` or `.paseo/workspaces/*`).
+ * (`$PASEO_HOME/workspaces/*`, `.paseo/workspaces/*`, or fallback `plugin-data/paseo-project-notes/{managed-workspaces,design-workspaces}/*`).
  */
 export function isUserManagedWorkspacePath(
   dirPath: string | null | undefined,
@@ -176,6 +199,7 @@ export function isUserManagedWorkspacePath(
   if (!dirPath) return false;
   const trimmed = dirPath.trim();
   if (!trimmed || trimmed.startsWith("pn:")) return false;
+  if (isPluginManagedWorkspaceFallbackPath(trimmed, env)) return true;
   const resolved = path.resolve(trimmed);
   if (PASEO_USER_MANAGED_PATH.test(resolved)) return true;
   const home = paseoHome(env);
@@ -192,7 +216,7 @@ export function isInternalOrManagedPath(
   return isPluginInternalPath(dirPath, env) || isUserManagedWorkspacePath(dirPath, env);
 }
 
-/** True ONLY for user projectless managed workspaces (`$PASEO_HOME/workspaces/*`), never plugin internal scratch paths. */
+/** True ONLY for user projectless managed workspaces (`$PASEO_HOME/workspaces/*` or managed fallback paths), never plugin internal scratch paths. */
 export function isManagedWorkspacePath(
   dirPath: string | null | undefined,
   env?: Record<string, string | undefined>,
@@ -202,6 +226,11 @@ export function isManagedWorkspacePath(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** True when workspace metadata marks a `paseo-bot` internal workspace (e.g. butler/chat/cron). */
+export function isBotInternalWorkspaceMetadata(metadata: unknown): boolean {
+  return isRecord(metadata) && typeof metadata["paseo-bot.kind"] === "string" && metadata["paseo-bot.kind"].trim().length > 0;
 }
 
 function nonEmptyString(value: unknown): string | null {

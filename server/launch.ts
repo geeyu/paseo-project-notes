@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
 import { atomicWriteFile, statKey } from "./atomic-io";
-import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
+import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import { launchInputSchema, launchReceiptSchema, NO_REPO_ID, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
@@ -182,6 +182,8 @@ export interface LaunchServiceOptions {
   links?: LinkStore;
   /** The pool library, read when an independent design picks its default repository and records pool ownership. */
   taxonomy?: { read(): Promise<{ pools: Array<{ id: string; repoIds?: readonly string[] }> }> };
+  /** Optional callback invoked when a launch links a task to a workspace (`space_task`). */
+  onSpaceTaskLinked?: (info: { workspaceId: string; itemId: string; title?: string | null }) => void;
 }
 
 /** A launch is asynchronous, journaled before mutations, and never blindly retried. */
@@ -642,6 +644,37 @@ export class LaunchService {
               await this.save(record);
               return;
             }
+            // P1-8: When a brand-new shared worktree Space is created, probe git HEAD from the actual
+            // worktree directory rather than only the main repo root so a custom `baseBranch` never
+            // false-triggers `commitChanged=true` on the first turn.
+            if (ensured.created && project && spaceIsolation === "worktree") {
+              const refHandle = paseo.workspaces.ref(workspaceId) as unknown as {
+                directory?: string | null;
+                current?: () => { workspaceDirectory?: string | null; directory?: string | null } | null;
+                refresh?: () => Promise<{ workspaceDirectory?: string | null; directory?: string | null } | null | undefined>;
+              } | null | undefined;
+              const created = createdHandle as unknown as typeof refHandle;
+              let wsDir =
+                created?.directory
+                ?? created?.current?.()?.workspaceDirectory
+                ?? created?.current?.()?.directory
+                ?? refHandle?.directory
+                ?? refHandle?.current?.()?.workspaceDirectory
+                ?? refHandle?.current?.()?.directory
+                ?? null;
+              if (!wsDir && typeof refHandle?.refresh === "function") {
+                const refreshed = await withTimeout(Promise.resolve(refHandle.refresh()), 1_500, "workspace refresh").catch(() => null);
+                wsDir = refreshed?.workspaceDirectory ?? refreshed?.directory ?? null;
+              }
+              const worktreeHead = wsDir && wsDir !== project.path ? await probeGitHeadShort(wsDir) : null;
+              if (worktreeHead && worktreeHead !== baselineHead) {
+                try {
+                  await paseo.workspaces.ref(workspaceId).setMetadata({ [WORKSPACE_META_KEYS.LAST_HEAD]: worktreeHead });
+                } catch (error) {
+                  console.warn(`[project-notes] shared worktree LAST_HEAD metadata write failed: ${message(error)}`);
+                }
+              }
+            }
             // Project-backed shared Spaces require `design.keys` metadata before starting a page; managed/projectless
             // Spaces degrade gracefully when an older host rejects `setMetadata` on managed workspaces.
             if (!project || spaceIsolation === "managed") {
@@ -764,13 +797,25 @@ export class LaunchService {
     }
     record.agentId = agent.id; record.pageId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
     if (record.workspaceId && record.itemId) {
-      await this.links.link({
+      const linked = await this.links.link({
         relation: "space_task",
         fromType: "space",
         fromId: record.workspaceId,
         toType: "task",
         toId: record.itemId,
-      }).catch(() => undefined);
+      }).then(() => true, () => false);
+      if (linked && this.options.onSpaceTaskLinked) {
+        try {
+          const maybePromise: unknown = this.options.onSpaceTaskLinked({
+            workspaceId: record.workspaceId,
+            itemId: record.itemId,
+            title: prepared.note.title ?? input.title ?? null,
+          });
+          if (maybePromise && typeof (maybePromise as { catch?: unknown }).catch === "function") {
+            void (maybePromise as Promise<unknown>).catch(() => undefined);
+          }
+        } catch { /* Never break launch on notification hook error */ }
+      }
     }
     await this.clearQueuedInput(input.launchId);
   }
@@ -1026,7 +1071,9 @@ export class LaunchService {
       try { await unarchiveAgent(agentId); agentBack = true; } catch { /* reported below */ }
     }
     if (workspaceBack && workspaceId) {
+      invalidateDaemonWorkspaceCache(workspaceId);
       await this.spaces.markActiveByWorkspaceId(workspaceId).catch(() => undefined);
+      await this.markArchivedByWorkspaceId(workspaceId, false).catch(() => undefined);
     }
     if (agentId ? agentBack : workspaceBack) {
       if (record) await this.markArchived(record.launchId, false).catch(() => undefined);
@@ -1387,6 +1434,29 @@ export class LaunchService {
   /** Records the archive/restore a finished task caused, so undoing completion acts once per launch. */
   async markArchived(launchId: string, archived: boolean): Promise<void> {
     await this.updateJournal(launchId, record => ({ ...record, archivedAt: archived ? new Date().toISOString() : null }));
+  }
+
+  /** Updates `archivedAt` on all non-bound launch records matching `workspaceId`; returns the count updated. */
+  async markArchivedByWorkspaceId(workspaceId: string, archived: boolean): Promise<number> {
+    const wsId = workspaceId.trim();
+    if (!wsId) return 0;
+    const at = archived ? new Date().toISOString() : null;
+    let updatedCount = 0;
+    for (const record of await this.scanRecords()) {
+      if (record.workspaceId !== wsId || record.bound) continue;
+      const alreadyMatches = archived ? Boolean(record.archivedAt) : !record.archivedAt;
+      if (alreadyMatches) continue;
+      let changed = false;
+      await this.updateJournal(record.launchId, journal => {
+        if (journal.workspaceId !== wsId || journal.bound) return null;
+        const currentMatches = archived ? Boolean(journal.archivedAt) : !journal.archivedAt;
+        if (currentMatches) return null;
+        changed = true;
+        return { ...journal, archivedAt: at };
+      }).catch(() => null);
+      if (changed) updatedCount++;
+    }
+    return updatedCount;
   }
 
   async stop() {

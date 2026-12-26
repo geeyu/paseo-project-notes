@@ -28,7 +28,7 @@ description: >-
 
 ## 2. Three Equivalent Access Paths
 
-1. **Inside Paseo** (zero setup): Top-level interactive agents receive all 12 tools; subagents/background helpers are strictly read-only (`pm_overview`, `pm_query`, `pm_get`).
+1. **Inside Paseo** (zero setup): Top-level interactive agents receive all 12 tools; authorized top-level orchestrators (`im/connection` + `personal_admin` or `paseo.role=orchestrator`, depth `0`) additionally receive the 3 orchestration tools; subagents/background helpers are strictly read-only (`pm_overview`, `pm_query`, `pm_get`).
 2. **CLI**: `node <pluginDir>/bin/notes.mjs <command> --json` (`setup` checks versions/paths).
 3. **Stdio MCP**: `node <pluginDir>/bin/notes.mjs mcp`.
 
@@ -56,7 +56,22 @@ description: >-
 - **Atomic Completion**: Call `pm_task(action="transition", id, status="done", autoSummary="<1 concise factual sentence>", snapshot={ completed, verified, authorityRefs, nextSteps })` in one call.
 - **Project Auto-Bind**: Call `pm_project(action="ensure_space", name, confidence="high"|"low", reason)` whenever a Space belongs to a new or different project.
 
-## 4. Choosing Design Shape & Verified Themes
+## 4. Orchestrator-Only Tools & `paseo-bot` Coordination
+
+- **Injection & Runtime Boundaries**: The 3 orchestration tools are injected ONLY into top-level interactive sessions carrying `im/connection` with `im/policy-profile=personal_admin` (or unset for legacy hosts) OR `paseo.role=orchestrator`, AND `paseo.dispatch-depth` unset or `"0"`. They are NEVER injected into regular coding agents, dispatched workers (`paseo.dispatch-depth >= 1`), `im/subagent` sessions, background/child subagents (`paseo.parent-agent-id`), or restricted IM profiles (`im/policy-profile` in `ops_triage_readonly` or `standard`). Runtime calls re-verify identity and fail closed with `FORBIDDEN_DISPATCH`.
+
+| Tool | Purpose & Guardrails |
+| --- | --- |
+| `pm_dispatch` | Optionally creates a task via `AdminService` and dispatches it into a managed Space with server-synthesized labels (`labels` is never exposed to LLM input), defaulting to a ready `antigravity` profile. Rejects `expectsCodeChange=true` on projectless targets (`VALIDATION_ERROR`) and auto-defaults `expectsCodeChange=false` for projectless or `stage="design"` runs. |
+| `pm_launch_status` | Inspects launches by `launchId`, `itemId`, or `workspaceId`, enriched with live agent `status`, `pendingPermissionsCount`, `archivedAt` (including daemon fallback for UI-archived Spaces), and `queued` flag. |
+| `pm_space_action` | Controlled Space lifecycle (`followup` \| `archive` \| `restore` \| `cancel_queued`). `followup` fails closed when live agent status cannot be verified or `pendingPermissionsCount > 0` (defaults to `activeTurnBehavior="queue"` with deferred fallback). `archive` allows only plugin-managed non-bound non-self Spaces, never passes `force: true`, and blocks on active tasks, open design decisions, dirty/unpushed Git state, active turns, or daemon warnings. |
+
+- **`paseo-bot` Coordination Labels & Markers**:
+  - **Dispatched worker labels**: `paseo.managed-by=paseo-bot` (for IM orchestrators), `paseo.wake.owner=trigger-bus`, `paseo.dispatch-depth=1`, `paseo.task-ref=<taskId>`, `paseo.task-title=<sanitizedTitle>`, `paseo.expects-code-change=true|false` (plus `paseo.orchestrator-bot-id` and `paseo.notify.owner=paseo-bot`).
+  - **Reconciler coordination**: `StateReconciler` skips automatic background runs on bot control sessions and `im/subagent` sessions, and never auto-transitions tasks to `done` for `paseo-bot` / `trigger-bus` workers so TriggerBus remains sole owner of final completion and notifications.
+  - **Worker outcome markers**: `[PASEO_DONE]` (task completed and verified), `[PASEO_NEED_HUMAN]` (requires human approval, decision, or input), `[PASEO_BLOCKED]` (blocked by error or external dependency).
+
+## 5. Choosing Design Shape & Verified Themes
 
 - **Diagrams / Flows**: `archetype: "diagram"`, 1–2 interactive SVG boards; add `x, y`, `connections`, `storyOrder` for infinite storytelling boards.
 - **Specs**: `archetype: "spec"`, 1 board (single API/DDL) or up to 4 orthogonal boards (flow, architecture, ER/DDL, API).
@@ -64,7 +79,7 @@ description: >-
 - **Preset `theme` options** (writes calibrated `tokens.css`): `minimal-tool`, `tactile-playful`, `obsidian-dark`, `editorial-paper`, `glass-ios`, `high-contrast-pro`.
 - **Presentation keys**: `S` progressive story reveal, `L` fading laser pointer, `D` drawing ink; `window.__dcState` (`get/set/patch/remove/reset/subscribe`) bridges cross-board demo state.
 
-## 5. Hard Guardrails
+## 6. Hard Guardrails
 
 1. **Human owns approval & locks**: Never mark a design `approved`, overwrite a human-resolved decision, or bypass `lockedFields` / `userLockedState` (never pass `force: true` without explicit user instruction). Subagents are strictly read-only.
 2. **Quality gate before review**: Run `design_check` and clear all errors before `design_transition(action="submit_review")`.

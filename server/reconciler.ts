@@ -102,6 +102,7 @@ interface ReconcilerPaseoRuntime {
       metadata?: Record<string, unknown> | null;
       current?: () => {
         status?: string | null;
+        cwd?: string | null;
         labels?: Record<string, string> | null;
         metadata?: Record<string, unknown> | null;
       } | null;
@@ -156,6 +157,8 @@ export interface WorkspaceProbe {
   agentId: string | null;
   agentLabels?: Record<string, string> | null;
   agentMetadata?: Record<string, unknown> | null;
+  workspaceMetadata?: Record<string, unknown> | null;
+  skippedBotSession?: boolean;
   cwd: string | null;
   repoId: string | null;
   git: GitProbe | null;
@@ -356,6 +359,55 @@ const DOC_OR_RESEARCH_RE =
 const READ_ONLY_TOOL_RE =
   /^(?:read_file|view_file|read|cat|grep|grep_search|find|find_by_name|list_dir|list|ls|glob|search|tree|pm_overview|pm_query|pm_get|web_search|read_url|search_web)$/i;
 
+// Keep these label/metadata helpers pure & local (zero `@getpaseo/*` runtime imports) because `server/reconciler.ts` is bundled into `bin/notes.mjs`.
+const LABEL_IM_CONNECTION = "im/connection";
+const LABEL_IM_SUBAGENT = "im/subagent";
+const LABEL_PASEO_ROLE = "paseo.role";
+const LABEL_MANAGED_BY = "paseo.managed-by";
+const LABEL_WAKE_OWNER = "paseo.wake.owner";
+const LABEL_NOTIFY_OWNER = "paseo.notify.owner";
+const META_BOT_WORKSPACE_KIND = "paseo-bot.kind";
+
+function readMetaString(meta: Readonly<Record<string, unknown>> | null | undefined, key: string): string | null {
+  const val = meta?.[key];
+  return typeof val === "string" && val.trim() ? val.trim() : null;
+}
+
+function isBotWorkspaceMetadata(wsMeta: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  return Boolean(readMetaString(wsMeta, META_BOT_WORKSPACE_KIND));
+}
+
+function isBotControlSession(
+  labels: Readonly<Record<string, string>> | null | undefined,
+  agentMeta?: Readonly<Record<string, unknown>> | null,
+): boolean {
+  if (labels && (Boolean(labels[LABEL_IM_CONNECTION]?.trim()) || labels[LABEL_PASEO_ROLE] === "orchestrator")) {
+    return true;
+  }
+  return Boolean(readMetaString(agentMeta, LABEL_IM_CONNECTION)) || readMetaString(agentMeta, LABEL_PASEO_ROLE) === "orchestrator";
+}
+
+function isImSubagent(
+  labels: Readonly<Record<string, string>> | null | undefined,
+  agentMeta?: Readonly<Record<string, unknown>> | null,
+): boolean {
+  return Boolean(labels?.[LABEL_IM_SUBAGENT]?.trim()) || Boolean(readMetaString(agentMeta, LABEL_IM_SUBAGENT));
+}
+
+function isBotManagedWorker(
+  labels: Readonly<Record<string, string>> | null | undefined,
+  agentMeta?: Readonly<Record<string, unknown>> | null,
+  wsMeta?: Readonly<Record<string, unknown>> | null,
+): boolean {
+  if (labels && (labels[LABEL_MANAGED_BY] === "paseo-bot" || labels[LABEL_WAKE_OWNER] === "trigger-bus")) {
+    return true;
+  }
+  if (readMetaString(agentMeta, LABEL_MANAGED_BY) === "paseo-bot" || readMetaString(agentMeta, LABEL_WAKE_OWNER) === "trigger-bus") {
+    return true;
+  }
+  return readMetaString(wsMeta, LABEL_NOTIFY_OWNER) === "paseo-bot";
+}
+
 function normalizePorcelainPath(raw: string): string {
   const arrowIdx = raw.indexOf(" -> ");
   const chosen = arrowIdx >= 0 ? raw.slice(arrowIdx + 4) : raw;
@@ -543,6 +595,8 @@ function taskExpectsCodeChange(task: BoardItem, probe: WorkspaceProbe): boolean 
   const labelFlag = probe.deterministicFacts?.expectsCodeChangeLabel;
   if (labelFlag === true) return true;
   if (labelFlag === false) return false;
+  // P1-8: A verified projectless non-git workspace (resolved cwd, no git repo, no repoId) should never require git commits.
+  if (labelFlag === null && probe.cwd !== null && probe.git === null && probe.repoId === null) return false;
   const hasCodeRepo =
     Boolean(task.repoId && task.repoId !== "__none__")
     || Boolean(probe.repoId && probe.repoId !== "__none__");
@@ -1191,7 +1245,35 @@ export class StateReconciler {
   }): Promise<ReconcileReport> {
     const nowIso = new Date(this.now()).toISOString();
     const dryRun = Boolean(input.dryRun);
-    const probe = await this.probeWorkspace(input.workspaceId, input.agentId, input.paseo, { dryRun });
+    const isManual = input.trigger === "manual";
+    const probe = await this.probeWorkspace(input.workspaceId, input.agentId, input.paseo, {
+      dryRun,
+      skipIfBotSession: !isManual,
+    });
+
+    // P0-4 / P1-2: Never run background reconciliation (LLM calls, LAST_HEAD writes, or timeline cards)
+    // on Bot control sessions, bot-owned workspaces (`paseo-bot.kind`), or IM subagents.
+    if (
+      !isManual
+      && (
+        probe.skippedBotSession
+        || isBotWorkspaceMetadata(probe.workspaceMetadata)
+        || isBotControlSession(probe.agentLabels, probe.agentMetadata)
+        || isImSubagent(probe.agentLabels, probe.agentMetadata)
+      )
+    ) {
+      return {
+        scope: "workspace",
+        dryRun,
+        checkedTasks: probe.linkedTasks.length,
+        checkedDesigns: probe.linkedDesigns.length,
+        changedCount: 0,
+        skippedReason: "orchestrator_or_bot_session",
+        aiStatus: "skipped",
+        actions: [],
+        ranAt: nowIso,
+      };
+    }
 
     // Stage 1: zero-cost signal gate. Pure trivial greetings short-circuit at 0 LLM cost;
     // substantive multi-turn chats, code edits, open designs, active tasks, and manual triggers proceed.
@@ -1206,7 +1288,6 @@ export class StateReconciler {
       latestUser && EXPLICIT_SIGNAL_RE.test(latestUser) && (probe.git || probe.linkedDesigns.length > 0 || probe.linkedTasks.length > 0),
     );
     const hasSubstantiveChat = probe.excerpts.length >= 2 && latestAssistant.trim().length >= 80;
-    const isManual = input.trigger === "manual";
     const forceProbe = isManual || input.trigger === "workspace.archive.after";
 
     if (!forceProbe && !hasActiveTasks && !hasOpenDesigns && !hasCodeChange && !hasExplicitSignal && !hasSubstantiveChat) {
@@ -1234,7 +1315,7 @@ export class StateReconciler {
     };
 
     // Stage 2A: deterministic high-confidence rules (zero hallucination, works even without LLM).
-    await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, turnId, actions, runOutcome, input.paseo);
+    await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, turnId, actions, runOutcome, isManual, input.paseo);
 
     // Stage 2B: background LLM semantic reconciliation (always runs on manual AI organize or substantive turns).
     const needSemantic = isManual || hasCodeChange || hasOpenDesigns || hasActiveTasks || hasExplicitSignal || hasSubstantiveChat;
@@ -1586,7 +1667,7 @@ export class StateReconciler {
     workspaceId: string,
     agentId: string | undefined,
     paseo: Paseo | undefined,
-    opts: { dryRun?: boolean } = {},
+    opts: { dryRun?: boolean; skipIfBotSession?: boolean } = {},
   ): Promise<WorkspaceProbe> {
     const [linkIndex, legacyTaskIds] = await Promise.all([
       this.deps.links.snapshotIndex(),
@@ -1605,6 +1686,7 @@ export class StateReconciler {
     let cwd: string | null = null;
     let repoId: string | null = null;
     let workspaceMetaHead: string | null = null;
+    let workspaceMetadata: Record<string, unknown> | null = null;
     let resolvedAgentId = agentId ?? null;
     let agentLabels: Record<string, string> | null = null;
     let agentStatus: string | null = null;
@@ -1620,6 +1702,9 @@ export class StateReconciler {
       try {
         const wsRef = runtimePaseo.workspaces?.ref?.(workspaceId);
         const refMeta = wsRef?.current?.()?.metadata ?? wsRef?.metadata ?? null;
+        if (refMeta && typeof refMeta === "object") {
+          workspaceMetadata = refMeta;
+        }
         const rawRefHead = refMeta?.[WORKSPACE_META_KEYS.LAST_HEAD];
         if (typeof rawRefHead === "string" && rawRefHead.trim()) {
           workspaceMetaHead = rawRefHead.trim();
@@ -1634,6 +1719,9 @@ export class StateReconciler {
         if (ws) {
           cwd = ws.workspaceDirectory ?? ws.projectRootPath ?? null;
           repoId = ws.projectId ?? null;
+          if (ws.metadata && typeof ws.metadata === "object") {
+            workspaceMetadata = { ...(workspaceMetadata ?? {}), ...ws.metadata };
+          }
           const rawWsHead = ws.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
           if (!workspaceMetaHead && typeof rawWsHead === "string" && rawWsHead.trim()) {
             workspaceMetaHead = rawWsHead.trim();
@@ -1650,16 +1738,22 @@ export class StateReconciler {
             const directDir = "directory" in direct && typeof direct.directory === "string" ? direct.directory : null;
             cwd = direct.workspaceDirectory ?? directDir ?? direct.projectRootPath ?? wsRef?.directory ?? null;
             repoId = direct.projectId ?? null;
+            if (direct.metadata && typeof direct.metadata === "object") {
+              workspaceMetadata = { ...(workspaceMetadata ?? {}), ...direct.metadata };
+            }
             const rawDirectHead = direct.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
             if (!workspaceMetaHead && typeof rawDirectHead === "string" && rawDirectHead.trim()) {
               workspaceMetaHead = rawDirectHead.trim();
             }
           }
-          if (!refreshed && (!cwd || !workspaceMetaHead)) {
+          if (!refreshed && (!cwd || !workspaceMetaHead || !workspaceMetadata)) {
             const daemonSnap = await fetchDaemonWorkspace(workspaceId).catch(() => null);
             if (daemonSnap) {
               cwd ??= daemonSnap.workspaceDirectory ?? null;
               repoId ??= daemonSnap.projectId ?? null;
+              if (daemonSnap.metadata && typeof daemonSnap.metadata === "object") {
+                workspaceMetadata = { ...(workspaceMetadata ?? {}), ...daemonSnap.metadata };
+              }
               const rawDaemonHead = daemonSnap.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
               if (!workspaceMetaHead && typeof rawDaemonHead === "string" && rawDaemonHead.trim()) {
                 workspaceMetaHead = rawDaemonHead.trim();
@@ -1668,6 +1762,25 @@ export class StateReconciler {
           }
         }
       } catch { /* ignore */ }
+
+      // Early zero-side-effect exit for bot-owned workspaces (`paseo-bot.kind`) before any agent/timeline/git/design probes.
+      if (opts.skipIfBotSession && isBotWorkspaceMetadata(workspaceMetadata)) {
+        return {
+          workspaceId,
+          agentId: resolvedAgentId,
+          agentLabels,
+          agentMetadata,
+          workspaceMetadata,
+          skippedBotSession: true,
+          cwd,
+          repoId,
+          git: null,
+          commitChanged: false,
+          excerpts: [],
+          linkedTasks,
+          linkedDesigns: [],
+        };
+      }
 
       if (runtimePaseo.agents?.list) {
         try {
@@ -1702,6 +1815,67 @@ export class StateReconciler {
           if (!agentStatus && typeof currentSnap?.status === "string") {
             agentStatus = currentSnap.status;
           }
+          if (!cwd && typeof currentSnap?.cwd === "string" && currentSnap.cwd.trim()) {
+            cwd = currentSnap.cwd.trim();
+          }
+          // P0-6: Hydrate agent labels/status/cwd/metadata for projectless Spaces omitted from `agents.list()`.
+          if ((!agentLabels || !agentStatus || !cwd) && handle) {
+            let refreshed: unknown = null;
+            if (typeof handle.refresh === "function") {
+              refreshed = await withTimeout(Promise.resolve(handle.refresh()), 3_000).catch(() => null);
+            }
+            if (!refreshed && typeof handle.get === "function") {
+              refreshed = await withTimeout(Promise.resolve(handle.get()), 3_000).catch(() => null);
+            }
+            if (refreshed && typeof refreshed === "object") {
+              const rawObj = refreshed as Record<string, unknown>;
+              const candidate = (
+                "agent" in rawObj
+                  ? (rawObj.agent && typeof rawObj.agent === "object" ? rawObj.agent : null)
+                  : rawObj
+              ) as {
+                labels?: Record<string, string> | null;
+                status?: string | null;
+                cwd?: string | null;
+                metadata?: Record<string, unknown> | null;
+              } | null;
+              if (candidate) {
+                if (!agentLabels && candidate.labels && typeof candidate.labels === "object") {
+                  agentLabels = { ...candidate.labels };
+                }
+                if (!agentStatus && typeof candidate.status === "string" && candidate.status.trim()) {
+                  agentStatus = candidate.status;
+                }
+                if (!cwd && typeof candidate.cwd === "string" && candidate.cwd.trim()) {
+                  cwd = candidate.cwd.trim();
+                }
+                if (!agentMetadata && candidate.metadata && typeof candidate.metadata === "object") {
+                  agentMetadata = candidate.metadata;
+                }
+              }
+            }
+          }
+          // Early zero-side-effect exit once bot control or IM subagent identity is known, BEFORE timeline/git/LAST_HEAD/design scans.
+          if (
+            opts.skipIfBotSession
+            && (isBotControlSession(agentLabels, agentMetadata) || isImSubagent(agentLabels, agentMetadata))
+          ) {
+            return {
+              workspaceId,
+              agentId: resolvedAgentId,
+              agentLabels,
+              agentMetadata,
+              workspaceMetadata,
+              skippedBotSession: true,
+              cwd,
+              repoId,
+              git: null,
+              commitChanged: false,
+              excerpts: [],
+              linkedTasks,
+              linkedDesigns: [],
+            };
+          }
           if (typeof handle?.timeline?.refetch === "function") {
             const page = await withTimeout(
               Promise.resolve(handle.timeline.refetch({ direction: "tail", limit: 24, projection: "projected", wholeTurns: true })),
@@ -1709,9 +1883,17 @@ export class StateReconciler {
             ) as { entries?: unknown[]; rows?: unknown[]; agent?: unknown } | null;
             if (page?.agent && typeof page.agent === "object") {
               const pageAgent = page.agent as {
+                labels?: Record<string, string> | null;
+                status?: string | null;
                 metadata?: Record<string, unknown> | null;
                 cwd?: string | null;
               };
+              if (!agentLabels && pageAgent.labels && typeof pageAgent.labels === "object") {
+                agentLabels = { ...pageAgent.labels };
+              }
+              if (!agentStatus && typeof pageAgent.status === "string" && pageAgent.status.trim()) {
+                agentStatus = pageAgent.status;
+              }
               if (!agentMetadata && pageAgent.metadata && typeof pageAgent.metadata === "object") {
                 agentMetadata = pageAgent.metadata;
               }
@@ -1802,6 +1984,9 @@ export class StateReconciler {
               if (!agentStatus && typeof afterTimelineSnap.status === "string") {
                 agentStatus = afterTimelineSnap.status;
               }
+              if (!cwd && typeof afterTimelineSnap.cwd === "string" && afterTimelineSnap.cwd.trim()) {
+                cwd = afterTimelineSnap.cwd.trim();
+              }
               if (!agentMetadata && afterTimelineSnap.metadata && typeof afterTimelineSnap.metadata === "object") {
                 agentMetadata = afterTimelineSnap.metadata;
               }
@@ -1809,6 +1994,28 @@ export class StateReconciler {
           }
         } catch { /* ignore timeline fetch error */ }
       }
+    }
+
+    // Re-check after timeline refetch backfill before running git / LAST_HEAD / design scans.
+    if (
+      opts.skipIfBotSession
+      && (isBotControlSession(agentLabels, agentMetadata) || isImSubagent(agentLabels, agentMetadata))
+    ) {
+      return {
+        workspaceId,
+        agentId: resolvedAgentId,
+        agentLabels,
+        agentMetadata,
+        workspaceMetadata,
+        skippedBotSession: true,
+        cwd,
+        repoId,
+        git: null,
+        commitChanged: false,
+        excerpts: [],
+        linkedTasks,
+        linkedDesigns: [],
+      };
     }
 
     const git = cwd ? await (this.deps.probeGit ?? defaultProbeGit)(cwd) : null;
@@ -1908,6 +2115,7 @@ export class StateReconciler {
       agentId: resolvedAgentId,
       agentLabels,
       agentMetadata,
+      workspaceMetadata,
       cwd,
       repoId,
       git,
@@ -1948,14 +2156,22 @@ export class StateReconciler {
     turnId: string | undefined,
     actions: ReconcileActionItem[],
     runOutcome: WorkspaceRunOutcome,
+    isManual = false,
     paseo?: Paseo,
   ): Promise<void> {
     const hasWork = Boolean(probe.git && (probe.git.changedFiles >= 1 || probe.commitChanged));
+    const deferTaskDoneToBot = !isManual && isBotManagedWorker(probe.agentLabels, probe.agentMetadata, probe.workspaceMetadata);
 
     // 1. Active coding advances ONLY a single targeted `todo` task (sole primary bound task or unique evidence match).
     if (hasWork) {
       const targetTask = pickTargetedTodoTask(probe);
-      if (targetTask && targetTask.status === "todo" && !lockedSetOf(targetTask).has("status")) {
+      const targetStatus: TaskStatus = "doing";
+      if (
+        targetTask
+        && targetTask.status === "todo"
+        && !lockedSetOf(targetTask).has("status")
+        && !(deferTaskDoneToBot && (targetStatus as TaskStatus) === "done")
+      ) {
         const changedFiles = probe.git?.changedFiles ?? 0;
         const reason = probe.commitChanged
           ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
@@ -2254,6 +2470,7 @@ export class StateReconciler {
     }
 
     // 2. Apply guarded task updates (strictly honoring `lockedFields`).
+    const deferTaskDoneToBot = !isManual && isBotManagedWorker(probe.agentLabels, probe.agentMetadata, probe.workspaceMetadata);
     const taskById = new Map(probe.linkedTasks.map(t => [t.id, t]));
     const reconcileCursor = {
       ...(turnId ? { turnId } : {}),
@@ -2291,19 +2508,25 @@ export class StateReconciler {
       }
       let blockReason: string | null = null;
       if (upd.status && upd.status !== task.status && !locked.has("status")) {
-        if (upd.status === "done") {
-          blockReason = getAutoDoneBlockReason(task, probe);
-        }
-        if (blockReason) {
-          if (task.status !== "doing") {
-            patch.status = "doing";
-            changes.push(`status:${task.status}->doing (blocked auto-done)`);
-          } else {
-            changes.push("blocked auto-done (kept doing)");
-          }
+        // P0-4: For bot-managed workers (`paseo-bot` / `trigger-bus`), leave final `done` ownership
+        // to TriggerBus while still allowing `doing` transitions, `autoSummary`, and `snapshot` updates.
+        if (upd.status === "done" && deferTaskDoneToBot) {
+          // Skip automatic `done` transition; TriggerBus remains sole owner of task completion.
         } else {
-          patch.status = upd.status;
-          changes.push(`status:${task.status}->${upd.status}`);
+          if (upd.status === "done") {
+            blockReason = getAutoDoneBlockReason(task, probe);
+          }
+          if (blockReason) {
+            if (task.status !== "doing") {
+              patch.status = "doing";
+              changes.push(`status:${task.status}->doing (blocked auto-done)`);
+            } else {
+              changes.push("blocked auto-done (kept doing)");
+            }
+          } else {
+            patch.status = upd.status;
+            changes.push(`status:${task.status}->${upd.status}`);
+          }
         }
       }
       if (upd.snapshot) {

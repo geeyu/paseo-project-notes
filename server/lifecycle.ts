@@ -6,7 +6,7 @@ import type { LifecycleSettings } from "../shared/lifecycle";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
-import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
+import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import { checkGitWorkspaceClean, resolveWorkspaceCwd, type GitWorkspaceCheckResult, type PaseoArchiveCheckHost } from "./git-gate";
 import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
@@ -17,10 +17,23 @@ import { enqueueWorkspaceOp, type PaseoWorkspaceSyncHost } from "./workspace-syn
 import { t } from "../shared/text";
 
 const AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS = 800;
+const MID_TURN_AGENT_STATUSES = new Set(["running", "initializing", "waiting", "waiting_permission"]);
 
 interface LiveAgentLifecycleSnapshot {
   status?: string | null;
   labels?: Record<string, string>;
+  activeTurn?: unknown;
+  pendingPermissions?: unknown[];
+  pendingPermissionCount?: number;
+}
+
+function isLiveAgentMidTurn(liveAgent: LiveAgentLifecycleSnapshot | null): boolean {
+  if (!liveAgent) return false;
+  if (liveAgent.activeTurn) return true;
+  if ((liveAgent.pendingPermissions?.length ?? 0) > 0) return true;
+  if ((liveAgent.pendingPermissionCount ?? 0) > 0) return true;
+  const status = (liveAgent.status ?? "").toLowerCase();
+  return MID_TURN_AGENT_STATUSES.has(status);
 }
 
 function unwrapAgentSnapshot(raw: unknown): LiveAgentLifecycleSnapshot | null {
@@ -40,7 +53,10 @@ function unwrapAgentSnapshot(raw: unknown): LiveAgentLifecycleSnapshot | null {
           ),
         )
       : undefined;
-  return { status, labels };
+  const activeTurn = candidate.activeTurn;
+  const pendingPermissions = Array.isArray(candidate.pendingPermissions) ? candidate.pendingPermissions : undefined;
+  const pendingPermissionCount = typeof candidate.pendingPermissionCount === "number" ? candidate.pendingPermissionCount : undefined;
+  return { status, labels, activeTurn, pendingPermissions, pendingPermissionCount };
 }
 
 async function inspectLiveAgentForLifecycle(
@@ -152,6 +168,13 @@ export class TaskLifecycle {
     for (const itemId of items) {
       this.enqueue(itemId, "done", paseo as Paseo);
     }
+  }
+
+  /** Drops any stale deferred `done` auto-archive entries when an agent closes, fails, or is archived. */
+  clearDeferredForAgent(agentId: string): void {
+    const id = typeof agentId === "string" ? agentId.trim() : "";
+    if (!id) return;
+    this.deferredDoneByAgent.delete(id);
   }
 
   private deferDoneForAgent(agentId: string, itemId: string): void {
@@ -292,7 +315,7 @@ export class TaskLifecycle {
             if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
             continue;
           }
-          if (liveAgent?.status === "running" && record.agentId) {
+          if (isLiveAgentMidTurn(liveAgent) && record.agentId) {
             this.deferDoneForAgent(record.agentId, itemId);
             if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
             continue;
@@ -303,7 +326,7 @@ export class TaskLifecycle {
           await this.archivePage(record, paseo);
           await this.launches.markArchived(record.launchId, true);
         } else {
-          const archivedOk = await this.archive(record, paseo);
+          const archivedOk = await this.archive(record, paseo, allRecords);
           if (archivedOk) {
             await this.launches.markArchived(record.launchId, true);
           }
@@ -413,12 +436,23 @@ export class TaskLifecycle {
         }
         const active = countActiveTasksForSpace(latestEntry, boards, config.space.mode, linked);
         if (active > 0) return;
-        // Never auto-archive a shared Space while an externally orchestrated (`dispatch-*`) run is still unarchived inside it.
-        if (latestRecords.some(record => record.workspaceId === latestEntry.workspaceId && !record.archivedAt && !record.bound && record.launchId.startsWith("dispatch-"))) {
-          return;
+        // Never auto-archive a shared Space while an externally orchestrated (`dispatch-*` or labeled
+        // `paseo.managed-by=paseo-bot` / `paseo.wake.owner=trigger-bus`) run is still unarchived inside it.
+        const unarchivedWorkspaceRecords = latestRecords.filter(
+          record => record.workspaceId === latestEntry.workspaceId && !record.archivedAt,
+        );
+        for (const rec of unarchivedWorkspaceRecords) {
+          if (!rec.bound && isExternallyManagedLaunch(rec, null)) return;
+          if (rec.agentId) {
+            const liveAgent = await inspectLiveAgentForLifecycle(rec.agentId, paseo);
+            if (isExternallyManagedLaunch(rec, liveAgent)) return;
+          }
         }
         // Fail-Closed Layer-1 Git gate: never auto-archive a dirty Space with uncommitted changes, unpushed commits, or stashes.
-        const gitGate = await this.checkWorkspaceGitSafe(latestEntry.workspaceId, paseo);
+        const candidateAgentIds = unarchivedWorkspaceRecords
+          .map(record => record.agentId)
+          .filter((id): id is string => Boolean(id));
+        const gitGate = await this.checkWorkspaceGitSafe(latestEntry.workspaceId, paseo, candidateAgentIds);
         if (!gitGate.safe) return;
         const pages = latestRecords.filter(record => record.workspaceId === latestEntry.workspaceId && record.agentId && !record.bound).length;
         await this.deps.spaces!.archiveSpace(paseo, { key: latestEntry.key }, "tasks-finished", pages);
@@ -489,8 +523,13 @@ export class TaskLifecycle {
   private async checkWorkspaceGitSafe(
     workspaceId: string,
     paseo: Paseo,
+    candidateAgentIds?: readonly string[],
   ): Promise<{ safe: boolean; cwd: string | null; check: GitWorkspaceCheckResult | null }> {
-    const resolved = await resolveWorkspaceCwd(paseo as unknown as PaseoArchiveCheckHost, workspaceId);
+    const resolved = await resolveWorkspaceCwd(
+      paseo as unknown as PaseoArchiveCheckHost,
+      workspaceId,
+      candidateAgentIds && candidateAgentIds.length > 0 ? { candidateAgentIds } : undefined,
+    );
     if (!resolved.cwd) {
       // Minimal test doubles without workspace lookup APIs delegate to daemon-side archive warnings;
       // on real Paseo hosts (`hasLookupCapability === true`), only confirmed directory-less projectless Spaces skip Git checks.
@@ -516,11 +555,17 @@ export class TaskLifecycle {
     return { safe: true, cwd: resolved.cwd, check };
   }
 
-  private async archive(record: LaunchRecord, paseo: Paseo): Promise<boolean> {
+  private async archive(record: LaunchRecord, paseo: Paseo, allRecords?: readonly LaunchRecord[]): Promise<boolean> {
     // Prefer archiving the workspace: it archives its agents and lets Paseo remove the worktree. A launch into an
     // existing directory has a workspace too, but no worktree; archiving it just closes the workspace.
     if (record.workspaceId) {
-      const gitGate = await this.checkWorkspaceGitSafe(record.workspaceId, paseo);
+      const candidateAgentIds = [
+        ...(record.agentId && !record.archivedAt ? [record.agentId] : []),
+        ...(allRecords ?? [])
+          .filter(r => r.workspaceId === record.workspaceId && !r.archivedAt && r.agentId)
+          .map(r => r.agentId!),
+      ];
+      const gitGate = await this.checkWorkspaceGitSafe(record.workspaceId, paseo, candidateAgentIds);
       if (!gitGate.safe) {
         // Hard fail-closed block: leave workspace & agent unarchived so uncommitted/unpushed work is never lost.
         return false;
@@ -528,8 +573,20 @@ export class TaskLifecycle {
     }
     let archived = false, failure: unknown = null;
     if (record.workspaceId) {
-      try { const result = await paseo.workspaces.ref(record.workspaceId).archive(); assertWorkspaceArchived(result); archived = true; }
-      catch (error) { failure = error; }
+      try {
+        const result = await paseo.workspaces.ref(record.workspaceId).archive();
+        // If daemon/plugin archive hooks returned warnings (archivedAt is null without error),
+        // fail closed cleanly: NEVER fall back to archiving the agent or stamping launches/*.json `archivedAt`.
+        if (result && typeof result === "object" && !("error" in result && result.error) && !result.archivedAt) {
+          console.warn(
+            `[project-notes] refusing auto-archive for workspace ${record.workspaceId}: archive blocked by warnings`,
+          );
+          return false;
+        }
+        assertWorkspaceArchived(result);
+        invalidateDaemonWorkspaceCache(record.workspaceId);
+        archived = true;
+      } catch (error) { failure = error; }
     }
     if (!archived && record.agentId) {
       try { await paseo.agents.ref(record.agentId).archive(); archived = true; }

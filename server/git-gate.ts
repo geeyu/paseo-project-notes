@@ -1,8 +1,11 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { LaunchRecord } from "../shared/launch";
+import { isInternalOrManagedPath } from "./auto-project";
+import { fetchDaemonWorkspace } from "./daemon-rpc";
 import { withTimeout } from "./timeout";
 
 const execFileAsync = promisify(execFile);
@@ -11,6 +14,19 @@ const execFileAsync = promisify(execFile);
 export const GIT_GATE_TIMEOUT_MS = 8_000;
 const GIT_MAX_BUFFER_BYTES = 1024 * 1024;
 const PASEO_LOOKUP_TIMEOUT_MS = 2_500;
+
+/**
+ * Compatibility export (no-op): working-tree cleanliness is always probed fresh via `git status`
+ * because POSIX `stat(cwd)` does not observe in-place tracked edits or subdirectory writes.
+ */
+export function invalidateGitCleanCache(_cwd?: string): void {
+  // Intentionally no-op: never cache clean results across calls.
+}
+
+function isStrictParentDir(parentDir: string, childDir: string): boolean {
+  const rel = path.relative(parentDir, childDir);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
 
 export interface GitWorkspaceCheckResult {
   isGitRepo: boolean;
@@ -27,6 +43,18 @@ export interface GitWorkspaceCheckResult {
   stashes: string[];
   reasons: string[];
   error?: string | null;
+}
+
+export interface PaseoAgentSnapshotLike {
+  id?: string | null;
+  workspaceId?: string | null;
+  cwd?: string | null;
+  title?: string | null;
+  status?: string | null;
+  archivedAt?: string | null;
+  activeTurn?: unknown;
+  pendingPermissions?: unknown[];
+  pendingPermissionCount?: number;
 }
 
 export interface PaseoArchiveCheckHost {
@@ -70,7 +98,22 @@ export interface PaseoArchiveCheckHost {
         };
       }>;
     }>;
+    ref?: (id: string) => {
+      current?: () => PaseoAgentSnapshotLike | { agent?: PaseoAgentSnapshotLike | null; project?: unknown } | null | undefined;
+      refresh?: () => Promise<PaseoAgentSnapshotLike | { agent?: PaseoAgentSnapshotLike | null; project?: unknown } | null | undefined>;
+    } | null | undefined;
   };
+}
+
+export interface ResolveWorkspaceCwdOptions {
+  candidateAgentIds?: readonly string[];
+  fetchWorkspace?: (id: string) => Promise<{
+    workspaceDirectory?: string | null;
+    directory?: string | null;
+    projectRootPath?: string | null;
+    projectId?: string | null;
+    archivedAt?: string | null;
+  } | null>;
 }
 
 export interface ResolvedWorkspaceCwd {
@@ -88,6 +131,7 @@ export interface WorkspaceArchiveSafetyInput {
   bound?: boolean;
   paseo?: PaseoArchiveCheckHost;
   records?: readonly LaunchRecord[];
+  candidateAgentIds?: readonly string[];
   /** Optional git probe override for deterministic unit testing. */
   checkGit?: (cwd: string) => Promise<GitWorkspaceCheckResult>;
   /** Check whether any non-archived agent in this workspace has an active turn or pending permission (default true). */
@@ -124,7 +168,23 @@ function isTimeoutError(error: unknown): boolean {
 
 function isNotGitRepoError(error: unknown): boolean {
   const msg = errorMessage(error);
-  return /not a git repository/i.test(msg);
+  return /not a git repository/i.test(msg) || /must be run in a work tree/i.test(msg);
+}
+
+function cleanWorkspacePath(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("pn:")) return null;
+  return trimmed;
+}
+
+function unwrapAgentSnapshot(snap: unknown): PaseoAgentSnapshotLike | null {
+  if (!snap || typeof snap !== "object") return null;
+  if ("agent" in snap) {
+    const inner = (snap as { agent?: unknown }).agent;
+    return inner && typeof inner === "object" ? (inner as PaseoAgentSnapshotLike) : null;
+  }
+  return snap as PaseoAgentSnapshotLike;
 }
 
 function escapeRegExp(value: string): string {
@@ -217,12 +277,15 @@ function stashBelongsToBranch(stashLine: string, branch: string): boolean {
  */
 export async function checkGitWorkspaceClean(
   cwd: string | null | undefined,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; bypassCache?: boolean } = {},
 ): Promise<GitWorkspaceCheckResult> {
   const trimmed = typeof cwd === "string" ? cwd.trim() : "";
   if (!trimmed || trimmed.startsWith("pn:")) {
     return emptyNonGitResult(trimmed);
   }
+
+  const resolvedTrimmed = path.resolve(trimmed);
+  const totalTimeout = options.timeoutMs ?? GIT_GATE_TIMEOUT_MS;
 
   try {
     const info = await stat(trimmed);
@@ -251,23 +314,24 @@ export async function checkGitWorkspaceClean(
     };
   }
 
-  const totalTimeout = options.timeoutMs ?? GIT_GATE_TIMEOUT_MS;
   const deadline = Date.now() + totalTimeout;
   const remaining = () => deadline - Date.now();
 
-  // 0. Detect worktree status and linked worktree vs main repo in a single git invocation.
+  // 0. Detect worktree status, linked worktree vs main repo, and repo top-level in a single git invocation.
   let insideWorkTree = false;
   let isLinkedWorktree = false;
+  let topLevel = "";
   try {
     const out = await runGit(
       trimmed,
-      ["rev-parse", "--is-inside-work-tree", "--git-dir", "--git-common-dir"],
+      ["rev-parse", "--is-inside-work-tree", "--git-dir", "--git-common-dir", "--show-toplevel"],
       remaining(),
     );
     const lines = splitNonEmptyLines(out);
     insideWorkTree = lines[0]?.trim() === "true";
     const gitDir = lines[1]?.trim() ?? "";
     const gitCommonDir = lines[2]?.trim() ?? "";
+    topLevel = lines[3]?.trim() ?? "";
     if (
       insideWorkTree
       && gitDir
@@ -302,6 +366,23 @@ export async function checkGitWorkspaceClean(
 
   if (!insideWorkTree) {
     return emptyNonGitResult(trimmed);
+  }
+
+  // P0-8: Prevent `$HOME/.git` or parent dotfile repositories from poisoning managed/internal workspaces.
+  if (topLevel && topLevel !== "--show-toplevel") {
+    const resolvedTop = path.resolve(trimmed, topLevel);
+    const canonicalTrimmed = await realpath(trimmed).catch(() => resolvedTrimmed);
+    if (resolvedTop !== resolvedTrimmed && resolvedTop !== canonicalTrimmed) {
+      const resolvedHome = path.resolve(homedir());
+      const canonicalHome = await realpath(resolvedHome).catch(() => resolvedHome);
+      const topIsHome = resolvedTop === resolvedHome || resolvedTop === canonicalHome;
+      const topIsStrictParent =
+        isStrictParentDir(resolvedTop, resolvedTrimmed)
+        || isStrictParentDir(resolvedTop, canonicalTrimmed);
+      if (topIsHome || (isInternalOrManagedPath(trimmed) && topIsStrictParent)) {
+        return emptyNonGitResult(trimmed);
+      }
+    }
   }
 
   const dirtyFiles: string[] = [];
@@ -522,6 +603,7 @@ export async function checkGitWorkspaceClean(
 export async function resolveWorkspaceCwd(
   paseo: PaseoArchiveCheckHost | undefined,
   workspaceId: string,
+  options?: ResolveWorkspaceCwdOptions,
 ): Promise<ResolvedWorkspaceCwd> {
   const wsId = workspaceId.trim();
   if (!wsId || !paseo) {
@@ -537,24 +619,29 @@ export async function resolveWorkspaceCwd(
   const ref = paseo.workspaces?.ref?.(wsId);
   const hasRefLookup = Boolean(ref && (typeof ref.current === "function" || typeof ref.refresh === "function" || typeof ref.directory === "string"));
   const hasListLookup = typeof paseo.workspaces?.list === "function";
-  const hasLookupCapability = hasRefLookup || hasListLookup;
+  const hasLookupCapability = hasRefLookup || hasListLookup || typeof options?.fetchWorkspace === "function";
 
   if (ref) {
     const current = ref.current?.() ?? null;
     if (current) {
       found = true;
-      cwd = current.workspaceDirectory ?? current.projectRootPath ?? ref.directory ?? null;
+      cwd = cleanWorkspacePath(current.workspaceDirectory)
+        ?? cleanWorkspacePath(current.projectRootPath)
+        ?? cleanWorkspacePath(ref.directory);
       projectId = current.projectId ?? null;
-    } else if (ref.directory) {
+    } else if (cleanWorkspacePath(ref.directory)) {
       found = true;
-      cwd = ref.directory;
+      cwd = cleanWorkspacePath(ref.directory);
     }
     if (!cwd && typeof ref.refresh === "function") {
       try {
         const refreshed = await withTimeout(Promise.resolve(ref.refresh()), PASEO_LOOKUP_TIMEOUT_MS);
         if (refreshed) {
           found = true;
-          cwd = refreshed.workspaceDirectory ?? refreshed.directory ?? refreshed.projectRootPath ?? cwd;
+          cwd = cleanWorkspacePath(refreshed.workspaceDirectory)
+            ?? cleanWorkspacePath(refreshed.directory)
+            ?? cleanWorkspacePath(refreshed.projectRootPath)
+            ?? cwd;
           projectId = refreshed.projectId ?? projectId;
         }
       } catch (error) {
@@ -573,7 +660,7 @@ export async function resolveWorkspaceCwd(
       const hit = listed?.entries?.find(entry => entry.id === wsId);
       if (hit) {
         found = true;
-        cwd = hit.workspaceDirectory ?? hit.projectRootPath ?? null;
+        cwd = cleanWorkspacePath(hit.workspaceDirectory) ?? cleanWorkspacePath(hit.projectRootPath) ?? cwd;
         projectId = hit.projectId ?? projectId;
       }
     } catch (error) {
@@ -588,10 +675,11 @@ export async function resolveWorkspaceCwd(
         Promise.resolve(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } })),
         PASEO_LOOKUP_TIMEOUT_MS,
       );
-      const matchedAgent = listedAgents?.entries?.find(entry => entry.agent.workspaceId === wsId && entry.agent.cwd)?.agent;
-      if (matchedAgent?.cwd) {
+      const matchedAgent = listedAgents?.entries?.find(entry => entry.agent.workspaceId === wsId && cleanWorkspacePath(entry.agent.cwd))?.agent;
+      const agentCwd = cleanWorkspacePath(matchedAgent?.cwd);
+      if (agentCwd) {
         found = true;
-        cwd = matchedAgent.cwd;
+        cwd = agentCwd;
       }
     } catch (error) {
       lookupFailed = true;
@@ -599,7 +687,80 @@ export async function resolveWorkspaceCwd(
     }
   }
 
-  const cleanCwd = typeof cwd === "string" && cwd.trim() && !cwd.startsWith("pn:") ? cwd.trim() : null;
+  // P0-1: Projectless workspaces are omitted from plugin `workspaces.list()` / `agents.list()`;
+  // probe known candidate agents directly via `agents.ref(id)` (`current()` then `refresh()`).
+  if (!cwd && typeof paseo.agents?.ref === "function" && options?.candidateAgentIds?.length) {
+    const uniqueAgentIds = [...new Set(
+      options.candidateAgentIds
+        .map(id => (typeof id === "string" ? id.trim() : ""))
+        .filter(Boolean),
+    )];
+    let agentProbeError: string | null = null;
+    for (const agentId of uniqueAgentIds) {
+      if (cwd) break;
+      const agentRef = paseo.agents.ref(agentId);
+      if (!agentRef) continue;
+      try {
+        const currentSnap = typeof agentRef.current === "function" ? unwrapAgentSnapshot(agentRef.current()) : null;
+        if (currentSnap && (!currentSnap.workspaceId || currentSnap.workspaceId === wsId)) {
+          const candidateCwd = cleanWorkspacePath(currentSnap.cwd);
+          if (candidateCwd) {
+            found = true;
+            cwd = candidateCwd;
+            break;
+          }
+        }
+      } catch (error) {
+        agentProbeError ??= errorMessage(error);
+      }
+      if (!cwd && typeof agentRef.refresh === "function") {
+        try {
+          const refreshedSnap = unwrapAgentSnapshot(
+            await withTimeout(Promise.resolve(agentRef.refresh()), PASEO_LOOKUP_TIMEOUT_MS),
+          );
+          if (refreshedSnap && (!refreshedSnap.workspaceId || refreshedSnap.workspaceId === wsId)) {
+            const candidateCwd = cleanWorkspacePath(refreshedSnap.cwd);
+            if (candidateCwd) {
+              found = true;
+              cwd = candidateCwd;
+              break;
+            }
+          }
+        } catch (error) {
+          agentProbeError ??= errorMessage(error);
+        }
+      }
+    }
+    if (!cwd && agentProbeError) {
+      lookupFailed = true;
+      lastError ??= agentProbeError;
+    }
+  }
+
+  // P0-1: Final loopback daemon fallback when plugin SDK omitted the projectless workspace entirely.
+  if (!cwd && !found) {
+    const fetcher: NonNullable<ResolveWorkspaceCwdOptions["fetchWorkspace"]> | null =
+      options?.fetchWorkspace
+      ?? (!(process.env.VITEST || process.env.NODE_ENV === "test") ? fetchDaemonWorkspace : null);
+    if (fetcher) {
+      try {
+        const daemonWs = await withTimeout(Promise.resolve(fetcher(wsId)), PASEO_LOOKUP_TIMEOUT_MS);
+        if (daemonWs) {
+          found = true;
+          cwd = cleanWorkspacePath(daemonWs.workspaceDirectory)
+            ?? cleanWorkspacePath(daemonWs.directory)
+            ?? cleanWorkspacePath(daemonWs.projectRootPath)
+            ?? cwd;
+          projectId = daemonWs.projectId ?? projectId;
+        }
+      } catch (error) {
+        lookupFailed = true;
+        lastError ??= errorMessage(error);
+      }
+    }
+  }
+
+  const cleanCwd = cleanWorkspacePath(cwd);
   return {
     cwd: cleanCwd,
     projectId,
@@ -642,42 +803,88 @@ export async function checkWorkspaceArchiveSafety(
   const activeTurnAgents: Array<{ agentId: string; status: string; title: string | null }> = [];
 
   const matchingRecords = (input.records ?? []).filter(r => r.workspaceId === wsId);
+  const candidateAgentIds = [...new Set([
+    ...(input.candidateAgentIds ?? []),
+    ...matchingRecords
+      .filter(r => !r.archivedAt && typeof r.agentId === "string" && r.agentId.trim().length > 0)
+      .map(r => r.agentId!),
+  ].map(id => id.trim()).filter(Boolean))];
   const bound = Boolean(input.bound) || matchingRecords.some(r => r.bound === true);
   if (bound) {
     reasons.push("Workspace is manually bound (bound=true); automated archiving is forbidden");
   }
 
-  if (input.checkActiveTurns !== false && input.paseo?.agents?.list) {
-    try {
-      const listed = await withTimeout(
-        Promise.resolve(input.paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } })),
-        PASEO_LOOKUP_TIMEOUT_MS,
-      );
-      for (const entry of listed?.entries ?? []) {
-        const ag = entry.agent;
-        if (ag.workspaceId !== wsId || ag.archivedAt) continue;
-        if (isAgentRunningTurn(ag)) {
-          activeTurnAgents.push({
-            agentId: ag.id,
-            status: ag.status ?? "running",
-            title: ag.title ?? null,
-          });
+  if (input.checkActiveTurns !== false && input.paseo?.agents) {
+    const seenAgentIds = new Set<string>();
+    if (typeof input.paseo.agents.list === "function") {
+      try {
+        const listed = await withTimeout(
+          Promise.resolve(input.paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } })),
+          PASEO_LOOKUP_TIMEOUT_MS,
+        );
+        for (const entry of listed?.entries ?? []) {
+          const ag = entry.agent;
+          seenAgentIds.add(ag.id);
+          if (ag.workspaceId !== wsId || ag.archivedAt) continue;
+          if (isAgentRunningTurn(ag)) {
+            activeTurnAgents.push({
+              agentId: ag.id,
+              status: ag.status ?? "running",
+              title: ag.title ?? null,
+            });
+          }
+        }
+      } catch (error) {
+        reasons.push(`Unable to verify active turns before archive: ${errorMessage(error)}`);
+      }
+    }
+
+    // P0-2: Also probe remaining candidate agents omitted from plugin `agents.list()` (projectless Spaces).
+    if (typeof input.paseo.agents.ref === "function" && candidateAgentIds.length > 0) {
+      for (const agentId of candidateAgentIds) {
+        if (seenAgentIds.has(agentId)) continue;
+        const agentRef = input.paseo.agents.ref(agentId);
+        if (!agentRef) continue;
+        try {
+          let rawSnap: unknown = null;
+          if (typeof agentRef.refresh === "function") {
+            rawSnap = await withTimeout(Promise.resolve(agentRef.refresh()), PASEO_LOOKUP_TIMEOUT_MS);
+          } else if (typeof agentRef.current === "function") {
+            rawSnap = agentRef.current();
+          } else {
+            continue;
+          }
+          const ag = unwrapAgentSnapshot(rawSnap);
+          if (!ag) continue;
+          if (ag.workspaceId && ag.workspaceId !== wsId) continue;
+          if (ag.archivedAt) continue;
+          if (isAgentRunningTurn(ag)) {
+            const resolvedAgentId = typeof ag.id === "string" && ag.id.trim() ? ag.id.trim() : agentId;
+            if (!activeTurnAgents.some(existing => existing.agentId === resolvedAgentId)) {
+              activeTurnAgents.push({
+                agentId: resolvedAgentId,
+                status: ag.status ?? "running",
+                title: ag.title ?? null,
+              });
+            }
+          }
+        } catch (error) {
+          reasons.push(`Unable to verify active turn for agent ${agentId} before archive: ${errorMessage(error)}`);
         }
       }
-      if (activeTurnAgents.length > 0) {
-        const list = activeTurnAgents.map(a => `${a.agentId}(${a.status})`).join(", ");
-        reasons.push(`${activeTurnAgents.length} agent(s) still running or waiting in workspace: ${list}`);
-      }
-    } catch (error) {
-      reasons.push(`Unable to verify active turns before archive: ${errorMessage(error)}`);
+    }
+
+    if (activeTurnAgents.length > 0) {
+      const list = activeTurnAgents.map(a => `${a.agentId}(${a.status})`).join(", ");
+      reasons.push(`${activeTurnAgents.length} agent(s) still running or waiting in workspace: ${list}`);
     }
   }
 
-  let cwd = typeof input.cwd === "string" && input.cwd.trim() && !input.cwd.startsWith("pn:") ? input.cwd.trim() : null;
+  let cwd = cleanWorkspacePath(input.cwd);
   let resolved: ResolvedWorkspaceCwd | null = null;
   if (!cwd) {
     if (input.paseo) {
-      resolved = await resolveWorkspaceCwd(input.paseo, wsId);
+      resolved = await resolveWorkspaceCwd(input.paseo, wsId, { candidateAgentIds });
       cwd = resolved.cwd;
     } else {
       reasons.push(`Unable to inspect workspace ${wsId} directory before archive (no Paseo host provided)`);

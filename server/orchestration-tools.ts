@@ -3,12 +3,15 @@ import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/serv
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
-import type { LaunchReceipt, LaunchRecord, OrchestrateInput } from "../shared/launch";
+import { effectiveItemPoolId, sanitizeDisplayTitle } from "../shared/display-labels";
+import { NO_REPO_ID, type LaunchReceipt, type LaunchRecord, type OrchestrateInput } from "../shared/launch";
 import { AGENT_META_KEYS } from "../shared/space-checklist-schema";
 import type { WorkflowConfig } from "../shared/workflows";
 import { AdminService, resolveTaskId, type AdminContext, type AdminServiceDeps } from "./admin-service";
+import { keyFromDirectory } from "./canvas/paths";
 import { agentLabels } from "./canvas/repo";
 import { resolvePluginDirs } from "./canvas/tools";
+import { fetchDaemonWorkspace, invalidateDaemonWorkspaceCache } from "./daemon-rpc";
 import type { DeferredSend } from "./deferred-send";
 import { checkWorkspaceArchiveSafety, type GitWorkspaceCheckResult } from "./git-gate";
 import type { LaunchService } from "./launch";
@@ -30,6 +33,8 @@ export const ORCHESTRATION_TOOL_NAMES = [
 ] as const;
 
 export const LABEL_IM_CONNECTION = "im/connection";
+export const LABEL_IM_SUBAGENT = "im/subagent";
+export const LABEL_IM_POLICY_PROFILE = "im/policy-profile";
 export const LABEL_PASEO_ROLE = "paseo.role";
 export const LABEL_DISPATCH_DEPTH = "paseo.dispatch-depth";
 export const LABEL_MANAGED_BY = "paseo.managed-by";
@@ -37,15 +42,48 @@ export const LABEL_ORCHESTRATOR_BOT_ID = "paseo.orchestrator-bot-id";
 export const LABEL_NOTIFY_OWNER = "paseo.notify.owner";
 export const LABEL_WAKE_OWNER = "paseo.wake.owner";
 export const LABEL_TASK_REF = "paseo.task-ref";
+export const LABEL_TASK_TITLE = "paseo.task-title";
 export const LABEL_EXPECTS_CODE_CHANGE = "paseo.expects-code-change";
+
+export const RESTRICTED_IM_POLICY_PROFILES = new Set(["ops_triage_readonly", "standard"]);
 
 const DISPATCH_SETTLE_TIMEOUT_MS = 12_000;
 const DISPATCH_POLL_INTERVAL_MS = 25;
 const AGENT_INSPECT_TIMEOUT_MS = 3_000;
 const STRICT_NONNEG_INT_RE = /^\d+$/;
 
+export function isImSubagent(
+  labels: Readonly<Record<string, string>> | null | undefined,
+): boolean {
+  return Boolean(labels?.[LABEL_IM_SUBAGENT]?.trim());
+}
+
+export function isRestrictedImSession(
+  labels: Readonly<Record<string, string>> | null | undefined,
+): boolean {
+  if (!labels) return false;
+  const profile = labels[LABEL_IM_POLICY_PROFILE]?.trim();
+  // Fail closed unconditionally on restricted IM profiles regardless of any `paseo.role` label.
+  return Boolean(profile && RESTRICTED_IM_POLICY_PROFILES.has(profile));
+}
+
+export function isBotControlSession(
+  labels: Readonly<Record<string, string>> | null | undefined,
+): boolean {
+  if (!labels) return false;
+  return Boolean(labels[LABEL_IM_CONNECTION]?.trim()) || labels[LABEL_PASEO_ROLE] === "orchestrator";
+}
+
+export function isBotManagedWorker(
+  labels: Readonly<Record<string, string>> | null | undefined,
+): boolean {
+  if (!labels) return false;
+  return labels[LABEL_MANAGED_BY] === "paseo-bot" || labels[LABEL_WAKE_OWNER] === "trigger-bus";
+}
+
 /**
- * Authoritative injection & runtime gate for orchestrator-only tools (P1-6 strict):
+ * Authoritative injection & runtime gate for orchestrator-only tools (P0-7 / P1-6 strict):
+ * - caller must NOT be an IM subagent (`im/subagent`) or restricted IM profile (`ops_triage_readonly` / `standard`),
  * - caller must be an authorized orchestrator (`im/connection` or `paseo.role === "orchestrator"`), AND
  * - `paseo.dispatch-depth` must either be `undefined` (depth 0) OR strictly match `/^\d+$/` with numeric value `0`.
  *   Any `""`, `"   "`, `"-1"`, `"0.5"`, `"NaN"`, or `>= 1` fails closed (`false`).
@@ -54,6 +92,8 @@ export function isAuthorizedOrchestrator(
   labels: Readonly<Record<string, string>> | null | undefined,
 ): boolean {
   if (!labels) return false;
+  if (isImSubagent(labels)) return false;
+  if (isRestrictedImSession(labels)) return false;
   const hasIm = Boolean(labels[LABEL_IM_CONNECTION]?.trim());
   const isOrchestratorRole = labels[LABEL_PASEO_ROLE] === "orchestrator";
   if (!hasIm && !isOrchestratorRole) return false;
@@ -69,9 +109,11 @@ export function isAuthorizedOrchestrator(
 export function buildManagedDispatchLabels(args: {
   callerLabels: Readonly<Record<string, string>>;
   itemId: string;
+  taskTitle?: string | null;
   expectsCodeChange?: boolean;
 }): Record<string, string> {
   const callerBotId = args.callerLabels[LABEL_IM_CONNECTION]?.trim() || null;
+  const cleanTitle = sanitizeDisplayTitle(args.taskTitle, { allowPlaceholder: false, maxLength: 48 });
   return {
     ...(callerBotId
       ? {
@@ -83,6 +125,7 @@ export function buildManagedDispatchLabels(args: {
     [LABEL_WAKE_OWNER]: "trigger-bus",
     [LABEL_DISPATCH_DEPTH]: "1",
     [LABEL_TASK_REF]: args.itemId,
+    ...(cleanTitle ? { [LABEL_TASK_TITLE]: cleanTitle } : {}),
     ...(args.expectsCodeChange !== undefined
       ? { [LABEL_EXPECTS_CODE_CHANGE]: args.expectsCodeChange ? "true" : "false" }
       : {}),
@@ -145,10 +188,19 @@ export interface CreateOrchestrationToolsOptions {
   launches: LaunchService;
   spaces?: SpacesService;
   readWorkflowConfig?: () => Promise<WorkflowConfig>;
-  designs?: AdminServiceDeps["designs"];
+  designs?: {
+    statusForWorkspace(
+      wsId: string,
+      cwdKey?: string | null,
+    ): Promise<{ count: number; totalOpenDecisions?: number; design?: { openDecisions?: number } | null }>;
+  };
   deferred?: DeferredSend;
   onTaskDone?: (itemId: string) => Promise<void>;
   onTaskTransition?: AdminServiceDeps["onTaskTransition"];
+  extraAgentIdForWorkspace?: (workspaceId: string) => string | null;
+  onDispatched?: (info: { workspaceId: string | null; agentId: string | null; itemId: string; title: string | null }) => void;
+  onWorkspaceArchived?: (workspaceId: string) => void;
+  onWorkspaceRestored?: (info: { workspaceId: string | null; agentId: string | null }) => void;
   resolveCliPath?: (paseo: unknown) => Promise<string | null>;
   orchestrateNote: (
     input: OrchestrateInput,
@@ -359,7 +411,7 @@ async function resolveAndVerifyCaller(
     runtimeLabels = await agentLabels(paseo, agent.workspaceId, agent.id).catch(() => ({}));
   }
   const effective = mergeStrictCallerLabels(sessionLabels, runtimeLabels);
-  if (effective["paseo.parent-agent-id"]) {
+  if (effective["paseo.parent-agent-id"] || isImSubagent(effective)) {
     throw new Error("FORBIDDEN_DISPATCH: Subagents are not allowed to invoke orchestration tools");
   }
   if (!isAuthorizedOrchestrator(effective)) {
@@ -452,8 +504,36 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
         let sourceProjectId: string;
         let noteRepoId: string | null = null;
         let targetProjectId: string | null = null;
+        let rawTaskTitle: string | null = null;
+        let taskPoolId: string | null | undefined = undefined;
+
+        const taxonomyData = await options.taxonomy?.read?.().catch(() => null);
 
         if (!input.itemId && input.createTask) {
+          // P1-9: Fail early before creating an orphan task when expectsCodeChange=true targets a projectless Space.
+          if (input.expectsCodeChange === true) {
+            const preEffectiveRepoId = input.repoId ?? input.createTask.repoId ?? undefined;
+            if (preEffectiveRepoId === NO_REPO_ID) {
+              return fail(
+                "VALIDATION_ERROR: expectsCodeChange=true cannot be dispatched to a projectless non-git workspace; specify a repoId or set expectsCodeChange=false.",
+              );
+            }
+            if (!preEffectiveRepoId && !input.createTask.parentId) {
+              const preProjectId = input.createTask.projectId ?? null;
+              const prePool = preProjectId && preProjectId !== INBOX_PROJECT_ID && taxonomyData?.pools
+                ? (taxonomyData.pools.find(p => p.id === preProjectId) ?? null)
+                : null;
+              const preIsProjectless =
+                (Boolean(prePool) && prePool!.repoIds.length === 0)
+                || (!prePool && (preProjectId === INBOX_PROJECT_ID || !preProjectId));
+              if (preIsProjectless) {
+                return fail(
+                  "VALIDATION_ERROR: expectsCodeChange=true cannot be dispatched to a projectless non-git workspace; specify a repoId or set expectsCodeChange=false.",
+                );
+              }
+            }
+          }
+
           const adminCtx: AdminContext = {
             agentId: agent.id,
             workspaceId: null,
@@ -479,6 +559,8 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
           sourceProjectId = input.sourceProjectId ?? created.task.projectId;
           noteRepoId = created.task.repoId ?? null;
           targetProjectId = created.task.projectId;
+          rawTaskTitle = created.task.title ?? input.createTask.title ?? null;
+          taskPoolId = created.task.poolId;
         } else {
           const resolved = await resolveOptionalItemId(input.itemId);
           if (!resolved) {
@@ -488,15 +570,50 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
           sourceProjectId = input.sourceProjectId ?? resolved.projectId;
           noteRepoId = resolved.item.repoId ?? null;
           targetProjectId = resolved.projectId;
+          rawTaskTitle = resolved.item.title ?? null;
+          taskPoolId = resolved.item.poolId;
         }
+
+        const effectivePoolId = effectiveItemPoolId({ poolId: taskPoolId, projectId: targetProjectId });
+        const pool = effectivePoolId && taxonomyData?.pools
+          ? (taxonomyData.pools.find(value => value.id === effectivePoolId) ?? null)
+          : null;
+        const poolName = pool
+          ? sanitizeDisplayTitle(pool.name, { allowPlaceholder: true })
+          : null;
+        const cleanTaskTitle = sanitizeDisplayTitle(rawTaskTitle, { allowPlaceholder: false, maxLength: 48 });
+        const receiptTitle = sanitizeDisplayTitle(rawTaskTitle, { allowPlaceholder: false, maxLength: 160 }) ?? cleanTaskTitle;
+        const effectiveRepoId = input.repoId ?? noteRepoId ?? undefined;
+        const isProjectlessTarget =
+          effectiveRepoId === NO_REPO_ID
+          || (
+            !effectiveRepoId
+            && (
+              (Boolean(pool) && pool!.repoIds.length === 0)
+              || (!pool && (targetProjectId === INBOX_PROJECT_ID || !targetProjectId))
+            )
+          );
+
+        // P1-9: Reject code-change dispatch into projectless non-git workspaces.
+        if (input.expectsCodeChange === true && isProjectlessTarget) {
+          return fail(
+            "VALIDATION_ERROR: expectsCodeChange=true cannot be dispatched to a projectless non-git workspace; specify a repoId or set expectsCodeChange=false.",
+          );
+        }
+
+        // P1-3: Default projectless / design-stage dispatches to expectsCodeChange=false so StateReconciler never holds them back for missing git commits.
+        const resolvedExpectsCodeChange =
+          input.expectsCodeChange !== undefined
+            ? input.expectsCodeChange
+            : (isProjectlessTarget || input.stage === "design" ? false : undefined);
 
         const managedLabels = buildManagedDispatchLabels({
           callerLabels,
           itemId,
-          ...(input.expectsCodeChange !== undefined ? { expectsCodeChange: input.expectsCodeChange } : {}),
+          taskTitle: rawTaskTitle,
+          ...(resolvedExpectsCodeChange !== undefined ? { expectsCodeChange: resolvedExpectsCodeChange } : {}),
         });
         const launchId = `dispatch-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-        const effectiveRepoId = input.repoId ?? noteRepoId ?? undefined;
 
         // P1-1: `paseo.notify.owner` is persisted atomically by `LaunchService.run()` inside per-task
         // `workspaces.create({ metadata })` (and never overwrites shared Space workspace metadata).
@@ -526,6 +643,11 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
         const queued = settled.stage === "queued";
         const workflowStage = settled.workflowStage ?? input.stage ?? settled.stage;
         const status = settled.stage;
+        if (status === "started" || status === "queued") {
+          try {
+            options.onDispatched?.({ workspaceId, agentId, itemId, title: cleanTaskTitle });
+          } catch { /* lifecycle hook must never break dispatch receipt */ }
+        }
         const message =
           status === "started"
             ? `Dispatched task ${itemId} into workspace ${workspaceId ?? "(pending)"} (agent ${agentId ?? "(pending)"}).`
@@ -538,6 +660,8 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
         const receipt = {
           launchId,
           itemId,
+          title: receiptTitle,
+          poolName,
           stage: workflowStage,
           workspaceId,
           agentId,
@@ -625,13 +749,22 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
         records = records.slice(0, 50);
 
         const liveAgents = await listLiveAgentsMap(paseo);
+        const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
         const enriched = await Promise.all(records.map(async record => {
           let live = record.agentId ? (liveAgents.get(record.agentId) ?? null) : null;
           if (!live && record.agentId) {
             live = await inspectLiveAgent(paseo, record.agentId);
           }
+          // P1-4: Surface UI-archived Spaces via daemon fallback when no live agent was found.
+          let daemonArchivedAt: string | null = null;
+          if (!live && !record.archivedAt && record.workspaceId && !isTestEnv) {
+            const daemonWs = await fetchDaemonWorkspace(record.workspaceId).catch(() => null);
+            if (daemonWs?.archivedAt) {
+              daemonArchivedAt = daemonWs.archivedAt;
+            }
+          }
           const queued = record.stage === "queued";
-          const archivedAt = live?.archivedAt ?? record.archivedAt ?? null;
+          const archivedAt = live?.archivedAt ?? record.archivedAt ?? daemonArchivedAt ?? null;
           const status = live?.status ?? (queued ? "queued" : archivedAt ? "archived" : record.stage);
           const pendingPermissionsCount = live?.pendingPermissionsCount ?? 0;
           return {
@@ -717,7 +850,7 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
             const candidate = [...liveMap.values()].find(
               a => a.workspaceId === targetWorkspaceId && !a.archivedAt && !a.labels?.["paseo.parent-agent-id"],
             );
-            targetAgentId = candidate?.id;
+            targetAgentId = candidate?.id ?? options.extraAgentIdForWorkspace?.(targetWorkspaceId) ?? undefined;
           }
           if (!targetAgentId) {
             return fail("NOT_FOUND: Unable to resolve target agentId for followup");
@@ -869,8 +1002,9 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
             );
           }
 
-          // P1-5: Refuse archiving shared Spaces while any other active (non-done) task remains in that Space.
-          if (ownership.spaceEntry) {
+          // P1-1 / P1-5: Refuse archiving shared Spaces while any active (non-done) task remains,
+          // and refuse archiving multi-task per-task Spaces while any linked task remains unfinished.
+          if (ownership.spaceEntry || ownership.linkedTaskIds.length > 1) {
             const activeTasks: Array<{ id: string; title: string; status: string }> = [];
             if (ownership.linkedTaskIds.length > 0 && typeof options.boards?.getItemsByIds === "function") {
               const found = await options.boards.getItemsByIds(ownership.linkedTaskIds, { includeDeleted: false }).catch(() => new Map());
@@ -880,33 +1014,36 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
                 }
               }
             }
-            const wfConfig = options.readWorkflowConfig ? await options.readWorkflowConfig().catch(() => null) : null;
-            if (activeTasks.length === 0 && wfConfig && wfConfig.space.mode !== "per-task" && typeof options.boards?.readAll === "function") {
-              const allBoards = await options.boards.readAll().catch(() => []);
-              const activeCount = countActiveTasksForSpace(
-                ownership.spaceEntry,
-                allBoards,
-                wfConfig.space.mode,
-                new Set(ownership.linkedTaskIds),
-              );
-              if (activeCount > 0) {
-                return fail(
-                  `ARCHIVE_BLOCKED: Shared Space ${targetWorkspaceId} still has ${activeCount} active task(s); complete or reassign them before archiving.`,
-                  {
-                    ok: false,
-                    action: "archive" as const,
-                    blocked: true,
-                    reason: "active_tasks_remain",
-                    workspaceId: targetWorkspaceId,
-                    activeTaskCount: activeCount,
-                    requiresHumanConfirmation: true,
-                  },
+            if (ownership.spaceEntry && activeTasks.length === 0) {
+              const wfConfig = options.readWorkflowConfig ? await options.readWorkflowConfig().catch(() => null) : null;
+              if (wfConfig && wfConfig.space.mode !== "per-task" && typeof options.boards?.readAll === "function") {
+                const allBoards = await options.boards.readAll().catch(() => []);
+                const activeCount = countActiveTasksForSpace(
+                  ownership.spaceEntry,
+                  allBoards,
+                  wfConfig.space.mode,
+                  new Set(ownership.linkedTaskIds),
                 );
+                if (activeCount > 0) {
+                  return fail(
+                    `ARCHIVE_BLOCKED: Shared Space ${targetWorkspaceId} still has ${activeCount} active task(s); complete or reassign them before archiving.`,
+                    {
+                      ok: false,
+                      action: "archive" as const,
+                      blocked: true,
+                      reason: "active_tasks_remain",
+                      workspaceId: targetWorkspaceId,
+                      activeTaskCount: activeCount,
+                      requiresHumanConfirmation: true,
+                    },
+                  );
+                }
               }
             }
             if (activeTasks.length > 0) {
+              const label = ownership.spaceEntry ? "Shared Space" : "Space";
               return fail(
-                `ARCHIVE_BLOCKED: Shared Space ${targetWorkspaceId} still has ${activeTasks.length} active task(s): ${activeTasks.map(t => `${t.title} (${t.status})`).join(", ")}.`,
+                `ARCHIVE_BLOCKED: ${label} ${targetWorkspaceId} still has ${activeTasks.length} active task(s): ${activeTasks.map(t => `${t.title} (${t.status})`).join(", ")}.`,
                 {
                   ok: false,
                   action: "archive" as const,
@@ -952,21 +1089,97 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
             );
           }
 
+          // P0-8: Block archiving if open design decisions await human resolution.
+          if (typeof options.designs?.statusForWorkspace === "function") {
+            const cwdKey = safety.cwd && !safety.cwd.startsWith("pn:") ? keyFromDirectory(safety.cwd) : null;
+            const designStatus = await options.designs
+              .statusForWorkspace(targetWorkspaceId, cwdKey)
+              .catch(() => null);
+            const openDecisions =
+              typeof designStatus?.totalOpenDecisions === "number"
+                ? designStatus.totalOpenDecisions
+                : (typeof designStatus?.design?.openDecisions === "number" ? designStatus.design.openDecisions : 0);
+            if (openDecisions > 0) {
+              return fail(
+                `ARCHIVE_BLOCKED: Workspace ${targetWorkspaceId} has ${openDecisions} open design decision(s) awaiting human resolution; refusing to archive without confirmation.`,
+                {
+                  ok: false,
+                  action: "archive" as const,
+                  blocked: true,
+                  reason: "open_design_decisions",
+                  workspaceId: targetWorkspaceId,
+                  openDecisions,
+                  requiresHumanConfirmation: true,
+                },
+              );
+            }
+          }
+
           // Never pass `{ force: true }` here: daemon-level checks remain active as an additional safety net.
           let archivedAt = new Date((options.now ?? Date.now)()).toISOString();
-          if (ownership.spaceEntry && options.spaces) {
-            const archivedPages = ownership.records.filter(r => r.agentId && !r.bound).length;
-            const archivedSpace = await options.spaces.archiveSpace(
-              paseo,
-              { key: ownership.spaceEntry.key },
-              "orchestrator-archive",
-              archivedPages,
-            );
-            archivedAt = archivedSpace?.updatedAt ?? archivedAt;
-          } else {
-            const archiveResult = await paseo.workspaces.ref(targetWorkspaceId).archive();
-            assertWorkspaceArchived(archiveResult);
-            archivedAt = archiveResult.archivedAt ?? archivedAt;
+          try {
+            if (ownership.spaceEntry && options.spaces) {
+              const archivedPages = ownership.records.filter(r => r.agentId && !r.bound).length;
+              const archivedSpace = await options.spaces.archiveSpace(
+                paseo,
+                { key: ownership.spaceEntry.key },
+                "orchestrator-archive",
+                archivedPages,
+              );
+              archivedAt = archivedSpace?.updatedAt ?? archivedAt;
+            } else {
+              const archiveResult = await paseo.workspaces.ref(targetWorkspaceId).archive();
+              if (!archiveResult.error && !archiveResult.archivedAt) {
+                const warningMessages = (archiveResult.warnings ?? [])
+                  .map(w => w.message.trim())
+                  .filter(Boolean);
+                const detail = warningMessages.join("; ") || "Workspace archive was blocked by warnings";
+                return fail(
+                  `ARCHIVE_BLOCKED: Workspace ${targetWorkspaceId} archive blocked by warnings: ${detail}`,
+                  {
+                    ok: false,
+                    action: "archive" as const,
+                    blocked: true,
+                    reason: "archive_warnings",
+                    workspaceId: targetWorkspaceId,
+                    warnings: warningMessages.length > 0 ? warningMessages : [detail],
+                    requiresHumanConfirmation: true,
+                  },
+                );
+              }
+              assertWorkspaceArchived(archiveResult);
+              archivedAt = archiveResult.archivedAt ?? archivedAt;
+            }
+          } catch (archiveErr) {
+            const errMsg = archiveErr instanceof Error ? archiveErr.message : String(archiveErr);
+            const errObj = archiveErr && typeof archiveErr === "object"
+              ? (archiveErr as { warnings?: unknown })
+              : null;
+            const hasWarningsField = Array.isArray(errObj?.warnings) && errObj.warnings.length > 0;
+            const looksLikeArchiveWarnings =
+              hasWarningsField
+              || /archive(?:\s+was)?\s+blocked|blocked\s+by\s+warnings?|warnings?|未确认|未提交|设计决策/i.test(errMsg);
+            if (looksLikeArchiveWarnings) {
+              const warningList = hasWarningsField
+                ? (errObj!.warnings as Array<{ message?: unknown } | string>)
+                    .map(w => (typeof w === "string" ? w : typeof w?.message === "string" ? w.message : ""))
+                    .map(s => s.trim())
+                    .filter(Boolean)
+                : [errMsg];
+              return fail(
+                `ARCHIVE_BLOCKED: Workspace ${targetWorkspaceId} archive blocked by warnings: ${errMsg}`,
+                {
+                  ok: false,
+                  action: "archive" as const,
+                  blocked: true,
+                  reason: "archive_warnings",
+                  workspaceId: targetWorkspaceId,
+                  warnings: warningList.length > 0 ? warningList : [errMsg],
+                  requiresHumanConfirmation: true,
+                },
+              );
+            }
+            throw archiveErr;
           }
           await options.launches.cancelQueuedInWorkspace(targetWorkspaceId).catch(() => undefined);
           for (const rec of ownership.records) {
@@ -974,6 +1187,12 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
               await options.launches.markArchived(rec.launchId, true).catch(() => undefined);
             }
           }
+          // P0-5: Invalidate daemon workspace cache, notify host tracker, and emit stateBus launch event.
+          invalidateDaemonWorkspaceCache(targetWorkspaceId);
+          try {
+            options.onWorkspaceArchived?.(targetWorkspaceId);
+          } catch { /* lifecycle hook must never fail an already-committed archive */ }
+          options.stateBus?.emit?.([targetWorkspaceId, "*"], "launch");
           const receipt = {
             ok: true,
             action: "archive" as const,
@@ -999,6 +1218,13 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
           };
           if (!restored.restored) {
             return fail(`RESTORE_FAILED: Unable to restore archived Space or agent (workspaceId=${restored.workspaceId ?? "-"}, agentId=${restored.agentId ?? "-"})`, payload);
+          }
+          if (restored.workspaceId) {
+            invalidateDaemonWorkspaceCache(restored.workspaceId);
+            try {
+              options.onWorkspaceRestored?.({ workspaceId: restored.workspaceId, agentId: restored.agentId });
+            } catch { /* lifecycle hook must never fail an already-committed restore */ }
+            options.stateBus?.emit?.([restored.workspaceId, "*"], "launch");
           }
           return ok(JSON.stringify(payload, null, 2), payload);
         }

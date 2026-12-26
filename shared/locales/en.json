@@ -60,6 +60,7 @@
     "digestUndone": "Reverted and locked status",
     "digestOpenHub": "Overview",
     "archiveWarnDecisions": "{{count}} open design decision(s) remain in this Space",
+    "archiveWarnActiveTasks": "{{count}} active task(s) remain in this shared Space; complete or reassign them before archiving",
     "archiveWarnDirtyGit": "This Git workspace has unsaved changes: {{detail}}",
     "archiveWarnGitTimeout": "Git cleanliness check timed out before verifying this workspace is clean; review manually before archiving",
     "chatFooterOpen": "Open task: {{title}}",

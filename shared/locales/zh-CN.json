@@ -60,6 +60,7 @@
     "digestUndone": "已撤回并锁定状态",
     "digestOpenHub": "看全局",
     "archiveWarnDecisions": "当前窗口还有 {{count}} 项未拍板的设计决策",
+    "archiveWarnActiveTasks": "该共享工作区仍有 {{count}} 项未完成的任务，请先完成或重新分配后再归档",
     "archiveWarnDirtyGit": "当前 Git 工作区存在未安全保存的改动：{{detail}}",
     "archiveWarnGitTimeout": "Git 工作区洁净检查超时，未能确认无未保存改动，请先手工核对后再归档",
     "chatFooterOpen": "打开任务：{{title}}",

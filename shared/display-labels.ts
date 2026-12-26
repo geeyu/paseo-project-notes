@@ -16,8 +16,8 @@ const EXPORT_ID_RE = /^exp-(?:[0-9a-f-]{8,}|\d{8,}[a-z0-9_-]*)$/i;
 const DESIGN_LAUNCH_ID_RE = /^design-[a-z0-9]{6,}-[0-9a-f]{6,}$/i;
 const FULL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCRATCH_DIR_RE = /^(?:notes|space|task)-[0-9a-f]{6,}$/i;
-const PREFIXED_HIGH_ENTROPY_RE = /^(?:(?:pool|prj|ag|agent|srv|turn|task|ws)_|(?:agent|launch|bind|restart)-)([a-z0-9_-]{4,})$/i;
-const PLACEHOLDER_SPACE_NAME_RE = /^(?:\u65b0\u5bf9\u8bdd|\u672a\u547d\u540d|\u672a\u547d\u540d\u4f1a\u8bdd|\u72ec\u7acb\u4f1a\u8bdd|new\s+(?:chat|session|workspace)|untitled(?:\s+session)?|managed-workspaces|reconcile|analyze)$/i;
+const PREFIXED_HIGH_ENTROPY_RE = /^(?:(?:pool|prj|ag|agent|srv|turn|task|ws)_|(?:agent|launch|bind|restart|dispatch|orchestrator)-)([a-z0-9_-]{4,})$/i;
+const PLACEHOLDER_SPACE_NAME_RE = /^(?:\u65b0\u5bf9\u8bdd|\u672a\u547d\u540d|\u672a\u547d\u540d\u4f1a\u8bdd|\u72ec\u7acb\u4f1a\u8bdd|new\s+(?:chat|session|workspace)|untitled(?:\s+session)?|managed-workspaces|design-workspaces|reconcile|analyze)$/i;
 
 const SENTINEL_IDS = new Set(["__inbox__", "__none__"]);
 
