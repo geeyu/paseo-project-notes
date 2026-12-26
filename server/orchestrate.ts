@@ -39,7 +39,14 @@ export function resolveNoteRepoId(args: {
   return chooseRepoId([args.explicit, args.noteRepoId, ...(args.poolRepoIds ?? []), args.boardProjectId, args.firstProjectId], valid);
 }
 
-export interface OrchestrationNames { pool?: string | null; poolId?: string | null }
+export interface OrchestrationNames {
+  pool?: string | null;
+  poolId?: string | null;
+  /** Authoritative server-synthesized labels merged over `stage.labels` (cannot be overridden by stage labels). */
+  extraLabels?: Readonly<Record<string, string>>;
+  /** Preferred ready provider id when caller did not pass an explicit `profileId` (e.g. `"antigravity"`). */
+  preferredProvider?: string;
+}
 
 /**
  * One session runs the configured workflow stage: the role maps to a Paseo Agent 配置, the stage's skills are resolved
@@ -60,11 +67,19 @@ export function orchestrationInput(
   if (!project && !projectless) throw new Error(t("serverLaunch.projectMissing"));
   const workflowId = input.workflow ?? config.workflows.default;
   const { stage } = resolveStage(config, workflowId, input.stage);
+  const isReadyProvider = (providerId: string) =>
+    options.providers.some(provider => provider.id === providerId && provider.status === "ready" && provider.models.length > 0);
   let preset = input.profileId ? options.agents.find(value => value.id === input.profileId) : undefined;
-  if (!preset) {
+  const preferredReadyProvider = !preset && names.preferredProvider
+    ? options.providers.find(value => value.id === names.preferredProvider && value.status === "ready" && value.models.length > 0)
+    : undefined;
+  if (!preset && preferredReadyProvider) {
+    preset = options.agents.find(agent => agent.provider === preferredReadyProvider.id);
+  }
+  if (!preset && !preferredReadyProvider) {
     // Preference order puts ready Agents first, so an auto/empty/legacy role falls back to the first ready profile.
     const readyIds = new Set(options.agents
-      .filter(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0))
+      .filter(agent => isReadyProvider(agent.provider))
       .map(agent => agent.id));
     const ordered = [...readyIds, ...options.agents.filter(agent => !readyIds.has(agent.id)).map(agent => agent.id)];
     const resolved = resolveStageProfileId(stage, config.roles, ordered);
@@ -72,7 +87,8 @@ export function orchestrationInput(
   }
   const provider = preset
     ? options.providers.find(value => value.id === preset!.provider && value.status === "ready" && value.models.length > 0)
-    : options.providers.find(value => value.status === "ready" && value.models.length > 0);
+    : preferredReadyProvider
+      ?? options.providers.find(value => value.status === "ready" && value.models.length > 0);
   if (!provider) throw new Error(preset ? `${t("serverLaunch.providerUnavailable")} (${preset.provider})` : t("serverLaunch.providerUnavailable"));
   const model = provider.models.find(value => value.id === preset?.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
   const modeId = preset?.modeId ?? provider.defaultModeId;
@@ -116,6 +132,9 @@ export function orchestrationInput(
   const basePrompt = designDoc ? promptWithDesignDoc(fullPrompt, designDoc, PROMPT_LIMIT) : clipPrompt(fullPrompt, PROMPT_LIMIT);
   const briefBlock = designBriefBlock(input.brief ?? "");
   const prompt = briefBlock ? `${clipPrompt(basePrompt, Math.max(0, PROMPT_LIMIT - briefBlock.length))}${briefBlock}` : basePrompt;
+  const mergedLabels = (stage.labels || (names.extraLabels && Object.keys(names.extraLabels).length > 0))
+    ? { ...(stage.labels ?? {}), ...(names.extraLabels ?? {}) }
+    : undefined;
   return {
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,
@@ -131,7 +150,7 @@ export function orchestrationInput(
     model: model.id,
     modeId: modeId || null,
     thinkingOptionId: thinkingOptionId || null,
-    ...(stage.labels ? { labels: stage.labels } : {}),
+    ...(mergedLabels ? { labels: mergedLabels } : {}),
     defId: workflowId,
     workflowStage: stage.id,
     workflowVersion: config.version,
@@ -144,21 +163,39 @@ export function orchestrationInput(
  * A prompt or idea starts as a normal session, not a workflow stage: its own text is the task. The first ready
  * configured Agent is used; the note's repository already decided the workspace.
  */
-export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions): LaunchInput {
+export function noteLaunchInput(
+  input: OrchestrateInput,
+  note: BoardItem,
+  options: LaunchOptions,
+  extra: Pick<OrchestrationNames, "extraLabels" | "preferredProvider"> = {},
+): LaunchInput {
   const project = options.project;
   const projectless = !project && (input.repoId === NO_REPO_ID || options.projects.length === 0);
   if (!project && !projectless) throw new Error(t("serverLaunch.projectMissing"));
   const agents = options.agents;
+  const isReadyProvider = (providerId: string) =>
+    options.providers.some(provider => provider.id === providerId && provider.status === "ready" && provider.models.length > 0);
   const explicit = input.profileId ? agents.find(agent => agent.id === input.profileId) : undefined;
-  const preset = (explicit && options.providers.some(provider => provider.id === explicit.provider && provider.status === "ready" && provider.models.length > 0) ? explicit
-    : agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0))) ?? null;
+  const preferredReadyProvider = !explicit && extra.preferredProvider
+    ? options.providers.find(value => value.id === extra.preferredProvider && value.status === "ready" && value.models.length > 0)
+    : undefined;
+  const preferred = preferredReadyProvider
+    ? agents.find(agent => agent.provider === preferredReadyProvider.id)
+    : undefined;
+  const preset = (explicit && isReadyProvider(explicit.provider)
+    ? explicit
+    : preferredReadyProvider
+      ? preferred
+      : agents.find(agent => isReadyProvider(agent.provider))) ?? null;
   const provider = preset
     ? options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0)
-    : options.providers.find(value => value.status === "ready" && value.models.length > 0);
+    : preferredReadyProvider
+      ?? options.providers.find(value => value.status === "ready" && value.models.length > 0);
   if (!provider) throw new Error(t("serverLaunch.ompUnavailable"));
   const model = provider.models.find(value => value.id === preset?.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
   const modeId = preset?.modeId ?? provider.defaultModeId;
   const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset?.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
+  const extraLabels = extra.extraLabels && Object.keys(extra.extraLabels).length > 0 ? { ...extra.extraLabels } : undefined;
   return {
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,
@@ -172,5 +209,6 @@ export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, option
     model: model.id,
     modeId: modeId || null,
     thinkingOptionId: thinkingOptionId || null,
+    ...(extraLabels ? { labels: extraLabels } : {}),
   };
 }

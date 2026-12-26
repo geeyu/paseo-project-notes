@@ -1,9 +1,11 @@
 import { t } from "../shared/text";
 import { t as i18nT } from "../shared/i18n";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import pLimit from "p-limit";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -20,6 +22,7 @@ import { ProjectDirectory, withTimeout } from "./dashboard";
 import { BoardStore, defaultStorageRoot, pluginDataRoot } from "./store";
 import { acquireFileLock, isFileLockHeld, withFileLock } from "./file-lock";
 import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
+import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { resolveNoteRepoId } from "./orchestrate";
 import { keyFromDirectory } from "./canvas/paths";
@@ -53,6 +56,35 @@ import {
 } from "./launch-bind";
 
 export { agentPresets, clearProviderCatalogs, loadLaunchOptions, syntheticLinkLaunchId, type AgentPreset };
+
+const execFileAsync = promisify(execFile);
+
+/** Best-effort short HEAD probe used to seed `WORKSPACE_META_KEYS.LAST_HEAD` on fresh Space creation. */
+async function probeGitHeadShort(cwd: string | null | undefined): Promise<string | null> {
+  if (!cwd || cwd.startsWith("pn:")) return null;
+  try {
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--short=12", "HEAD"], {
+      cwd,
+      timeout: 2_000,
+      maxBuffer: 64 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+      encoding: "utf8",
+    });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export interface WorkspaceOwnershipInfo {
+  workspaceId: string;
+  records: LaunchRecord[];
+  hasBoundRecord: boolean;
+  hasManagedJournal: boolean;
+  isPluginManaged: boolean;
+  spaceEntry: SpaceEntry | null;
+  linkedTaskIds: string[];
+}
 
 type Paseo = PluginHandlerContext["paseo"];
 const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
@@ -560,6 +592,12 @@ export class LaunchService {
             const title = spaceTitle(config, { poolName: input.poolName ?? null, repoName: project?.name ?? null, title: input.title, projectId: project?.id ?? null, poolId: spacePoolId, repoId: project?.id ?? null });
             let createdHandle: PaseoWorkspaceHandle | null = null;
             const spaceIsolation = project ? config.space.isolation : "managed";
+            const baselineHead = project?.path ? await probeGitHeadShort(project.path) : null;
+            const sharedMeta: Record<string, string> = {
+              ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
+              ...(baselineHead ? { [WORKSPACE_META_KEYS.LAST_HEAD]: baselineHead } : {}),
+            };
+            const hasSharedMeta = Object.keys(sharedMeta).length > 0;
             const ensured = await this.spaces.ensureSpace(paseo, config, {
               key, projectId: project?.id ?? null, projectPath: project?.path ?? null, projectKind: project?.kind ?? null, poolId: spacePoolId, poolName: input.poolName ?? null,
               repoName: project?.name ?? null, title, isolation: spaceIsolation,
@@ -569,7 +607,7 @@ export class LaunchService {
                 const created = await createManagedWorkspace(paseo, {
                   idempotencyKey,
                   title: workspaceTitle,
-                  ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
+                  ...(hasSharedMeta ? { metadata: sharedMeta } : {}),
                   scratchFolder: "managed-workspaces",
                   scratchPrefix: "space",
                   suffix,
@@ -579,7 +617,7 @@ export class LaunchService {
               }
               createdHandle = await paseo.workspaces.create({
                 idempotencyKey, title: workspaceTitle,
-                ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
+                ...(hasSharedMeta ? { metadata: sharedMeta } : {}),
                 source: isolation === "worktree" ? {
                   kind: "worktree", projectId: project.id, cwd: project.path,
                   action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
@@ -620,13 +658,23 @@ export class LaunchService {
         });
       } else {
         const suffix = launchSuffix(input.launchId);
+        // P1-1: Atomically attach `paseo.notify.owner` (only for per-task workspaces, never polluting shared Spaces)
+        // and seed `WORKSPACE_META_KEYS.LAST_HEAD` at creation time so first-turn commit detection has a baseline.
+        const notifyOwner = input.labels?.["paseo.notify.owner"]?.trim() || null;
+        const baselineHead = project?.path ? await probeGitHeadShort(project.path) : null;
+        const perTaskMeta: Record<string, string> = {
+          ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
+          ...(notifyOwner ? { "paseo.notify.owner": notifyOwner } : {}),
+          ...(baselineHead ? { [WORKSPACE_META_KEYS.LAST_HEAD]: baselineHead } : {}),
+        };
+        const hasPerTaskMeta = Object.keys(perTaskMeta).length > 0;
         // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
         let agentWorkspace: PaseoWorkspaceHandle;
         if (!project || input.isolation === "managed") {
           const created = await createManagedWorkspace(paseo, {
             idempotencyKey: `project-notes:${input.launchId}:workspace`,
             title: input.title,
-            ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
+            ...(hasPerTaskMeta ? { metadata: perTaskMeta } : {}),
             scratchFolder: "managed-workspaces",
             scratchPrefix: "task",
             suffix,
@@ -636,7 +684,7 @@ export class LaunchService {
           agentWorkspace = await paseo.workspaces.create({
             idempotencyKey: `project-notes:${input.launchId}:workspace`,
             title: input.title,
-            ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
+            ...(hasPerTaskMeta ? { metadata: perTaskMeta } : {}),
             source: input.isolation === "worktree" ? {
               kind: "worktree", projectId: project.id, cwd: project.path,
               action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
@@ -646,11 +694,15 @@ export class LaunchService {
         }
         record.workspaceId = agentWorkspace.id; record.stage = "workspace_ready"; await this.save(record);
         if (realPoolId) await this.links.setSpaceProject(agentWorkspace.id, realPoolId).catch(() => undefined);
+        const wsDir = agentWorkspace.directory ?? agentWorkspace.current?.()?.workspaceDirectory ?? null;
+        const actualHead = (wsDir && wsDir !== project?.path ? await probeGitHeadShort(wsDir) : null) ?? baselineHead;
         // The canvas keys off the Space, not the agent: recreating the agent keeps this id, so a relaunch cannot orphan it.
         try {
           await paseo.workspaces.ref(record.workspaceId ?? "").setMetadata({
             "design.key": `note-${input.itemId}`,
             ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
+            ...(notifyOwner ? { "paseo.notify.owner": notifyOwner } : {}),
+            ...(actualHead ? { [WORKSPACE_META_KEYS.LAST_HEAD]: actualHead } : {}),
           });
         } catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
         await this.createPage(record, input, prepared, agentWorkspace);
@@ -1156,6 +1208,88 @@ export class LaunchService {
       }
     }
     return listed;
+  }
+
+  /** Exact single-record lookup by launchId (never affected by the 500-record list cap). */
+  async getRecordByLaunchId(launchId: string): Promise<LaunchRecord | null> {
+    const journal = await this.read(launchId).catch(() => null);
+    if (!journal) return null;
+    const effectiveStage = PENDING_STAGES.has(journal.stage) && !this.active.has(journal.launchId) && !this.accepting.has(journal.launchId)
+      ? ("uncertain" as const)
+      : journal.stage;
+    return {
+      launchId: journal.launchId,
+      itemId: journal.itemId ?? null,
+      stage: effectiveStage,
+      workspaceId: journal.workspaceId,
+      agentId: journal.agentId,
+      error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100),
+      at: journal.createdAt ?? new Date().toISOString(),
+      archivedAt: journal.archivedAt ?? null,
+      bound: journal.bound,
+      ...(journal.spaceId !== undefined ? { spaceId: journal.spaceId } : {}),
+      ...(journal.pageId !== undefined ? { pageId: journal.pageId } : {}),
+      ...(journal.defId !== undefined ? { defId: journal.defId } : {}),
+      ...(journal.workflowStage !== undefined ? { workflowStage: journal.workflowStage } : {}),
+      ...(journal.workflowVersion !== undefined ? { workflowVersion: journal.workflowVersion } : {}),
+    };
+  }
+
+  /**
+   * Unbounded ownership & binding inspection for one `workspaceId` across ALL launch journals (`launches/*.json`),
+   * `spaces.json`, and `links.json` (`space_task` edges). Never truncates at 500 records.
+   */
+  async inspectWorkspaceOwnership(workspaceId: string): Promise<WorkspaceOwnershipInfo> {
+    const wsId = workspaceId.trim();
+    const [scanned, spaceTaskEdges, spacesFile] = await Promise.all([
+      this.scanRecords(),
+      this.links.list({ relation: "space_task", fromType: "space", fromId: wsId }).catch(() => []),
+      this.spaces.read().catch(() => ({ version: 1 as const, entries: {} as Record<string, SpaceEntry>, log: [] })),
+    ]);
+    const matchingJournals = scanned
+      .filter(record => record.workspaceId === wsId)
+      .map(record =>
+        PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId)
+          ? { ...record, stage: "uncertain" as const }
+          : record,
+      );
+    const spaceEntry = Object.values(spacesFile.entries).find(entry => entry.workspaceId === wsId) ?? null;
+    const hasManagedJournal = matchingJournals.some(r => r.bound !== true);
+    const isPluginManaged = hasManagedJournal || Boolean(spaceEntry);
+    const coveredTaskIds = new Set(matchingJournals.map(r => r.itemId).filter((id): id is string => Boolean(id)));
+    const synthetic: LaunchRecord[] = [];
+    for (const edge of spaceTaskEdges) {
+      if (!edge.toId || coveredTaskIds.has(edge.toId)) continue;
+      coveredTaskIds.add(edge.toId);
+      // Only treat orphan `space_task` links as manually bound (`bound: true`) on non-plugin-managed workspaces;
+      // subtasks created inside a plugin-managed Space via `pm_task(create, bindCurrentSpace=true)` remain managed.
+      synthetic.push({
+        launchId: syntheticLinkLaunchId(wsId, edge.toId),
+        itemId: edge.toId,
+        stage: "started",
+        workspaceId: wsId,
+        agentId: null,
+        error: null,
+        at: edge.createdAt,
+        archivedAt: null,
+        bound: !isPluginManaged,
+      });
+    }
+    const records = [...matchingJournals, ...synthetic];
+    const hasBoundRecord = records.some(r => r.bound === true);
+    const linkedTaskIds = [...new Set([
+      ...records.map(r => r.itemId).filter((id): id is string => Boolean(id)),
+      ...spaceTaskEdges.map(e => e.toId).filter((id): id is string => Boolean(id)),
+    ])];
+    return {
+      workspaceId: wsId,
+      records,
+      hasBoundRecord,
+      hasManagedJournal,
+      isPluginManaged,
+      spaceEntry,
+      linkedTaskIds,
+    };
   }
 
   /** All task ids linked to a workspace via launch journals (used by reconciler to merge with links.json). */

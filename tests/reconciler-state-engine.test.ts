@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AdminService } from "../server/admin-service";
 import { designDir, PathError } from "../server/canvas/paths";
@@ -9,7 +11,7 @@ import { undoReconcileDesignInputSchema, reopenDecisionRpc } from "../shared/rec
 import { LaunchService } from "../server/launch";
 import { TaskLifecycle } from "../server/lifecycle";
 import { LinkStore } from "../server/links";
-import { buildReconcilePrompt, reconcilePlanSchema, StateReconciler } from "../server/reconciler";
+import { buildReconcilePrompt, probeGitVerificationSignals, reconcilePlanSchema, StateReconciler } from "../server/reconciler";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
@@ -753,5 +755,544 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(fallbackReadAll).not.toHaveBeenCalled();
     expect(fallbackGetItem).toHaveBeenCalledWith(peerTask1.task!.id);
     expect(fallbackGetItem).toHaveBeenCalledWith(peerTask2.task!.id);
+  });
+
+  it("collects zero-token deterministic verification signals (deleted tests, added skips, failed tool calls) and blocks auto-done when no code changed and recent execution failed", async () => {
+    const execFileAsync = promisify(execFile);
+    const { dir, env, boards, taxonomy, links, stateBus } = await makeEnv();
+    const repoDir = path.join(dir, "verify-repo");
+    await mkdir(path.join(repoDir, "tests"), { recursive: true });
+    const runGit = (args: string[]) => execFileAsync("git", args, {
+      cwd: repoDir,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    });
+    await runGit(["init", "--initial-branch=main"]);
+    await writeFile(path.join(repoDir, "tests", "auth.test.ts"), "test('ok', () => expect(1).toBe(1));\n", "utf8");
+    await writeFile(path.join(repoDir, "tests", "billing_test.go"), "package billing\nfunc TestPay(t *testing.T) {}\n", "utf8");
+    await runGit(["add", "."]);
+    await runGit(["commit", "-m", "initial tests"]);
+
+    // Delete one test file and inject `.skip` / `t.Skip` into another
+    await rm(path.join(repoDir, "tests", "auth.test.ts"));
+    await writeFile(
+      path.join(repoDir, "tests", "billing_test.go"),
+      "package billing\nfunc TestPay(t *testing.T) {\n  t.Skip(\"flaky\")\n}\n",
+      "utf8",
+    );
+    const signals = await probeGitVerificationSignals(repoDir);
+    expect(signals.deletedTestFiles).toContain("tests/auth.test.ts");
+    expect(signals.addedTestSkips).toEqual([
+      expect.objectContaining({ file: "tests/billing_test.go", line: expect.stringContaining("t.Skip") }),
+    ]);
+
+    // Verify prompt includes Deterministic Verification Evidence section
+    const promptWithEvidence = buildReconcilePrompt({
+      workspaceId: "wks_det",
+      agentId: "ag_det",
+      cwd: repoDir,
+      repoId: "prj_code",
+      git: { branch: "main", headCommit: "abc1234", changedFiles: 0, changedPaths: [], repoName: "verify-repo" },
+      commitChanged: false,
+      deterministicFacts: {
+        hasEffectiveCodeChange: false,
+        hasNewCommit: false,
+        hasGitDiff: false,
+        lastToolCallFailed: true,
+        lastExecFailed: true,
+        lastFailureDetail: "vitest exited with code 1",
+        deletedTestFiles: signals.deletedTestFiles,
+        addedTestSkips: signals.addedTestSkips,
+        expectsCodeChangeLabel: true,
+      },
+      excerpts: [],
+      linkedTasks: [],
+      linkedDesigns: [],
+    }, []);
+    expect(promptWithEvidence).toContain("## Deterministic Verification Evidence");
+    expect(promptWithEvidence).toContain("lastToolCallFailed=true");
+    expect(promptWithEvidence).toContain("tests/auth.test.ts");
+    expect(promptWithEvidence).toContain("t.Skip");
+
+    // Hard guardrail Case 1: explicit `paseo.expects-code-change="true"` + no commit/diff + failed last tool call -> blocks `done`, keeps `doing`
+    const codeTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "det-code-task-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Fix payment retry bug",
+          body: "",
+          status: "doing",
+          workType: "bug",
+          priority: "high",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_guard_fail", toType: "task", toId: codeTask.itemId });
+
+    const failingTimelinePaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_guard_fail", workspaceDirectory: "/nonexistent/repo", projectId: "prj_code" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: {
+        list: async () => ({
+          entries: [{
+            agent: {
+              id: "ag-fail-1",
+              workspaceId: "wks_guard_fail",
+              status: "idle",
+              labels: { "paseo.expects-code-change": "true" },
+              updatedAt: "2026-12-26T05:00:00.000Z",
+            },
+          }],
+        }),
+        ref: () => ({
+          current: () => ({ status: "idle", labels: { "paseo.expects-code-change": "true" }, metadata: {} }),
+          timeline: {
+            refetch: async () => ({
+              entries: [
+                { item: { type: "user_message", text: "Fix the payment retry bug" } },
+                { item: { type: "tool_result", name: "run_command", isError: true, exitCode: 1, text: "npm test failed" } },
+                { item: { type: "assistant_message", text: "Done! Everything looks fixed and ready to ship to production." } },
+              ],
+            }),
+          },
+        }),
+      },
+    } as never;
+
+    const guardReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "main", headCommit: "111111111111", changedFiles: 0, changedPaths: [], repoName: "verify-repo" }),
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{
+          taskId: codeTask.itemId,
+          status: "done",
+          autoSummary: "Assistant claimed everything is fixed",
+        }],
+        designUpdates: [],
+      }),
+    });
+
+    await guardReconciler.reconcileWorkspace({
+      workspaceId: "wks_guard_fail",
+      agentId: "ag-fail-1",
+      paseo: failingTimelinePaseo,
+    });
+    const afterBlocked = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === codeTask.itemId)!;
+    expect(afterBlocked.status).toBe("doing");
+    expect(afterBlocked.autoSummary).toMatch(/未见客观代码变更|no objective code change/i);
+
+    // Hard guardrail Case 2: No explicit label, but linked code repo (`repoId`) + non-doc workType -> ALSO blocks `done`
+    const repoTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "det-code-task-2",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Implement webhook signature check",
+          body: "",
+          status: "doing",
+          workType: "requirement",
+          priority: "normal",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_guard_repo", toType: "task", toId: repoTask.itemId });
+    const repoFailReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "main", headCommit: "222222222222", changedFiles: 0, changedPaths: [], repoName: "verify-repo" }),
+      probeDeterministicFacts: async () => ({
+        hasNewCommit: false,
+        hasGitDiff: false,
+        lastToolCallFailed: true,
+        lastFailureDetail: "tsc failed with 3 errors",
+        expectsCodeChangeLabel: null,
+      }),
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: repoTask.itemId, status: "done", autoSummary: "Claimed complete" }],
+        designUpdates: [],
+      }),
+    });
+    await repoFailReconciler.reconcileWorkspace({ workspaceId: "wks_guard_repo" });
+    const afterRepoBlocked = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === repoTask.itemId)!;
+    expect(afterRepoBlocked.status).toBe("doing");
+    expect(afterRepoBlocked.autoSummary).toContain("tsc failed with 3 errors");
+
+    // Control Case 3: Pure research/docs task (`expectsCodeChangeLabel=false`) with no test regression IS allowed to transition to `done`
+    const docTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "det-doc-task-3",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Architecture RFC research",
+          body: "",
+          status: "doing",
+          workType: "chore",
+          priority: "normal",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_guard_doc", toType: "task", toId: docTask.itemId });
+    const docReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "main", headCommit: "333333333333", changedFiles: 0, changedPaths: [], repoName: "verify-repo" }),
+      probeDeterministicFacts: async () => ({
+        hasNewCommit: false,
+        hasGitDiff: false,
+        lastToolCallFailed: true,
+        expectsCodeChangeLabel: false,
+      }),
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: docTask.itemId, status: "done", autoSummary: "Research notes finalized" }],
+        designUpdates: [],
+      }),
+    });
+    await docReconciler.reconcileWorkspace({ workspaceId: "wks_guard_doc" });
+    const afterDoc = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === docTask.itemId)!;
+    expect(afterDoc.status).toBe("done");
+  });
+
+  it("blocks verbal-only fake done without tool failure, prevents read_file from washing out test failure, detects staged skips without non-test false positives, reads labels after timeline.refetch, and allows real first-turn commits (P0-5/P1-4/P2)", async () => {
+    const execFileAsync = promisify(execFile);
+    const { dir, env, boards, taxonomy, links, stateBus } = await makeEnv();
+    const repoDir = path.join(dir, "p05-repo");
+    await mkdir(path.join(repoDir, "tests"), { recursive: true });
+    await mkdir(path.join(repoDir, "docs"), { recursive: true });
+    const runGit = (cwd: string, args: string[]) => execFileAsync("git", args, {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    });
+    await runGit(repoDir, ["init", "--initial-branch=main"]);
+    await writeFile(path.join(repoDir, "docs", "guide.md"), "# Guide\n", "utf8");
+    await writeFile(path.join(repoDir, "tests", "staged.spec.ts"), "test('pay', () => expect(1).toBe(1));\n", "utf8");
+    await runGit(repoDir, ["add", "."]);
+    await runGit(repoDir, ["commit", "-m", "initial"]);
+
+    // 1. P1-4: `.skip` inside a NON-test markdown file + huge non-test diff (>600KB) MUST NOT trigger false positive,
+    //    while a STAGED `.skip` inside `tests/staged.spec.ts` MUST be detected!
+    await writeFile(path.join(repoDir, "docs", "guide.md"), `${"x".repeat(620_000)}\nit.skip("docs example")\n`, "utf8");
+    await writeFile(path.join(repoDir, "tests", "staged.spec.ts"), "it.skip('pay', () => expect(1).toBe(1));\n", "utf8");
+    await runGit(repoDir, ["add", "tests/staged.spec.ts"]);
+    const stagedSignals = await probeGitVerificationSignals(repoDir);
+    expect(stagedSignals.addedTestSkips).toEqual([
+      expect.objectContaining({ file: "tests/staged.spec.ts", line: expect.stringContaining("it.skip") }),
+    ]);
+    expect(stagedSignals.addedTestSkips.some(s => s.file.includes("guide.md"))).toBe(false);
+
+    // Reset repo clean for next checks
+    await runGit(repoDir, ["reset", "--hard", "HEAD"]);
+
+    // 2. P0-5a + P2: Verbal-only fake completion (NO commit, NO diff, NO tool failure!) + labels populated ONLY after timeline.refetch()
+    const verbalTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "p05-verbal-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Refactor auth token parser",
+          body: "",
+          status: "doing",
+          workType: "requirement",
+          priority: "normal",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_verbal", toType: "task", toId: verbalTask.itemId });
+
+    let timelineFetched = false;
+    const postTimelineLabelPaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_verbal", workspaceDirectory: repoDir, projectId: "prj_code" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: {
+        list: async () => ({ entries: [] }),
+        ref: () => ({
+          current: () => (timelineFetched
+            ? { status: "idle", labels: { "paseo.expects-code-change": "true" }, metadata: {} }
+            : null),
+          timeline: {
+            refetch: async () => {
+              timelineFetched = true;
+              return {
+                entries: [
+                  { item: { type: "user_message", text: "Refactor auth token parser" } },
+                  { item: { type: "tool_result", name: "read_file", isError: false, text: "file contents" } },
+                  { item: { type: "assistant_message", text: "All done! Refactoring completed successfully." } },
+                ],
+              };
+            },
+          },
+        }),
+      },
+    } as never;
+
+    let observedExpectsLabel: boolean | null | undefined;
+    const verbalReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      planWithLlm: async probe => {
+        observedExpectsLabel = probe.deterministicFacts?.expectsCodeChangeLabel;
+        return {
+          shouldRegisterTask: false,
+          taskUpdates: [{ taskId: verbalTask.itemId, status: "done", autoSummary: "Refactored parser" }],
+          designUpdates: [],
+        };
+      },
+    });
+    await verbalReconciler.reconcileWorkspace({ workspaceId: "wks_verbal", agentId: "ag-verbal", paseo: postTimelineLabelPaseo });
+    expect(observedExpectsLabel).toBe(true);
+    const afterVerbal = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === verbalTask.itemId)!;
+    expect(afterVerbal.status).toBe("doing");
+    expect(afterVerbal.autoSummary).toMatch(/未见客观代码变更|no objective code change/i);
+
+    // 3. P0-5b: Failing test (`run_command` exitCode=1) followed by `read_file` success WITH git diff -> MUST STILL block `done`!
+    const washTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "p05-wash-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Fix retry backoff",
+          body: "",
+          status: "doing",
+          workType: "bug",
+          priority: "high",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_wash", toType: "task", toId: washTask.itemId });
+    const washPaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_wash", workspaceDirectory: repoDir, projectId: "prj_code" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: {
+        list: async () => ({ entries: [] }),
+        ref: () => ({
+          current: () => ({ status: "idle", labels: { "paseo.expects-code-change": "true" }, metadata: {} }),
+          timeline: {
+            refetch: async () => ({
+              entries: [
+                { item: { type: "tool_result", name: "run_command", isError: true, exitCode: 1, text: "FAIL: 2 tests failed" } },
+                { item: { type: "tool_result", name: "read_file", isError: false, text: "read retry.ts" } },
+                { item: { type: "assistant_message", text: "Fixed retry backoff!" } },
+              ],
+            }),
+          },
+        }),
+      },
+    } as never;
+
+    const washReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "main", headCommit: "aaaa11112222", changedFiles: 2, changedPaths: ["retry.ts", "retry.test.ts"], repoName: "p05-repo" }),
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: washTask.itemId, status: "done", autoSummary: "Fixed retry backoff" }],
+        designUpdates: [],
+      }),
+    });
+    await washReconciler.reconcileWorkspace({ workspaceId: "wks_wash", agentId: "ag-wash", paseo: washPaseo });
+    const afterWash = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === washTask.itemId)!;
+    expect(afterWash.status).toBe("doing");
+    expect(afterWash.autoSummary).toContain("FAIL: 2 tests failed");
+
+    // 4. P0-5c: Real first-turn commit on a branch off `main` (NO prior LAST_HEAD!) + passing test -> MUST allow `done`!
+    const wtDir = path.join(dir, "p05-wt-first-turn");
+    await runGit(repoDir, ["worktree", "add", "-b", "notes/first-turn", wtDir, "main"]);
+    const firstTurnTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "p05-first-turn-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Add health endpoint",
+          body: "",
+          status: "doing",
+          workType: "requirement",
+          priority: "normal",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_first_turn", toType: "task", toId: firstTurnTask.itemId });
+    await writeFile(path.join(wtDir, "health.ts"), "export const health = () => 'ok';\n", "utf8");
+    await runGit(wtDir, ["add", "health.ts"]);
+    await runGit(wtDir, ["commit", "-m", "feat: add health endpoint"]);
+
+    const firstTurnPaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_first_turn", workspaceDirectory: wtDir, projectId: "prj_code" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: {
+        list: async () => ({ entries: [] }),
+        ref: () => ({
+          current: () => ({ status: "idle", labels: { "paseo.expects-code-change": "true" }, metadata: {} }),
+          timeline: {
+            refetch: async () => ({
+              entries: [
+                { item: { type: "tool_result", name: "run_command", isError: false, exitCode: 0, text: "All tests passed" } },
+                { item: { type: "assistant_message", text: "Added health endpoint and verified tests pass." } },
+              ],
+            }),
+          },
+        }),
+      },
+    } as never;
+
+    const firstTurnReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: firstTurnTask.itemId, status: "done", autoSummary: "Added health endpoint" }],
+        designUpdates: [],
+      }),
+    });
+    await firstTurnReconciler.reconcileWorkspace({ workspaceId: "wks_first_turn", agentId: "ag-first", paseo: firstTurnPaseo });
+    const afterFirstTurn = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === firstTurnTask.itemId)!;
+    expect(afterFirstTurn.status).toBe("done");
+
+    // 5. P1-B: Real Paseo projected `ToolCallTimelineItem` (`detail: { type: "shell", exitCode: 1 }` followed by
+    //    `detail: { type: "fetch" }`) MUST retain `lastExecFailed=true` and block `done` even with git diff!
+    const projectedTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "p1b-projected-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Fix GraphQL resolver",
+          body: "",
+          status: "doing",
+          workType: "bug",
+          priority: "high",
+          pinned: false,
+          repoId: "prj_code",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_projected", toType: "task", toId: projectedTask.itemId });
+    const projectedPaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_projected", workspaceDirectory: repoDir, projectId: "prj_code" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: {
+        list: async () => ({ entries: [] }),
+        ref: () => ({
+          current: () => ({ status: "idle", labels: { "paseo.expects-code-change": "true" }, metadata: {} }),
+          timeline: {
+            refetch: async () => ({
+              entries: [
+                {
+                  item: {
+                    type: "tool_call",
+                    name: "Bash",
+                    status: "completed",
+                    detail: { type: "shell", command: "npm test", exitCode: 1, output: "AssertionError in resolver.test.ts" },
+                  },
+                },
+                {
+                  item: {
+                    type: "tool_call",
+                    name: "WebFetch",
+                    status: "completed",
+                    detail: { type: "fetch", url: "https://example.com/docs" },
+                  },
+                },
+                { item: { type: "assistant_message", text: "Done fixing the GraphQL resolver." } },
+              ],
+            }),
+          },
+        }),
+      },
+    } as never;
+
+    const projectedReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "main", headCommit: "bbbb33334444", changedFiles: 1, changedPaths: ["resolver.ts"], repoName: "p05-repo" }),
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: projectedTask.itemId, status: "done", autoSummary: "Fixed GraphQL resolver" }],
+        designUpdates: [],
+      }),
+    });
+    await projectedReconciler.reconcileWorkspace({ workspaceId: "wks_projected", agentId: "ag-projected", paseo: projectedPaseo });
+    const afterProjected = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === projectedTask.itemId)!;
+    expect(afterProjected.status).toBe("doing");
+    expect(afterProjected.autoSummary).toContain("AssertionError in resolver.test.ts");
   });
 });

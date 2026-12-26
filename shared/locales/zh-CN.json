@@ -60,6 +60,8 @@
     "digestUndone": "已撤回并锁定状态",
     "digestOpenHub": "看全局",
     "archiveWarnDecisions": "当前窗口还有 {{count}} 项未拍板的设计决策",
+    "archiveWarnDirtyGit": "当前 Git 工作区存在未安全保存的改动：{{detail}}",
+    "archiveWarnGitTimeout": "Git 工作区洁净检查超时，未能确认无未保存改动，请先手工核对后再归档",
     "chatFooterOpen": "打开任务：{{title}}",
     "chatFooterRequirement": "需求",
     "chatFooterBug": "缺陷",
@@ -938,7 +940,10 @@
     "workspaceChangesToDoing": "工作区已有代码改动（{{count}} 个文件），自动推进为进行中",
     "workspaceChangesWithCommitToDoing": "工作区已有代码改动（{{count}} 个文件 / 新提交），自动推进为进行中",
     "workspaceCodingImplementing": "关联工作区已开始编码（{{count}} 个文件变更）",
-    "manualTaskCreatedReason": "根据当前 Space 的讨论与改动自动登记任务"
+    "manualTaskCreatedReason": "根据当前 Space 的讨论与改动自动登记任务",
+    "blockedDoneNoCodeChange": "未见客观代码变更（无新提交且无代码改动），已拦截自动完成并保持进行中",
+    "blockedDoneExecFailed": "最近执行或验证工具调用失败，已拦截自动完成并保持进行中",
+    "blockedDoneTestRegression": "检测到测试被删除或新增跳过标记（{{detail}}），已拦截自动完成并保持进行中"
   },
   "files": {
     "title": "关联文件（{{count}}）",

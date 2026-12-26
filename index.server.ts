@@ -53,6 +53,8 @@ import { workspaceRoot } from "./server/canvas/workspace";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { createAdminTools } from "./server/admin-tools";
+import { createOrchestrationTools, isAuthorizedOrchestrator, type OrchestrateNoteServerOptions } from "./server/orchestration-tools";
+import { checkGitWorkspaceClean } from "./server/git-gate";
 import type { AdminServiceDeps } from "./server/admin-service";
 import { checkPoolDeletable, cleanupDeletedPoolData, syncSingleTaskDesignsToPool } from "./server/admin/board-ops";
 import { LinkStore } from "./server/links";
@@ -328,6 +330,50 @@ export default function contribute(server: PluginServerContext) {
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
   const deferred = new DeferredSend({ file: join(pluginDataRoot(), "deferred-send.json"), capabilities: paseo => readSendCapabilitiesFromPaseo(paseo) });
+  const orchestrateNote = async (
+    input: OrchestrateInput,
+    paseo: PluginHandlerContext["paseo"],
+    serverOpts?: OrchestrateNoteServerOptions,
+  ) => {
+    const board = await store.read(input.sourceProjectId);
+    const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
+    if (!note) throw new Error(t("serverLaunch.noteMissing"));
+    const listed = await projects.list(paseo);
+    const valid = new Set(listed.map(project => project.projectId));
+    // The taxonomy file already exists once the board is open; reading it directly avoids scanning every board on a start.
+    const library = await taxonomy.read();
+    const pool = library.pools.find(value => value.id === (note.poolId ?? note.projectId));
+    // Explicit choice (including NO_REPO_ID for projectless launch), then the note's own repository, then the
+    // pool's bound repos, then a legacy repo board id. When no repo applies (explicit NO_REPO_ID, 0-repo pool /
+    // inbox note with no bound repo, or 0 Paseo projects), launch cleanly in a projectless managed workspace.
+    const wantsProjectlessByPool =
+      !input.repoId
+      && !note.repoId
+      && ((Boolean(pool) && (pool?.repoIds.length ?? 0) === 0) || (!pool && (input.projectId === INBOX_PROJECT_ID || input.projectId === null)));
+    const resolvedRepoId = wantsProjectlessByPool
+      ? NO_REPO_ID
+      : resolveNoteRepoId({
+          explicit: input.repoId, noteRepoId: note.repoId, poolRepoIds: pool?.repoIds ?? [],
+          boardProjectId: input.projectId, firstProjectId: listed[0]?.projectId,
+        }, valid);
+    const isProjectless = !resolvedRepoId || resolvedRepoId === NO_REPO_ID;
+    const options = await loadLaunchOptions(
+      paseo,
+      isProjectless ? NO_REPO_ID : resolvedRepoId,
+      async () => listed,
+      { allowProjectless: isProjectless },
+    );
+    const config = (await workflows.read()).config;
+    const effectiveInput: OrchestrateInput = isProjectless ? { ...input, repoId: NO_REPO_ID } : input;
+    return launches.start(note.kind === "task"
+      ? orchestrationInput(effectiveInput, note, options, await notesCliPath(paseo), null, config, {
+          pool: pool?.name,
+          poolId: pool?.id,
+          ...(serverOpts?.extraLabels ? { extraLabels: serverOpts.extraLabels } : {}),
+          ...(serverOpts?.preferredProvider ? { preferredProvider: serverOpts.preferredProvider } : {}),
+        })
+      : noteLaunchInput(effectiveInput, note, options, serverOpts), paseo);
+  };
   const organizer = new AutoOrganizer(store, { stateBus, links, launches, designs });
   const wake = createAgentWatcher(launches, deferred);
   const stopHooks = wake.attach(server);
@@ -349,9 +395,30 @@ export default function contribute(server: PluginServerContext) {
         const isSubagent = request.background || Boolean(request.labels["paseo.parent-agent-id"]);
         const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
         const wantLegacyAliases = !isSubagent && (request.labels[ENABLED_LABEL] === "true" || await isInitializedForWorkspace(request.cwd, designKey));
+        const allowOrchestration = !isSubagent && isAuthorizedOrchestrator(request.labels);
+        const orchestrationTools = allowOrchestration
+          ? createOrchestrationTools({
+              callerLabels: { ...request.labels },
+              boards: store,
+              taxonomy,
+              links,
+              prompts: promptStore,
+              stateBus,
+              launches,
+              spaces,
+              readWorkflowConfig: () => workflows.read().then(read => read.config),
+              designs,
+              deferred,
+              onTaskDone,
+              onTaskTransition,
+              resolveCliPath: p => notesCliPath(p as never),
+              orchestrateNote,
+            })
+          : [];
         const existingNames = new Set(request.tools.map(tool => tool.name));
         const injected = [
           ...(isSubagent ? readOnlyAdminTools : adminTools),
+          ...orchestrationTools,
           ...(wantLegacyAliases ? legacyDesignAliases : []),
         ].filter(tool => !existingNames.has(tool.name));
 
@@ -620,21 +687,48 @@ export default function contribute(server: PluginServerContext) {
       stopHooks.push(server.addHook("workspace.archive.before", async ({ workspace }) => {
         try {
           const cwdKey = workspace.cwd && !workspace.cwd.startsWith("pn:") ? keyFromDirectory(workspace.cwd) : null;
-          const warnings = await withTimeout(
-            (async (): Promise<PluginArchiveWarning[]> => {
-              const spaceDesign = await designs.statusForWorkspace(workspace.id, cwdKey).catch(() => ({ design: null, count: 0, totalOpenDecisions: 0 }));
-              const out: PluginArchiveWarning[] = [];
-              const openDecisions = spaceDesign.totalOpenDecisions ?? spaceDesign.design?.openDecisions ?? 0;
-              if (openDecisions > 0) {
-                out.push({
-                  code: "project-notes.open-decisions",
-                  message: t("boot.archiveWarnDecisions", { count: openDecisions }),
-                });
-              }
-              return out;
-            })(),
-            ARCHIVE_CHECK_TIMEOUT_MS,
-          );
+          const [spaceDesign, gitCheck] = await Promise.all([
+            withTimeout(
+              designs.statusForWorkspace(workspace.id, cwdKey).catch(() => ({ design: null, count: 0, totalOpenDecisions: 0 })),
+              ARCHIVE_CHECK_TIMEOUT_MS,
+            ).catch(() => ({ design: null, count: 0, totalOpenDecisions: 0 })),
+            workspace.cwd && !workspace.cwd.startsWith("pn:")
+              ? withTimeout(
+                  checkGitWorkspaceClean(workspace.cwd, { timeoutMs: ARCHIVE_CHECK_TIMEOUT_MS }),
+                  ARCHIVE_CHECK_TIMEOUT_MS,
+                ).catch(() => ({
+                  isGitRepo: true,
+                  isLinkedWorktree: false,
+                  clean: false,
+                  timedOut: true,
+                  cwd: workspace.cwd,
+                  branch: null,
+                  dirtyFiles: [],
+                  untrackedFiles: [],
+                  unpushedCommits: [],
+                  compareRef: null,
+                  stashCount: 0,
+                  stashes: [],
+                  reasons: [],
+                }))
+              : Promise.resolve(null),
+          ]);
+          const warnings: PluginArchiveWarning[] = [];
+          const openDecisions = spaceDesign.totalOpenDecisions ?? spaceDesign.design?.openDecisions ?? 0;
+          if (openDecisions > 0) {
+            warnings.push({
+              code: "project-notes.open-decisions",
+              message: t("boot.archiveWarnDecisions", { count: openDecisions }),
+            });
+          }
+          if (gitCheck && !gitCheck.clean) {
+            warnings.push({
+              code: "project_notes_dirty_git_workspace",
+              message: gitCheck.timedOut
+                ? t("boot.archiveWarnGitTimeout")
+                : t("boot.archiveWarnDirtyGit", { detail: gitCheck.reasons.join("; ") }),
+            });
+          }
           return warnings.length > 0 ? { warnings } : undefined;
         } catch {
           return undefined;
@@ -890,6 +984,7 @@ export default function contribute(server: PluginServerContext) {
           return;
         }
         if (outcome.kind !== "completed") return;
+        lifecycle.onAgentTurnAfter(agent.id, paseo);
         reconciler.scheduleWorkspace({ workspaceId: agent.workspaceId, agentId: agent.id, turnId, trigger: "agent.turn.after", paseo });
       }));
     } catch { /* older host without agent.turn.after */ }
@@ -1173,41 +1268,6 @@ export default function contribute(server: PluginServerContext) {
       ...(input.poolName !== undefined ? {} : { poolName: pool?.name }),
     }, paseo);
   });
-  const orchestrateNote = async (input: OrchestrateInput, paseo: PluginHandlerContext["paseo"]) => {
-    const board = await store.read(input.sourceProjectId);
-    const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
-    if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    const listed = await projects.list(paseo);
-    const valid = new Set(listed.map(project => project.projectId));
-    // The taxonomy file already exists once the board is open; reading it directly avoids scanning every board on a start.
-    const library = await taxonomy.read();
-    const pool = library.pools.find(value => value.id === (note.poolId ?? note.projectId));
-    // Explicit choice (including NO_REPO_ID for projectless launch), then the note's own repository, then the
-    // pool's bound repos, then a legacy repo board id. When no repo applies (explicit NO_REPO_ID, 0-repo pool /
-    // inbox note with no bound repo, or 0 Paseo projects), launch cleanly in a projectless managed workspace.
-    const wantsProjectlessByPool =
-      !input.repoId
-      && !note.repoId
-      && ((Boolean(pool) && (pool?.repoIds.length ?? 0) === 0) || (!pool && (input.projectId === INBOX_PROJECT_ID || input.projectId === null)));
-    const resolvedRepoId = wantsProjectlessByPool
-      ? NO_REPO_ID
-      : resolveNoteRepoId({
-          explicit: input.repoId, noteRepoId: note.repoId, poolRepoIds: pool?.repoIds ?? [],
-          boardProjectId: input.projectId, firstProjectId: listed[0]?.projectId,
-        }, valid);
-    const isProjectless = !resolvedRepoId || resolvedRepoId === NO_REPO_ID;
-    const options = await loadLaunchOptions(
-      paseo,
-      isProjectless ? NO_REPO_ID : resolvedRepoId,
-      async () => listed,
-      { allowProjectless: isProjectless },
-    );
-    const config = (await workflows.read()).config;
-    const effectiveInput: OrchestrateInput = isProjectless ? { ...input, repoId: NO_REPO_ID } : input;
-    return launches.start(note.kind === "task"
-      ? orchestrationInput(effectiveInput, note, options, await notesCliPath(paseo), null, config, { pool: pool?.name, poolId: pool?.id })
-      : noteLaunchInput(effectiveInput, note, options), paseo);
-  };
   handle(orchestrateRpc, (input, { paseo }) => orchestrateNote(input, paseo));
   const waitForLaunch = async (launchId: string, paseo: PluginHandlerContext["paseo"]) => {
     const deadline = Date.now() + 25_000;

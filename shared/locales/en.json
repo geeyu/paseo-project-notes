@@ -60,6 +60,8 @@
     "digestUndone": "Reverted and locked status",
     "digestOpenHub": "Overview",
     "archiveWarnDecisions": "{{count}} open design decision(s) remain in this Space",
+    "archiveWarnDirtyGit": "This Git workspace has unsaved changes: {{detail}}",
+    "archiveWarnGitTimeout": "Git cleanliness check timed out before verifying this workspace is clean; review manually before archiving",
     "chatFooterOpen": "Open task: {{title}}",
     "chatFooterRequirement": "Requirement",
     "chatFooterBug": "Bug",
@@ -961,7 +963,10 @@
     "workspaceChangesWithCommitToDoing_other": "Workspace has code changes ({{count}} files / new commit); automatically moved to in progress",
     "workspaceCodingImplementing_one": "Coding started in linked workspace ({{count}} file changed)",
     "workspaceCodingImplementing_other": "Coding started in linked workspace ({{count}} files changed)",
-    "manualTaskCreatedReason": "Automatically registered task from substantive Space progress"
+    "manualTaskCreatedReason": "Automatically registered task from substantive Space progress",
+    "blockedDoneNoCodeChange": "Blocked auto-done: no objective code change (no new commit or diff) detected; keeping task in progress",
+    "blockedDoneExecFailed": "Blocked auto-done: latest execution or verification tool call failed; keeping task in progress",
+    "blockedDoneTestRegression": "Blocked auto-done: detected deleted or skipped tests ({{detail}}); keeping task in progress"
   },
   "files": {
     "title": "Referenced files ({{count}})",
