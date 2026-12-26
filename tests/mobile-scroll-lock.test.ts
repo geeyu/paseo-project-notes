@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
-import { act, createElement } from "react";
+import { act, createElement, forwardRef, useImperativeHandle } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { PROTOCOL_MARK } from "../shared/canvas/runtime-constants";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
@@ -9,18 +9,28 @@ vi.mock("react-native", () => ({
   View: "View",
   Text: "Text",
   Pressable: "Pressable",
+  Image: "Image",
   ActivityIndicator: "ActivityIndicator",
   ScrollView: "ScrollView",
   TextInput: "TextInput",
   Platform: { OS: "ios" },
   StyleSheet: { hairlineWidth: 1 },
+  PanResponder: { create: () => ({ panHandlers: {} }) },
 }));
 
-vi.mock("@getpaseo/plugin/client/ui", () => ({
-  Icon: "Icon",
-}));
+vi.mock("@getpaseo/plugin/client/ui", () => {
+  const HtmlFrame = forwardRef((props: Record<string, unknown>, ref) => {
+    useImperativeHandle(ref, () => ({ postMessage() {} }));
+    return createElement("HtmlFrame", props);
+  });
+  return {
+    Icon: "Icon",
+    HtmlFrame,
+  };
+});
 
 const { MobileBottomBar } = await import("../client/canvas/mobile-bottom-bar");
+const { PageCanvas } = await import("../client/canvas/mobile-page-canvas");
 
 interface FakeTouch {
   clientX: number;
@@ -33,12 +43,14 @@ class FakeNode {
   parentElement: FakeNode | null = null;
   children: FakeNode[] = [];
   isConnected = true;
-  offsetWidth = 0;
-  offsetHeight = 0;
-  scrollWidth = 0;
-  scrollHeight = 0;
+  private _offsetWidth = 0;
+  private _offsetHeight = 0;
+  private _scrollWidth = 0;
+  private _scrollHeight = 0;
+  layoutReads = 0;
   clientWidth = 0;
   clientHeight = 0;
+  scrollTop = 0;
   private _scrollLeft = 0;
   style: Record<string, string> & { setProperty(name: string, val: string): void } = Object.assign(
     {} as Record<string, string>,
@@ -56,12 +68,51 @@ class FakeNode {
     if (parent) parent.children.push(this);
   }
 
+  setLayout(w: number, h: number, sw = w, sh = h) {
+    this._offsetWidth = w;
+    this._offsetHeight = h;
+    this._scrollWidth = sw;
+    this._scrollHeight = sh;
+  }
+
+  get offsetWidth(): number {
+    this.layoutReads += 1;
+    return this._offsetWidth;
+  }
+  set offsetWidth(v: number) {
+    this._offsetWidth = v;
+  }
+
+  get offsetHeight(): number {
+    this.layoutReads += 1;
+    return this._offsetHeight;
+  }
+  set offsetHeight(v: number) {
+    this._offsetHeight = v;
+  }
+
+  get scrollWidth(): number {
+    this.layoutReads += 1;
+    return this._scrollWidth;
+  }
+  set scrollWidth(v: number) {
+    this._scrollWidth = v;
+  }
+
+  get scrollHeight(): number {
+    this.layoutReads += 1;
+    return this._scrollHeight;
+  }
+  set scrollHeight(v: number) {
+    this._scrollHeight = v;
+  }
+
   get scrollLeft(): number {
     return this._scrollLeft;
   }
 
   set scrollLeft(v: number) {
-    const max = Math.max(0, this.scrollWidth - this.clientWidth);
+    const max = Math.max(0, this._scrollWidth - this.clientWidth);
     this._scrollLeft = Math.max(0, Math.min(max, v));
   }
 
@@ -78,8 +129,14 @@ class FakeNode {
     return [];
   }
   getBoundingClientRect() {
-    return { left: 0, top: 0, width: this.offsetWidth, height: this.offsetHeight, right: this.offsetWidth, bottom: this.offsetHeight };
+    return { left: 0, top: 0, width: this._offsetWidth, height: this._offsetHeight, right: this._offsetWidth, bottom: this._offsetHeight };
   }
+}
+
+interface ListenerRecord {
+  fn: (ev: Record<string, unknown>) => void;
+  capture: boolean;
+  passive: boolean;
 }
 
 function createRuntimeHarness(opts: {
@@ -88,16 +145,14 @@ function createRuntimeHarness(opts: {
   bodyHeight?: number;
   viewportWidth?: number;
   viewportHeight?: number;
+  nativeScroll?: boolean;
 } = {}) {
   const vw = opts.viewportWidth ?? 390;
   const vh = opts.viewportHeight ?? 700;
   const body = new FakeNode("body");
-  body.offsetWidth = opts.bodyWidth ?? 390;
-  body.scrollWidth = opts.bodyScrollWidth ?? body.offsetWidth;
-  body.offsetHeight = opts.bodyHeight ?? 3200;
-  body.scrollHeight = body.offsetHeight;
-  body.clientWidth = body.offsetWidth;
-  body.clientHeight = body.offsetHeight;
+  body.setLayout(opts.bodyWidth ?? 390, opts.bodyHeight ?? 3200, opts.bodyScrollWidth ?? (opts.bodyWidth ?? 390), opts.bodyHeight ?? 3200);
+  body.clientWidth = opts.bodyWidth ?? 390;
+  body.clientHeight = opts.bodyHeight ?? 3200;
 
   const htmlEl = new FakeNode("html");
   body.parentElement = htmlEl;
@@ -105,26 +160,32 @@ function createRuntimeHarness(opts: {
 
   const diagramBox = new FakeNode("div", body);
   diagramBox.clientWidth = 358;
-  diagramBox.scrollWidth = 680;
-  diagramBox.offsetWidth = 358;
-  diagramBox.offsetHeight = 240;
+  diagramBox.setLayout(358, 240, 680, 240);
   diagramBox.computedOverflowX = "auto";
   const svgChild = new FakeNode("svg", diagramBox);
-  svgChild.offsetWidth = 680;
-  svgChild.offsetHeight = 220;
+  svgChild.setLayout(680, 220);
 
   const paragraph = new FakeNode("p", body);
-  paragraph.offsetWidth = 358;
-  paragraph.offsetHeight = 80;
+  paragraph.setLayout(358, 80);
 
-  const docListeners = new Map<string, Array<(ev: Record<string, unknown>) => void>>();
-  const winListeners = new Map<string, Array<(ev: Record<string, unknown>) => void>>();
+  const docListeners = new Map<string, ListenerRecord[]>();
+  const winListeners = new Map<string, ListenerRecord[]>();
   const posted: Array<Record<string, unknown>> = [];
   let now = 1000;
+  let scrollY = 0;
   let nextFrameId = 1;
   const rafQueue = new Map<number, (t: number) => void>();
   let nextTimerId = 1;
   const timers = new Map<number, () => void>();
+
+  const parseOpts = (o: unknown) => {
+    if (typeof o === "boolean") return { capture: o, passive: false };
+    if (o && typeof o === "object") {
+      const rec = o as { capture?: boolean; passive?: boolean };
+      return { capture: Boolean(rec.capture), passive: Boolean(rec.passive) };
+    }
+    return { capture: false, passive: false };
+  };
 
   const parentObj = {
     postMessage(msg: Record<string, unknown>) {
@@ -137,10 +198,20 @@ function createRuntimeHarness(opts: {
     hidden: false,
     documentElement: htmlEl,
     body,
-    addEventListener(type: string, fn: (ev: Record<string, unknown>) => void) {
+    addEventListener(type: string, fn: (ev: Record<string, unknown>) => void, options?: unknown) {
+      const { capture, passive } = parseOpts(options);
       const list = docListeners.get(type) ?? [];
-      list.push(fn);
+      list.push({ fn, capture, passive });
       docListeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: (ev: Record<string, unknown>) => void, options?: unknown) {
+      const { capture } = parseOpts(options);
+      const list = docListeners.get(type);
+      if (!list) return;
+      docListeners.set(
+        type,
+        list.filter((entry) => !(entry.fn === fn && entry.capture === capture)),
+      );
     },
     querySelector: () => null,
     elementFromPoint: () => paragraph,
@@ -149,6 +220,16 @@ function createRuntimeHarness(opts: {
   const winObj: Record<string, unknown> = {
     innerWidth: vw,
     innerHeight: vh,
+    get scrollX() {
+      return 0;
+    },
+    get scrollY() {
+      return scrollY;
+    },
+    scrollTo(_x: number, y: number) {
+      scrollY = Math.max(0, y);
+      htmlEl.scrollTop = scrollY;
+    },
     parent: parentObj,
     document: docObj,
     Element: FakeNode,
@@ -175,9 +256,10 @@ function createRuntimeHarness(opts: {
     getComputedStyle(node: FakeNode) {
       return { overflowX: node.computedOverflowX, cursor: "auto" };
     },
-    addEventListener(type: string, fn: (ev: Record<string, unknown>) => void) {
+    addEventListener(type: string, fn: (ev: Record<string, unknown>) => void, options?: unknown) {
+      const { capture, passive } = parseOpts(options);
       const list = winListeners.get(type) ?? [];
-      list.push(fn);
+      list.push({ fn, capture, passive });
       winListeners.set(type, list);
     },
     location: { hash: "" },
@@ -202,8 +284,8 @@ function createRuntimeHarness(opts: {
   vm.runInContext(PREVIEW_SOURCE, ctx);
 
   const sendHost = (msg: Record<string, unknown>) => {
-    for (const fn of winListeners.get("message") ?? []) {
-      fn({ source: parentObj, data: { mark: PROTOCOL_MARK, ...msg } });
+    for (const rec of [...(winListeners.get("message") ?? [])]) {
+      rec.fn({ source: parentObj, data: { mark: PROTOCOL_MARK, ...msg } });
     }
   };
 
@@ -221,8 +303,20 @@ function createRuntimeHarness(opts: {
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     };
-    for (const fn of docListeners.get(type) ?? []) fn(ev);
+    for (const rec of [...(docListeners.get(type) ?? [])]) rec.fn(ev);
     return ev;
+  };
+
+  const simulateNativeScroll = (nextY: number) => {
+    scrollY = Math.max(0, nextY);
+    htmlEl.scrollTop = scrollY;
+    for (const rec of [...(winListeners.get("scroll") ?? [])]) rec.fn({ type: "scroll" });
+  };
+
+  const flushTimers = () => {
+    const entries = [...timers.entries()];
+    timers.clear();
+    for (const [, fn] of entries) fn();
   };
 
   const parseTransform = () => {
@@ -247,7 +341,13 @@ function createRuntimeHarness(opts: {
 
   // Complete initial handshake + viewport setup.
   sendHost({ type: "welcome", rev: 2, caps: ["page-zoom"] });
-  sendHost({ type: "page-zoom", scale: 1, viewport: { width: vw, height: vh }, center: true });
+  sendHost({
+    type: "page-zoom",
+    scale: 1,
+    viewport: { width: vw, height: vh },
+    nativeScroll: opts.nativeScroll === true,
+    center: true,
+  });
 
   return {
     body,
@@ -256,72 +356,111 @@ function createRuntimeHarness(opts: {
     svgChild,
     paragraph,
     posted,
+    docListeners,
     sendHost,
     dispatchTouch,
+    simulateNativeScroll,
+    flushTimers,
     parseTransform,
     stepFrames,
     advance,
+    getScrollY: () => scrollY,
     rafCount: () => rafQueue.size,
   };
 }
 
-describe("mobile canvas vertical scroll lock, inertia, inner scrollers, and iOS bottom bar", () => {
-  it("locks panX to 0 during diagonal-ish vertical drags on phone flow pages even with clipped scrollWidth overflow", () => {
-    const h = createRuntimeHarness({ bodyWidth: 390, bodyScrollWidth: 520, bodyHeight: 3200, viewportWidth: 390, viewportHeight: 700 });
-    expect(h.parseTransform()).toEqual({ x: 0, y: 0, scale: 1 });
+describe("mobile canvas native 120Hz scroll, zero-thrash zoom, axis lock, and iOS bottom bar", () => {
+  it("uses native UIScrollView scrolling at 100% phone flow (zero touchmove listeners, passive touch, debounced pan sync, and clean 2x zoom handoff)", () => {
+    const h = createRuntimeHarness({ bodyWidth: 390, bodyHeight: 3600, viewportWidth: 390, viewportHeight: 700, nativeScroll: true });
 
-    // Simulate natural messy thumb scroll down: 45px sideways drift while scrolling 180px vertically.
-    h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 500 }], [{ clientX: 200, clientY: 500 }]);
-    h.advance(16);
-    h.dispatchTouch("touchmove", [{ clientX: 214, clientY: 460 }], [{ clientX: 214, clientY: 460 }]);
-    expect(h.parseTransform().x).toBe(0);
-    expect(h.parseTransform().y).toBe(-40);
+    // Zero JS touchmove listeners and 100% passive touchstart/touchend so iOS runs on hardware 120Hz scroll thread.
+    expect(h.docListeners.get("touchmove") ?? []).toHaveLength(0);
+    expect((h.docListeners.get("touchstart") ?? []).every((r) => r.passive)).toBe(true);
+    expect((h.docListeners.get("touchend") ?? []).every((r) => r.passive)).toBe(true);
+    expect(h.htmlEl.style.overflowX).toBe("hidden");
+    expect(h.htmlEl.style.overflowY).toBe("auto");
+    expect(h.htmlEl.style.overscrollBehaviorX).toBe("none");
+    expect(h.htmlEl.style.touchAction).toBe("manipulation");
+    expect(h.body.style.transform).toBe("");
 
-    h.advance(16);
-    h.dispatchTouch("touchmove", [{ clientX: 245, clientY: 320 }], [{ clientX: 245, clientY: 320 }]);
-    expect(h.parseTransform().x).toBe(0);
-    expect(h.parseTransform().y).toBe(-180);
+    // Scrolling natively emits zero synchronous layout reads and only posts page-scale once settled.
+    const readsBefore = h.body.layoutReads;
+    const postedBefore = h.posted.length;
+    h.simulateNativeScroll(180);
+    h.simulateNativeScroll(420);
+    expect(h.body.layoutReads).toBe(readsBefore);
+    expect(h.posted.length).toBe(postedBefore);
 
-    // Pause before lifting so no momentum launches; panX stays strictly 0.
-    h.advance(140);
-    h.dispatchTouch("touchend", [], [{ clientX: 245, clientY: 320 }]);
-    expect(h.parseTransform()).toEqual({ x: 0, y: -180, scale: 1 });
+    h.flushTimers();
+    expect(h.posted.at(-1)).toMatchObject({ type: "page-scale", scale: 1, pan: { x: 0, y: -420 } });
+
+    // Horizontal edge swipe turns artboard page cleanly in native mode.
+    h.dispatchTouch("touchstart", [{ clientX: 300, clientY: 320 }], [{ clientX: 300, clientY: 320 }]);
+    h.dispatchTouch("touchend", [], [{ clientX: 180, clientY: 324 }]);
+    expect(h.posted.filter((m) => m.type === "swipe")).toEqual([expect.objectContaining({ type: "swipe", delta: 1 })]);
+
+    // Double-tap zooms smoothly into 2x transform mode preserving reading offset, then double-tap returns to native 120Hz scroll.
+    h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 300 }], [{ clientX: 200, clientY: 300 }]);
+    h.dispatchTouch("touchend", [], [{ clientX: 200, clientY: 300 }]);
+    h.advance(120);
+    h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 300 }], [{ clientX: 200, clientY: 300 }]);
+    h.dispatchTouch("touchend", [], [{ clientX: 200, clientY: 300 }]);
+
+    expect(h.docListeners.get("touchmove")?.length).toBe(1);
+    expect(h.getScrollY()).toBe(0);
+    expect(h.parseTransform()).toEqual({ x: -200, y: -1140, scale: 2 });
+
+    // Double-tap again zooms back to 100% native scroll near the same vertical reading offset.
+    h.advance(400);
+    h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 300 }], [{ clientX: 200, clientY: 300 }]);
+    h.dispatchTouch("touchend", [], [{ clientX: 200, clientY: 300 }]);
+    h.advance(120);
+    h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 300 }], [{ clientX: 200, clientY: 300 }]);
+    h.dispatchTouch("touchend", [], [{ clientX: 200, clientY: 300 }]);
+
+    expect(h.docListeners.get("touchmove") ?? []).toHaveLength(0);
+    expect(h.body.style.transform).toBe("");
+    expect(h.getScrollY()).toBe(570);
   });
 
-  it("glides vertically with smooth inertia on fast thumb flicks while keeping panX locked at 0, and arrests cleanly on tap", () => {
-    const h = createRuntimeHarness({ bodyWidth: 390, bodyHeight: 4000, viewportWidth: 390, viewportHeight: 700 });
+  it("locks panX to 0 and performs ZERO DOM layout reads during touchmove and momentum in transform mode", () => {
+    const h = createRuntimeHarness({ bodyWidth: 390, bodyScrollWidth: 520, bodyHeight: 3200, viewportWidth: 390, viewportHeight: 700, nativeScroll: false });
+    expect(h.parseTransform()).toEqual({ x: 0, y: 0, scale: 1 });
 
-    h.dispatchTouch("touchstart", [{ clientX: 195, clientY: 520 }], [{ clientX: 195, clientY: 520 }]);
-    h.advance(16);
-    h.dispatchTouch("touchmove", [{ clientX: 205, clientY: 440 }], [{ clientX: 205, clientY: 440 }]);
-    h.advance(16);
-    h.dispatchTouch("touchmove", [{ clientX: 218, clientY: 340 }], [{ clientX: 218, clientY: 340 }]);
-    h.advance(16);
-    h.dispatchTouch("touchend", [], [{ clientX: 218, clientY: 340 }]);
+    h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 500 }], [{ clientX: 200, clientY: 500 }]);
+    const readsAfterStart = h.body.layoutReads;
 
-    const afterLiftY = h.parseTransform().y;
-    expect(afterLiftY).toBe(-180);
-    expect(h.parseTransform().x).toBe(0);
+    // 10 consecutive high-frequency touchmoves with sideways thumb drift must trigger ZERO layout reads and ZERO panX wobble.
+    for (let i = 1; i <= 10; i += 1) {
+      h.advance(8);
+      h.dispatchTouch("touchmove", [{ clientX: 200 + i * 4, clientY: 500 - i * 18 }], [{ clientX: 200 + i * 4, clientY: 500 - i * 18 }]);
+      expect(h.parseTransform().x).toBe(0);
+    }
+    expect(h.body.layoutReads).toBe(readsAfterStart);
+    expect(h.parseTransform().y).toBe(-180);
+
+    // Release with fast velocity -> smooth vertical momentum with ZERO layout reads per frame and panX === 0.
+    h.advance(8);
+    h.dispatchTouch("touchend", [], [{ clientX: 240, clientY: 320 }]);
     expect(h.rafCount()).toBe(1);
-
-    h.stepFrames(10, 16);
+    const readsBeforeMomentum = h.body.layoutReads;
+    h.stepFrames(12, 16);
+    expect(h.body.layoutReads).toBe(readsBeforeMomentum);
     expect(h.parseTransform().x).toBe(0);
-    expect(h.parseTransform().y).toBeLessThan(afterLiftY - 120);
+    expect(h.parseTransform().y).toBeLessThan(-320);
 
-    // Tap while gliding catches the scroll without firing a tap (immersive toggle).
-    const beforeCatchTaps = h.posted.filter((m) => m.type === "tap").length;
-    const stopEv = h.dispatchTouch("touchstart", [{ clientX: 195, clientY: 300 }], [{ clientX: 195, clientY: 300 }]);
-    void stopEv;
+    // Tap while gliding catches scroll without emitting immersive tap.
+    const tapsBefore = h.posted.filter((m) => m.type === "tap").length;
+    h.dispatchTouch("touchstart", [{ clientX: 195, clientY: 300 }], [{ clientX: 195, clientY: 300 }]);
     expect(h.rafCount()).toBe(0);
     const endEv = h.dispatchTouch("touchend", [], [{ clientX: 195, clientY: 300 }]);
     expect(endEv.preventDefault).toHaveBeenCalled();
-    expect(h.posted.filter((m) => m.type === "tap").length).toBe(beforeCatchTaps);
+    expect(h.posted.filter((m) => m.type === "tap")).toHaveLength(tapsBefore);
   });
 
-  it("lets inner overflow-x containers scroll horizontally while keeping vertical scrolls over them straight", () => {
-    const h = createRuntimeHarness({ bodyWidth: 390, bodyHeight: 3200, viewportWidth: 390, viewportHeight: 700 });
+  it("lets inner overflow-x containers scroll horizontally in transform mode while keeping vertical scrolls straight", () => {
+    const h = createRuntimeHarness({ bodyWidth: 390, bodyHeight: 3200, viewportWidth: 390, viewportHeight: 700, nativeScroll: false });
 
-    // 1. Vertical swipe starting directly on the wide SVG inside .diagram-box scrolls page straight down.
     h.dispatchTouch("touchstart", [{ clientX: 180, clientY: 500 }], [{ clientX: 180, clientY: 500 }], h.svgChild);
     h.advance(16);
     h.dispatchTouch("touchmove", [{ clientX: 194, clientY: 410 }], [{ clientX: 194, clientY: 410 }], h.svgChild);
@@ -330,7 +469,6 @@ describe("mobile canvas vertical scroll lock, inertia, inner scrollers, and iOS 
     expect(h.parseTransform()).toEqual({ x: 0, y: -90, scale: 1 });
     expect(h.diagramBox.scrollLeft).toBe(0);
 
-    // 2. Deliberate horizontal swipe left inside .diagram-box pans the diagram without shifting panX or firing page swipe.
     h.dispatchTouch("touchstart", [{ clientX: 300, clientY: 300 }], [{ clientX: 300, clientY: 300 }], h.svgChild);
     h.advance(16);
     h.dispatchTouch("touchmove", [{ clientX: 200, clientY: 304 }], [{ clientX: 200, clientY: 304 }], h.svgChild);
@@ -340,7 +478,6 @@ describe("mobile canvas vertical scroll lock, inertia, inner scrollers, and iOS 
     expect(h.parseTransform().x).toBe(0);
     expect(h.posted.filter((m) => m.type === "swipe")).toHaveLength(0);
 
-    // 3. Reset inner scroller to left edge: swiping right now falls through to artboard edge-swipe without shifting panX.
     h.diagramBox.scrollLeft = 0;
     h.dispatchTouch("touchstart", [{ clientX: 100, clientY: 300 }], [{ clientX: 100, clientY: 300 }], h.svgChild);
     h.advance(16);
@@ -354,9 +491,9 @@ describe("mobile canvas vertical scroll lock, inertia, inner scrollers, and iOS 
   });
 
   it("applies directional axis lock when zoomed wider than viewport and never drifts past left/right edges", () => {
-    const h = createRuntimeHarness({ bodyWidth: 390, bodyHeight: 2400, viewportWidth: 390, viewportHeight: 700 });
+    const h = createRuntimeHarness({ bodyWidth: 390, bodyHeight: 2400, viewportWidth: 390, viewportHeight: 700, nativeScroll: false });
     h.sendHost({ type: "page-zoom", scale: 2, viewport: { width: 390, height: 700 }, center: false });
-    // Pan diagonally (|dx|=120, |dy|=140, ratio 1.17 < 1.5 -> free 2D pan) to mid-page horizontally (-120px) and vertically (-140px).
+
     h.dispatchTouch("touchstart", [{ clientX: 260, clientY: 400 }], [{ clientX: 260, clientY: 400 }]);
     h.advance(16);
     h.dispatchTouch("touchmove", [{ clientX: 140, clientY: 260 }], [{ clientX: 140, clientY: 260 }]);
@@ -364,7 +501,6 @@ describe("mobile canvas vertical scroll lock, inertia, inner scrollers, and iOS 
     h.dispatchTouch("touchend", [], [{ clientX: 140, clientY: 260 }]);
     expect(h.parseTransform()).toEqual({ x: -120, y: -140, scale: 2 });
 
-    // Vertical swipe (|dy| >= 1.5 * |dx|) keeps panX frozen at -120.
     h.dispatchTouch("touchstart", [{ clientX: 200, clientY: 400 }], [{ clientX: 200, clientY: 400 }]);
     h.advance(16);
     h.dispatchTouch("touchmove", [{ clientX: 215, clientY: 280 }], [{ clientX: 215, clientY: 280 }]);
@@ -372,12 +508,62 @@ describe("mobile canvas vertical scroll lock, inertia, inner scrollers, and iOS 
     h.dispatchTouch("touchend", [], [{ clientX: 215, clientY: 280 }]);
     expect(h.parseTransform()).toEqual({ x: -120, y: -260, scale: 2 });
 
-    // Horizontal swipe past the left edge clamps cleanly to 0 (no +48px blank void).
     h.dispatchTouch("touchstart", [{ clientX: 100, clientY: 400 }], [{ clientX: 100, clientY: 400 }]);
     h.advance(16);
     h.dispatchTouch("touchmove", [{ clientX: 340, clientY: 408 }], [{ clientX: 340, clientY: 408 }]);
     expect(h.parseTransform().x).toBe(0);
     expect(h.parseTransform().y).toBe(-260);
+  });
+
+  it("mounts HtmlFrame at viewport height with native scrollEnabled in 100% phone flow mode and disables it when zoomed", async () => {
+    const colors = {
+      surface0: "#ffffff",
+      surface1: "#f8fafc",
+      surface2: "#e2e8f0",
+      border: "#cbd5e1",
+      foreground: "#0f172a",
+      foregroundMuted: "#64748b",
+      accent: "#2563eb",
+      accentForeground: "#ffffff",
+      statusDanger: "#dc2626",
+    } as never;
+    const baseProps = {
+      artboard: { id: "flow", title: "流程", file: "flow.html", width: 1440, height: null, kind: "html", html: "<main>ok</main>", image: null, error: null, version: "v1", source: "s1" },
+      html: "<main>ok</main>",
+      viewport: { width: 390, height: 700 },
+      viewMode: "phone" as const,
+      measuredHeight: 3800,
+      pan: { x: 0, y: 0 },
+      annotate: false,
+      pins: [],
+      compare: null,
+      onOpenComment: () => undefined,
+      fit: 1,
+      onScale: () => undefined,
+      onRefresh: () => undefined,
+      onMessage: () => undefined,
+      onFrame: () => undefined,
+      colors,
+      size: { meta: 12, small: 13, body: 14, title: 16, lg: 18 },
+      labels: { pageMissing: "missing", retry: "retry", annotateHint: "hint", commentPin: String },
+    };
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(PageCanvas as never, { ...baseProps, zoom: 1 } as never));
+    });
+    const frameAt100 = renderer.root.find((n) => (n.type as unknown) === "HtmlFrame");
+    expect(frameAt100.props.height).toBe(700);
+    expect(frameAt100.props.autoHeight).toBe(false);
+    expect(frameAt100.props.scrollEnabled).toBe(true);
+
+    await act(async () => {
+      renderer.update(createElement(PageCanvas as never, { ...baseProps, zoom: 2 } as never));
+    });
+    const frameAt200 = renderer.root.find((n) => (n.type as unknown) === "HtmlFrame");
+    expect(frameAt200.props.height).toBe(700);
+    expect(frameAt200.props.scrollEnabled).toBe(false);
+    await act(async () => renderer.unmount());
   });
 
   it("keeps the MobileBottomBar artboard pager compact on iOS Yoga (no flex: 1 inside auto-width pager)", async () => {

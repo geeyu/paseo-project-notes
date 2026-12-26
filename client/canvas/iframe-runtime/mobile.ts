@@ -16,6 +16,16 @@ import {
 /**
  * Mobile / read-only artboard iframe runtime. Compiled by esbuild to a self-contained minified IIFE
  * and injected into `previewHtml()` srcdoc.
+ *
+ * Dual-mode architecture for locked 120 FPS iOS/Android reading:
+ * 1. Native scroll mode (`inNativeScroll = true`, active for phone flow pages at 100%):
+ *    Detaches all non-passive `touchmove` listeners and hands vertical scrolling + inner overflow-x
+ *    containers directly to the WebView's hardware UIScrollView/compositor thread (0 JS per frame,
+ *    0 horizontal drift via `overflow-x: hidden; overscroll-behavior-x: none`).
+ * 2. Zero-thrash GPU transform mode (`inNativeScroll = false`, active when zoomed != 100%, in
+ *    desktop view, or on fixed-height frames): caches content dimensions outside touch/rAF loops,
+ *    writes static CSS once on mode switch, and writes only `body.style.transform` per frame with
+ *    strict horizontal lock, directional axis lock, and 60/120Hz inertial scrolling.
  */
 const ZOOM_MIN = PAGE_ZOOM_MIN;
 const ZOOM_MAX = PAGE_ZOOM_MAX;
@@ -34,6 +44,7 @@ const MOMENTUM_MIN_SPEED = 0.14;
 const MOMENTUM_STOP_SPEED = 0.03;
 const MOMENTUM_MAX_SPEED = 4.5;
 const MOMENTUM_DECAY_60HZ = 0.95;
+const NATIVE_SCROLL_REPORT_MS = 120;
 const INTERACTIVE_TAP_SELECTOR =
   'a, button, input, textarea, select, option, label, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="switch"], [role="checkbox"], [role="radio"], [role="option"], [tabindex]:not([tabindex="-1"]), [contenteditable], [data-dc-link], [onclick]';
 
@@ -45,7 +56,13 @@ let panX = 0;
 let panY = 0;
 let viewWidth = 0;
 let viewHeight = 0;
+let cachedContentW = 0;
+let cachedContentH = 0;
+let hostAllowsNativeScroll = false;
+let inNativeScroll = false;
+let listenerMode: "none" | "native" | "transform" = "none";
 let lastScaleReport = 0;
+let scrollReportTimer = 0;
 let annotate = false;
 let hovered: Element | null = null;
 let annotated: Element | null = null;
@@ -78,15 +95,44 @@ function cancelFrame(id: number): void {
   else window.clearTimeout(id);
 }
 
-function contentSize(): { width: number; height: number } {
+function currentScrollX(): number {
+  return window.scrollX || document.documentElement?.scrollLeft || document.body?.scrollLeft || 0;
+}
+
+function currentScrollY(): number {
+  return window.scrollY || document.documentElement?.scrollTop || document.body?.scrollTop || 0;
+}
+
+function scrollNativeTo(y: number): void {
+  const top = Math.max(0, y);
+  try {
+    if (typeof window.scrollTo === "function") window.scrollTo(0, top);
+    else if (document.documentElement) document.documentElement.scrollTop = top;
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Reads layout dimensions once outside hot touch/rAF loops to guarantee zero layout thrashing. */
+function refreshContentMetrics(): { width: number; height: number } {
   const body = document.body;
-  if (!body) return { width: 0, height: 0 };
-  // `body` is laid out at the artboard's exact target width (viewport width in phone view,
-  // designed width in desktop view) and clipped horizontally. Using `offsetWidth` prevents
-  // clipped overflow or 1-3px subpixel shadows from unlocking unwanted horizontal drift.
+  if (!body) {
+    cachedContentW = 0;
+    cachedContentH = 0;
+    return { width: 0, height: 0 };
+  }
   const width = body.offsetWidth > 0 ? body.offsetWidth : body.scrollWidth;
   const height = Math.max(body.offsetHeight, body.scrollHeight);
+  cachedContentW = width;
+  cachedContentH = height;
   return { width, height };
+}
+
+function contentSize(): { width: number; height: number } {
+  if (cachedContentW > 0 && cachedContentH > 0) {
+    return { width: cachedContentW, height: cachedContentH };
+  }
+  return refreshContentMetrics();
 }
 
 function visibleViewport(): { width: number; height: number } {
@@ -98,6 +144,12 @@ function visibleViewport(): { width: number; height: number } {
 
 function hasHorizontalOverflow(content: { width: number }, viewport: { width: number }): boolean {
   return content.width * zoom > viewport.width + 2;
+}
+
+function shouldUseNativeScroll(): boolean {
+  if (!hostAllowsNativeScroll) return false;
+  if (Math.abs(zoom - 1) >= 0.01) return false;
+  return !hasHorizontalOverflow(contentSize(), visibleViewport());
 }
 
 function settledBounds(content: { width: number; height: number }, viewport: { width: number; height: number }) {
@@ -118,13 +170,6 @@ function rubberBand(offset: number, min: number, max: number, slack: number): nu
   return offset;
 }
 
-/**
- * Viewport boundary constraint:
- * - X is strictly locked to the content width (centered with zero sideways wobble when the page
- *   fits the viewport, and clamped cleanly to `[viewport.width - scaledWidth, 0]` when zoomed in).
- * - Y allows subtle damped vertical rubber-banding during an active finger drag on tall pages,
- *   and clamps tightly to settled reading bounds during momentum or after release.
- */
 function clampPanToViewport(allowRubberBandY = false): void {
   const content = contentSize();
   const viewport = visibleViewport();
@@ -136,7 +181,6 @@ function clampPanToViewport(allowRubberBandY = false): void {
     : clamp(panY, b.minY, b.maxY);
 }
 
-/** Settles any vertical overscroll back onto the comfortable reading bounds after a gesture ends. */
 function settlePan(): void {
   clampPanToViewport(false);
 }
@@ -157,18 +201,116 @@ function centerPan(): void {
   panY = 0;
 }
 
-function applyZoom(allowRubberBandY = false): void {
+function applyNativeModeStyles(): void {
+  const html = document.documentElement;
+  const body = document.body;
+  if (html) {
+    html.style.overflow = "";
+    html.style.overflowX = "hidden";
+    html.style.overflowY = "auto";
+    html.style.overscrollBehavior = "";
+    html.style.overscrollBehaviorX = "none";
+    html.style.touchAction = "manipulation";
+    (html.style as unknown as Record<string, string>).webkitOverflowScrolling = "touch";
+  }
+  if (body) {
+    body.style.overflowX = "hidden";
+    body.style.overflowY = "";
+    body.style.overscrollBehavior = "";
+    body.style.overscrollBehaviorX = "none";
+    body.style.transformOrigin = "";
+    body.style.transform = "";
+    body.style.paddingBottom = `${BOTTOM_BREATHING_PX}px`;
+  }
+}
+
+function applyTransformModeStyles(): void {
+  const html = document.documentElement;
+  const body = document.body;
+  if (html) {
+    html.style.overflow = "hidden";
+    html.style.overscrollBehavior = "none";
+    html.style.touchAction = "none";
+  }
+  if (body) {
+    body.style.overflowX = "hidden";
+    body.style.overscrollBehavior = "none";
+    body.style.paddingBottom = "";
+    body.style.transformOrigin = "0 0";
+  }
+}
+
+/** Hot-path transform paint: zero DOM reads, zero static-style rewrites, 1 GPU transform write. */
+function paintTransform(allowRubberBandY = false): void {
   const body = document.body;
   if (!body) return;
   clampPanToViewport(allowRubberBandY);
-  body.style.transformOrigin = "0 0";
   body.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`;
-  document.documentElement.style.overflow = "hidden";
-  document.documentElement.style.overscrollBehavior = "none";
-  document.documentElement.style.touchAction = "none";
-  body.style.overflowX = "hidden";
-  body.style.overscrollBehavior = "none";
-  drawAnnotate();
+  if (annotate && (hovered || annotated)) drawAnnotate();
+}
+
+function cancelScrollReportTimer(): void {
+  if (!scrollReportTimer) return;
+  window.clearTimeout(scrollReportTimer);
+  scrollReportTimer = 0;
+}
+
+function setTouchListeners(next: "native" | "transform"): void {
+  if (listenerMode === next) return;
+  if (listenerMode === "native") {
+    document.removeEventListener("touchstart", onNativeTouchStart, true);
+    document.removeEventListener("touchend", onNativeTouchEnd, true);
+    document.removeEventListener("touchcancel", onNativeTouchCancel, true);
+  } else if (listenerMode === "transform") {
+    document.removeEventListener("touchstart", onTransformTouchStart, true);
+    document.removeEventListener("touchmove", onTransformTouchMove, true);
+    document.removeEventListener("touchend", onTransformTouchEnd, true);
+    document.removeEventListener("touchcancel", onTransformTouchEnd, true);
+  }
+  listenerMode = next;
+  if (next === "native") {
+    // Passive-only & zero `touchmove` listener: iOS WKWebView runs 100% on hardware 120Hz UIScrollView thread.
+    document.addEventListener("touchstart", onNativeTouchStart, { capture: true, passive: true });
+    document.addEventListener("touchend", onNativeTouchEnd, { capture: true, passive: true });
+    document.addEventListener("touchcancel", onNativeTouchCancel, { capture: true, passive: true });
+  } else {
+    document.addEventListener("touchstart", onTransformTouchStart, { capture: true, passive: false });
+    document.addEventListener("touchmove", onTransformTouchMove, { capture: true, passive: false });
+    document.addEventListener("touchend", onTransformTouchEnd, { capture: true, passive: false });
+    document.addEventListener("touchcancel", onTransformTouchEnd, { capture: true, passive: false });
+  }
+}
+
+function enterNativeScrollMode(targetScrollY?: number): void {
+  stopMomentum();
+  cancelScrollReportTimer();
+  drag = null;
+  pinch = null;
+  inNativeScroll = true;
+  zoom = 1;
+  panX = 0;
+  applyNativeModeStyles();
+  setTouchListeners("native");
+  if (typeof targetScrollY === "number" && Number.isFinite(targetScrollY)) {
+    const nextY = Math.max(0, Math.round(targetScrollY));
+    scrollNativeTo(nextY);
+    panY = -nextY;
+  } else {
+    panY = -currentScrollY();
+  }
+  if (annotate && (hovered || annotated)) drawAnnotate();
+}
+
+function exitNativeToTransform(scrollY: number): void {
+  cancelScrollReportTimer();
+  nativeTouch = null;
+  inNativeScroll = false;
+  panX = 0;
+  panY = -Math.max(0, scrollY);
+  applyTransformModeStyles();
+  setTouchListeners("transform");
+  scrollNativeTo(0);
+  refreshContentMetrics();
 }
 
 function stopMomentum(): boolean {
@@ -205,7 +347,7 @@ function stepMomentum(frameNow: number): void {
   const prevY = panY;
   panX += momentumVx * dt;
   panY += momentumVy * dt;
-  applyZoom(false);
+  paintTransform(false);
   if (Math.abs(panX - prevX) < 0.05) momentumVx = 0;
   if (Math.abs(panY - prevY) < 0.05) momentumVy = 0;
   momentumVx *= decay;
@@ -217,7 +359,7 @@ function stepMomentum(frameNow: number): void {
     momentumVx = 0;
     momentumVy = 0;
     settlePan();
-    applyZoom(false);
+    paintTransform(false);
     reportScale(false);
   }
 }
@@ -228,7 +370,7 @@ function startMomentum(vx: number, vy: number, scroller: HTMLElement | null = nu
   if (!(speed >= MOMENTUM_MIN_SPEED)) {
     if (!scroller) {
       settlePan();
-      applyZoom(false);
+      paintTransform(false);
       reportScale(false);
     }
     return;
@@ -244,7 +386,8 @@ function reportScale(active: boolean): void {
   const now = Date.now();
   if (active && now - lastScaleReport < 60) return;
   lastScaleReport = now;
-  const message: Record<string, unknown> = { type: "page-scale", scale: zoom, pan: { x: panX, y: panY } };
+  const reportedPan = inNativeScroll ? { x: 0, y: -currentScrollY() } : { x: panX, y: panY };
+  const message: Record<string, unknown> = { type: "page-scale", scale: zoom, pan: reportedPan };
   if (active) message.active = true;
   postRuntime(message);
 }
@@ -354,6 +497,13 @@ function placeBox(box: HTMLElement | null, el: Element | null): void {
   }
   const r = el.getBoundingClientRect();
   box.style.display = "block";
+  if (inNativeScroll) {
+    box.style.left = `${r.left}px`;
+    box.style.top = `${r.top}px`;
+    box.style.width = `${r.width}px`;
+    box.style.height = `${r.height}px`;
+    return;
+  }
   box.style.left = `${(r.left - panX) / zoom}px`;
   box.style.top = `${(r.top - panY) / zoom}px`;
   box.style.width = `${r.width / zoom}px`;
@@ -393,17 +543,15 @@ function target(el: Element | null): Element | null {
 
 function describeAnchor(el: Element): Record<string, unknown> {
   const r = el.getBoundingClientRect();
+  const rect = inNativeScroll
+    ? { x: r.left + currentScrollX(), y: r.top + currentScrollY(), width: r.width, height: r.height }
+    : { x: (r.left - panX) / zoom, y: (r.top - panY) / zoom, width: r.width / zoom, height: r.height / zoom };
   const info: Record<string, unknown> = {
     path: cssPath(el),
     tag: el.tagName.toLowerCase(),
     text: extractElementText(el, 100),
     html: String(el.outerHTML || "").slice(0, 600),
-    rect: {
-      x: (r.left - panX) / zoom,
-      y: (r.top - panY) / zoom,
-      width: r.width / zoom,
-      height: r.height / zoom,
-    },
+    rect,
   };
   const dcId = el.getAttribute("data-dc-id");
   if (dcId) info.dcId = dcId.slice(0, 120);
@@ -473,11 +621,44 @@ window.addEventListener("message", (event) => {
   const viewport = message.viewport as { width?: unknown; height?: unknown } | undefined;
   if (viewport && typeof viewport.width === "number" && viewport.width > 0) viewWidth = viewport.width;
   if (viewport && typeof viewport.height === "number" && viewport.height > 0) viewHeight = viewport.height;
+  if (typeof message.nativeScroll === "boolean") hostAllowsNativeScroll = message.nativeScroll;
+  refreshContentMetrics();
+
   let scale = typeof message.scale === "number" && Number.isFinite(message.scale) ? message.scale : Number.NaN;
   if (!(scale >= ZOOM_MIN)) scale = ZOOM_MIN;
   if (scale > ZOOM_MAX) scale = ZOOM_MAX;
+
+  const prevZoom = zoom;
+  const wasNative = inNativeScroll;
+  const prevScrollY = wasNative ? currentScrollY() : 0;
   stopMomentum();
   zoom = scale;
+
+  if (shouldUseNativeScroll()) {
+    if (wasNative && message.preservePan === true) {
+      // Already scrolling natively — leave user's scroll position untouched.
+      return;
+    }
+    const targetScrollY =
+      message.center === true
+        ? 0
+        : message.preservePan === true
+          ? wasNative
+            ? prevScrollY
+            : Math.max(0, Math.round(-panY / Math.max(prevZoom, 0.1)))
+          : 0;
+    enterNativeScrollMode(targetScrollY);
+    reportScale(false);
+    return;
+  }
+
+  if (wasNative) {
+    exitNativeToTransform(prevScrollY);
+  } else {
+    applyTransformModeStyles();
+    setTouchListeners("transform");
+  }
+
   if (message.preservePan === true) {
     if (!drag && !pinch) settlePan();
   } else if (message.center === true) {
@@ -486,7 +667,7 @@ window.addEventListener("message", (event) => {
     panX = 0;
     panY = 0;
   }
-  applyZoom(false);
+  paintTransform(false);
   reportScale(false);
 });
 
@@ -511,9 +692,18 @@ interface DragState {
   stoppedMomentum: boolean;
   samples: TouchSample[];
 }
+interface NativeTouchState {
+  x: number;
+  y: number;
+  scrollY: number;
+  target: EventTarget | null;
+  hScroller: HTMLElement | null;
+  hScrollStart: number;
+}
 
 let pinch: { scale: number; distance: number; anchorX: number; anchorY: number } | null = null;
 let drag: DragState | null = null;
+let nativeTouch: NativeTouchState | null = null;
 let suppressClick = false;
 let lastTap: { time: number; x: number; y: number } | null = null;
 
@@ -565,6 +755,14 @@ function computeVelocity(samples: TouchSample[]): { vx: number; vy: number } {
 
 function toggleZoomAt(clientX: number, clientY: number): void {
   stopMomentum();
+  refreshContentMetrics();
+  const prevZoom = zoom;
+  const wasNative = inNativeScroll;
+  const prevScrollY = wasNative ? currentScrollY() : 0;
+  if (wasNative) {
+    panX = 0;
+    panY = -prevScrollY;
+  }
   const fit = fitZoom();
   if (fit >= 1) {
     if (zoom < 1.5) {
@@ -575,6 +773,12 @@ function toggleZoomAt(clientX: number, clientY: number): void {
       panY = clientY - pointY * zoom;
     } else {
       zoom = 1;
+      if (shouldUseNativeScroll()) {
+        const targetY = Math.max(0, Math.round(-panY / Math.max(prevZoom, 0.1)));
+        enterNativeScrollMode(targetY);
+        reportScale(false);
+        return;
+      }
       centerPan();
     }
   } else if (Math.abs(zoom - fit) < 0.02) {
@@ -587,8 +791,21 @@ function toggleZoomAt(clientX: number, clientY: number): void {
     zoom = fit;
     centerPan();
   }
+
+  if (shouldUseNativeScroll()) {
+    enterNativeScrollMode(0);
+    reportScale(false);
+    return;
+  }
+  if (wasNative) {
+    exitNativeToTransform(prevScrollY);
+    const pointX = clientX;
+    const pointY = clientY + prevScrollY;
+    panX = clientX - pointX * zoom;
+    panY = clientY - pointY * zoom;
+  }
   settlePan();
-  applyZoom(false);
+  paintTransform(false);
   reportScale(false);
 }
 
@@ -607,6 +824,7 @@ function beginPinch(touches: TouchList): void {
   if (!a || !b) return;
   stopMomentum();
   cancelTapTimer();
+  refreshContentMetrics();
   const mid = touchMidpoint(a, b);
   pinch = {
     scale: zoom,
@@ -624,18 +842,24 @@ function movePinch(touches: TouchList): void {
   const mid = touchMidpoint(a, b);
   const spread = touchDistance(a, b);
   const ratio = pinch.distance > 0 && spread > 0 ? spread / pinch.distance : 1;
-  zoom = clamp(pinch.scale * ratio, ZOOM_MIN, ZOOM_MAX);
+  const minZoom = hostAllowsNativeScroll ? 1 : ZOOM_MIN;
+  zoom = clamp(pinch.scale * ratio, minZoom, ZOOM_MAX);
   panX = mid.x - pinch.anchorX * zoom;
   panY = mid.y - pinch.anchorY * zoom;
-  applyZoom(false);
+  paintTransform(false);
   reportScale(true);
 }
 
 function endPinch(): void {
   if (!pinch) return;
   pinch = null;
+  if (shouldUseNativeScroll()) {
+    enterNativeScrollMode(Math.max(0, Math.round(-panY)));
+    reportScale(false);
+    return;
+  }
   settlePan();
-  applyZoom(false);
+  paintTransform(false);
   reportScale(false);
 }
 
@@ -661,10 +885,94 @@ function maybeEmitEdgeSwipe(finished: { x: number; y: number; curX: number; curY
   return false;
 }
 
-document.addEventListener("touchstart", (event) => {
+/** Passive native-scroll touchstart: zero blocking on 1-finger vertical scroll; hands off 2-finger pinch immediately. */
+function onNativeTouchStart(event: TouchEvent): void {
+  suppressClick = false;
+  cancelTapTimer();
+  if (event.touches.length >= 2) {
+    const sy = currentScrollY();
+    exitNativeToTransform(sy);
+    beginPinch(event.touches);
+    return;
+  }
+  const t0 = event.touches[0];
+  if (!t0) return;
+  const hScroller = findHorizontalScroller(event.target);
+  nativeTouch = {
+    x: t0.clientX,
+    y: t0.clientY,
+    scrollY: currentScrollY(),
+    target: event.target,
+    hScroller,
+    hScrollStart: hScroller ? hScroller.scrollLeft : 0,
+  };
+}
+
+function onNativeTouchEnd(event: TouchEvent): void {
+  const start = nativeTouch;
+  nativeTouch = null;
+  if (!start || event.touches.length > 0) return;
+  const t0 = event.changedTouches[0];
+  if (!t0) return;
+  const now = Date.now();
+  lastTouchEndAt = now;
+  const dx = t0.clientX - start.x;
+  const dy = t0.clientY - start.y;
+  const scrollDelta = Math.abs(currentScrollY() - start.scrollY);
+
+  if (!annotate && Math.abs(dx) > SWIPE_MIN_DX && Math.abs(dx) > Math.abs(dy) * SWIPE_AXIS_RATIO && scrollDelta < 16) {
+    const innerMoved = start.hScroller !== null && Math.abs(start.hScroller.scrollLeft - start.hScrollStart) >= 2;
+    const innerCanScroll = start.hScroller !== null && canScrollHorizontally(start.hScroller, dx);
+    if (!innerMoved && !innerCanScroll) {
+      postRuntime({ type: "swipe", delta: dx < 0 ? 1 : -1 });
+    }
+    lastTap = null;
+    cancelTapTimer();
+    return;
+  }
+
+  if (dx * dx + dy * dy >= DRAG_THRESHOLD * DRAG_THRESHOLD || scrollDelta >= 4) {
+    lastTap = null;
+    cancelTapTimer();
+    return;
+  }
+
+  if (annotate) {
+    // Handled cleanly in non-passive `click` listener without double-picking.
+    lastTap = null;
+    return;
+  }
+  if (isInteractiveTapTarget(start.target)) {
+    lastTap = null;
+    cancelTapTimer();
+    return;
+  }
+  const close =
+    lastTap !== null &&
+    now - lastTap.time < DOUBLE_TAP_MS &&
+    Math.abs(t0.clientX - lastTap.x) < DOUBLE_TAP_PX &&
+    Math.abs(t0.clientY - lastTap.y) < DOUBLE_TAP_PX;
+  if (close) {
+    suppressClick = true;
+    lastTap = null;
+    cancelTapTimer();
+    toggleZoomAt(t0.clientX, t0.clientY);
+  } else {
+    lastTap = { time: now, x: t0.clientX, y: t0.clientY };
+    scheduleTap();
+  }
+}
+
+function onNativeTouchCancel(): void {
+  nativeTouch = null;
+  cancelTapTimer();
+}
+
+function onTransformTouchStart(event: TouchEvent): void {
   suppressClick = false;
   cancelTapTimer();
   const stoppedMomentum = stopMomentum();
+  refreshContentMetrics();
   if (event.touches.length >= 2) {
     drag = null;
     event.preventDefault();
@@ -690,9 +998,9 @@ document.addEventListener("touchstart", (event) => {
       samples: [{ t: nowMs(), x: t0.clientX, y: t0.clientY }],
     };
   }
-}, { capture: true, passive: false });
+}
 
-document.addEventListener("touchmove", (event) => {
+function onTransformTouchMove(event: TouchEvent): void {
   if (event.touches.length >= 2) {
     if (!pinch) beginPinch(event.touches);
     event.preventDefault();
@@ -740,20 +1048,20 @@ document.addEventListener("touchmove", (event) => {
   }
   if (drag.axis === "y") {
     panY = drag.panY + dy;
-    applyZoom(true);
+    paintTransform(true);
     return;
   }
   if (drag.axis === "x") {
     panX = drag.panX + dx;
-    applyZoom(false);
+    paintTransform(false);
     return;
   }
   panX = drag.panX + dx;
   panY = drag.panY + dy;
-  applyZoom(true);
-}, { capture: true, passive: false });
+  paintTransform(true);
+}
 
-function lift(event: TouchEvent): void {
+function onTransformTouchEnd(event: TouchEvent): void {
   if (event.type === "touchcancel") {
     stopMomentum();
     cancelTapTimer();
@@ -761,7 +1069,7 @@ function lift(event: TouchEvent): void {
     drag = null;
     lastTap = null;
     settlePan();
-    applyZoom(false);
+    paintTransform(false);
     reportScale(false);
     return;
   }
@@ -787,14 +1095,14 @@ function lift(event: TouchEvent): void {
     if (activeDrag.axis === "x-edge") {
       maybeEmitEdgeSwipe(activeDrag);
       settlePan();
-      applyZoom(false);
+      paintTransform(false);
       reportScale(false);
       return;
     }
     const swiped = activeDrag.axis === "x" && maybeEmitEdgeSwipe(activeDrag);
     if (swiped) {
       settlePan();
-      applyZoom(false);
+      paintTransform(false);
       reportScale(false);
       return;
     }
@@ -802,7 +1110,7 @@ function lift(event: TouchEvent): void {
     const overscrolledY = panY > b.maxY + 0.5 || panY < b.minY - 0.5;
     if (overscrolledY) {
       settlePan();
-      applyZoom(false);
+      paintTransform(false);
       reportScale(false);
       return;
     }
@@ -814,7 +1122,6 @@ function lift(event: TouchEvent): void {
   }
   drag = null;
   if (activeDrag.stoppedMomentum) {
-    // Tapping during inertial scroll only arrests motion (native iOS behavior) without activating links/immersive.
     event.preventDefault();
     suppressClick = true;
     lastTap = null;
@@ -852,8 +1159,26 @@ function lift(event: TouchEvent): void {
   }
 }
 
-document.addEventListener("touchend", lift, { capture: true, passive: false });
-document.addEventListener("touchcancel", lift, { capture: true, passive: false });
+function onNativeScroll(): void {
+  if (!inNativeScroll) return;
+  panX = 0;
+  panY = -currentScrollY();
+  if (annotate && (hovered || annotated)) drawAnnotate();
+  cancelScrollReportTimer();
+  scrollReportTimer = window.setTimeout(() => {
+    scrollReportTimer = 0;
+    if (inNativeScroll) reportScale(false);
+  }, NATIVE_SCROLL_REPORT_MS);
+}
+
+window.addEventListener("scroll", onNativeScroll, { passive: true });
+window.addEventListener("scrollend", () => {
+  if (!inNativeScroll) return;
+  cancelScrollReportTimer();
+  panX = 0;
+  panY = -currentScrollY();
+  reportScale(false);
+}, { passive: true });
 
 document.addEventListener("pointerdown", (event) => {
   if (!annotate) return;
@@ -943,13 +1268,14 @@ window.addEventListener("keyup", (event) => {
 function recoverGestureState(): void {
   interactHeld = false;
   interactPointer = false;
+  nativeTouch = null;
   cancelTapTimer();
   stopMomentum();
-  if (drag || pinch) {
+  if (!inNativeScroll && (drag || pinch)) {
     drag = null;
     pinch = null;
     settlePan();
-    applyZoom(false);
+    paintTransform(false);
     reportScale(false);
   }
 }
@@ -960,7 +1286,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function report(): void {
-  const height = contentSize().height;
+  const height = refreshContentMetrics().height;
   if (Math.abs(height - lastHeight) < 1) return;
   lastHeight = height;
   postRuntime({ type: "size", height });
@@ -968,14 +1294,14 @@ function report(): void {
 
 function start(): void {
   if (document.documentElement) {
-    document.documentElement.style.overflow = "hidden";
-    document.documentElement.style.overscrollBehavior = "none";
-    document.documentElement.style.touchAction = "none";
+    document.documentElement.style.overflowX = "hidden";
+    document.documentElement.style.overscrollBehaviorX = "none";
   }
   if (document.body) {
     document.body.style.overflowX = "hidden";
-    document.body.style.overscrollBehavior = "none";
+    document.body.style.overscrollBehaviorX = "none";
   }
+  setTouchListeners("transform");
   hideProtoRibbon();
   handshake.sendHello();
   if (window.ResizeObserver) {
@@ -1000,7 +1326,7 @@ function start(): void {
       characterData: true,
     });
   }
-  lastHeight = contentSize().height;
+  lastHeight = refreshContentMetrics().height;
   postRuntime({ type: "ready", height: lastHeight });
   window.addEventListener("load", () => {
     hideProtoRibbon();

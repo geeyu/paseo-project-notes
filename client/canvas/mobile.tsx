@@ -427,8 +427,18 @@ function MobileCanvasPanelBody({
     frames.current.get(artboard.id)?.postMessage({ mark: PROTOCOL_MARK, ...command });
   }
 
+  function isPhoneFlow(artboard: ArtboardView): boolean {
+    return artboard.height == null && viewMode === "phone";
+  }
+
   function sendScale(artboard: ArtboardView, scale: number, center = false): void {
-    postCommand(artboard, { type: "page-zoom", scale, viewport: zoomViewport(artboard), ...(center ? { center: true } : {}) });
+    postCommand(artboard, {
+      type: "page-zoom",
+      scale,
+      viewport: zoomViewport(artboard),
+      nativeScroll: isPhoneFlow(artboard),
+      ...(center ? { center: true } : {}),
+    });
     pageScales.current = { ...pageScales.current, [scaleKey(artboard)]: scale };
     setPageScaleTick((tick) => tick + 1);
   }
@@ -463,9 +473,11 @@ function MobileCanvasPanelBody({
       return;
     }
     if (parsed.type === "page-scale") {
-      // A pinch in flight only updates the readout; the scale it settles on is the one to keep.
-      if (parsed.active === true) return;
       const key = scaleKey(artboard);
+      const wasNative = Math.abs((pageScales.current[key] ?? 1) - 1) < 0.02;
+      const isNowNative = Math.abs(parsed.scale - 1) < 0.02;
+      // Ignore noisy mid-pinch updates unless crossing the 100% native-scroll boundary.
+      if (parsed.active === true && wasNative === isNowNative) return;
       const pan = parsed.pan ?? { x: 0, y: 0 };
       const previousPan = pagePans.current[key];
       // The page reports after every gesture, so only a changed view is worth a render.
@@ -525,6 +537,7 @@ function MobileCanvasPanelBody({
       type: "page-zoom",
       scale: pageScales.current[key] ?? defaultScaleFor(activeBoard),
       viewport: zoomViewport(activeBoard),
+      nativeScroll: isPhoneFlow(activeBoard),
       ...(needsCenter ? { center: true } : { preservePan: true }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

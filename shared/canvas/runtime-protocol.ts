@@ -73,6 +73,8 @@ export type ToRuntime =
       viewport?: { width: number; height: number };
       center?: boolean;
       preservePan?: boolean;
+      /** When true (phone flow layout at 100%), the host enables native WebView vertical scrolling. */
+      nativeScroll?: boolean;
     }
   /**
    * The phone viewer's annotate mode: a tap that stays a tap names the element under it and posts

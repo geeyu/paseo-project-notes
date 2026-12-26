@@ -104,6 +104,7 @@ export function PageCanvas({
   const image = artboard.kind === "image" ? artboard.image : null;
   const imageRef = useRef<ImageStageHandle | null>(null);
   const fixed = artboard.height != null;
+  const phoneFlow = !fixed && viewMode === "phone";
   // A fixed artboard keeps its designed size; a reflowing one uses the desktop width in desktop view
   // and the viewer's width in phone view, so the user can read the layout that was actually designed.
   const frameWidth = Math.max(1, fixed || viewMode === "desktop" ? artboard.width : viewport.width);
@@ -112,6 +113,10 @@ export function PageCanvas({
   const offsetX = frameWidth < viewport.width ? (viewport.width - frameWidth) / 2 : 0;
   const offsetY = 0;
   const scale = zoom ?? 1;
+  // In phone flow view at 100%, let the WebView scroll natively at viewport height (hardware 120Hz UIScrollView,
+  // zero giant 4000px offscreen backing surface, zero JS touchmove frame drops).
+  const nativeScroll = phoneFlow && Math.abs(scale - 1) < 0.02;
+  const stageHeight = phoneFlow ? Math.max(1, viewport.height) : frameHeight;
   // Fitting only ever shrinks, so a page at 100% toggles to it and a page showing it reads as fitted.
   const fitted = fit < 1 && Math.abs(scale - fit) < 0.02;
   const dark = contrast(colors.surface0, "#ffffff") > contrast(colors.surface0, "#000000");
@@ -196,16 +201,16 @@ export function PageCanvas({
             left: offsetX,
             top: offsetY,
             width: frameWidth,
-            height: frameHeight,
+            height: stageHeight,
           }}
         >
           <HtmlFrame
             key={`${artboard.id}:${artboard.version}:${viewMode}:${grayscale ? "gray" : "color"}`}
             ref={onFrame}
             html={html}
-            autoHeight={fixed ? false : { min: 160, max: 6000 }}
-            height={frameHeight}
-            scrollEnabled={false}
+            autoHeight={phoneFlow || fixed ? false : { min: 160, max: 6000 }}
+            height={stageHeight}
+            scrollEnabled={nativeScroll}
             onMessage={onMessage}
           />
           {/* The page moves its own body; this layer repeats that transform for pins and the overlay. */}
