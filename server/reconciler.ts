@@ -90,6 +90,7 @@ interface ReconcilerPaseoRuntime {
           workspaceId?: string | null;
           cwd?: string | null;
           background?: boolean;
+          status?: string | null;
           labels?: Record<string, string> | null;
           updatedAt?: string | null;
           metadata?: Record<string, unknown> | null;
@@ -98,7 +99,11 @@ interface ReconcilerPaseoRuntime {
     }>;
     ref?: (id: string) => {
       metadata?: Record<string, unknown> | null;
-      current?: () => { metadata?: Record<string, unknown> | null } | null;
+      current?: () => {
+        status?: string | null;
+        labels?: Record<string, string> | null;
+        metadata?: Record<string, unknown> | null;
+      } | null;
       timeline?: { refetch?: (opts: unknown) => unknown; append?: (item: unknown) => Promise<unknown> };
       setMetadata?: (patch: Record<string, unknown>) => Promise<unknown>;
     } | null | undefined;
@@ -129,14 +134,30 @@ export interface TurnExcerpt {
   text: string;
 }
 
+/** Zero-token deterministic verification facts gathered prior to Stage 2B LLM reconciliation. */
+export interface DeterministicVerificationFacts {
+  hasEffectiveCodeChange: boolean;
+  hasNewCommit: boolean;
+  hasGitDiff: boolean;
+  lastToolCallFailed: boolean;
+  /** Whether the latest execution/verification tool call (bash/exec/test/build/edit) failed; never cleared by read-only tools. */
+  lastExecFailed: boolean;
+  lastFailureDetail: string | null;
+  deletedTestFiles: string[];
+  addedTestSkips: Array<{ file: string; line: string }>;
+  expectsCodeChangeLabel: boolean | null;
+}
+
 export interface WorkspaceProbe {
   workspaceId: string;
   agentId: string | null;
+  agentLabels?: Record<string, string> | null;
   agentMetadata?: Record<string, unknown> | null;
   cwd: string | null;
   repoId: string | null;
   git: GitProbe | null;
   commitChanged: boolean;
+  deterministicFacts?: DeterministicVerificationFacts;
   excerpts: TurnExcerpt[];
   linkedTasks: BoardItem[];
   linkedDesigns: Array<{
@@ -311,6 +332,8 @@ export interface ReconcilerDeps {
   resolveAgent?: (paseo: Paseo) => Promise<AnalyzeInput["agent"] | undefined>;
   createBackgroundAgent?: (paseo: Paseo, req: AnalyzeAgentRequest) => Promise<AnalyzeAgentHandle | null>;
   probeGit?: (cwd: string) => Promise<GitProbe | null>;
+  /** Optional deterministic verification probe override for testing without real git/timeline fixtures. */
+  probeDeterministicFacts?: (probe: WorkspaceProbe) => Promise<Partial<DeterministicVerificationFacts> | null | undefined>;
   /** Optional custom planner override for deterministic testing without spawning a background LLM. */
   planWithLlm?: (probe: WorkspaceProbe, pools: ReadonlyArray<{ id: string; name: string; repoIds: string[] }>, paseo?: Paseo) => Promise<ReconcilePlan | null>;
   /** Optional launch record lookup so legacy launch-only bindings are also visible during reconciliation. */
@@ -320,6 +343,253 @@ export interface ReconcilerDeps {
 }
 
 export type StateReconcilerDeps = ReconcilerDeps;
+
+const TEST_FILE_RE =
+  /(?:^|\/)(?:__tests__\/.*|.*(?:\.(?:test|spec)\.[^/]+|_test\.go|_test\.py|test_[^/]+\.py|Tests?\.(?:java|kt|cs|swift)))$/i;
+const TEST_SKIP_LINE_RE =
+  /(?:\b(?:it|test|describe|suite|context|specify)\.skip\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|\bt\.Skip(?:f|Now)?\s*\(|@pytest\.mark\.skip\b|unittest\.skip\b|#\[ignore\])/i;
+const DOC_OR_RESEARCH_RE =
+  /(?:^|\b)(?:docs?|documentation|research|spike|investigation|rfc|design-only)(?:\b|$)|调研|文档|方案调研|设计评审/i;
+const READ_ONLY_TOOL_RE =
+  /^(?:read_file|view_file|read|cat|grep|grep_search|find|find_by_name|list_dir|list|ls|glob|search|tree|pm_overview|pm_query|pm_get|web_search|read_url|search_web)$/i;
+
+function normalizePorcelainPath(raw: string): string {
+  const arrowIdx = raw.indexOf(" -> ");
+  const chosen = arrowIdx >= 0 ? raw.slice(arrowIdx + 4) : raw;
+  return chosen.replace(/^"(.*)"$/, "$1").trim();
+}
+
+function scanDiffForTestSkips(
+  diffOut: string,
+  seen: Set<string>,
+  out: Array<{ file: string; line: string }>,
+  limit = 20,
+): void {
+  let currentFile = "";
+  for (const rawLine of diffOut.split("\n")) {
+    if (out.length >= limit) break;
+    if (rawLine.startsWith("+++ ")) {
+      const header = rawLine.slice(4).trim();
+      currentFile = header === "/dev/null" ? "" : (header.startsWith("b/") ? header.slice(2) : header);
+      continue;
+    }
+    if (!rawLine.startsWith("+") || rawLine.startsWith("+++")) continue;
+    if (!currentFile || !TEST_FILE_RE.test(currentFile)) continue;
+    const addedContent = rawLine.slice(1);
+    if (TEST_SKIP_LINE_RE.test(addedContent)) {
+      const trimmedLine = addedContent.trim().slice(0, 160);
+      const dedupeKey = `${currentFile}\0${trimmedLine}`;
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
+        out.push({ file: currentFile, line: trimmedLine });
+      }
+    }
+  }
+}
+
+/**
+ * First-turn commit helper when no prior `LAST_HEAD` cursor exists yet: checks whether HEAD is strictly ahead
+ * of a default baseline ref (`origin/HEAD`, `origin/main`, `origin/master`, or another local `main`/`master`)
+ * or whether the HEAD commit timestamp is at or after the earliest linked task creation time.
+ */
+async function detectFirstTurnBaselineAhead(
+  cwd: string,
+  earliestTaskCreatedAt: string | null,
+): Promise<{ ahead: boolean; baseRef: string | null }> {
+  if (!cwd || cwd.startsWith("pn:")) return { ahead: false, baseRef: null };
+  const opts = { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 128 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } };
+  const branch = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], opts)
+    .then(r => r.stdout.trim() || null)
+    .catch(() => null);
+  const candidates = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
+  for (const candidate of candidates) {
+    if ((candidate === "main" || candidate === "master") && branch === candidate) continue;
+    const exists = await execFileAsync("git", ["rev-parse", "--verify", "--quiet", candidate], opts)
+      .then(() => true)
+      .catch(() => false);
+    if (!exists) continue;
+    const aheadLog = await execFileAsync("git", ["log", "--format=%H %cI", "-n", "5", `${candidate}..HEAD`], opts)
+      .then(r => r.stdout.trim())
+      .catch(() => "");
+    if (!aheadLog) continue;
+    if (!earliestTaskCreatedAt) {
+      return { ahead: true, baseRef: candidate };
+    }
+    const taskMs = Date.parse(earliestTaskCreatedAt);
+    const lines = aheadLog.split("\n").map(l => l.trim()).filter(Boolean);
+    const hasRecent = !Number.isFinite(taskMs) || lines.some(line => {
+      const iso = line.split(/\s+/)[1] ?? "";
+      const commitMs = Date.parse(iso);
+      // Allow 5s clock jitter between task creation and first git commit.
+      return Number.isFinite(commitMs) && commitMs >= taskMs - 5_000;
+    });
+    if (hasRecent) return { ahead: true, baseRef: candidate };
+    return { ahead: false, baseRef: candidate };
+  }
+  return { ahead: false, baseRef: null };
+}
+
+/**
+ * Zero-token deterministic git diff/status inspection for test deletions and newly added test skips
+ * (`.skip`, `t.Skip`, `xit`, `@pytest.mark.skip`, `#[ignore]`).
+ * P1-4: Filters ONLY matching test files first across unstaged, staged (`--cached`), and `prevHead..HEAD`
+ * commit ranges before running `git diff --unified=0 -- <testFiles>`, preventing false positives in non-test
+ * files and preventing huge non-test diffs from exhausting `maxBuffer`. Never throws.
+ */
+export async function probeGitVerificationSignals(
+  cwd: string,
+  options: { commitChanged?: boolean; prevHead?: string | null } = {},
+): Promise<{ deletedTestFiles: string[]; addedTestSkips: Array<{ file: string; line: string }> }> {
+  const deletedTestFiles = new Set<string>();
+  const addedTestSkips: Array<{ file: string; line: string }> = [];
+  if (!cwd || cwd.startsWith("pn:")) return { deletedTestFiles: [], addedTestSkips };
+  const opts = {
+    cwd,
+    timeout: GIT_TIMEOUT_MS,
+    maxBuffer: 512 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+  };
+  const gitBase = ["-c", "core.quotepath=false", "-c", "color.ui=false"];
+
+  try {
+    const unstagedTestFiles = new Set<string>();
+    const stagedTestFiles = new Set<string>();
+    const committedTestFiles = new Set<string>();
+    let commitRange: string | null = null;
+
+    // 1. Working tree + index status (`-unormal` stays fast on large untracked folders).
+    const statusRes = await execFileAsync("git", [...gitBase, "status", "--porcelain=v1", "-unormal"], opts).catch(() => null);
+    for (const rawLine of (statusRes?.stdout ?? "").split("\n")) {
+      const line = rawLine.replace(/\r$/, "");
+      if (line.length < 4) continue;
+      const xy = line.slice(0, 2);
+      const filePath = normalizePorcelainPath(line.slice(3));
+      if (!TEST_FILE_RE.test(filePath)) continue;
+      if (xy[0] === "D" || xy[1] === "D") {
+        deletedTestFiles.add(filePath);
+        continue;
+      }
+      if (xy[0] !== " " && xy[0] !== "?") stagedTestFiles.add(filePath);
+      if (xy[1] !== " " && xy[1] !== "?") unstagedTestFiles.add(filePath);
+    }
+
+    // 2. Explicit staged name-status scan (catches staged renames/deletes cleanly).
+    const stagedNames = await execFileAsync(
+      "git",
+      [...gitBase, "diff", "--cached", "--name-status", "--no-color", "--no-ext-diff"],
+      opts,
+    ).catch(() => null);
+    for (const rawLine of (stagedNames?.stdout ?? "").split("\n")) {
+      const parts = rawLine.trim().split(/\t+/);
+      const statusCode = parts[0] ?? "";
+      const filePath = parts[2] ?? parts[1] ?? "";
+      if (!filePath || !TEST_FILE_RE.test(filePath)) continue;
+      if (statusCode.startsWith("D")) deletedTestFiles.add(filePath);
+      else stagedTestFiles.add(filePath);
+    }
+
+    // 3. Multi-commit range scan (`prevHead..HEAD`, falling back to `HEAD~1..HEAD`).
+    if (options.commitChanged) {
+      const candidateRanges = options.prevHead ? [`${options.prevHead}..HEAD`, "HEAD~1..HEAD"] : ["HEAD~1..HEAD"];
+      for (const range of candidateRanges) {
+        const nameStatus = await execFileAsync(
+          "git",
+          [...gitBase, "diff", "--name-status", "--no-color", "--no-ext-diff", range],
+          opts,
+        ).catch(() => null);
+        if (!nameStatus) continue;
+        commitRange = range;
+        for (const rawLine of nameStatus.stdout.split("\n")) {
+          const parts = rawLine.trim().split(/\t+/);
+          const statusCode = parts[0] ?? "";
+          const filePath = parts[2] ?? parts[1] ?? "";
+          if (!filePath || !TEST_FILE_RE.test(filePath)) continue;
+          if (statusCode.startsWith("D")) deletedTestFiles.add(filePath);
+          else committedTestFiles.add(filePath);
+        }
+        break;
+      }
+    }
+
+    // 4. Run focused `--unified=0` diffs ONLY on changed test files (unstaged, staged, and committed).
+    const diffBase = [...gitBase, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
+    const seenSkips = new Set<string>();
+
+    if (unstagedTestFiles.size > 0) {
+      const targets = [...unstagedTestFiles].slice(0, 40);
+      const out = (await execFileAsync("git", [...diffBase, "--", ...targets], opts).catch(() => null))?.stdout ?? "";
+      scanDiffForTestSkips(out, seenSkips, addedTestSkips);
+    }
+    if (stagedTestFiles.size > 0 && addedTestSkips.length < 20) {
+      const targets = [...stagedTestFiles].slice(0, 40);
+      const out = (await execFileAsync("git", [...diffBase, "--cached", "--", ...targets], opts).catch(() => null))?.stdout ?? "";
+      scanDiffForTestSkips(out, seenSkips, addedTestSkips);
+    }
+    if (commitRange && committedTestFiles.size > 0 && addedTestSkips.length < 20) {
+      const targets = [...committedTestFiles].slice(0, 40);
+      const out = (await execFileAsync("git", [...diffBase, commitRange, "--", ...targets], opts).catch(() => null))?.stdout ?? "";
+      scanDiffForTestSkips(out, seenSkips, addedTestSkips);
+    }
+  } catch {
+    /* ignore non-git or transient git errors */
+  }
+  return { deletedTestFiles: [...deletedTestFiles].slice(0, 20), addedTestSkips };
+}
+
+function taskExpectsCodeChange(task: BoardItem, probe: WorkspaceProbe): boolean {
+  const labelFlag = probe.deterministicFacts?.expectsCodeChangeLabel;
+  if (labelFlag === true) return true;
+  if (labelFlag === false) return false;
+  const hasCodeRepo =
+    Boolean(task.repoId && task.repoId !== "__none__")
+    || Boolean(probe.repoId && probe.repoId !== "__none__");
+  if (!hasCodeRepo) return false;
+  const isPureDocOrResearch =
+    (task.tags ?? []).some(tag => DOC_OR_RESEARCH_RE.test(tag))
+    || (task.workType === "chore" && DOC_OR_RESEARCH_RE.test(task.title));
+  return !isPureDocOrResearch;
+}
+
+/**
+ * P0-5 hard guardrail preventing unearned automatic `done` transitions:
+ * 1. Test deletions or newly added test skips ALWAYS block auto-done (even with git diff);
+ * 2. Latest execution/test tool failure (`lastExecFailed`) ALWAYS blocks auto-done (even with git diff,
+ *    and never washed out by subsequent read-only tool calls);
+ * 3. Tasks expecting code changes (`expectsCodeChange=true`, or repo-linked non-doc/research tasks)
+ *    with neither new commit nor git diff ALWAYS block auto-done (prevents verbal-only fake completions).
+ */
+function getAutoDoneBlockReason(task: BoardItem, probe: WorkspaceProbe): string | null {
+  const facts = probe.deterministicFacts;
+  if (!facts) return null;
+  const expectsCode = taskExpectsCodeChange(task, probe);
+
+  if (facts.deletedTestFiles.length > 0 || facts.addedTestSkips.length > 0) {
+    const parts: string[] = [];
+    if (facts.deletedTestFiles.length > 0) {
+      parts.push(`deleted: ${facts.deletedTestFiles.slice(0, 3).join(", ")}`);
+    }
+    if (facts.addedTestSkips.length > 0) {
+      parts.push(`skipped: ${facts.addedTestSkips.slice(0, 3).map(s => s.file).join(", ")}`);
+    }
+    return t("reconciler.blockedDoneTestRegression", { detail: parts.join("; ") });
+  }
+
+  if (expectsCode && !facts.hasNewCommit && !facts.hasGitDiff) {
+    const base = t("reconciler.blockedDoneNoCodeChange");
+    return (facts.lastExecFailed || facts.lastToolCallFailed) && facts.lastFailureDetail
+      ? `${base} (${facts.lastFailureDetail})`
+      : base;
+  }
+
+  if (facts.lastExecFailed || facts.lastToolCallFailed) {
+    if (expectsCode || facts.hasEffectiveCodeChange) {
+      const base = t("reconciler.blockedDoneExecFailed");
+      return facts.lastFailureDetail ? `${base} (${facts.lastFailureDetail})` : base;
+    }
+  }
+
+  return null;
+}
 
 /** Runs lightweight git status + HEAD probes (plus recent commits when working tree is clean); returns null outside a git repo. */
 export async function defaultProbeGit(cwd: string): Promise<GitProbe | null> {
@@ -401,6 +671,17 @@ export function buildReconcilePrompt(
         ...(probe.git.recentCommits?.length ? [`Recent commits:\n${probe.git.recentCommits.join("\n")}`] : []),
       ].join("\n")
     : "(not a git directory)";
+  const facts = probe.deterministicFacts;
+  const verificationStr = facts
+    ? [
+        `hasEffectiveCodeChange=${facts.hasEffectiveCodeChange} hasNewCommit=${facts.hasNewCommit} hasGitDiff=${facts.hasGitDiff} lastExecFailed=${facts.lastExecFailed} lastToolCallFailed=${facts.lastToolCallFailed} expectsCodeChangeLabel=${facts.expectsCodeChangeLabel ?? "unset"}`,
+        ...(facts.lastFailureDetail ? [`lastFailureDetail=${facts.lastFailureDetail}`] : []),
+        ...(facts.deletedTestFiles.length > 0 ? [`deletedTestFiles=[${facts.deletedTestFiles.join(", ")}]`] : []),
+        ...(facts.addedTestSkips.length > 0
+          ? [`addedTestSkips=[${facts.addedTestSkips.map(s => `${s.file}: ${s.line}`).join(" | ")}]`]
+          : []),
+      ].join("\n")
+    : "(none)";
   const transcript = probe.excerpts
     .map(ex => `[${ex.role}]: ${ex.text}`)
     .join("\n\n")
@@ -425,8 +706,11 @@ export function buildReconcilePrompt(
     "   - If the transcript or git evidence confirms implementation is complete, verified, or merged, advance the design to `delivered` with `convergeRemainingOpen=true`.",
     "4. COMPACT HANDOVER SNAPSHOT & 1-LINE SUMMARY: When a bound task makes real progress, emit a concise 1-line `autoSummary` (<=300 chars) and pointer-only `snapshot` (<=20 lines).",
     "5. ACCURATE POOL ROUTING: Choose `poolId` strictly from the available pools list below (omit `poolId` when unsure).",
+    "6. OBJECTIVE CODE VERIFICATION GUARD: Never mark a code-change task `done` if Deterministic Verification Evidence reports no new commit/git diff AND recent tool execution failed, or if unexplained test deletions / added `.skip`/`t.Skip` were detected.",
     "",
     `## Workspace\nworkspaceId=${probe.workspaceId} cwd=${probe.cwd ?? "-"} repoId=${probe.repoId ?? "-"}\nGit: ${gitStr}`,
+    "",
+    `## Deterministic Verification Evidence\n${verificationStr}`,
     "",
     `## Available Pools\n${poolLines}`,
     "",
@@ -1319,7 +1603,13 @@ export class StateReconciler {
     let repoId: string | null = null;
     let workspaceMetaHead: string | null = null;
     let resolvedAgentId = agentId ?? null;
+    let agentLabels: Record<string, string> | null = null;
+    let agentStatus: string | null = null;
     let agentMetadata: Record<string, unknown> | null = null;
+    let sawExecToolCall = false;
+    let lastToolCallFailed = false;
+    let lastExecFailed = false;
+    let lastFailureDetail: string | null = null;
     const excerpts: TurnExcerpt[] = [];
     const runtimePaseo = paseo as unknown as ReconcilerPaseoRuntime | undefined;
 
@@ -1364,16 +1654,20 @@ export class StateReconciler {
         }
       } catch { /* ignore */ }
 
-      if (!resolvedAgentId && runtimePaseo.agents?.list) {
+      if (runtimePaseo.agents?.list) {
         try {
           const agents = await withTimeout(runtimePaseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 4_000).catch(() => null);
-          const candidate = agents?.entries
-            ?.map(e => e.agent)
-            .filter(a => a.workspaceId === workspaceId && !a.background && !a.labels?.["paseo.parent-agent-id"])
-            .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
+          const candidate = resolvedAgentId
+            ? agents?.entries?.map(e => e.agent).find(a => a.id === resolvedAgentId)
+            : agents?.entries
+                ?.map(e => e.agent)
+                .filter(a => a.workspaceId === workspaceId && !a.background && !a.labels?.["paseo.parent-agent-id"])
+                .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
           if (candidate) {
-            resolvedAgentId = candidate.id;
+            resolvedAgentId ??= candidate.id;
             if (!cwd && candidate.cwd) cwd = candidate.cwd;
+            if (candidate.status) agentStatus = candidate.status;
+            if (candidate.labels && typeof candidate.labels === "object") agentLabels = { ...candidate.labels };
             if (candidate.metadata && typeof candidate.metadata === "object") agentMetadata = candidate.metadata;
           }
         } catch { /* ignore */ }
@@ -1382,9 +1676,16 @@ export class StateReconciler {
       if (resolvedAgentId && runtimePaseo.agents?.ref) {
         try {
           const handle = runtimePaseo.agents.ref(resolvedAgentId);
+          const currentSnap = handle?.current?.() ?? null;
           if (!agentMetadata) {
-            const currentMeta = handle?.current?.()?.metadata ?? handle?.metadata ?? null;
+            const currentMeta = currentSnap?.metadata ?? handle?.metadata ?? null;
             if (currentMeta && typeof currentMeta === "object") agentMetadata = currentMeta;
+          }
+          if (!agentLabels && currentSnap?.labels && typeof currentSnap.labels === "object") {
+            agentLabels = { ...currentSnap.labels };
+          }
+          if (!agentStatus && typeof currentSnap?.status === "string") {
+            agentStatus = currentSnap.status;
           }
           if (typeof handle?.timeline?.refetch === "function") {
             const page = await withTimeout(
@@ -1392,11 +1693,90 @@ export class StateReconciler {
               5_000,
             ) as { entries?: unknown[]; rows?: unknown[] } | null;
             for (const row of page?.entries ?? page?.rows ?? []) {
-              const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
-              if (item?.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
+              const item = (row as { item?: Record<string, unknown> } | null)?.item;
+              if (!item) continue;
+              if (item.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
                 excerpts.push({ role: "user", text: item.text.trim().slice(0, 800) });
-              } else if (item?.type === "assistant_message" && typeof item.text === "string" && item.text.trim()) {
+              } else if (item.type === "assistant_message" && typeof item.text === "string" && item.text.trim()) {
                 excerpts.push({ role: "assistant", text: item.text.trim().slice(0, 1600) });
+              } else if (
+                item.type === "tool_result"
+                || item.type === "tool_call"
+                || item.type === "tool"
+                || item.type === "command_execution"
+                || item.type === "mcp_tool_call"
+              ) {
+                const toolName =
+                  (typeof item.name === "string" ? item.name : null)
+                  ?? (typeof item.toolName === "string" ? item.toolName : null)
+                  ?? (typeof item.tool === "string" ? item.tool : null)
+                  ?? "";
+                const detail = item.detail && typeof item.detail === "object" ? (item.detail as Record<string, unknown>) : null;
+                const detailType = typeof detail?.type === "string" ? detail.type.toLowerCase() : "";
+                // P1-B: Real Paseo projected `ToolCallTimelineItem` carries structured `detail.type` (`read|search|fetch` vs `shell|edit|write`).
+                const isReadOnlyTool =
+                  detailType === "read" || detailType === "search" || detailType === "fetch"
+                    ? true
+                    : detailType === "shell" || detailType === "edit" || detailType === "write" || detailType === "worktree_setup"
+                      ? false
+                      : item.type !== "command_execution" && Boolean(toolName) && READ_ONLY_TOOL_RE.test(toolName);
+                const nestedResult = item.result && typeof item.result === "object" ? (item.result as Record<string, unknown>) : null;
+                const detailExitCode = typeof detail?.exitCode === "number" ? detail.exitCode : null;
+                const failed =
+                  item.isError === true
+                  || item.status === "error"
+                  || item.status === "failed"
+                  || Boolean(item.error)
+                  || (typeof item.exitCode === "number" && item.exitCode !== 0)
+                  || (detailExitCode !== null && detailExitCode !== 0)
+                  || nestedResult?.isError === true;
+                lastToolCallFailed = failed;
+                if (!isReadOnlyTool) {
+                  sawExecToolCall = true;
+                  lastExecFailed = failed;
+                }
+                if (failed) {
+                  const detailCommand = typeof detail?.command === "string" && detail.command.trim() ? detail.command.trim() : null;
+                  const detailOutput = typeof detail?.output === "string" && detail.output.trim() ? detail.output.trim() : null;
+                  const rawErr =
+                    (typeof item.error === "string" ? item.error : null)
+                    ?? (item.error && typeof item.error === "object" && typeof (item.error as { message?: unknown }).message === "string"
+                      ? (item.error as { message: string }).message
+                      : null)
+                    ?? (typeof item.text === "string" ? item.text : null)
+                    ?? (typeof nestedResult?.text === "string" ? nestedResult.text : null)
+                    ?? (detailExitCode !== null && detailExitCode !== 0
+                      ? (detailOutput
+                          ? `${detailCommand ? `${detailCommand} ` : ""}(exit ${detailExitCode}): ${detailOutput}`
+                          : `${detailCommand ?? (toolName || "shell")} exited with code ${detailExitCode}`)
+                      : null)
+                    ?? (toolName ? `tool ${toolName} failed` : "tool call failed");
+                  lastFailureDetail = rawErr.trim().slice(0, 200);
+                } else if (!isReadOnlyTool) {
+                  // Only a subsequent successful execution/verification tool call clears a prior execution failure.
+                  lastFailureDetail = null;
+                }
+              } else if (item.type === "error" || item.type === "turn_error") {
+                lastToolCallFailed = true;
+                lastExecFailed = true;
+                const rawErr =
+                  (typeof item.message === "string" ? item.message : null)
+                  ?? (typeof item.text === "string" ? item.text : null)
+                  ?? "turn execution error";
+                lastFailureDetail = rawErr.trim().slice(0, 200);
+              }
+            }
+            // P2: `PaseoAgentHandle.current()` is populated after `timeline.refetch()`; re-read to backfill labels/status/metadata.
+            const afterTimelineSnap = handle?.current?.() ?? null;
+            if (afterTimelineSnap) {
+              if (!agentLabels && afterTimelineSnap.labels && typeof afterTimelineSnap.labels === "object") {
+                agentLabels = { ...afterTimelineSnap.labels };
+              }
+              if (!agentStatus && typeof afterTimelineSnap.status === "string") {
+                agentStatus = afterTimelineSnap.status;
+              }
+              if (!agentMetadata && afterTimelineSnap.metadata && typeof afterTimelineSnap.metadata === "object") {
+                agentMetadata = afterTimelineSnap.metadata;
               }
             }
           }
@@ -1410,7 +1790,19 @@ export class StateReconciler {
       .sort((a, b) => (b.reconcileCursor?.at ?? "").localeCompare(a.reconcileCursor?.at ?? ""))[0]
       ?.reconcileCursor?.headCommit ?? null;
     const prevHead = this.lastHeadByWorkspace.get(workspaceId) ?? workspaceMetaHead ?? cursorHead ?? undefined;
-    const commitChanged = Boolean(git?.headCommit && prevHead && git.headCommit !== prevHead);
+    let commitChanged = Boolean(git?.headCommit && prevHead && git.headCommit !== prevHead);
+    let effectivePrevHead: string | null = prevHead ?? null;
+    if (!commitChanged && !prevHead && git?.headCommit && cwd) {
+      // P0-5 first-turn fallback: if no LAST_HEAD existed yet, check whether HEAD is ahead of default baseline with a recent commit.
+      const earliestTaskCreatedAt = linkedTasks.length > 0
+        ? [...linkedTasks].map(t => t.createdAt).sort()[0] ?? null
+        : null;
+      const firstTurn = await detectFirstTurnBaselineAhead(cwd, earliestTaskCreatedAt).catch(() => ({ ahead: false, baseRef: null }));
+      if (firstTurn.ahead) {
+        commitChanged = true;
+        effectivePrevHead = firstTurn.baseRef;
+      }
+    }
     if (!opts.dryRun && git?.headCommit) {
       if (this.lastHeadByWorkspace.size >= 256 && !this.lastHeadByWorkspace.has(workspaceId)) {
         const oldest = this.lastHeadByWorkspace.keys().next().value;
@@ -1454,18 +1846,72 @@ export class StateReconciler {
       linkedDesigns.push({ designId: ref, key: entry.key, slug: entry.slug, dir, title: entry.title, workflow: state.workflow });
     }
 
-    return {
+    if (!sawExecToolCall && !lastExecFailed) {
+      const needsMeta = agentMetadata?.[AGENT_META_KEYS.NEEDS_YOU];
+      const needsError = Boolean(needsMeta && typeof needsMeta === "object" && (needsMeta as { reason?: unknown }).reason === "error");
+      if (agentStatus === "error" || agentStatus === "failed" || needsError) {
+        lastToolCallFailed = true;
+        lastExecFailed = true;
+        lastFailureDetail = "Latest agent execution ended with error";
+      }
+    }
+    if (lastExecFailed) lastToolCallFailed = true;
+
+    const gitSignals = cwd
+      ? await probeGitVerificationSignals(cwd, { commitChanged, prevHead: effectivePrevHead }).catch(() => ({ deletedTestFiles: [], addedTestSkips: [] }))
+      : { deletedTestFiles: [], addedTestSkips: [] };
+    const rawExpects = agentLabels?.["paseo.expects-code-change"];
+    const expectsCodeChangeLabel = rawExpects === "true" ? true : rawExpects === "false" ? false : null;
+    const hasNewCommit = commitChanged;
+    const hasGitDiff = Boolean(git && git.changedFiles > 0);
+    const deterministicFacts: DeterministicVerificationFacts = {
+      hasEffectiveCodeChange: hasNewCommit || hasGitDiff,
+      hasNewCommit,
+      hasGitDiff,
+      lastToolCallFailed,
+      lastExecFailed,
+      lastFailureDetail,
+      deletedTestFiles: gitSignals.deletedTestFiles,
+      addedTestSkips: gitSignals.addedTestSkips,
+      expectsCodeChangeLabel,
+    };
+
+    const probe: WorkspaceProbe = {
       workspaceId,
       agentId: resolvedAgentId,
+      agentLabels,
       agentMetadata,
       cwd,
       repoId,
       git,
       commitChanged,
+      deterministicFacts,
       excerpts: excerpts.slice(-8),
       linkedTasks,
       linkedDesigns,
     };
+
+    if (this.deps.probeDeterministicFacts) {
+      const override = await this.deps.probeDeterministicFacts(probe).catch(() => null);
+      if (override) {
+        const merged: DeterministicVerificationFacts = {
+          ...deterministicFacts,
+          ...override,
+        };
+        if (override.lastExecFailed === undefined && override.lastToolCallFailed !== undefined) {
+          merged.lastExecFailed = override.lastToolCallFailed;
+        }
+        if (override.lastToolCallFailed === undefined && override.lastExecFailed !== undefined) {
+          merged.lastToolCallFailed = override.lastExecFailed;
+        }
+        if (override.hasEffectiveCodeChange === undefined) {
+          merged.hasEffectiveCodeChange = merged.hasNewCommit || merged.hasGitDiff;
+        }
+        probe.deterministicFacts = merged;
+      }
+    }
+
+    return probe;
   }
 
   private async applyDeterministicWorkspaceRules(
@@ -1816,9 +2262,22 @@ export class StateReconciler {
           changes.push(`workType->${upd.workType}`);
         }
       }
+      let blockReason: string | null = null;
       if (upd.status && upd.status !== task.status && !locked.has("status")) {
-        patch.status = upd.status;
-        changes.push(`status:${task.status}->${upd.status}`);
+        if (upd.status === "done") {
+          blockReason = getAutoDoneBlockReason(task, probe);
+        }
+        if (blockReason) {
+          if (task.status !== "doing") {
+            patch.status = "doing";
+            changes.push(`status:${task.status}->doing (blocked auto-done)`);
+          } else {
+            changes.push("blocked auto-done (kept doing)");
+          }
+        } else {
+          patch.status = upd.status;
+          changes.push(`status:${task.status}->${upd.status}`);
+        }
       }
       if (upd.snapshot) {
         const merged = mergeSnapshot(task.snapshot, upd.snapshot, probe.git, designIds, nowIso);
@@ -1828,14 +2287,16 @@ export class StateReconciler {
         }
       }
       const candidateAutoSummary = (
-        upd.autoSummary?.trim()
-        || upd.reason?.trim()
-        || upd.snapshot?.verified?.trim()
-        || upd.snapshot?.completed?.[0]?.trim()
-        || summaryText
-        || ""
+        blockReason
+          ? blockReason
+          : (upd.autoSummary?.trim()
+            || upd.reason?.trim()
+            || upd.snapshot?.verified?.trim()
+            || upd.snapshot?.completed?.[0]?.trim()
+            || summaryText
+            || "")
       ).slice(0, 300);
-      if (candidateAutoSummary && (Object.keys(patch).length > 0 || upd.autoSummary?.trim())) {
+      if (candidateAutoSummary && (Object.keys(patch).length > 0 || upd.autoSummary?.trim() || Boolean(blockReason))) {
         patch.autoSummary = candidateAutoSummary;
         if (!changes.length) changes.push("autoSummary updated");
       }
@@ -1843,7 +2304,7 @@ export class StateReconciler {
 
       let appliedFrom: TaskStatus | null = null;
       let appliedTo: TaskStatus | null = null;
-      const effectiveReason = (upd.reason || candidateAutoSummary || changes.join(", ")).slice(0, 300);
+      const effectiveReason = (blockReason ? candidateAutoSummary : (upd.reason || candidateAutoSummary || changes.join(", "))).slice(0, 300);
 
       if (!dryRun) {
         const latestBoard = await this.deps.boards.read(task.projectId).catch(() => null);

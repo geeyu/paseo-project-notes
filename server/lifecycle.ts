@@ -5,6 +5,7 @@ import type { LifecycleSettings } from "../shared/lifecycle";
 import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
+import { checkGitWorkspaceClean, resolveWorkspaceCwd, type GitWorkspaceCheckResult, type PaseoArchiveCheckHost } from "./git-gate";
 import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
@@ -24,6 +25,8 @@ export interface TaskLifecycleDeps {
   onTaskDone?: (itemId: string) => Promise<void>;
   restoreWorkspace?: (workspaceId: string) => Promise<void>;
   unarchiveAgent?: (agentId: string) => Promise<void>;
+  /** Optional read-only git archive safety probe override (defaults to `checkGitWorkspaceClean`). */
+  checkGit?: (cwd: string) => Promise<GitWorkspaceCheckResult>;
 }
 
 /** Active tasks of one Space: not deleted, status not done, and either mapped to the Space key or linked by a launch record. */
@@ -176,10 +179,13 @@ export class TaskLifecycle {
         // Never archive a workspace while another active task is still running inside it.
         if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
           await this.archivePage(record, paseo);
+          await this.launches.markArchived(record.launchId, true);
         } else {
-          await this.archive(record, paseo);
+          const archivedOk = await this.archive(record, paseo);
+          if (archivedOk) {
+            await this.launches.markArchived(record.launchId, true);
+          }
         }
-        await this.launches.markArchived(record.launchId, true);
       } else {
         if (!record.archivedAt) continue;
         if (record.spaceId || this.isShared(record, taskEntries)) await this.restorePage(record, paseo);
@@ -261,6 +267,9 @@ export class TaskLifecycle {
       }
       const active = countActiveTasksForSpace(entry, boards, config.space.mode, linked);
       if (active > 0) continue;
+      // Fail-Closed Layer-1 Git gate: never auto-archive a dirty Space with uncommitted changes, unpushed commits, or stashes.
+      const gitGate = await this.checkWorkspaceGitSafe(entry.workspaceId, paseo);
+      if (!gitGate.safe) continue;
       const pages = allRecords.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;
       await this.deps.spaces.archiveSpace(paseo, { key: entry.key }, "tasks-finished", pages);
     }
@@ -315,9 +324,47 @@ export class TaskLifecycle {
     await this.unarchiveAgent(record.agentId);
   }
 
-  private async archive(record: LaunchRecord, paseo: Paseo): Promise<void> {
+  /** Read-only Git cleanliness check executed prior to any automatic workspace archive (Fail-Closed). */
+  private async checkWorkspaceGitSafe(
+    workspaceId: string,
+    paseo: Paseo,
+  ): Promise<{ safe: boolean; cwd: string | null; check: GitWorkspaceCheckResult | null }> {
+    const resolved = await resolveWorkspaceCwd(paseo as unknown as PaseoArchiveCheckHost, workspaceId);
+    if (!resolved.cwd) {
+      // Minimal test doubles without workspace lookup APIs delegate to daemon-side archive warnings;
+      // on real Paseo hosts (`hasLookupCapability === true`), only confirmed directory-less projectless Spaces skip Git checks.
+      if (!resolved.hasLookupCapability) {
+        return { safe: true, cwd: null, check: null };
+      }
+      if (resolved.found && resolved.projectId === null && !resolved.lookupFailed) {
+        return { safe: true, cwd: null, check: null };
+      }
+      console.warn(
+        `[project-notes] refusing auto-archive for workspace ${workspaceId}: unable to resolve directory cleanly (found=${resolved.found}, projectId=${resolved.projectId ?? "null"}, lookupFailed=${resolved.lookupFailed}${resolved.error ? `, error=${resolved.error}` : ""})`,
+      );
+      return { safe: false, cwd: null, check: null };
+    }
+    const probe = this.deps.checkGit ?? checkGitWorkspaceClean;
+    const check = await probe(resolved.cwd);
+    if (!check.clean) {
+      console.warn(
+        `[project-notes] refusing auto-archive for dirty git workspace ${workspaceId} (${resolved.cwd}): ${check.reasons.join("; ")}`,
+      );
+      return { safe: false, cwd: resolved.cwd, check };
+    }
+    return { safe: true, cwd: resolved.cwd, check };
+  }
+
+  private async archive(record: LaunchRecord, paseo: Paseo): Promise<boolean> {
     // Prefer archiving the workspace: it archives its agents and lets Paseo remove the worktree. A launch into an
     // existing directory has a workspace too, but no worktree; archiving it just closes the workspace.
+    if (record.workspaceId) {
+      const gitGate = await this.checkWorkspaceGitSafe(record.workspaceId, paseo);
+      if (!gitGate.safe) {
+        // Hard fail-closed block: leave workspace & agent unarchived so uncommitted/unpushed work is never lost.
+        return false;
+      }
+    }
     let archived = false, failure: unknown = null;
     if (record.workspaceId) {
       try { const result = await paseo.workspaces.ref(record.workspaceId).archive(); assertWorkspaceArchived(result); archived = true; }
@@ -328,6 +375,7 @@ export class TaskLifecycle {
       catch (error) { failure ??= error; }
     }
     if (!archived) throw failure ?? new Error("Nothing to archive");
+    return true;
   }
 
   private async restore(record: LaunchRecord): Promise<void> {

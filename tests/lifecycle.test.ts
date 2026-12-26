@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem, BoardSnapshot } from "../shared/board";
 import { mergeWorkflowConfig } from "../shared/workflows";
@@ -303,6 +305,113 @@ describe("Space lifecycle linked to tasks", () => {
     } finally {
       await fallbackLifecycle.stop();
       await fallbackLaunches.stop();
+    }
+  });
+
+  it("refuses auto-archiving both per-task and shared Spaces when their real Git workspace is dirty or has unpushed commits (Layer 1 Fail-Closed)", async () => {
+    const execFileAsync = promisify(execFile);
+    const runGit = (cwd: string, args: string[]) => execFileAsync("git", args, {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    });
+    const repo = join(dir, "dirty-repo");
+    const origin = join(dir, "dirty-origin.git");
+    await mkdir(repo, { recursive: true });
+    await mkdir(origin, { recursive: true });
+    await runGit(origin, ["init", "--bare", "--initial-branch=main"]);
+    await runGit(repo, ["init", "--initial-branch=main"]);
+    await writeFile(join(repo, "app.ts"), "export const a = 1;\n", "utf8");
+    await runGit(repo, ["add", "app.ts"]);
+    await runGit(repo, ["commit", "-m", "init"]);
+    await runGit(repo, ["remote", "add", "origin", origin]);
+    await runGit(repo, ["push", "-u", "origin", "main"]);
+
+    // Make working tree dirty
+    await writeFile(join(repo, "app.ts"), "export const a = 2;\n", "utf8");
+
+    const dirtyWsArchive = vi.fn(async () => ({ requestId: "r", workspaceId: "ws-dirty-1", archivedAt: now, error: null }));
+    const dirtyAgentArchive = vi.fn(async () => undefined);
+    const dirtyPaseo = {
+      projects: { list: vi.fn(async () => ({ projects: [{ projectId: "prj", projectDisplayName: "项目", projectRootPath: repo, projectKind: "git" }] })) },
+      workspaces: {
+        ref: vi.fn((id: string) => ({
+          id,
+          directory: repo,
+          current: () => ({ id, projectId: "prj", workspaceDirectory: repo, metadata: {} }),
+          refresh: vi.fn(async () => ({ id, projectId: "prj", workspaceDirectory: repo, metadata: {} })),
+          archive: dirtyWsArchive,
+        })),
+        list: vi.fn(async () => ({ entries: [{ id: "ws-dirty-1", projectId: "prj", workspaceDirectory: repo }], pageInfo: { hasMore: false } })),
+      },
+      agents: {
+        list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })),
+        ref: vi.fn(() => ({ archive: dirtyAgentArchive })),
+      },
+    } as unknown as Paseo;
+
+    // 1. Per-task workspace auto-archive blocked on dirty git repo
+    await journal("launch-dirty-pertask", { itemId: ITEM_A, workspaceId: "ws-dirty-1", spaceId: null, agentId: "agent-dirty" });
+    const perTaskLifecycle = new TaskLifecycle(launches, async () => settings, {
+      boards: { read: async () => board, readAll: async () => [board] } as unknown as BoardStore,
+      workflows: async () => DEFAULT_WORKFLOW_CONFIG,
+    });
+    try {
+      board.items[0]!.status = "done";
+      perTaskLifecycle.schedule(ITEM_A, "done", dirtyPaseo);
+      await perTaskLifecycle.stop();
+      expect(dirtyWsArchive).not.toHaveBeenCalled();
+      expect(dirtyAgentArchive).not.toHaveBeenCalled();
+      expect((await readJournal("launch-dirty-pertask")).archivedAt).toBeUndefined();
+    } finally {
+      await perTaskLifecycle.stop();
+    }
+
+    // 2. Shared Space auto-archive blocked when last task finishes on dirty git repo
+    await spaces.update(file => {
+      file.entries["pool:prj"] = { key: "pool:prj", workspaceId: "ws-dirty-1", title: "Dirty Shared", projectId: "prj", poolId: "prj", isolation: "worktree", state: "active", createdAt: now, updatedAt: now };
+    });
+    board.items[0]!.status = "done";
+    board.items[1]!.status = "done";
+    lifecycle.schedule(ITEM_B, "done", dirtyPaseo);
+    await lifecycle.stop();
+    expect(dirtyWsArchive).not.toHaveBeenCalled();
+    expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+
+    // 3. P1-2 Fail-Closed: when host exposes lookup APIs but lookup throws/times out, TaskLifecycle refuses auto-archive!
+    const failingLookupWsArchive = vi.fn(async () => ({ requestId: "r", workspaceId: "ws-fail", archivedAt: now, error: null }));
+    const failingLookupPaseo = {
+      workspaces: {
+        ref: vi.fn(() => ({
+          current: () => null,
+          refresh: vi.fn(async () => { throw new Error("timeout"); }),
+          archive: failingLookupWsArchive,
+        })),
+        list: vi.fn(async () => { throw new Error("timeout"); }),
+      },
+      agents: {
+        list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })),
+        ref: vi.fn(() => ({ archive: vi.fn(async () => undefined) })),
+      },
+    } as unknown as Paseo;
+    await journal("launch-lookup-fail", { itemId: ITEM_A, workspaceId: "ws-fail", spaceId: null, agentId: "ag-fail" });
+    const failClosedLifecycle = new TaskLifecycle(launches, async () => settings, {
+      boards: { read: async () => board, readAll: async () => [board] } as unknown as BoardStore,
+      workflows: async () => DEFAULT_WORKFLOW_CONFIG,
+    });
+    try {
+      failClosedLifecycle.schedule(ITEM_A, "done", failingLookupPaseo);
+      await failClosedLifecycle.stop();
+      expect(failingLookupWsArchive).not.toHaveBeenCalled();
+      expect((await readJournal("launch-lookup-fail")).archivedAt).toBeUndefined();
+    } finally {
+      await failClosedLifecycle.stop();
     }
   });
 });
