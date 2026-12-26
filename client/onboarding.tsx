@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
+import { repoOptionsOf } from "./board-selectors";
 import { Banner, Button, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { readPref, writePref } from "./prefs";
 
@@ -32,8 +33,13 @@ interface CheckLine {
   action?: { label: string; onPress(): void };
 }
 
-/** Repository binding checklist in the first-run guide: shows readiness and direct entry to project management. */
-export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onManage?(): void }) {
+/** Repository binding checklist in the first-run guide: shows readiness and direct entry to project management (or projectless start on 0-repo hosts). */
+export function ConfigChecklist({ theme, onManage, hasRepos = true, onStartSpace }: {
+  theme: PluginTheme;
+  onManage?(): void;
+  hasRepos?: boolean;
+  onStartSpace?(): void;
+}) {
   const { colors } = theme;
   const readTaxonomy = useRpc(readTaxonomyRpc);
   const taxonomyQuery = useQuery({
@@ -47,29 +53,48 @@ export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onMan
   const failed = taxonomyQuery.isError;
   const lines = useMemo<CheckLine[]>(() => {
     if (!taxonomyQuery.data) return [];
+    if (!hasRepos) {
+      return [
+        {
+          ok: true,
+          text: t("onboarding.checkPoolsMissing"),
+          ...(onManage ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onManage } } : {}),
+        },
+        {
+          ok: true,
+          text: t("editor.repoNoneHint"),
+          ...(onStartSpace ? { action: { label: t("cockpit.instantStartSpace"), onPress: onStartSpace } } : {}),
+        },
+      ];
+    }
     const boundPools = taxonomyQuery.data.pools.filter(pool => pool.repoIds.length > 0).length;
     return [
       boundPools > 0
         ? { ok: true, text: t("onboarding.checkPoolsOk", { count: boundPools }) }
         : { ok: false, text: t("onboarding.checkPoolsMissing"), ...(onManage ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onManage } } : {}) },
     ];
-  }, [taxonomyQuery.data, onManage]);
+  }, [taxonomyQuery.data, hasRepos, onManage, onStartSpace]);
 
   return <View style={{ gap: space.xs }}>
     <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.checklistTitle")}</Text>
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.v2ChecklistSubtitle")}</Text>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
+      {hasRepos ? t("onboarding.v2ChecklistSubtitle") : t("library.repoNone")}
+    </Text>
     {pending ? <Skeleton theme={theme} rows={2} /> : failed ? <Banner theme={theme} tone="danger"
       message={t("onboarding.loadFailed", { message: errorMessage(taxonomyQuery.error, "") })}
       action={{ label: t("onboarding.retry"), onPress: () => { void taxonomyQuery.refetch(); } }} />
-      : lines.map(line => <View key={line.text} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm,
-        borderRadius: radius.md, borderWidth: hairline, borderColor: line.ok ? toneColor(theme, "success", "line") : toneColor(theme, "warning", "line"),
-        backgroundColor: line.ok ? toneColor(theme, "success", "soft") : toneColor(theme, "warning", "soft") }}>
-        <Icon name={line.ok ? "CircleCheck" : "TriangleAlert"} size={15} color={line.ok ? toneColor(theme, "success", "mark") : toneColor(theme, "warning", "mark")} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{line.text}</Text>
-        {line.action ? <Pressable accessibilityRole="button" accessibilityLabel={line.action.label} onPress={line.action.onPress} hitSlop={6}>
-          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{line.action.label}</Text>
-        </Pressable> : null}
-      </View>)}
+      : lines.map(line => {
+        const tone = line.ok ? "success" : "info";
+        return <View key={line.text} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm,
+          borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, tone, "line"),
+          backgroundColor: toneColor(theme, tone, "soft") }}>
+          <Icon name={line.ok ? "CircleCheck" : "Info"} size={15} color={toneColor(theme, tone, "mark")} />
+          <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{line.text}</Text>
+          {line.action ? <Pressable accessibilityRole="button" accessibilityLabel={line.action.label} onPress={line.action.onPress} hitSlop={6}>
+            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{line.action.label}</Text>
+          </Pressable> : null}
+        </View>;
+      })}
   </View>;
 }
 
@@ -77,10 +102,12 @@ export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onMan
  * First-run guide aligned with the Notion × Paseo unified WorkNode + Space Cockpit workflow.
  * Shows once on a fresh install; dismissing remembers the choice under `project-notes.onboarded`.
  */
-export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false, onManualClose }: {
+export function OnboardingGuide({ theme, onManage, onNewTask, onStartSpace, repos, manualOpen = false, onManualClose }: {
   theme: PluginTheme;
   onManage?(): void;
   onNewTask?(): void;
+  onStartSpace?(): void;
+  repos?: readonly { id: string; name: string }[];
   manualOpen?: boolean;
   onManualClose?(): void;
 }) {
@@ -88,6 +115,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false
   const [open, setOpen] = useState(() => !readOnboarded());
   const dismiss = () => { markOnboarded(); setOpen(false); onManualClose?.(); };
   const manage = () => { dismiss(); onManage?.(); };
+  const startSpace = onStartSpace ? () => { dismiss(); onStartSpace(); } : undefined;
   const readDashboard = useRpc(readDashboardRpc);
   const readTaxonomy = useRpc(readTaxonomyRpc);
   const active = open || manualOpen;
@@ -108,25 +136,37 @@ export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false
     queryFn: () => readTaxonomy({}),
   });
   const dashboard = dashboardQuery.data;
+  const resolvedRepos = useMemo(
+    () => (repos !== undefined
+      ? repos
+      : dashboard && "projects" in dashboard && dashboard.projects
+        ? repoOptionsOf(dashboard.projects)
+        : []),
+    [repos, dashboard],
+  );
+  const hasRepos = resolvedRepos.length > 0;
   const hasTasks = Boolean(
     dashboard && "boards" in dashboard && dashboard.boards?.some(
       board => board.items.some(item => (item.kind === "task" || item.kind === "idea") && item.deletedAt === null),
     ),
   );
+  const hasAnyPool = Boolean(taxonomyQuery.data?.pools.length);
   const hasBoundPool = Boolean(taxonomyQuery.data?.pools.some(pool => pool.repoIds.length > 0));
+  // On 0-repo hosts a pure-planning project already counts as configured; never block waiting for a repo binding.
+  const hasReadyPool = hasRepos ? hasBoundPool : hasAnyPool;
   const loaded = dashboardQuery.isSuccess && taxonomyQuery.isSuccess;
-  const visible = manualOpen || (open && loaded && !hasTasks && !hasBoundPool);
+  const visible = manualOpen || (open && loaded && !hasTasks && !hasReadyPool);
   // A returning user on a new device already has board data: remember the choice silently and never block them.
   useEffect(() => {
-    if (open && !manualOpen && loaded && (hasTasks || hasBoundPool)) { markOnboarded(); setOpen(false); }
+    if (open && !manualOpen && loaded && (hasTasks || hasReadyPool)) { markOnboarded(); setOpen(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a completed lookup decides to retire the guide
-  }, [open, manualOpen, loaded, hasTasks, hasBoundPool]);
+  }, [open, manualOpen, loaded, hasTasks, hasReadyPool]);
 
   const steps: Array<{ icon: string; title: string; body: string; actions?: Array<{ label: string; onPress(): void }> }> = [
     {
       icon: "FolderTree",
       title: t("onboarding.v2Step1Title"),
-      body: t("onboarding.v2Step1Body"),
+      body: hasRepos ? t("onboarding.v2Step1Body") : t("library.repoNone"),
       actions: [{ label: t("onboarding.step1Action"), onPress: manage }],
     },
     {
@@ -139,6 +179,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false
       icon: "LayoutDashboard",
       title: t("onboarding.v2Step3Title"),
       body: t("onboarding.v2Step3Body"),
+      ...(!hasRepos && startSpace ? { actions: [{ label: t("cockpit.instantStartSpace"), onPress: startSpace }] } : {}),
     },
   ];
 
@@ -159,7 +200,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} onManage={onManage ? manage : undefined} />
+      <ConfigChecklist theme={theme} onManage={onManage ? manage : undefined} hasRepos={hasRepos} onStartSpace={startSpace} />
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
         <Button theme={theme} label={t("onboarding.finish")} variant="primary" grow onPress={onManage ? manage : dismiss} />
         <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" onPress={dismiss} />

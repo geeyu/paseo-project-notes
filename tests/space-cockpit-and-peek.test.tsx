@@ -671,7 +671,7 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
     expect(modal.props.title).toBe("摘出独立任务");
     const modalText = collectText(modal);
     expect(modalText).toContain("已预填原任务 AI 摘要、交接快照、正文与关联设计稿上下文，默认不硬绑旧窗口。");
-    expect(modalText).toContain("arch-v1");
+    expect(modalText).toContain("系统架构图");
 
     const inputs = modal.findAllByType("TextInput" as never);
     const titleInput = inputs.find(node => node.props.defaultValue === "顶层需求：重构工作区闭环");
@@ -683,7 +683,8 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
     expect(bodyText).toContain("feat/cockpit-v2@abc1234");
     expect(bodyText).toContain("核心树结构单测全部通过");
     expect(bodyText).toContain("补齐 PagePeek 遥测卡单测");
-    expect(bodyText).toContain(`note-${ID_ROOT}/arch-v1`);
+    expect(bodyText).toContain("系统架构图");
+    expect(bodyText).not.toContain(`note-${ID_ROOT}/arch-v1`);
     expect(bodyText).toContain("需要完成树形任务、侧栏预览与时间线确认卡。");
   });
 
@@ -826,6 +827,7 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
       itemId: createdId,
       sourceProjectId: "__inbox__",
       workspaceId: "ws-current",
+      agentId: "agent-current",
     });
     expect("syncDesigns" in ((bindCall?.input ?? {}) as Record<string, unknown>)).toBe(false);
   });
@@ -1144,7 +1146,7 @@ describe("PagePeekPanel (single-slot Side Peek)", () => {
         fields: {
           title: "跨窗子任务 A",
           parentId: ID_OTHER_TASK,
-          repoId: "repo-1",
+          repoId: "__none__",
         },
       },
     });
@@ -1153,6 +1155,7 @@ describe("PagePeekPanel (single-slot Side Peek)", () => {
       itemId: createdSubtaskId,
       sourceProjectId: "proj-growth",
       workspaceId: "ws-other",
+      agentId: "agent-other",
     });
 
     // Case B: Host Space is ws-current, peeking task NOT linked to any Space -> must NOT call bindWorkspace at all!
@@ -1337,7 +1340,6 @@ describe("ProjectActionCard (project-action timeline renderer)", () => {
         workspaceId: "ws-current",
         operation: "switch",
         targetPoolId: "pool-growth",
-        targetPoolName: "增长中台",
         migrateSpaceTasks: true,
       },
     );

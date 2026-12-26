@@ -1,3 +1,5 @@
+import { sanitizeDisplayTitle } from "../shared/display-labels";
+import { t } from "../shared/text";
 import { isImplementationLaunch, type LaunchRecordLike } from "./design-library";
 
 export const ITEM_LABEL = "project-notes.item-id";
@@ -70,7 +72,7 @@ export function resolveTaskDevAgents(input: ResolveTaskDevAgentsInput): TaskDevA
     if (activeAgentIds && !activeAgentIds.has(agent.id)) continue;
     result.set(agent.id, {
       agentId: agent.id,
-      title: agent.title?.trim() || agent.id,
+      title: sanitizeDisplayTitle(agent.title) ?? (t("boot.unnamedAgent") || "Session agent"),
       status: agent.status ?? "unknown",
       ...(agent.workspaceId !== undefined ? { workspaceId: agent.workspaceId } : {}),
     });
@@ -82,7 +84,7 @@ export function resolveTaskDevAgents(input: ResolveTaskDevAgentsInput): TaskDevA
     if (bound.has(agentId) || result.has(agentId)) continue;
     result.set(agentId, {
       agentId,
-      title: agentId,
+      title: t("boot.unnamedAgent") || "Session agent",
       status: "unknown",
       ...(record.workspaceId !== undefined ? { workspaceId: record.workspaceId } : {}),
       ...(record.workflowStage !== undefined ? { workflowStage: record.workflowStage } : {}),

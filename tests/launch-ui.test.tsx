@@ -101,7 +101,7 @@ describe("minimal execution Agent picker", () => {
     expect(orchestrations()[0]!.input).not.toHaveProperty("workflow");
   });
 
-  it("lets multiple bound repositories be switched while hiding the row for a single bound repository", async () => {
+  it("lets bound repositories be switched and keeps projectless option reachable for a single bound repository", async () => {
     await mount();
     expect(texts()).toContain("代码仓库");
     await press("另一个仓库");
@@ -113,7 +113,8 @@ describe("minimal execution Agent picker", () => {
     item = { ...item, repoId: project.id };
     host.handlers.set("project-notes.launch-options", async () => ({ ...options, projects: [project] }));
     await mount();
-    expect(texts()).not.toContain("代码仓库");
+    expect(texts()).toContain("代码仓库");
+    expect(texts()).toContain("无项目（独立工作区）");
   });
 
   it("shows the repository row for an unbound task and hides design-first for non-task notes", async () => {

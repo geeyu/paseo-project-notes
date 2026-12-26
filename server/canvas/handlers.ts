@@ -34,6 +34,7 @@ import {
 } from "../../shared/canvas/rpc";
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
 import { revisionIdSchema } from "../../shared/canvas/design";
+import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import { designRef } from "../../shared/links";
 import { t } from "../../shared/text";
 import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, readDesignMeta, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
@@ -49,6 +50,7 @@ import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { pluginDataRoot, type BoardStore } from "../store";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
+import { withTimeout } from "../timeout";
 import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
@@ -63,7 +65,7 @@ export interface CanvasHandlerOptions {
   /** Cached launch records (LaunchService), so bound/implementation lookups never scan launches/ per call. */
   launchRecords?: () => Promise<DevAgentLaunchRecord[]>;
   /** Live agent ids in Paseo; null when lookup is unavailable and records are trusted as-is. */
-  listActiveAgentIds?: (paseo: unknown) => Promise<Set<string> | null>;
+  listActiveAgentIds?: (paseo: unknown, candidateIds?: readonly string[]) => Promise<Set<string> | null>;
   /** Real-time workspace state bus to notify chat footers & galleries on workflow changes. */
   stateBus?: WorkspaceStateBus;
   /** First-class links.json store so independent dsn-* designs resolve linked tasks for dev-agent sync, clean up on delete, and notify bound Spaces. */
@@ -78,6 +80,37 @@ export interface CanvasHandlerOptions {
   deferredSend?: Pick<DeferredSend, "enqueue">;
   /** Reads the active workflow config so design handoff carries configured implement-stage skill pointers. */
   readWorkflowConfig?: () => Promise<WorkflowConfig>;
+}
+
+async function hydrateAgentById(paseo: unknown, agentId: string): Promise<TaskAgentEntry["agent"] | null> {
+  const agents = (paseo as {
+    agents?: {
+      ref?: (id: string) => {
+        refresh?: () => Promise<unknown> | unknown;
+        get?: () => Promise<unknown> | unknown;
+      } | null | undefined;
+    };
+  } | null)?.agents;
+  if (!agents || typeof agents.ref !== "function") return null;
+  try {
+    const handle = agents.ref(agentId);
+    if (!handle || typeof handle !== "object") return null;
+    const read = typeof handle.refresh === "function"
+      ? handle.refresh
+      : typeof handle.get === "function"
+        ? handle.get
+        : null;
+    if (!read) return null;
+    const raw = await withTimeout(Promise.resolve(read.call(handle)), 1_500);
+    if (!raw || typeof raw !== "object") return null;
+    const rec = raw as Record<string, unknown>;
+    const candidate = (rec.agent && typeof rec.agent === "object" ? rec.agent : rec) as TaskAgentEntry["agent"];
+    if (!candidate || typeof candidate !== "object") return null;
+    const id = typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim() : agentId;
+    return { ...candidate, id };
+  } catch {
+    return null;
+  }
 }
 
 /** Agents labelled with a task, read from the daemon directory; an unavailable directory yields none. */
@@ -146,26 +179,93 @@ async function resolveDevAgentsForTasks(
   itemIds: readonly string[],
   paseo: unknown,
   readLaunches: () => Promise<DevAgentLaunchRecord[]>,
-  listActive?: (paseo: unknown) => Promise<Set<string> | null>,
+  listActive?: (paseo: unknown, candidateIds?: readonly string[]) => Promise<Set<string> | null>,
 ) {
   if (itemIds.length === 0) return [];
-  const [records, activeAgentIds] = await Promise.all([
-    readLaunches(),
-    listActive ? listActive(paseo).catch(() => null) : Promise.resolve(null),
+  const itemIdSet = new Set(itemIds);
+  const records = await readLaunches();
+  const candidateAgentIds = [
+    ...new Set(
+      records
+        .filter(
+          r =>
+            r.itemId
+            && itemIdSet.has(r.itemId)
+            && !r.archivedAt
+            && typeof r.agentId === "string"
+            && r.agentId.trim().length > 0,
+        )
+        .map(r => r.agentId!.trim()),
+    ),
+  ];
+
+  const [activeAgentIds, listedByTask] = await Promise.all([
+    listActive ? listActive(paseo, candidateAgentIds).catch(() => null) : Promise.resolve(null),
+    Promise.all(itemIds.map(async itemId => ({ itemId, entries: await taskAgents(paseo, itemId) }))),
   ]);
+
+  const listedIds = new Set<string>();
+  for (const { entries } of listedByTask) {
+    for (const entry of entries) listedIds.add(entry.agent.id);
+  }
+
+  // Hydrate launch-record agents absent from `agents.list()` (e.g. projectless Spaces in Paseo 0.22.4 plugins)
+  // so live dev agents are surfaced in `getDesign` and `syncRevisionToDev` never falsely throws NO_DEV_AGENT.
+  const missingIds = candidateAgentIds.filter(id => !listedIds.has(id)).slice(0, 20);
+  const hydratedLiveById = new Map<string, TaskAgentEntry["agent"]>();
+  if (missingIds.length > 0) {
+    const limit = pLimit(6);
+    await Promise.all(
+      missingIds.map(id =>
+        limit(async () => {
+          const agent = await hydrateAgentById(paseo, id);
+          if (agent && !agent.archivedAt) {
+            hydratedLiveById.set(agent.id, agent);
+          }
+        }),
+      ),
+    );
+  }
+
+  let effectiveActiveAgentIds: ReadonlySet<string> | null = activeAgentIds;
+  if (activeAgentIds && hydratedLiveById.size > 0) {
+    const merged = new Set(activeAgentIds);
+    for (const id of hydratedLiveById.keys()) merged.add(id);
+    effectiveActiveAgentIds = merged;
+  }
+
   const seen = new Set<string>();
   const resolved: ReturnType<typeof resolveTaskDevAgents> = [];
-  for (const itemId of itemIds) {
+  for (const { itemId, entries } of listedByTask) {
+    const combinedEntries = [...entries];
+    const entryIds = new Set(entries.map(e => e.agent.id));
+    for (const agent of hydratedLiveById.values()) {
+      if (entryIds.has(agent.id)) continue;
+      if (agent.labels?.[ITEM_LABEL] === itemId) {
+        combinedEntries.push({ agent });
+        entryIds.add(agent.id);
+      }
+    }
     const agents = resolveTaskDevAgents({
       itemId,
       launchRecords: records,
-      taskAgents: await taskAgents(paseo, itemId),
-      activeAgentIds,
+      taskAgents: combinedEntries,
+      activeAgentIds: effectiveActiveAgentIds,
     });
+    const fallbackTitle = t("boot.unnamedAgent") || "Session agent";
     for (const agent of agents) {
       if (seen.has(agent.agentId)) continue;
       seen.add(agent.agentId);
-      resolved.push(agent);
+      const hydrated = hydratedLiveById.get(agent.agentId);
+      const cleanExisting = agent.title && agent.title !== fallbackTitle
+        ? sanitizeDisplayTitle(agent.title)
+        : null;
+      const cleanHydrated = hydrated ? sanitizeDisplayTitle(hydrated.title) : null;
+      resolved.push({
+        ...agent,
+        title: cleanExisting ?? cleanHydrated ?? fallbackTitle,
+        status: agent.status && agent.status !== "unknown" ? agent.status : (hydrated?.status ?? "unknown"),
+      });
     }
   }
   return resolved;
@@ -335,7 +435,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links);
     const devAgents = (await resolveDevAgentsForTasks(itemIds, paseo, launchRecords, options.listActiveAgentIds)).map((agent) => ({
       agentId: agent.agentId,
-      title: agent.title ?? agent.agentId,
+      title: sanitizeDisplayTitle(agent.title) ?? (t("boot.unnamedAgent") || "Session agent"),
       status: agent.status ?? "unknown",
       syncedVersion: syncedVersionOf(view.workflow, agent.agentId),
     }));

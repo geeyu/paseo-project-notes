@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
+import { isRawInternalId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem } from "../shared/board";
 import { fileReferences } from "../shared/files";
@@ -98,6 +99,10 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
   });
   const [pickedSlug, setPickedSlug] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    setPickedSlug(null);
+    setPicking(false);
+  }, [itemId, workspaceId]);
   const all = query.data?.designs ?? [];
   const workspaceDesignKey = query.data?.workspaceDesignKey ?? null;
   const designOnly = all.filter(design => design.kind !== "report" && design.key !== "reports")
@@ -167,15 +172,17 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
       {linked.map(design => {
         const id = `${design.key}/${design.slug}`;
         const active = entry !== null && id === `${entry.key}/${entry.slug}`;
-        return <Pressable key={id} accessibilityRole="button" accessibilityLabel={design.title} onPress={() => { setPickedSlug(id); setPicking(false); }}
+        const title = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
+        const subtitleLabel = sanitizeDisplayTitle(design.folderTitle) ?? (isRawInternalId(design.key) ? null : design.key);
+        return <Pressable key={id} accessibilityRole="button" accessibilityLabel={title} onPress={() => { setPickedSlug(id); setPicking(false); }}
           style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: 10, borderRadius: radius.md, borderWidth: hairline, borderColor: active ? colors.accent : colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
           <Icon name="Palette" size={16} color={toneColor(theme, "accent", "mark")} />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{design.title}</Text>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-              {design.folderTitle ?? design.key}
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{title}</Text>
+            {subtitleLabel ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+              {subtitleLabel}
               {design.artboardRefs?.length ? ` · ${design.artboardRefs.length}` : ""}
-            </Text>
+            </Text> : null}
           </View>
           {active ? <Icon name="Check" size={16} color={toneColor(theme, "accent", "mark")} /> : null}
         </Pressable>;
@@ -328,6 +335,7 @@ type TaskDialogContextData = {
   item: BoardItem | null;
   ancestors: BoardItem[];
   linkedSpaces: Array<{ archived?: boolean; agentStatus?: string | null }>;
+  linkedDesigns: Array<{ key: string; slug: string; title: string }>;
   fromFallback: boolean;
 };
 
@@ -364,6 +372,7 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
           item: ctx.task && ctx.task.deletedAt === null ? ctx.task : null,
           ancestors: ctx.ancestors ?? [],
           linkedSpaces: ctx.linkedSpaces ?? [],
+          linkedDesigns: ctx.linkedDesigns ?? [],
           fromFallback: false,
         };
       } catch {
@@ -375,6 +384,7 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
           item: found,
           ancestors: found ? ancestorChain(allItems, found.id) : [],
           linkedSpaces: [],
+          linkedDesigns: [],
           fromFallback: true,
         };
       }
@@ -387,6 +397,17 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
   const item = query.data?.item ?? null;
   const ancestors = query.data?.ancestors ?? [];
   const linkedSpaces = query.data?.linkedSpaces ?? [];
+  const linkedDesigns = query.data?.linkedDesigns ?? [];
+  const designTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of linkedDesigns) {
+      const label = sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, "");
+      if (!label) continue;
+      map.set(`${d.key}/${d.slug}`, label);
+      if (d.slug && !map.has(d.slug)) map.set(d.slug, label);
+    }
+    return map;
+  }, [linkedDesigns]);
   const activeSpaceCount = query.data?.fromFallback
     ? 1
     : linkedSpaces.filter(sp => !sp.archived).length;
@@ -435,13 +456,14 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
   };
 
   const native = Platform.OS !== "web";
+  const compactWeb = Boolean(layout.compact && Platform.OS === "web");
   const header = native ? null : (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, minHeight: 48, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
       <Icon name="NotebookPen" size={16} color={toneColor(theme, "accent", "mark")} />
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
         {t("board.detail", { kind: t("board.taskNoun") })}
       </Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} hitSlop={8} style={{ width: compactWeb ? 44 : 32, height: compactWeb ? 44 : 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
         <Icon name="X" size={16} color={colors.foregroundMuted} />
       </Pressable>
     </View>
@@ -534,6 +556,7 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
         <TaskSnapshotCard
           snapshot={item.snapshot}
           autoSummary={item.autoSummary}
+          designTitles={designTitles}
           theme={theme}
           compact={layout.compact}
         />
@@ -549,29 +572,32 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
     </View>
   );
 
-  const scrollBody = <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
-  const panel = (
-    <View
-      {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
-      style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}
-    >
-      {header}
-      {scrollBody}
-    </View>
-  );
-
   if (Platform.OS === "web") {
+    const scrollBody = <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
+    const panel = (
+      <View
+        {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
+        style={compactWeb
+          ? { width: "100%", height: "100%", overflow: "hidden", borderRadius: 0, backgroundColor: colors.surface0 }
+          : { width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}
+      >
+        {header}
+        {scrollBody}
+      </View>
+    );
     return portal(
-      <View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 12 }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("spacePanelUi.close")}
-          onPress={closeDesignDialog}
-          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }}
-        />
+      <View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: compactWeb ? 0 : 12 }}>
+        {compactWeb ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("spacePanelUi.close")}
+            onPress={closeDesignDialog}
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }}
+          />
+        )}
         {panel}
       </View>,
     );
   }
-  return <NativeDesignSheet colors={colors} onClose={closeDesignDialog}>{header}<ScrollView style={{ flex: 1 }} nestedScrollEnabled>{body}</ScrollView></NativeDesignSheet>;
+  return <NativeDesignSheet colors={colors} onClose={closeDesignDialog}><ScrollView style={{ flex: 1 }} nestedScrollEnabled>{body}</ScrollView></NativeDesignSheet>;
 }

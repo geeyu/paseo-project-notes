@@ -7,6 +7,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { projectsRpc, writeBoardRpc, type BoardProject } from "../shared/board";
+import { resolveSpaceDisplayTitle, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
+import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
@@ -26,7 +28,7 @@ import { ReparentPicker, type NoteItem } from "./primitives/reparent-picker";
 import { TaskSnapshotCard, isLocalPathRef } from "./primitives/task-snapshot-card";
 import { StatusGlyph, nextTaskStatus, statusLabel } from "./primitives/task-status";
 import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation } from "./queries/keys";
-import { useTaskMutations } from "./queries/use-task-mutations";
+import { shouldConfirmMarkDone, useTaskMutations } from "./queries/use-task-mutations";
 import { TaskCreateSheet, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
 import { NeedsYouStrip, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
 
@@ -62,6 +64,17 @@ const useCockpitWorkspaceLayout: (wsId: string) => PluginWorkspaceLayout | null 
   typeof rawUseWorkspaceLayout === "function" ? wsId => rawUseWorkspaceLayout(wsId) : () => null;
 const HostAgentChat = safeUi("AgentChat") as ComponentType<HostAgentChatProps> | undefined;
 const HostMarkdown = safeUi("Markdown") as ComponentType<paseoUi.MarkdownProps> | undefined;
+
+function spaceDisplayTitle(sp: SpaceInboxEntry): string {
+  return resolveSpaceDisplayTitle({
+    wsTitle: sp.title,
+    taskTitles: sp.linkedTasks.map(l => l.title),
+    archived: sp.archived,
+    formatMultiTask: (first, count) => t("boot.spaceMultiTaskTitle", { title: first, count }),
+    untitledFallback: t("boot.spaceUntitled"),
+    archivedFallback: t("boot.spaceArchivedUntitled"),
+  });
+}
 
 function spaceIndicatorTone(entry: SpaceInboxEntry): Tone {
   if (entry.attention === "error") return "danger";
@@ -163,11 +176,26 @@ function SpaceDetailView({
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
   const [reparentTask, setReparentTask] = useState<SpaceInboxTask | null>(null);
+  const [pendingDoneTaskId, setPendingDoneTaskId] = useState<string | null>(null);
 
-  useEffect(() => { setPoolMenuOpen(false); setExpandedTaskId(null); setHighlightedTaskId(null); setReparentTask(null); }, [targetWorkspaceId]);
+  useEffect(() => {
+    setPoolMenuOpen(false);
+    setExpandedTaskId(null);
+    setHighlightedTaskId(null);
+    setReparentTask(null);
+    setPendingDoneTaskId(null);
+  }, [targetWorkspaceId]);
 
   const effectivePoolId = poolIdOverride !== undefined ? poolIdOverride : (metaPoolId ?? entry?.poolId ?? null);
-  const currentPoolName = useMemo(() => (!effectivePoolId ? entry?.poolName ?? null : pools.find(p => p.id === effectivePoolId)?.name ?? entry?.poolName ?? null), [effectivePoolId, pools, entry]);
+  const currentPoolName = useMemo(() => {
+    const matched = effectivePoolId ? pools.find(p => p.id === effectivePoolId)?.name ?? null : null;
+    const rawName = effectivePoolId ? (matched ?? (effectivePoolId === entry?.poolId ? entry?.poolName : null)) : null;
+    return sanitizeDisplayTitle(rawName, { allowPlaceholder: true });
+  }, [effectivePoolId, pools, entry?.poolId, entry?.poolName]);
+  const requiresDoneConfirm = shouldConfirmMarkDone({
+    activeSpaceCount: entry && !entry.archived ? 1 : 0,
+    hasRunningAgent: entry?.agentStatus === "running" || entry?.agentStatus === "initializing" || entry?.agentStatus === "waiting",
+  });
 
   const mergedDesigns = useMemo<SpaceInboxDesign[]>(() => {
     const byRef = new Map<string, SpaceInboxDesign>();
@@ -176,12 +204,22 @@ function SpaceDetailView({
       const ref = `${d.key}/${d.slug}`;
       if (byRef.has(ref)) continue;
       if (d.workspaceId !== targetWorkspaceId && !d.workspaceIds?.includes(targetWorkspaceId)) continue;
-      byRef.set(ref, { key: d.key, slug: d.slug, title: d.title || d.slug, lifecycleState: d.lifecycleState ?? "drafting", openDecisions: d.openDecisions ?? 0, needsDevSync: Boolean(d.needsDevSync), activeBaseline: d.activeBaseline ?? null, workingVersion: d.workingVersion ?? null, taskIds: d.taskIds ?? (d.noteId ? [d.noteId] : []) });
+      byRef.set(ref, { key: d.key, slug: d.slug, title: sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, t("boot.designLabel")), lifecycleState: d.lifecycleState ?? "drafting", openDecisions: d.openDecisions ?? 0, needsDevSync: Boolean(d.needsDevSync), activeBaseline: d.activeBaseline ?? null, workingVersion: d.workingVersion ?? null, taskIds: d.taskIds ?? (d.noteId ? [d.noteId] : []) });
     }
     return [...byRef.values()];
   }, [entry?.linkedDesigns, extraDesigns, targetWorkspaceId]);
 
   const designTitleByRef = useMemo(() => new Map(mergedDesigns.map(d => [`${d.key}/${d.slug}`, d])), [mergedDesigns]);
+  const designTitlesMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of mergedDesigns) {
+      const label = sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, "");
+      if (!label) continue;
+      map.set(`${d.key}/${d.slug}`, label);
+      if (d.slug && !map.has(d.slug)) map.set(d.slug, label);
+    }
+    return map;
+  }, [mergedDesigns]);
   const treeItems = useMemo<TaskTreeItem[]>(() => (entry?.linkedTasks ?? []).map(task => ({ ...task, id: task.itemId })), [entry?.linkedTasks]);
   const taskById = useMemo(() => new Map(treeItems.map(item => [item.id, item])), [treeItems]);
   const noteItems = useMemo<NoteItem[]>(() => (entry?.linkedTasks ?? []).map(inboxTaskToNoteItem), [entry?.linkedTasks]);
@@ -274,11 +312,12 @@ function SpaceDetailView({
             <View style={{ gap: space.xs + 2 }}>
               {mergedDesigns.map(design => {
                 const stateBadge = lifecycleBadge(design);
+                const designTitle = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
                 const linkedTasks = design.taskIds.map(id => taskById.get(id)).filter((c): c is TaskTreeItem => Boolean(c));
                 return (
                   <View key={`${design.key}/${design.slug}`} style={{ padding: space.sm + 2, gap: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{design.title}</Text>
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{designTitle}</Text>
                       <CockpitActionButton theme={theme} compact={compact} icon="ExternalLink" label={t("cockpit.openCanvas")} tone="accent"
                         onPress={() => onOpenDesign({ key: design.key, slug: design.slug, taskIds: design.taskIds, workspaceId: targetWorkspaceId, multipleInSpace: mergedDesigns.length > 1 })} />
                     </View>
@@ -337,27 +376,42 @@ function SpaceDetailView({
                 const canPromote = promoteParentById.has(task.itemId);
                 const demoteTarget = prevSiblingById.get(task.itemId) ?? null;
                 const chevronBox = compact ? 24 : 20;
-                const chevronHeight = compact ? 24 : 22;
                 const statusBox = compact ? 44 : 22;
+                const nextStatus = nextTaskStatus(task.status);
+                const confirmingDone = pendingDoneTaskId === task.itemId && nextStatus === "done";
 
                 return (
                   <View key={task.itemId} testID={`cockpit-task-node-${task.itemId}`} style={{ paddingLeft: indentPx, position: "relative", minWidth: 0 }}>
                     {visualDepth > 0 ? <View style={{ position: "absolute", left: indentPx - (compact ? 5 : 7), top: 4, bottom: 4, width: 1, backgroundColor: colors.border }} /> : null}
                     <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: isHighlighted ? toneColor(theme, "accent", "line") : isExpanded ? colors.accent : colors.border, backgroundColor: isHighlighted ? toneColor(theme, "accent", "soft") : colors.surface1, overflow: "hidden", minWidth: 0 }}>
-                      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: compact ? 4 : 6, paddingHorizontal: space.sm, paddingVertical: space.sm, minWidth: 0 }}>
+                      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: compact ? 4 : 6, paddingHorizontal: space.sm, paddingVertical: compact ? space.xs : space.sm, minWidth: 0 }}>
                         {node.children.length > 0 ? (
                           <Pressable accessibilityRole="button" accessibilityLabel={task.title} accessibilityState={{ expanded: !isCollapsed }} onPress={() => toggleCollapse(task.itemId)} hitSlop={compact ? 10 : 8}
-                            style={{ minWidth: chevronBox, minHeight: chevronHeight, width: chevronBox, height: chevronHeight, alignItems: "center", justifyContent: "center" }}>
+                            style={{ minWidth: chevronBox, minHeight: statusBox, width: chevronBox, height: statusBox, alignItems: "center", justifyContent: "center" }}>
                             <Icon name={isCollapsed ? "ChevronRight" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
                           </Pressable>
-                        ) : <View style={{ width: 14 }} />}
+                        ) : <View style={{ width: chevronBox, height: statusBox }} />}
 
-                        <Pressable testID={`cockpit-task-status-${task.itemId}`} accessibilityRole="button" accessibilityLabel={t("cockpit.statusCycleHint", { status: statusLabel(task.status) })} disabled={taskBusy} onPress={() => onCycleTaskStatus(task)} hitSlop={compact ? 9 : 8}
-                          style={{ minWidth: statusBox, minHeight: statusBox, width: statusBox, height: statusBox, alignItems: "center", justifyContent: "center", opacity: taskBusy ? 0.45 : 1 }}>
+                        <Pressable
+                          testID={`cockpit-task-status-${task.itemId}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t("cockpit.statusCycleHint", { status: statusLabel(task.status) })}
+                          disabled={taskBusy}
+                          onPress={() => {
+                            if (nextStatus === "done" && requiresDoneConfirm) {
+                              setPendingDoneTaskId(prev => (prev === task.itemId ? null : task.itemId));
+                              return;
+                            }
+                            setPendingDoneTaskId(null);
+                            onCycleTaskStatus(task);
+                          }}
+                          hitSlop={compact ? 9 : 8}
+                          style={{ minWidth: statusBox, minHeight: statusBox, width: statusBox, height: statusBox, alignItems: "center", justifyContent: "center", opacity: taskBusy ? 0.45 : 1 }}
+                        >
                           <StatusGlyph status={task.status} theme={theme} size={16} />
                         </Pressable>
 
-                        <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 5, paddingTop: compact ? 11 : 1, paddingBottom: compact ? 4 : 0 }}>
                           <Pressable accessibilityRole="button" accessibilityLabel={task.title} accessibilityState={{ expanded: isExpanded }}
                             onPress={() => { setExpandedTaskId(prev => (prev === task.itemId ? null : task.itemId)); if (highlightedTaskId === task.itemId) setHighlightedTaskId(null); }}
                             style={{ width: "100%", minWidth: 0, gap: 5 }}>
@@ -388,7 +442,7 @@ function SpaceDetailView({
                               {task.designRefs.map(ref => {
                                 const info = designTitleByRef.get(ref);
                                 const [keyPart, slugPart] = ref.split("/", 2);
-                                const label = info?.title ?? slugPart ?? ref;
+                                const label = sanitizeDesignLabel({ title: info?.title, ref }, t("boot.designLabel"));
                                 return (
                                   <Pressable key={ref} accessibilityRole="button" accessibilityLabel={label}
                                     onPress={e => { e?.stopPropagation?.(); if (keyPart && slugPart) onOpenDesign({ key: keyPart, slug: slugPart, taskIds: [task.itemId], workspaceId: targetWorkspaceId, multipleInSpace: mergedDesigns.length > 1 }); }}
@@ -404,9 +458,55 @@ function SpaceDetailView({
                         </View>
                       </View>
 
+                      {confirmingDone ? (
+                        <View
+                          testID={`cockpit-confirm-done-${task.itemId}`}
+                          style={{
+                            paddingHorizontal: space.md,
+                            paddingVertical: space.sm,
+                            gap: space.xs + 2,
+                            borderTopWidth: hairline,
+                            borderTopColor: toneColor(theme, "warning", "line"),
+                            backgroundColor: toneColor(theme, "warning", "soft"),
+                          }}
+                        >
+                          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+                            <Icon name="TriangleAlert" size={14} color={toneColor(theme, "warning", "mark")} />
+                            <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18 }}>
+                              {t("board.confirmDoneWarning", { title: task.title })}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.xs + 2 }}>
+                            <CockpitActionButton
+                              testID={`cockpit-confirm-done-cancel-${task.itemId}`}
+                              theme={theme}
+                              compact={compact}
+                              label={t("board.cancel")}
+                              variant="ghost"
+                              disabled={taskBusy}
+                              onPress={() => setPendingDoneTaskId(null)}
+                            />
+                            <CockpitActionButton
+                              testID={`cockpit-confirm-done-submit-${task.itemId}`}
+                              theme={theme}
+                              compact={compact}
+                              label={t("board.confirmDoneAction")}
+                              icon="Check"
+                              tone="warning"
+                              variant="secondary"
+                              disabled={taskBusy}
+                              onPress={() => {
+                                setPendingDoneTaskId(null);
+                                onCycleTaskStatus(task);
+                              }}
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+
                       {isExpanded ? (
                         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
-                          <TaskSnapshotCard snapshot={task.snapshot} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={openAuthorityRef} />
+                          <TaskSnapshotCard snapshot={task.snapshot} designTitles={designTitlesMap} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={openAuthorityRef} />
                           {task.body?.trim() ? (
                             <View style={{ gap: 3 }}>
                               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.bodyPreview")}</Text>
@@ -667,14 +767,17 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     openTargetSpace({ workspaceId: item.workspaceId, agentId: item.agentId });
   }, [openDesignTarget, inbox, openTargetSpace]);
 
+  const poolNameById = useMemo(() => new Map(pools.map(p => [p.id, p.name])), [pools]);
+
   const filteredSpaces = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase();
     return (inbox?.spaces ?? []).filter(sp => {
       if (poolFilter && sp.poolId !== poolFilter) return false;
       if (!needle) return true;
-      return `${sp.title} ${sp.poolName ?? ""} ${latestSpaceSummary(sp)} ${sp.linkedTasks.map(task => task.title).join(" ")}`.toLowerCase().includes(needle);
+      const resolvedPool = sanitizeDisplayTitle(sp.poolName ?? (sp.poolId ? poolNameById.get(sp.poolId) : null), { allowPlaceholder: true });
+      return `${spaceDisplayTitle(sp)} ${resolvedPool ?? ""} ${latestSpaceSummary(sp)} ${sp.linkedTasks.map(task => task.title).join(" ")}`.toLowerCase().includes(needle);
     });
-  }, [inbox, poolFilter, searchQuery]);
+  }, [inbox, poolFilter, searchQuery, poolNameById]);
 
   // Unified single wiring for both Tab 1 (Current Space) and Tab 2 (Drilled-in Space).
   const renderSpaceDetail = (targetWsId: string, entry: SpaceInboxEntry | null) => {
@@ -687,9 +790,37 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
         busyIds={mutations.busyIds} poolBusy={poolBusyWs === targetWsId} undoneTasks={undoneTasks} wsLayout={wsLayout}
         onSelectPool={(wsId, poolId) => { void handleSelectPool(wsId, poolId); }}
         onOrganize={(wsId, agentId) => { void handleOrganize(wsId, agentId); }}
-        onCreateTask={(wsId, poolId) => setSheet({ open: true, mode: "create", workspaceId: wsId, draft: { poolId } })}
+        onCreateTask={(wsId, poolId) => {
+          const spaceEntry = inbox?.spaces.find(s => s.workspaceId === wsId) ?? entry;
+          const targetPool = poolId ? pools.find(p => p.id === poolId) ?? null : null;
+          const hasBoundRepo = Boolean(targetPool?.repoIds?.some(id => repos.some(r => r.id === id)));
+          const prefillNoRepo = !spaceEntry?.projectId && !hasBoundRepo;
+          setSheet({
+            open: true,
+            mode: "create",
+            workspaceId: wsId,
+            draft: { poolId, ...(prefillNoRepo ? { repoId: NO_REPO_ID } : {}) },
+          });
+        }}
         onAddSubtask={(wsId, task, fallbackPoolId) => setSheet({ open: true, mode: "subtask", workspaceId: wsId, draft: { parentId: task.itemId, parentTitle: task.title, parentProjectId: task.projectId, poolId: task.poolId ?? fallbackPoolId, repoId: task.repoId ?? null } })}
-        onSpinoffTask={(task, fallbackPoolId) => setSheet({ open: true, mode: "spinoff", workspaceId: null, draft: buildSpinoffDraft(task, fallbackPoolId, task.repoId ?? null) })}
+        onSpinoffTask={(task, fallbackPoolId) => {
+          const designTitles = new Map<string, string>();
+          for (const d of entry?.linkedDesigns ?? []) {
+            const label = sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, "");
+            if (!label) continue;
+            designTitles.set(`${d.key}/${d.slug}`, label);
+            if (d.slug && !designTitles.has(d.slug)) designTitles.set(d.slug, label);
+          }
+          if (isHostSpace) {
+            for (const d of hostDesigns) {
+              const label = sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, "");
+              if (!label) continue;
+              if (!designTitles.has(`${d.key}/${d.slug}`)) designTitles.set(`${d.key}/${d.slug}`, label);
+              if (d.slug && !designTitles.has(d.slug)) designTitles.set(d.slug, label);
+            }
+          }
+          setSheet({ open: true, mode: "spinoff", workspaceId: null, draft: buildSpinoffDraft(task, fallbackPoolId, task.repoId ?? null, designTitles) });
+        }}
         onCycleTaskStatus={task => { void handleCycleTaskStatus(task); }}
         onReparentTask={handleReparentTask}
         onUndoTask={task => { void handleUndoTask(task); }}
@@ -734,7 +865,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
           <View testID="cockpit-drilldown-header" style={{ gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1, ...(layout.compact ? { flexDirection: "column" } : { flexDirection: "row", flexWrap: "wrap", alignItems: "center" }) }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, ...(layout.compact ? {} : { flex: 1, minWidth: 160 }) }}>
               <CockpitActionButton theme={theme} compact={layout.compact} icon="ArrowLeft" label={t("cockpit.backToGlobal")} variant="ghost" onPress={() => { setSelectedSpaceId(null); setShowEmbeddedChat(false); }} />
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{selectedSpaceEntry.title}</Text>
+              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{spaceDisplayTitle(selectedSpaceEntry)}</Text>
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
               {selectedSpaceEntry.agentId ? (
@@ -784,14 +915,18 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
             ) : (
               filteredSpaces.map(sp => {
                 const isCurrent = sp.workspaceId === workspaceId;
+                const isArchived = sp.archived === true;
+                const title = spaceDisplayTitle(sp);
+                const spPoolName = sanitizeDisplayTitle(sp.poolName ?? (sp.poolId ? poolNameById.get(sp.poolId) : null), { allowPlaceholder: true });
                 return (
-                  <Pressable key={sp.workspaceId} testID={`cockpit-global-space-${sp.workspaceId}`} accessibilityRole="button" accessibilityLabel={sp.title}
+                  <Pressable key={sp.workspaceId} testID={`cockpit-global-space-${sp.workspaceId}`} accessibilityRole="button" accessibilityLabel={title}
                     onPress={() => { setSelectedSpaceId(sp.workspaceId); setShowEmbeddedChat(false); }}
                     style={({ pressed }) => ({ padding: space.md, gap: 6, borderRadius: radius.lg, borderWidth: hairline, borderColor: isCurrent ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                       <StatusDot theme={theme} tone={spaceIndicatorTone(sp)} size={8} />
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{sp.title}</Text>
-                      {sp.poolName ? <Badge theme={theme} label={sp.poolName} tone="accent" /> : null}
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: isArchived ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+                      {isArchived ? <Badge theme={theme} label={t("boot.spaceArchivedBadge")} tone="neutral" /> : null}
+                      {spPoolName ? <Badge theme={theme} label={spPoolName} tone="accent" /> : null}
                       <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
                     </View>
                     <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{latestSpaceSummary(sp)}</Text>
@@ -808,7 +943,10 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
       )}
 
       <TaskCreateSheet open={sheet.open} onClose={() => setSheet(prev => ({ ...prev, open: false }))} theme={theme} hostId={hostId} compact={layout.compact} pools={pools} repos={repos}
-        workspaceId={sheet.workspaceId} mode={sheet.mode} initialDraft={sheet.draft}
+        workspaceId={sheet.workspaceId}
+        agentId={sheet.workspaceId ? (sheet.workspaceId === workspaceId ? workspaceAgentId : (inbox?.spaces.find(s => s.workspaceId === sheet.workspaceId)?.agentId ?? null)) : null}
+        projectlessSpace={sheet.workspaceId ? !(inbox?.spaces.find(s => s.workspaceId === sheet.workspaceId)?.projectId) : false}
+        mode={sheet.mode} initialDraft={sheet.draft}
         onCreated={() => { void invalidateProjectNotesQueries(queryClient, hostId); }}
         onOpenAgent={agentId => navigation?.openAgent?.({ agentId })} onOpenWorkspace={wsId => navigation?.openWorkspace?.({ workspaceId: wsId })} />
     </View>

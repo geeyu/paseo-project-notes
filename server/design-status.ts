@@ -67,7 +67,7 @@ export interface DesignStatusOptions {
    * Live non-archived agent ids, or a lazy loader called only when a design actually needs
    * dev-sync checking; null/undefined trusts launch records as-is.
    */
-  activeAgentIds?: ReadonlySet<string> | (() => Promise<ReadonlySet<string> | null>) | null;
+  activeAgentIds?: ReadonlySet<string> | ((candidateIds?: readonly string[]) => Promise<ReadonlySet<string> | null>) | null;
 }
 
 /**
@@ -176,11 +176,24 @@ export class DesignStatusService {
     let resolvedActiveAgentIds: ReadonlySet<string> | null | undefined =
       typeof options.activeAgentIds === "function" ? undefined : (options.activeAgentIds ?? null);
     let activeAgentIdsInFlight: Promise<ReadonlySet<string> | null> | null = null;
-    const loadActiveAgentIds = async (): Promise<ReadonlySet<string> | null> => {
+    const loadActiveAgentIds = async (records: readonly LaunchAgentRecordLite[]): Promise<ReadonlySet<string> | null> => {
       if (resolvedActiveAgentIds !== undefined) return resolvedActiveAgentIds;
       if (typeof options.activeAgentIds !== "function") return null;
       if (!activeAgentIdsInFlight) {
-        activeAgentIdsInFlight = options.activeAgentIds().then(
+        const candidates = [
+          ...new Set(
+            records
+              .filter(
+                r =>
+                  !r.archivedAt
+                  && typeof r.agentId === "string"
+                  && r.agentId.trim().length > 0
+                  && (!r.itemId || requested.has(r.itemId)),
+              )
+              .map(r => r.agentId!.trim()),
+          ),
+        ];
+        activeAgentIdsInFlight = options.activeAgentIds(candidates).then(
           value => { resolvedActiveAgentIds = value ?? null; return resolvedActiveAgentIds; },
           () => { resolvedActiveAgentIds = null; return null; },
         );
@@ -235,7 +248,8 @@ export class DesignStatusService {
           // Only query launch records & active daemon agents when an active baseline exists to check dev sync against.
           if (state.workflow.activeBaseline) {
             if (activeImplementationAgentIds === null) {
-              const [records, activeIds] = await Promise.all([loadRecords(), loadActiveAgentIds()]);
+              const records = await loadRecords();
+              const activeIds = await loadActiveAgentIds(records);
               activeImplementationAgentIds = resolveTaskDevAgentIds(records, id, activeIds);
             }
             detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);

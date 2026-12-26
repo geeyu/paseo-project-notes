@@ -1,5 +1,6 @@
 import { joinList } from "../shared/i18n";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, newFields, OVERVIEW_LIMIT_BYTES, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard } from "../shared/board";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import { inferFields } from "../shared/infer";
 import { workTypeOf } from "../shared/organize";
 import type { SpaceInboxEntry } from "../shared/space-checklist";
@@ -121,7 +122,7 @@ export function countKinds(activeItems: readonly BoardItem[]): Record<NoteKind, 
 }
 
 export function poolIdOf(item: BoardItem): string {
-  return item.poolId ?? item.projectId;
+  return effectiveItemPoolId(item) ?? INBOX_PROJECT_ID;
 }
 
 export function poolLabelOf(item: BoardItem, poolById: ReadonlyMap<string, Pool>, labels: (key: string) => string): string {

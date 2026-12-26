@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { NO_REPO_ID } from "../shared/launch";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 import type { ProjectEnvironment } from "../shared/enhance";
 import type { ProjectDirectory } from "./dashboard";
@@ -26,8 +27,14 @@ async function hasLock(root: string, name: string) {
 }
 
 export async function probeProject(projectId: string, paseo: PluginHandlerContext["paseo"], projects: ProjectDirectory): Promise<ProjectEnvironment> {
-  if (projectId === INBOX_PROJECT_ID) return { languages: [], testCommands: [], notices: [t("serverEnhance.inboxNoDirectory")] };
-  const project = (await projects.list(paseo)).find(value => value.projectId === projectId);
+  if (projectId === INBOX_PROJECT_ID || projectId === NO_REPO_ID) {
+    return { languages: [], testCommands: [], notices: [t("serverEnhance.inboxNoDirectory")] };
+  }
+  const listed = await projects.list(paseo);
+  if (listed.length === 0) {
+    return { languages: [], testCommands: [], notices: [t("serverEnhance.inboxNoDirectory")] };
+  }
+  const project = listed.find(value => value.projectId === projectId);
   if (!project) throw new Error(t("serverEnhance.projectRemoved"));
   const files = ["package.json", "tsconfig.json", "pyproject.toml", "Cargo.toml", "go.mod"];
   const [values, locks] = await Promise.all([

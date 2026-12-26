@@ -8,6 +8,8 @@ import { statusSchema, taskSnapshotSchema, workTypeSchema } from "./schema";
 
 export const WORKSPACE_META_KEYS = {
   POOL_ID: "project-notes.poolId",
+  /** Set to true when the user explicitly unassigns/undoes a Space's project so auto-binding never re-attaches it. */
+  POOL_UNASSIGNED_BY_USER: "project-notes.poolUnassignedByUser",
   NEEDS_YOU: "project-notes.needsYou",
   TASK_STATS: "project-notes.taskStats",
   /** Pending project-action card queued when Space creation runs before its first Agent exists. */

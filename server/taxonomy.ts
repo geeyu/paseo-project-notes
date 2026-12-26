@@ -139,6 +139,11 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
     const index = pools.findIndex(value => value.id === operation.id);
     if (index < 0) throw new Error(t("tree.poolMissing"));
     pools.splice(index, 1);
+    for (let i = 0; i < filters.length; i += 1) {
+      if (filters[i]!.poolId === operation.id) {
+        filters[i] = { ...filters[i]!, poolId: null };
+      }
+    }
   } else if (operation.type === "filter.create") {
     if (filters.length >= 40) throw new Error(t("tree.filterLimit"));
     filters.push({ ...operation.filter, id: `filter:${randomUUID()}` });

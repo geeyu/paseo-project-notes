@@ -7,7 +7,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { projectsRpc, readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { designStatusRpc, type DesignStatus } from "../shared/launch";
+import { effectiveItemPoolId, resolveSpaceDisplayTitle, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
+import { designStatusRpc, NO_REPO_ID, type DesignStatus } from "../shared/launch";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
 import { spaceInboxRpc, type PagePeekParams } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
@@ -27,7 +28,7 @@ import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard, isLocalPathRef } from "./primitives/task-snapshot-card";
 import { StatusGlyph, StatusSegmented, statusLabel, type Status } from "./primitives/task-status";
 import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation } from "./queries/keys";
-import { useTaskMutations } from "./queries/use-task-mutations";
+import { shouldConfirmMarkDone, useTaskMutations } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
 import { TaskCreateSheet, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
 import { WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
@@ -116,6 +117,7 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
   const readDesignStatus = paseoClient.useRpc(designStatusRpc);
 
   const [error, setError] = useState<string | null>(null);
+  const [confirmDone, setConfirmDone] = useState(false);
   const [collapsedSubIds, setCollapsedSubIds] = useState<Set<string>>(() => new Set());
   const [subtasksExpanded, setSubtasksExpanded] = useState(true);
   const [reparentOpen, setReparentOpen] = useState(false);
@@ -131,7 +133,9 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
 
   useEffect(() => {
     setError(null);
+    setConfirmDone(false);
     setCollapsedSubIds(new Set());
+    setSubtasksExpanded(true);
     setReparentOpen(false);
     setSheetState({ open: false, mode: "subtask" });
   }, [params.entityId]);
@@ -244,13 +248,48 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
   const linkedDesigns = contextQuery.data?.linkedDesigns ?? [];
   const pools = taxonomyQuery.data?.pools ?? [];
 
+  useEffect(() => {
+    setConfirmDone(false);
+  }, [item?.status]);
+
+  const designRedirectTitle = sanitizeDesignLabel({ slug: params.slug, ref: params.entityId }, t("peek.designRedirectTitle"));
   const { setTitle } = tab ?? {};
   useEffect(() => {
     if (typeof setTitle !== "function") return;
-    setTitle(params.entityType === "design" ? (params.slug || params.entityId || t("peek.designRedirectTitle")) : (item?.title ?? t("boot.pagePeekTitle")));
-  }, [setTitle, item?.title, params.entityType, params.slug, params.entityId]);
+    setTitle(params.entityType === "design" ? designRedirectTitle : (item?.title ?? t("boot.pagePeekTitle")));
+  }, [setTitle, item?.title, params.entityType, designRedirectTitle]);
 
-  const poolName = useMemo(() => (item?.poolId ? pools.find(p => p.id === item.poolId)?.name ?? null : null), [item?.poolId, pools]);
+  const resolvedPoolId = useMemo(() => (item ? effectiveItemPoolId(item) : null), [item]);
+  const poolName = useMemo(
+    () => (resolvedPoolId ? sanitizeDisplayTitle(pools.find(p => p.id === resolvedPoolId)?.name, { allowPlaceholder: true }) : null),
+    [resolvedPoolId, pools],
+  );
+  const subtaskSpace = useMemo(
+    () => linkedSpaces.find(sp => !sp.archived && sp.workspaceId === workspaceId)
+      ?? linkedSpaces.find(sp => !sp.archived)
+      ?? null,
+    [linkedSpaces, workspaceId],
+  );
+  const activeSpaceCount = useMemo(
+    () => linkedSpaces.filter(sp => !sp.archived).length,
+    [linkedSpaces],
+  );
+  const hasRunningAgent = useMemo(
+    () => linkedSpaces.some(
+      sp => sp.agentStatus === "running" || sp.agentStatus === "initializing" || sp.agentStatus === "waiting",
+    ),
+    [linkedSpaces],
+  );
+  const designTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of linkedDesigns) {
+      const label = sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, "");
+      if (!label) continue;
+      map.set(`${d.key}/${d.slug}`, label);
+      if (d.slug && !map.has(d.slug)) map.set(d.slug, label);
+    }
+    return map;
+  }, [linkedDesigns]);
   const repos = useMemo(() => repoOptionsOf(fallbackProjects.length > 0 ? fallbackProjects : (projectsQuery.data?.projects ?? [])), [fallbackProjects, projectsQuery.data?.projects]);
 
   const reparentPoolItems = useMemo<BoardItem[]>(() => {
@@ -315,7 +354,7 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
     const resolvedSlug = params.slug || slugPart || "";
     return (
       <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0, justifyContent: "center", padding: space.xl }}>
-        <EmptyState theme={theme} icon="Palette" tone="accent" title={resolvedSlug || t("peek.designRedirectTitle")} message={t("peek.designRedirectHint")}
+        <EmptyState theme={theme} icon="Palette" tone="accent" title={designRedirectTitle} message={t("peek.designRedirectHint")}
           action={{ label: t("cockpit.openCanvas"), icon: "ExternalLink", onPress: () => openDesignTarget({ key: keyPart || params.entityId, slug: resolvedSlug, exact: true }) }} />
       </View>
     );
@@ -344,6 +383,18 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
   const itemBusy = mutations.busyIds.has(item.id) || priorityBusyIds.has(item.id);
   const ancestorById = new Map(ancestors.map(a => [a.id, a]));
   const sectionCard = { padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 };
+  const chevronSlotWidth = layout.compact ? 28 : 20;
+  const openSubtaskSheet = () => setSheetState({
+    open: true,
+    mode: "subtask",
+    draft: {
+      parentId: item.id,
+      parentTitle: item.title,
+      parentProjectId: item.projectId,
+      poolId: resolvedPoolId,
+      repoId: item.repoId === NO_REPO_ID ? NO_REPO_ID : (item.repoId ?? null),
+    },
+  });
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
@@ -361,7 +412,26 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
             </View>
           }
         />
-        <IconButton theme={theme} icon="Maximize2" size="sm" label={t("peek.openFullscreen")} onPress={() => openScreen({ screenId: "notes", params: { itemId: item.id, projectId: item.projectId } })} />
+        {layout.compact ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("peek.openFullscreen")}
+            onPress={() => openScreen({ screenId: "notes", params: { itemId: item.id, projectId: item.projectId } })}
+            hitSlop={8}
+            style={({ pressed }) => ({
+              minWidth: 44,
+              minHeight: 44,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              backgroundColor: pressed ? colors.surface1 : "transparent",
+            })}
+          >
+            <Icon name="Maximize2" size={16} color={colors.foregroundMuted} />
+          </Pressable>
+        ) : (
+          <IconButton theme={theme} icon="Maximize2" size="sm" label={t("peek.openFullscreen")} onPress={() => openScreen({ screenId: "notes", params: { itemId: item.id, projectId: item.projectId } })} />
+        )}
       </View>
 
       <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.md, gap: space.md, paddingBottom: space.xxl }}>
@@ -369,50 +439,103 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
 
         <View style={{ gap: space.sm }}>
           <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700", lineHeight: 24 }}>{item.title}</Text>
-          <StatusSegmented value={item.status} theme={theme} disabled={itemBusy} compact={layout.compact} onChange={next => { void mutations.setStatus(item, next); }} />
+          <StatusSegmented
+            value={item.status}
+            theme={theme}
+            disabled={itemBusy}
+            compact={layout.compact}
+            onChange={next => {
+              if (next === item.status) return;
+              if (next === "done" && shouldConfirmMarkDone({ activeSpaceCount, hasRunningAgent })) {
+                setConfirmDone(true);
+                return;
+              }
+              setConfirmDone(false);
+              void mutations.setStatus(item, next);
+            }}
+          />
+          {confirmDone ? (
+            <View testID="peek-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
+              <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+                <PeekActionButton
+                  testID="peek-confirm-done-cancel"
+                  theme={theme}
+                  compact={layout.compact}
+                  label={t("board.cancel")}
+                  variant="secondary"
+                  disabled={itemBusy}
+                  onPress={() => setConfirmDone(false)}
+                />
+                <PeekActionButton
+                  testID="peek-confirm-done-submit"
+                  theme={theme}
+                  compact={layout.compact}
+                  label={t("board.confirmDoneAction")}
+                  icon="Check"
+                  tone="warning"
+                  variant="secondary"
+                  disabled={itemBusy}
+                  onPress={() => {
+                    setConfirmDone(false);
+                    void mutations.setStatus(item, "done");
+                  }}
+                />
+              </View>
+            </View>
+          ) : null}
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             <Badge theme={theme} icon="FolderKanban" label={poolName ?? t("peek.unassignedPool")} tone={poolName ? "accent" : "neutral"} />
             <Badge theme={theme} label={WORK_TYPE_LABELS[workType]} tone={WORK_TYPE_TONES[workType]} />
+            {item.updatedAt ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 20 }}>{relativeTime(item.updatedAt)}</Text> : null}
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
             <Pressable accessibilityRole="button" accessibilityLabel={item.priority === "high" ? t("peek.priorityHigh") : t("peek.priorityNormal")} disabled={itemBusy} onPress={() => { void togglePriority(item); }} hitSlop={6}
-              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 4, minHeight: layout.compact ? 44 : 24, paddingHorizontal: layout.compact ? 10 : 8, borderRadius: radius.sm, borderWidth: hairline, borderColor: item.priority === "high" ? toneColor(theme, "danger", "line") : colors.border, backgroundColor: item.priority === "high" ? toneColor(theme, "danger", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
-              <Icon name="Flag" size={11} color={item.priority === "high" ? toneColor(theme, "danger", "mark") : colors.foregroundMuted} />
+              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minHeight: layout.compact ? 44 : 28, paddingHorizontal: layout.compact ? 12 : 10, borderRadius: radius.md, borderWidth: hairline, borderColor: item.priority === "high" ? toneColor(theme, "danger", "line") : colors.border, backgroundColor: item.priority === "high" ? toneColor(theme, "danger", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
+              <Icon name="Flag" size={12} color={item.priority === "high" ? toneColor(theme, "danger", "mark") : colors.foregroundMuted} />
               <Text style={{ color: item.priority === "high" ? toneColor(theme, "danger", "text") : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
                 {item.priority === "high" ? t("peek.priorityHigh") : t("peek.priorityNormal")}
               </Text>
             </Pressable>
             <Pressable testID="peek-reparent-btn" accessibilityRole="button" accessibilityLabel={translateKey("reparent.action")} disabled={itemBusy} onPress={() => setReparentOpen(true)} hitSlop={6}
-              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 4, minHeight: layout.compact ? 44 : 24, paddingHorizontal: layout.compact ? 10 : 8, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-              <Icon name="GitBranch" size={11} color={colors.foregroundMuted} />
+              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minHeight: layout.compact ? 44 : 28, paddingHorizontal: layout.compact ? 12 : 10, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+              <Icon name="GitBranch" size={12} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{translateKey("reparent.action")}</Text>
             </Pressable>
-            {item.updatedAt ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.updatedAt)}</Text> : null}
           </View>
         </View>
 
-        <TaskSnapshotCard snapshot={item.snapshot} autoSummary={item.autoSummary} theme={theme} compact={layout.compact} onOpenCommit={openCommitDiff} onOpenRef={openAuthorityRef} />
+        <TaskSnapshotCard snapshot={item.snapshot} autoSummary={item.autoSummary} designTitles={designTitles} theme={theme} compact={layout.compact} onOpenCommit={openCommitDiff} onOpenRef={openAuthorityRef} />
 
         {/* Subtasks Tree */}
-        <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderBottomWidth: subtasksExpanded ? hairline : 0, borderBottomColor: colors.border }}>
-            <Pressable accessibilityRole="button" accessibilityLabel={t("peek.subtasksTitle")} onPress={() => setSubtasksExpanded(p => !p)} hitSlop={6} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: layout.compact ? 44 : 26 }}>
-              <Icon name={subtasksExpanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
-              <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("peek.subtasksTitle")}</Text>
-              {rollup && rollup.totalDescendants > 0 ? <Badge theme={theme} tone={rollup.progressPct === 100 ? "success" : "info"} label={t("cockpit.rollupProgress", { done: rollup.doneDescendants, total: rollup.totalDescendants, pct: rollup.progressPct })} /> : null}
-            </Pressable>
-            <PeekActionButton theme={theme} compact={layout.compact} icon="Plus" label={t("cockpit.addSubtask")} variant="ghost"
-              onPress={() => setSheetState({ open: true, mode: "subtask", draft: { parentId: item.id, parentTitle: item.title, parentProjectId: item.projectId, poolId: item.poolId ?? null, repoId: item.repoId ?? null } })} />
+        {descendants.length === 0 ? (
+          <View
+            accessible
+            accessibilityHint={t("peek.noSubtasks")}
+            style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: layout.compact ? space.xs : space.xs + 2, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
+          >
+            <Icon name="GitFork" size={14} color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.subtasksTitle")}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>0</Text>
+            <View style={{ flex: 1 }} />
+            <PeekActionButton theme={theme} compact={layout.compact} icon="Plus" label={t("cockpit.addSubtask")} variant="ghost" onPress={openSubtaskSheet} />
           </View>
-          {rollup && rollup.totalDescendants > 0 ? (
-            <View style={{ height: 3, backgroundColor: colors.surface2 }}>
-              <View style={{ height: 3, width: `${Math.min(100, Math.max(0, rollup.progressPct))}%`, backgroundColor: toneColor(theme, rollup.progressPct === 100 ? "success" : "info", "mark") }} />
+        ) : (
+          <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderBottomWidth: subtasksExpanded ? hairline : 0, borderBottomColor: colors.border }}>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("peek.subtasksTitle")} onPress={() => setSubtasksExpanded(p => !p)} hitSlop={6} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: layout.compact ? 44 : 26 }}>
+                <Icon name={subtasksExpanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("peek.subtasksTitle")}</Text>
+                {rollup && rollup.totalDescendants > 0 ? <Badge theme={theme} tone={rollup.progressPct === 100 ? "success" : "info"} label={t("cockpit.rollupProgress", { done: rollup.doneDescendants, total: rollup.totalDescendants, pct: rollup.progressPct })} /> : null}
+              </Pressable>
+              <PeekActionButton theme={theme} compact={layout.compact} icon="Plus" label={t("cockpit.addSubtask")} variant="ghost" onPress={openSubtaskSheet} />
             </View>
-          ) : null}
-          {subtasksExpanded ? (
-            flatDescendants.length === 0 ? (
-              <View style={{ paddingHorizontal: space.md, paddingVertical: space.md }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("peek.noSubtasks")}</Text>
+            {rollup && rollup.totalDescendants > 0 ? (
+              <View style={{ height: 3, backgroundColor: colors.surface2 }}>
+                <View style={{ height: 3, width: `${Math.min(100, Math.max(0, rollup.progressPct))}%`, backgroundColor: toneColor(theme, rollup.progressPct === 100 ? "success" : "info", "mark") }} />
               </View>
-            ) : (
+            ) : null}
+            {subtasksExpanded ? (
               <View style={{ paddingVertical: space.xs }}>
                 {flatDescendants.map(node => {
                   const indent = Math.min(Math.max(0, node.depth - (treeNode?.depth ?? 0) - 1), 4) * 14;
@@ -421,10 +544,10 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
                   return (
                     <View key={node.item.id} style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: space.sm + indent, paddingRight: space.sm, minHeight: layout.compact ? 44 : 34 }}>
                       {node.children.length > 0 ? (
-                        <Pressable accessibilityRole="button" accessibilityLabel={node.item.title} onPress={() => toggleSubCollapse(node.item.id)} hitSlop={8} style={{ width: layout.compact ? 44 : 20, height: layout.compact ? 44 : 24, alignItems: "center", justifyContent: "center" }}>
+                        <Pressable accessibilityRole="button" accessibilityLabel={node.item.title} onPress={() => toggleSubCollapse(node.item.id)} hitSlop={8} style={{ width: chevronSlotWidth, height: layout.compact ? 28 : 24, alignItems: "center", justifyContent: "center" }}>
                           <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={13} color={colors.foregroundMuted} />
                         </Pressable>
-                      ) : <View style={{ width: 20 }} />}
+                      ) : <View style={{ width: chevronSlotWidth }} />}
                       <StatusGlyph status={node.item.status} theme={theme} size={15} minTouchSize={layout.compact ? 44 : 24} disabled={mutations.busyIds.has(node.item.id)} accessibilityLabel={statusLabel(node.item.status)} onPress={() => { void mutations.setStatus(node.item, nextStatus); }} />
                       <Pressable accessibilityRole="button" accessibilityLabel={node.item.title} onPress={() => retargetPeek(node.item.id, node.item.projectId)}
                         style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 32, flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4, paddingHorizontal: 4, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
@@ -436,9 +559,9 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
                   );
                 })}
               </View>
-            )
-          ) : null}
-        </View>
+            ) : null}
+          </View>
+        )}
 
         {/* Backlinks: Linked Designs + Linked Spaces */}
         <View style={sectionCard}>
@@ -454,13 +577,14 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
                 <View style={{ gap: 6 }}>
                   <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("peek.backlinksDesigns")}</Text>
                   {linkedDesigns.map(design => {
+                    const designLabel = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
                     const badge = designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: design.lifecycleState as DesignStatus["lifecycleState"], openDecisions: design.openDecisions, needsDevSync: design.needsDevSync, activeBaseline: design.activeBaseline ?? null, workingVersion: design.workingVersion ?? undefined });
                     return (
-                      <Pressable key={`${design.key}/${design.slug}`} accessibilityRole="button" accessibilityLabel={design.title}
+                      <Pressable key={`${design.key}/${design.slug}`} accessibilityRole="button" accessibilityLabel={designLabel}
                         onPress={() => openDesignTarget({ key: design.key, slug: design.slug, taskId: item.id, exact: linkedDesigns.length > 1 })}
                         style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: minTouch, paddingHorizontal: space.sm + 2, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
                         <Icon name="Palette" size={14} color={toneColor(theme, "accent", "mark")} />
-                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{design.title}</Text>
+                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{designLabel}</Text>
                         {badge ? <Badge theme={theme} label={badge.label} tone={badge.tone} /> : null}
                         <Icon name="ExternalLink" size={13} color={colors.foregroundMuted} />
                       </Pressable>
@@ -471,15 +595,30 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
               {linkedSpaces.length > 0 ? (
                 <View style={{ gap: 6 }}>
                   <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("peek.backlinksSpaces")}</Text>
-                  {linkedSpaces.map(sp => (
-                    <Pressable key={sp.workspaceId} accessibilityRole="button" accessibilityLabel={`${t("peek.openSpace")}: ${sp.title}`} onPress={() => openSpaceTarget(sp)}
-                      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: minTouch, paddingHorizontal: space.sm + 2, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
-                      <StatusDot theme={theme} tone={sp.agentStatus === "running" ? "info" : sp.archived ? "neutral" : "success"} size={7} />
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{sp.title}</Text>
-                      <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>{t("peek.openSpace")}</Text>
-                      <Icon name="ArrowUpRight" size={12} color={toneColor(theme, "accent", "mark")} />
-                    </Pressable>
-                  ))}
+                  {linkedSpaces.map(sp => {
+                    const isCurrentSpace = sp.workspaceId === workspaceId;
+                    const isArchivedSpace = sp.archived === true;
+                    const spaceTitle = resolveSpaceDisplayTitle({
+                      wsTitle: sp.title,
+                      taskTitles: [item.title],
+                      archived: sp.archived,
+                      untitledFallback: t("boot.spaceUntitled"),
+                      archivedFallback: t("boot.spaceArchivedUntitled"),
+                    });
+                    const openLabelColor = isArchivedSpace ? colors.foregroundMuted : toneColor(theme, "accent", "text");
+                    const openIconColor = isArchivedSpace ? colors.foregroundMuted : toneColor(theme, "accent", "mark");
+                    return (
+                      <Pressable key={sp.workspaceId} accessibilityRole="button" accessibilityLabel={`${t("peek.openSpace")}: ${spaceTitle}`} onPress={() => openSpaceTarget(sp)}
+                        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: minTouch, paddingHorizontal: space.sm + 2, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: isCurrentSpace && !isArchivedSpace ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
+                        <StatusDot theme={theme} tone={sp.agentStatus === "running" ? "info" : isArchivedSpace ? "neutral" : "success"} size={7} />
+                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: isArchivedSpace ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{spaceTitle}</Text>
+                        {isCurrentSpace ? <Badge theme={theme} label={t("boot.spaceCurrentBadge")} tone="accent" /> : null}
+                        {isArchivedSpace ? <Badge theme={theme} label={t("boot.spaceArchivedBadge")} tone="neutral" /> : null}
+                        <Text style={{ color: openLabelColor, fontSize: fontSize.meta, fontWeight: "500" }}>{t("peek.openSpace")}</Text>
+                        <Icon name="ArrowUpRight" size={12} color={openIconColor} />
+                      </Pressable>
+                    );
+                  })}
                 </View>
               ) : null}
             </View>
@@ -492,7 +631,10 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
             <Icon name="FileText" size={14} color={colors.foregroundMuted} />
             <Text style={{ flex: 1, minWidth: 80, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("peek.bodyTitle")}</Text>
             <PeekActionButton theme={theme} compact={layout.compact} icon="ArrowUpRight" label={t("cockpit.spinoffToSpace")} variant="ghost"
-              onPress={() => setSheetState({ open: true, mode: "spinoff", draft: buildSpinoffDraft({ title: item.title, body: item.body, workType: item.workType ?? "requirement", priority: item.priority, poolId: item.poolId ?? null, repoId: item.repoId ?? null, autoSummary: item.autoSummary, snapshot: item.snapshot, designRefs: linkedDesigns.map(d => `${d.key}/${d.slug}`) }, item.poolId ?? null, item.repoId ?? null) })} />
+              onPress={() => {
+                const inheritedRepoId = item.repoId === NO_REPO_ID ? NO_REPO_ID : (item.repoId ?? null);
+                setSheetState({ open: true, mode: "spinoff", draft: buildSpinoffDraft({ title: item.title, body: item.body, workType: item.workType ?? "requirement", priority: item.priority, poolId: resolvedPoolId, repoId: inheritedRepoId, autoSummary: item.autoSummary, snapshot: item.snapshot, designRefs: linkedDesigns.map(d => `${d.key}/${d.slug}`) }, resolvedPoolId, inheritedRepoId, designTitles) });
+              }} />
             <PeekActionButton theme={theme} compact={layout.compact} icon="Pencil" label={t("detail.edit")} variant="secondary"
               onPress={() => setSheetState({ open: true, mode: "edit", editingItem: item })} />
           </View>
@@ -508,7 +650,10 @@ export function PagePeekPanel({ theme, host, layout, workspaceId, params, revisi
         onClose={() => setReparentOpen(false)} onSelectParent={async nextParentId => { await mutations.reparent(item, nextParentId); setReparentOpen(false); }} />
 
       <TaskCreateSheet open={sheetState.open} onClose={() => setSheetState(prev => ({ ...prev, open: false }))} theme={theme} hostId={hostId} compact={layout.compact} pools={pools} repos={repos}
-        workspaceId={sheetState.mode === "subtask" ? (linkedSpaces[0]?.workspaceId ?? null) : null} mode={sheetState.mode} editingItem={sheetState.editingItem} initialDraft={sheetState.draft}
+        workspaceId={sheetState.mode === "subtask" ? (subtaskSpace?.workspaceId ?? null) : null}
+        agentId={sheetState.mode === "subtask" ? (subtaskSpace?.agentId ?? (subtaskSpace?.workspaceId && services?.directory.ready() ? services.directory.list().find(a => a.workspaceId === subtaskSpace.workspaceId)?.id ?? null : null)) : null}
+        projectlessSpace={item.repoId === NO_REPO_ID}
+        mode={sheetState.mode} editingItem={sheetState.editingItem} initialDraft={sheetState.draft}
         onCreated={() => { void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, item.id) }); }}
         onOpenAgent={agentId => navigation?.openAgent?.({ agentId })} onOpenWorkspace={wsId => navigation?.openWorkspace?.({ workspaceId: wsId })} />
     </View>

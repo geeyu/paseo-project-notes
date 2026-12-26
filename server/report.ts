@@ -4,6 +4,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
+  isRawInternalId,
+  resolveSpaceDisplayTitle,
+  sanitizeDisplayTitle,
+  shortEntityTag,
+} from "../shared/display-labels";
+import {
   exportRecordSchema, exportSnapshotSchema, formatShareUrl, isSafeRelativeFile, renderDesignPlayerHtml, renderReportIndexHtml,
   reportExportRequestSchema, reportNoteSchema, sanitizeLocalPaths,
   type ExportRecord, type ExportSnapshot, type ReportArtboard, type ReportAttachedReport, type ReportComment, type ReportDesign,
@@ -13,7 +19,7 @@ import {
 import { artboardConnectionSchema, type ArtboardConnection } from "../shared/canvas/design";
 import { injectDesignShareFrameScript, renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
 import { currentLanguage } from "../shared/i18n";
-import type { BoardItem, BoardSnapshot } from "../shared/schema";
+import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/schema";
 import { t } from "../shared/text";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
@@ -76,6 +82,51 @@ const projectRowSchema = z.looseObject({
   displayName: z.string().nullable().optional(),
 });
 
+const taxonomyFileSchema = z.looseObject({
+  pools: z.array(z.looseObject({
+    id: z.string(),
+    name: z.string().optional(),
+  })).default([]),
+});
+
+function cleanEntityName(raw: string | null | undefined, maxLength = 200): string | null {
+  return sanitizeDisplayTitle(raw, { allowPlaceholder: true, maxLength });
+}
+
+async function loadTaskTitlesByIds(
+  root: string,
+  ids: ReadonlySet<string>,
+  deps: BuildExportDeps,
+  request: ReportExportRequest,
+): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  if (ids.size === 0) return titles;
+  if (deps.loadBoard) {
+    const data = await Promise.resolve(deps.loadBoard(request)).catch(() => null);
+    if (data) {
+      for (const board of data.boards) {
+        for (const item of board.items) {
+          if (!ids.has(item.id)) continue;
+          const clean = sanitizeDisplayTitle(item.title, { allowPlaceholder: true, maxLength: 200 });
+          if (clean) titles.set(item.id, clean);
+        }
+      }
+    }
+    return titles;
+  }
+  const store = new BoardStore(path.join(root, "boards"));
+  try {
+    const found = await store.getItemsByIds(ids, { includeDeleted: true }).catch(() => new Map());
+    for (const [id, entry] of found) {
+      const clean = sanitizeDisplayTitle(entry.item.title, { allowPlaceholder: true, maxLength: 200 });
+      if (clean) titles.set(id, clean);
+    }
+  } finally {
+    store.close();
+  }
+  return titles;
+}
+
 async function loadProjectNames(root: string): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const paseo = path.resolve(root, "..", "..");
@@ -86,17 +137,50 @@ async function loadProjectNames(root: string): Promise<Map<string, string>> {
     const rows = z.array(projectRowSchema).safeParse(parsed);
     if (!rows.success) return names;
     for (const row of rows.data) {
-      const name = row.customName ?? row.displayName;
+      const name = cleanEntityName(row.customName ?? row.displayName);
       if (name) names.set(row.projectId, name);
     }
   } catch { /* a missing or edited project list only omits names */ }
   return names;
 }
 
+async function loadPoolNames(root: string): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const raw = await readFile(path.join(root, "taxonomy.json"), "utf8").catch(() => null);
+  if (!raw) return names;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const file = taxonomyFileSchema.safeParse(parsed);
+    if (!file.success) return names;
+    for (const pool of file.data.pools) {
+      const name = cleanEntityName(pool.name);
+      if (pool.id && name) names.set(pool.id, name);
+    }
+  } catch { /* a missing or edited taxonomy file only omits pool names */ }
+  return names;
+}
+
+function resolveTaxonomyPoolName(
+  poolId: string | null | undefined,
+  poolNames: ReadonlyMap<string, string>,
+  fallbackNames?: ReadonlyMap<string, string>,
+): string | null {
+  const id = typeof poolId === "string" ? poolId.trim() : "";
+  if (!id || id === INBOX_PROJECT_ID || id === "__none__") return null;
+  const direct = cleanEntityName(poolNames.get(id));
+  if (direct) return direct;
+  if (fallbackNames) {
+    const fromFallback = cleanEntityName(fallbackNames.get(id));
+    if (fromFallback) return fromFallback;
+  }
+  return null;
+}
+
 async function defaultLoadBoard(root: string): Promise<ExportBoardData> {
   const store = new BoardStore(path.join(root, "boards"));
   try {
     const [{ entries }, names] = await Promise.all([store.readEntries(), loadProjectNames(root)]);
+    if (!names.has(INBOX_PROJECT_ID)) names.set(INBOX_PROJECT_ID, t("board.inbox"));
     return {
       boards: entries.map(entry => entry.snapshot),
       projects: [...names].map(([id, name]) => ({ id, name })),
@@ -195,16 +279,25 @@ async function readLaunchJournals(root: string): Promise<LaunchJournalRow[]> {
   return launches;
 }
 
-async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
+async function defaultLoadSpacePages(root: string, knownItemTitles?: ReadonlyMap<string, string>): Promise<ReportSpacePage[]> {
   const raw = await readFile(path.join(root, "spaces" + ".json"), "utf8").catch(() => null);
   if (!raw) return [];
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return []; }
   const known = spacesFileSchema.safeParse(parsed);
   if (!known.success) return [];
-  const [launches, board] = await Promise.all([readLaunchJournals(root), defaultLoadBoard(root).catch(() => ({ boards: [] }))]);
-  const itemTitles = new Map<string, string>();
-  for (const snapshot of board.boards) for (const item of snapshot.items) itemTitles.set(item.id, item.title);
+  const [launches, board] = await Promise.all([
+    readLaunchJournals(root),
+    knownItemTitles ? Promise.resolve(null) : defaultLoadBoard(root).catch(() => ({ boards: [] })),
+  ]);
+  const itemTitles = new Map<string, string>(knownItemTitles);
+  if (board) {
+    for (const snapshot of board.boards) {
+      for (const item of snapshot.items) {
+        if (!itemTitles.has(item.id)) itemTitles.set(item.id, item.title);
+      }
+    }
+  }
   const pages: ReportSpacePage[] = [];
   const spaces = Object.values(known.data.entries).sort((a, b) => (a.updatedAt ?? "").localeCompare(b.updatedAt ?? "") || (a.key ?? "").localeCompare(b.key ?? ""));
   for (const space of spaces) {
@@ -213,14 +306,33 @@ async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
     const spacePages = launches
       .filter(launch => launch.workspaceId === spaceId || launch.spaceId === spaceId)
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.launchId.localeCompare(b.launchId));
+    const linkedTaskTitles = spacePages
+      .map(launch => (launch.itemId ? itemTitles.get(launch.itemId) : undefined))
+      .filter((value): value is string => Boolean(value));
+    const spaceTitle = resolveSpaceDisplayTitle({
+      wsTitle: space.title,
+      storedTitle: space.key,
+      taskTitles: linkedTaskTitles,
+      archived: space.state === "archived" || space.state === "closed",
+      formatMultiTask: (firstTitle, count) => t("boot.spaceMultiTaskTitle", { title: firstTitle, count }),
+      untitledFallback: t("boot.spaceUntitled"),
+      archivedFallback: t("boot.spaceArchivedUntitled"),
+    });
     for (const launch of spacePages) {
       const pageId = launch.pageId ?? launch.agentId ?? launch.launchId;
-      const title = (launch.itemId ? itemTitles.get(launch.itemId) : undefined) ?? launch.title ?? launch.workflowStage ?? launch.defId ?? launch.launchId;
+      const title =
+        sanitizeDisplayTitle(launch.itemId ? itemTitles.get(launch.itemId) : undefined, { allowPlaceholder: true })
+        ?? sanitizeDisplayTitle(launch.title, { allowPlaceholder: true })
+        ?? sanitizeDisplayTitle(launch.workflowStage, { allowPlaceholder: true })
+        ?? sanitizeDisplayTitle(launch.defId, { allowPlaceholder: true })
+        ?? (isRawInternalId(launch.launchId)
+          ? `${t("launchStatus.sessionFallback")} ${shortEntityTag(launch.launchId)}`
+          : sanitizeDisplayTitle(launch.launchId, { allowPlaceholder: true }) ?? t("launchStatus.sessionFallback"));
       const stage = launch.workflowStage ?? launch.stage;
       const status = launch.archivedAt ? "archived" : launch.stage;
       pages.push({
         spaceId,
-        ...(space.title ? { spaceTitle: space.title } : {}),
+        spaceTitle,
         pageId,
         title,
         ...(stage ? { stage } : {}),
@@ -231,16 +343,35 @@ async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
   return pages;
 }
 
-async function defaultLoadLaunches(root: string): Promise<ReportLaunch[]> {
-  const journals = await readLaunchJournals(root);
-  return journals.map(journal => ({
-    launchId: journal.launchId,
-    ...(journal.projectId ? { projectId: journal.projectId } : {}),
-    ...(journal.itemId ? { itemId: journal.itemId } : {}),
-    ...(journal.stage ? { stage: journal.stage } : {}),
-    ...(journal.status ?? journal.stage ? { status: journal.status ?? journal.stage } : {}),
-    ...(journal.createdAt ? { createdAt: journal.createdAt } : {}),
-  }));
+async function defaultLoadLaunches(root: string, knownItemTitles?: ReadonlyMap<string, string>): Promise<ReportLaunch[]> {
+  const [journals, board] = await Promise.all([
+    readLaunchJournals(root),
+    knownItemTitles ? Promise.resolve(null) : defaultLoadBoard(root).catch(() => ({ boards: [] })),
+  ]);
+  const itemTitles = new Map<string, string>(knownItemTitles);
+  if (board) {
+    for (const snapshot of board.boards) {
+      for (const item of snapshot.items) {
+        if (!itemTitles.has(item.id)) itemTitles.set(item.id, item.title);
+      }
+    }
+  }
+  return journals.map(journal => {
+    const status = journal.archivedAt ? "archived" : (journal.status ?? journal.stage);
+    const linkedTitle = journal.itemId ? sanitizeDisplayTitle(itemTitles.get(journal.itemId), { allowPlaceholder: true, maxLength: 120 }) : null;
+    const journalTitle = sanitizeDisplayTitle(journal.title, { allowPlaceholder: true, maxLength: 120 });
+    const workflowStage = sanitizeDisplayTitle(journal.workflowStage, { allowPlaceholder: true, maxLength: 120 })
+      ?? sanitizeDisplayTitle(journal.defId, { allowPlaceholder: true, maxLength: 120 });
+    const stage = linkedTitle ?? journalTitle ?? workflowStage ?? (journal.stage && journal.stage !== status ? sanitizeDisplayTitle(journal.stage, { allowPlaceholder: true, maxLength: 120 }) : null);
+    return {
+      launchId: journal.launchId,
+      ...(journal.projectId ? { projectId: journal.projectId } : {}),
+      ...(journal.itemId ? { itemId: journal.itemId } : {}),
+      ...(stage ? { stage } : {}),
+      ...(status ? { status } : {}),
+      ...(journal.createdAt ? { createdAt: journal.createdAt } : {}),
+    };
+  });
 }
 
 const artboardManifestSchema = z.looseObject({
@@ -536,7 +667,12 @@ function trimComments(comments: ReportComment[] | undefined): ReportComment[] | 
   }] : []);
 }
 
-function trimNote(item: BoardItem, projectName: string | null, comments: ReportComment[] | undefined): ReportNote {
+function trimNote(
+  item: BoardItem,
+  projectName: string | null,
+  poolName: string | null,
+  comments: ReportComment[] | undefined,
+): ReportNote {
   return reportNoteSchema.parse({
     id: item.id,
     projectId: item.projectId,
@@ -551,6 +687,7 @@ function trimNote(item: BoardItem, projectName: string | null, comments: ReportC
     tags: item.tags ?? [],
     parentId: item.parentId ?? null,
     poolId: item.poolId ?? null,
+    ...(poolName ? { poolName } : {}),
     ...(item.repoId ? { repoId: item.repoId } : {}),
     ...(item.workType ? { workType: item.workType } : {}),
     completedAt: item.completedAt ?? null,
@@ -720,11 +857,13 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   let designSnapshot: BuildExportResult["designSnapshot"];
   let resolvedDesignKey: string | undefined;
   let resolvedDesignSlug: string | undefined;
+  let resolvedPoolName: string | undefined;
   const designsToCopy: Array<{ sourceDir: string; target: string }> = [];
   const designArchetypes = new Map<string, string>();
   let title = request.title?.trim() || t("serverReport.defaultExportTitle");
   let spacePages: ReportSpacePage[] | undefined;
   let launches: ReportLaunch[] | undefined;
+  let designTaskTitles = new Map<string, string>();
 
   if (request.scope === "design") {
     if (!request.designDir) throw new Error(t("serverReport.designDirRequired"));
@@ -741,6 +880,14 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     designSnapshot = { key, slug, commit: result.commit, previous: result.previous, snapshotCreated: true };
     const comments = request.include.comments ? await readDesignComments(sourceDir) : undefined;
     const extras = await readDesignShareExtras(sourceDir);
+    const referencedTaskIds = new Set<string>();
+    if (extras.workflow.delivery?.taskId) referencedTaskIds.add(extras.workflow.delivery.taskId);
+    for (const decision of extras.workflow.decisions) {
+      if (decision.evidence?.taskId) referencedTaskIds.add(decision.evidence.taskId);
+    }
+    if (referencedTaskIds.size > 0) {
+      designTaskTitles = await loadTaskTitlesByIds(root, referencedTaskIds, deps, request);
+    }
     const exportPath = `designs/${slug}`;
     if (manifest.archetype) designArchetypes.set(exportPath, manifest.archetype);
     designs = [{
@@ -766,12 +913,25 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     const poolId = request.poolId?.trim();
     const wanted = request.boardPath?.trim();
     let scopedNoteIds: Set<string> | null = null;
-    const data = request.include.notes || request.include.designs
+    const poolNames = request.include.notes || (request.scope === "pool" && Boolean(poolId))
+      ? await loadPoolNames(root)
+      : new Map<string, string>();
+    const needBoard = request.include.notes || request.include.designs || request.include.spacePages || request.include.launches;
+    const data = needBoard
       ? (deps.loadBoard ? await deps.loadBoard(request) : await defaultLoadBoard(root))
       : null;
+    const names = new Map<string, string>([[INBOX_PROJECT_ID, t("board.inbox")]]);
+    const itemTitles = new Map<string, string>();
     if (data) {
-      const names = new Map<string, string>();
-      for (const project of data.projects ?? []) if (project.name) names.set(project.id, project.name);
+      for (const project of data.projects ?? []) {
+        const clean = cleanEntityName(project.name);
+        if (clean) names.set(project.id, clean);
+      }
+      for (const board of data.boards) {
+        for (const item of board.items) {
+          if (item.id && item.title) itemTitles.set(item.id, item.title);
+        }
+      }
       const rows = data.boards.flatMap(board => board.items.map(item => ({ item, boardProjectId: board.projectId })));
       const byBoard = wanted
         ? rows.filter(({ item, boardProjectId }) => {
@@ -789,11 +949,26 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       scopedNoteIds = new Set(scoped.map(({ item }) => item.id));
       if (request.include.notes) {
         if (data.title?.trim()) title = request.title?.trim() || data.title.trim();
-        notes = scoped.map(({ item }) => trimNote(
-          item,
-          names.get(item.projectId) ?? null,
-          request.include.comments ? trimComments(data.comments?.[item.id]) : undefined,
-        ));
+        notes = scoped.map(({ item }) => {
+          const projectName = item.projectId === INBOX_PROJECT_ID
+            ? (names.get(INBOX_PROJECT_ID) ?? t("board.inbox"))
+            : cleanEntityName(names.get(item.projectId));
+          const poolName = resolveTaxonomyPoolName(item.poolId, poolNames);
+          return trimNote(
+            item,
+            projectName,
+            poolName,
+            request.include.comments ? trimComments(data.comments?.[item.id]) : undefined,
+          );
+        });
+      }
+    }
+    if (request.scope === "pool" && poolId) {
+      resolvedPoolName = poolId === INBOX_PROJECT_ID
+        ? (names.get(INBOX_PROJECT_ID) ?? t("board.inbox"))
+        : (resolveTaxonomyPoolName(poolId, poolNames, names) ?? undefined);
+      if (!request.title?.trim() && !data?.title?.trim() && resolvedPoolName) {
+        title = resolvedPoolName;
       }
     }
     if (request.include.designs) {
@@ -855,8 +1030,26 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
         designsToCopy.push({ sourceDir: candidate.dir, target: `${key}/${slug}` });
       }
     }
-    if (request.include.spacePages) spacePages = await (deps.loadSpacePages ?? defaultLoadSpacePages)(root);
-    if (request.include.launches) launches = await (deps.loadLaunches ?? defaultLoadLaunches)(root);
+    if (request.include.spacePages) {
+      const rawPages = deps.loadSpacePages
+        ? await deps.loadSpacePages(root)
+        : await defaultLoadSpacePages(root, itemTitles);
+      spacePages = rawPages.map(page => ({
+        ...page,
+        spaceTitle: resolveSpaceDisplayTitle({
+          wsTitle: page.spaceTitle,
+          wsName: page.spaceId,
+          archived: page.status === "archived",
+          untitledFallback: t("boot.spaceUntitled"),
+          archivedFallback: t("boot.spaceArchivedUntitled"),
+        }),
+      }));
+    }
+    if (request.include.launches) {
+      launches = deps.loadLaunches
+        ? await deps.loadLaunches(root)
+        : await defaultLoadLaunches(root, itemTitles);
+    }
   }
 
   const EXPORT_DESIGN_EXCLUDES = ["comments.json", "workflow.json", "reports.json", "reports", "tweaks.json", "design.json"] as const;
@@ -883,6 +1076,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       if (next !== html) await writeFile(target, next, "utf8");
     }
   }
+  const sanitizeRoots = [homedir(), paseoHome(env), root];
   const snapshot = exportSnapshotSchema.parse(sanitizeLocalPaths({
     version: 1,
     id,
@@ -895,10 +1089,35 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     designs,
     ...(spacePages ? { spacePages } : {}),
     ...(launches ? { launches } : {}),
-  }, [homedir(), paseoHome(env), root]));
+  }, sanitizeRoots));
+  if (designTaskTitles.size > 0 && snapshot.designs[0]?.workflow) {
+    const sanitizedTaskTitles = new Map<string, string>();
+    for (const [taskId, taskTitle] of designTaskTitles) {
+      sanitizedTaskTitles.set(taskId, sanitizeLocalPaths(taskTitle, sanitizeRoots));
+    }
+    designTaskTitles = sanitizedTaskTitles;
+    const workflow = snapshot.designs[0].workflow;
+    if (workflow.delivery?.taskId) {
+      const resolvedTitle = sanitizedTaskTitles.get(workflow.delivery.taskId);
+      if (resolvedTitle) {
+        (workflow.delivery as typeof workflow.delivery & { taskTitle?: string }).taskTitle = resolvedTitle;
+      }
+    }
+    for (const decision of workflow.decisions) {
+      if (decision.evidence?.taskId) {
+        const resolvedTitle = sanitizedTaskTitles.get(decision.evidence.taskId);
+        if (resolvedTitle) {
+          (decision.evidence as typeof decision.evidence & { taskTitle?: string }).taskTitle = resolvedTitle;
+        }
+      }
+    }
+  }
   const shareLang: "en" | "zh-CN" = currentLanguage().toLowerCase().startsWith("en") ? "en" : "zh-CN";
-  const indexHtml = snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath
-    ? renderDesignShareHtml(snapshot, snapshot.designs[0]!, { lang: shareLang })
+  const indexHtml = snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath && isSafeRelativeFile(snapshot.designs[0]!.exportPath)
+    ? renderDesignShareHtml(snapshot, snapshot.designs[0]!, {
+        lang: shareLang,
+        ...(designTaskTitles.size > 0 ? { taskTitles: designTaskTitles } : {}),
+      })
     : renderReportIndexHtml(snapshot);
   await writeFile(path.join(exportDir, "snapshot.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
   await writeFile(path.join(exportDir, "index.html"), indexHtml, "utf8");
@@ -920,6 +1139,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     ...(request.scope === "design" && resolvedDesignKey ? { designKey: resolvedDesignKey } : {}),
     ...(request.scope === "design" && resolvedDesignSlug ? { designSlug: resolvedDesignSlug } : {}),
     ...(request.scope === "pool" && request.poolId ? { poolId: request.poolId } : {}),
+    ...(request.scope === "pool" && resolvedPoolName ? { poolName: resolvedPoolName } : {}),
     ...(request.scope === "tasks" && request.itemIds?.length ? { itemIds: request.itemIds } : {}),
     include: request.include,
   });
@@ -1068,11 +1288,22 @@ export async function reviveServingHub(options: { root?: string; cliPath?: strin
   return true;
 }
 
+function formatMissingExportId(id: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return "";
+  if (/^exp-/i.test(trimmed)) {
+    const tail = trimmed.replace(/^exp-/i, "");
+    return shortEntityTag(tail.length > 8 ? tail.slice(-8) : tail);
+  }
+  if (isRawInternalId(trimmed)) return shortEntityTag(trimmed);
+  return trimmed;
+}
+
 /** Marks an export stopped; when it was the last serving export the hub process is stopped too. */
 export async function stopExport(id: string, options: ExportRecordOptions & { stopHub?: (root: string) => Promise<void> } = {}): Promise<{ id: string; status: "stopped"; serverStopped: boolean }> {
   const root = recordRoot(options);
   const stopped = await updateExportRecord(id, { status: "stopped" }, { root });
-  if (!stopped) throw new Error(t("serverReport.exportRecordNotFound", { id }));
+  if (!stopped) throw new Error(t("serverReport.exportRecordNotFound", { id: formatMissingExportId(id) }));
   const serverStopped = await withHubLock(root, async () => {
     const remaining = (await listExportRecords({ root })).filter(record => record.status === "serving");
     if (remaining.length > 0) return false;

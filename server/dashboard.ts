@@ -2,6 +2,7 @@ import { t } from "../shared/text";
 import { createHash } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { getInboxDescription, INBOX_PROJECT_ID, type BoardProject, type DashboardUpdate, type UnavailableBoard } from "../shared/board";
+import { isRawInternalId } from "../shared/display-labels";
 import type { BoardStore } from "./store";
 import { withTimeout } from "./timeout";
 
@@ -67,6 +68,17 @@ export class ProjectDirectory {
   stop() { this.unsubscribe?.(); this.unsubscribe = () => {}; }
 }
 
+const INTERNAL_PROJECT_PREFIX_RE = /^(?:prj|pool|wks)_|^(?:pool|repo):/i;
+
+/** Friendly fallback display name for a retired project without leaking raw internal ID fragments. */
+export function historicalProjectName(projectId: string): string {
+  const trimmed = projectId.trim();
+  if (!trimmed || isRawInternalId(trimmed) || INTERNAL_PROJECT_PREFIX_RE.test(trimmed)) {
+    return t("serverComposer.historicalProject");
+  }
+  return t("serverStore.historicalProject", { id: trimmed.slice(0, 24) });
+}
+
 export function boardProjects(projects: readonly PaseoProject[]): BoardProject[] {
   return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox"), path: getInboxDescription() }, ...projects.map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath }))];
 }
@@ -117,7 +129,7 @@ export class DashboardService {
     // Notes of a removed project stay visible under a stand-in name.
     const keep = (projectId: string) => {
       if (knownIds.has(projectId)) return;
-      projects.push({ id: projectId, name: t("serverStore.historicalProject", { id: projectId.slice(-8) }), path: t("serverStore.removedProject") });
+      projects.push({ id: projectId, name: historicalProjectName(projectId), path: t("serverStore.removedProject") });
       retiredProjectIds.push(projectId);
       knownIds.add(projectId);
     };

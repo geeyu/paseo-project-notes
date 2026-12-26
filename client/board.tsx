@@ -7,7 +7,8 @@ import { currentLanguage } from "../shared/i18n";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { Pressable, Text, View, type LayoutChangeEvent, type TextInput as NativeTextInput } from "react-native";
-import { type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
+import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
+import { effectiveItemPoolId, resolvePoolDisplayName, sanitizeDesignLabel } from "../shared/display-labels";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
 import { defaultShareHostConfig, toReportExportRpcInput, type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../shared/report-schema";
@@ -22,7 +23,7 @@ import { useForeground } from "./visibility";
 import { WorkspaceBinder } from "./launch-ui";
 import { QuickManager, quickChanges } from "./quick-ui";
 import { quickRef } from "../shared/quick";
-import { cancelQueuedRpc } from "../shared/launch";
+import { cancelQueuedRpc, NO_REPO_ID } from "../shared/launch";
 import { type Pool } from "../shared/taxonomy";
 import { DesignGallery } from "./design-gallery";
 import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
@@ -50,17 +51,22 @@ export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServi
   return <NotesApp key={props.host.id} {...props} />;
 }
 
-/** Moves one or several tasks to a pool; pressing a pool commits at once. */
+/** Moves one or several tasks to a pool (or removes them to Unassigned); pressing a choice commits at once. */
 function MoveDialog({ theme, open, count, pools, onClose, onMove }: {
   theme: PluginTheme; open: boolean; count: number; pools: readonly Pool[]; onClose(): void;
-  onMove(poolId: string): void;
+  onMove(poolId: string | null): void;
 }) {
   const { colors } = theme;
   return <Modal title={t("library.moveTo", { count })} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
+      <Pressable key="__unassigned__" testID="move-to-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")} onPress={() => onMove(null)}
+        style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+        <Icon name="Inbox" size={15} color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("boot.moveToUnassigned")}</Text>
+      </Pressable>
       {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => onMove(pool.id)}
-        style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
+        style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{pool.name}</Text>
       </Pressable>)}
       <Button theme={theme} label={t("board.cancel")} onPress={onClose} />
@@ -117,7 +123,7 @@ function InboxView({
   onMoveToTodo: (item: BoardItem) => void;
   onStartNow: (item: BoardItem) => void;
   onToDesign: (item: BoardItem) => void;
-  onChangePool: (item: BoardItem, poolId: string) => Promise<boolean> | void;
+  onChangePool: (item: BoardItem, poolId: string | null) => Promise<boolean> | void;
   onAttachParent: (item: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
   onMore: (item: BoardItem) => void;
 }) {
@@ -335,7 +341,7 @@ function InboxView({
                       backgroundColor: colors.surface1,
                     }}
                   >
-                    {pools.length > 0 ? (
+                    {pools.length > 0 || effectiveItemPoolId(item) !== null ? (
                       <Pressable
                         testID={`inbox-project-${item.id}`}
                         accessibilityRole="button"
@@ -415,7 +421,7 @@ function InboxView({
 
       <MoveDialog
         theme={theme}
-        open={poolPickerItem !== null}
+        open={poolPickerItem !== null && (pools.length > 0 || effectiveItemPoolId(poolPickerItem) !== null)}
         count={1}
         pools={pools}
         onClose={() => setPoolPickerItem(null)}
@@ -648,22 +654,48 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     : "blue" as const;
 
   const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports"), [rawDesigns]);
+  const activeGalleryDesigns = useMemo(() => galleryDesigns.filter(design => !design.archived), [galleryDesigns]);
   const attachedReports = designLibrary.data?.attachedReports ?? [];
   const openDesignAttachedReport = useCallback((report: AttachedReportSummary, design?: DesignLibraryEntryView) => {
     const owner = design ?? rawDesigns.find(entry => entry.key === report.designKey && entry.slug === report.designSlug)
-      ?? { key: report.designKey, slug: report.designSlug, title: report.designTitle, commit: "", createdAt: report.createdAt, updatedAt: report.updatedAt, archived: false, artboards: [], artboardRefs: [], live: true };
+      ?? { key: report.designKey, slug: report.designSlug, title: sanitizeDesignLabel({ title: report.designTitle, slug: report.designSlug, key: report.designKey }, t("designs.cardUntitled")), commit: "", createdAt: report.createdAt, updatedAt: report.updatedAt, archived: false, artboards: [], artboardRefs: [], live: true };
     openDesignEntry(owner, report.id);
   }, [openDesignEntry, rawDesigns]);
 
   const designProjectId = filters.poolId;
-  const designCountForFilter = useMemo(() => galleryDesigns.filter(design => designProjectId === null || design.poolId === designProjectId).length, [galleryDesigns, designProjectId]);
-  const designPoolName = useCallback((design: DesignLibraryEntryView) => design.poolName ?? (design.poolId ? poolById.get(design.poolId)?.name ?? design.poolId : ""), [poolById]);
+  const designCountForFilter = useMemo(
+    () => activeGalleryDesigns.filter(design => designProjectId === null || design.poolId === designProjectId).length,
+    [activeGalleryDesigns, designProjectId],
+  );
+  const poolNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [id, pool] of poolById) map.set(id, pool.name);
+    return map;
+  }, [poolById]);
+  const designPoolName = useCallback((design: DesignLibraryEntryView) => {
+    const direct = design.poolName && design.poolName !== INBOX_PROJECT_ID && design.poolName !== NO_REPO_ID ? design.poolName : null;
+    if (!direct && (!design.poolId || design.poolId === INBOX_PROJECT_ID || design.poolId === NO_REPO_ID)) return "";
+    return resolvePoolDisplayName(design.poolId, {
+      poolName: direct,
+      lookup: poolNameMap,
+      fallback: t("board.unnamedProject"),
+    }) ?? t("board.unnamedProject");
+  }, [poolNameMap]);
+
+  const activeDesignCountsByPool = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const design of activeGalleryDesigns) {
+      if (!design.poolId || design.poolId === INBOX_PROJECT_ID || design.poolId === NO_REPO_ID) continue;
+      map.set(design.poolId, (map.get(design.poolId) ?? 0) + 1);
+    }
+    return map;
+  }, [activeGalleryDesigns]);
 
   const designScopeStats = useMemo(() => {
     const pool = new Map<string, number>();
-    for (const design of galleryDesigns) if (design.poolId) pool.set(design.poolId, (pool.get(design.poolId) ?? 0) + 1);
-    return { pool, all: galleryDesigns.length, doing: 0, bugs: 0 };
-  }, [galleryDesigns]);
+    for (const design of activeGalleryDesigns) if (design.poolId) pool.set(design.poolId, (pool.get(design.poolId) ?? 0) + 1);
+    return { pool, all: activeGalleryDesigns.length, doing: 0, bugs: 0 };
+  }, [activeGalleryDesigns]);
 
   const inboxScopeStats = useMemo(() => {
     const pool = new Map<string, number>();
@@ -683,7 +715,14 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     setSheet(null);
     openDesignCreate([item.title, item.body].filter(Boolean).join("\n\n"));
   };
-  const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug, title: design.title }); setExportOpen(true); };
+  const openDesignExport = (design: DesignLibraryEntryView) => {
+    setExportPreset({
+      key: design.key,
+      slug: design.slug,
+      title: sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("designs.cardUntitled")),
+    });
+    setExportOpen(true);
+  };
   const shareDesignQuick = async (design: DesignLibraryEntryView) => {
     const busyId = `${design.key}/${design.slug}`;
     if (sharingDesignKey) return;
@@ -696,7 +735,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       const hostCandidates = listData?.hostCandidates ?? [];
       const result = await exportReport(toReportExportRpcInput({
         scope: { kind: "design", key: design.key, slug: design.slug },
-        title: design.title,
+        title: sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("designs.cardUntitled")),
         mode: "lan",
         ...(shareConfig.mode === "local" ? { local: true } : {}),
       }));
@@ -1151,6 +1190,8 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     />
   );
 
+  const canMoveSelected = selectedItems.length > 0 && (pools.length > 0 || selectedItems.some(item => effectiveItemPoolId(item) !== null));
+
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
     {filterBar}
@@ -1174,7 +1215,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} nestedScrollEnabled directionalLockEnabled style={{ flexGrow: 0, flexShrink: 0 }}
             contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.xs }}>
             <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
-            <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
+            <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!canMoveSelected || bulkBusy} onPress={() => setMoving(selectedItems)} />
             {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy}
               onPress={() => void bulkChange(item => (item.kind === "idea" ? { kind: "task", status, workType: item.workType ?? "requirement" } : { status }))} />)}
             <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={requestBulkDone} />
@@ -1184,7 +1225,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
         contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
         <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
-        <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
+        <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!canMoveSelected || bulkBusy} onPress={() => setMoving(selectedItems)} />
         {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy}
           onPress={() => void bulkChange(item => (item.kind === "idea" ? { kind: "task", status, workType: item.workType ?? "requirement" } : { status }))} />)}
         <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={requestBulkDone} />
@@ -1259,14 +1300,14 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       ? <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
           <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
             <EditorForm theme={theme} hostId={hostId} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentLabel={editorParentLabel} allItems={allItems} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-              pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+              pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, ...(poolId ? { repoId: defaultRepoFor(poolId) } : {}) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
               onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
               onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
           </Modal.Content>
         </Modal>
       : <WideSheet theme={theme} title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onClose={dismissSheet} maxWidth={760} scroll={false}>
           <EditorForm theme={theme} hostId={hostId} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentLabel={editorParentLabel} allItems={allItems} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-            pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+            pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, ...(poolId ? { repoId: defaultRepoFor(poolId) } : {}) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
             onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
             onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
         </WideSheet>) : null}
@@ -1286,20 +1327,20 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     <DesignCanvasOverlayHost theme={theme} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
     <DesignCardMenu theme={theme} design={designCardMenu?.design ?? null} initialStep={designCardMenu?.step ?? "menu"} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
       onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
-    <NewDesignDialog theme={theme} open={designCreateOpen} defaultPoolId={filters.poolId} initialBrief={designCreateBrief} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => { setDesignCreateOpen(false); setDesignCreateBrief(undefined); }} />
+    <NewDesignDialog theme={theme} open={designCreateOpen} compact={compact} defaultPoolId={filters.poolId} initialBrief={designCreateBrief} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => { setDesignCreateOpen(false); setDesignCreateBrief(undefined); }} />
     <ExportPanel theme={theme} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
     <ArchivePanel theme={theme} hostId={hostId} open={archiveTab !== null} onClose={() => setArchiveTab(null)} initialTab={archiveTab ?? "done"}
       items={allItems} pools={pools} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => { setArchiveTab(null); openDetail(item); }} onEmptyTrash={() => void actionEmptyTrash()} />
-    <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} apply={applyTaxonomy}
+    <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
-    <OnboardingGuide theme={theme} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} />
+    <OnboardingGuide theme={theme} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} onStartSpace={() => void instantStartSpace()} repos={repos} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} prompts={allPrompts.length ? allPrompts : undefined} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
       onEditPrompt={() => { setQuickOpen(false); setQuickError(null); openPromptsScreen(); }}
       onEdit={(_, item) => { setQuickOpen(false); setQuickError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: null }); }} /> : null}
     {launchItem ? <LaunchDialog key={`${hostId}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
-      repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId)}
+      repoIds={reposFor(effectiveItemPoolId(launchItem)).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(effectiveItemPoolId(launchItem))}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
 
     {compact && sheet?.mode === "detail" && sheetItem ? <View testID="compact-detail" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
@@ -1333,7 +1374,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
           { key: "reparent", label: t("reparent.action"), icon: "GitBranch", onPress: () => setReparentMenuTarget(sheetItem) },
         ] : []),
         ...(sheetItem.parentId ? [{ key: "promote", label: t("treeView.promote"), icon: "ArrowLeftToLine", onPress: () => void promoteItem(sheetItem) }] : []),
-        ...(pools.length ? [{ key: "move", label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([sheetItem]) }] : []),
+        ...(pools.length > 0 || effectiveItemPoolId(sheetItem) !== null ? [{ key: "move", label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([sheetItem]) }] : []),
         { key: "delete", label: t("detail.moveToTrash"), icon: "Trash2", tone: "danger" as const, divider: true, onPress: () => actions.remove(sheetItem) },
       ]),
     ] : []} />
@@ -1363,7 +1404,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     </Modal>
 
     <WorkspaceBinder theme={theme} hostId={hostId} item={bindItem} open={bindItem !== null} onOpenChange={open => { if (!open) setBindItem(null); }} />
-    <MoveDialog theme={theme} open={moving !== null} count={moving?.length ?? 0} pools={pools} onClose={() => setMoving(null)} onMove={poolId => void moveSelected(poolId)} />
+    <MoveDialog theme={theme} open={moving !== null && (pools.length > 0 || moving.some(item => effectiveItemPoolId(item) !== null))} count={moving?.length ?? 0} pools={pools} onClose={() => setMoving(null)} onMove={poolId => void moveSelected(poolId)} />
 
     {reparentMenuTarget ? (
       <ReparentPicker
@@ -1397,7 +1438,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
         { key: "inbox-start", section: t("board.sectionContent"), label: t("inboxView.startNow"), icon: "Play", onPress: () => void startInboxItem(cardMenu) },
         { key: "promote-design", section: t("board.sectionContent"), label: t("inboxView.toDesign"), icon: "Palette", onPress: () => promoteToDesign(cardMenu) },
       ] : []),
-      { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },
+      ...(pools.length > 0 || effectiveItemPoolId(cardMenu) !== null ? [{ key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) }] : []),
       { key: "pin", section: t("board.sectionManage"), label: cardMenu.pinned ? t("detail.pinned") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(cardMenu, { pinned: !cardMenu.pinned }) },
       { key: "priority", section: t("board.sectionManage"), label: cardMenu.priority === "high" ? t("detail.priority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(cardMenu, { priority: cardMenu.priority === "high" ? "normal" : "high" }) },
       ...(cardMenu.deletedAt === null ? [{ key: "launch", section: t("board.sectionManage"), label: t("launchUi.chooseAgent"), icon: "Bot", onPress: () => chooseAgent(cardMenu) }] : []),

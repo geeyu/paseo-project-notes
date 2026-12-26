@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { AdminService, getAdminSchemaManifest } from "./admin-service";
 import { runMcpStdio } from "./mcp-stdio";
 import { StateReconciler } from "./reconciler";
+import { pluginDataRoot } from "./store";
 import { CliError, type CliDeps, type ParsedArgs } from "./cli";
 import { LINK_RELATION_ENDPOINTS, linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "../shared/links";
 import { designArchetypeSchema, designLifecycleStateSchema } from "../shared/canvas/design";
@@ -157,6 +158,12 @@ const SUBCOMMAND_HELP: Record<string, string> = {
   rm [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]`,
   migrate: `Usage: notes migrate [--dry-run|--apply] [--json]
   Wash historical note-*/ws-* designs, launches, and tasks into links.json cleanly (defaults to --dry-run).`,
+  reconcile: `Usage: notes reconcile [--all|--workspace <id>] [--dry-run|--apply] [--json]
+  Reconcile stale design, decision, and task states against workspace delivery and links.json (defaults to --dry-run).
+  --all              Reconcile every known Space and task across the library
+  --workspace <id>   Reconcile a single Space by workspaceId
+  --dry-run          Preview proposed state transitions without mutating files (default)
+  --apply            Apply reconciled state transitions to boards and designs`,
   meta: `Usage: notes meta schema [--json]
   Print the machine-readable schema manifest and deterministic schemaHash.`,
   mcp: `Usage: notes mcp
@@ -174,6 +181,46 @@ export function adminSubcommandUsage(command: string): string {
 import type { BoardProject } from "../shared/schema";
 import type { LinkEdge } from "../shared/links";
 
+const LAUNCH_JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
+const MAX_LAUNCH_JOURNAL_BYTES = 64 * 1024;
+
+/** Read-only scan of `launches/*.json` for CLI AdminService & StateReconciler (keeps zero `@getpaseo/*` deps). */
+async function readLaunchTaskIdsForWorkspace(
+  env: Record<string, string | undefined>,
+  workspaceId: string,
+): Promise<string[]> {
+  const wsId = workspaceId.trim();
+  if (!wsId) return [];
+  const launchesDir = path.join(pluginDataRoot(env), "launches");
+  let names: string[];
+  try {
+    names = (await readdir(launchesDir)).filter(name => LAUNCH_JOURNAL_FILE.test(name));
+  } catch {
+    return [];
+  }
+  const taskIds = new Set<string>();
+  for (const name of names) {
+    const full = path.join(launchesDir, name);
+    try {
+      const info = await stat(full);
+      if (!info.isFile() || info.size > MAX_LAUNCH_JOURNAL_BYTES) continue;
+      const parsed = JSON.parse(await readFile(full, "utf8")) as { workspaceId?: unknown; itemId?: unknown };
+      if (parsed.workspaceId === wsId && typeof parsed.itemId === "string" && parsed.itemId.trim()) {
+        taskIds.add(parsed.itemId.trim());
+      }
+    } catch {
+      /* skip unreadable or malformed launch journals */
+    }
+  }
+  return [...taskIds];
+}
+
+function nullableOption(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 async function loadLivePaseoWorkspaces(env: Record<string, string | undefined>, repos: BoardProject[]) {
   try {
     const { stdout } = await promisify(execFile)("paseo", ["workspace", "ls", "--json"], {
@@ -181,33 +228,56 @@ async function loadLivePaseoWorkspaces(env: Record<string, string | undefined>, 
       timeout: 10_000,
       maxBuffer: 8 * 1024 * 1024,
     });
-    const rows = z.array(z.looseObject({
-      workspaceId: z.string(),
-      projectId: z.string().nullable().optional(),
-      project: z.string().nullable().optional(),
-      name: z.string().nullable().optional(),
-      cwd: z.string(),
-      status: z.string().nullable().optional(),
-    })).parse(JSON.parse(stdout));
+    const parsed: unknown = JSON.parse(stdout);
+    const rawList: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === "object" && Array.isArray((parsed as { entries?: unknown }).entries))
+        ? (parsed as { entries: unknown[] }).entries
+        : (parsed && typeof parsed === "object" && Array.isArray((parsed as { workspaces?: unknown }).workspaces))
+          ? (parsed as { workspaces: unknown[] }).workspaces
+          : [];
     const repoIdByName = new Map(repos.map(r => [r.name, r.id]));
     const repoByPathPrefix = repos.filter(r => r.path).sort((a, b) => b.path.length - a.path.length);
-    return rows.map(row => {
-      const normalizedCwd = path.resolve(row.cwd);
-      const matchedRepoId = row.projectId
-        ?? (row.project ? repoIdByName.get(row.project) ?? null : null)
-        ?? repoByPathPrefix.find(r => {
-          const repoRoot = path.resolve(r.path);
-          return normalizedCwd === repoRoot || normalizedCwd.startsWith(repoRoot + path.sep);
-        })?.id
-        ?? null;
-      return {
-        workspaceId: row.workspaceId,
+    const out: Array<{ workspaceId: string; projectId: string | null; name: string | null; cwd: string; status: string | null }> = [];
+    for (const rawRow of rawList) {
+      if (!rawRow || typeof rawRow !== "object" || Array.isArray(rawRow)) continue;
+      const row = rawRow as Record<string, unknown>;
+      if (row.archivedAt || row.archivingAt || row.internal === true || row.status === "archived") continue;
+      const workspaceId =
+        (typeof row.workspaceId === "string" && row.workspaceId.trim())
+        || (typeof row.id === "string" && row.id.trim())
+        || "";
+      if (!workspaceId) continue;
+      const cwd =
+        (typeof row.cwd === "string" && row.cwd.trim())
+        || (typeof row.workspaceDirectory === "string" && row.workspaceDirectory.trim())
+        || (typeof row.directory === "string" && row.directory.trim())
+        || "";
+      const explicitProjectId = typeof row.projectId === "string" && row.projectId.trim() ? row.projectId.trim() : null;
+      const projectName = typeof row.project === "string" && row.project.trim() ? row.project.trim() : null;
+      const normalizedCwd = cwd ? path.resolve(cwd) : "";
+      const matchedRepoId = explicitProjectId
+        ?? (projectName ? repoIdByName.get(projectName) ?? null : null)
+        ?? (normalizedCwd
+          ? repoByPathPrefix.find(r => {
+              const repoRoot = path.resolve(r.path);
+              return normalizedCwd === repoRoot || normalizedCwd.startsWith(repoRoot + path.sep);
+            })?.id ?? null
+          : null);
+      const name =
+        (typeof row.title === "string" && row.title.trim())
+        || (typeof row.name === "string" && row.name.trim())
+        || null;
+      const status = typeof row.status === "string" && row.status.trim() ? row.status.trim() : null;
+      out.push({
+        workspaceId,
         projectId: matchedRepoId,
-        name: row.name ?? null,
-        cwd: row.cwd,
-        status: row.status ?? null,
-      };
-    });
+        name,
+        cwd,
+        status,
+      });
+    }
+    return out;
   } catch {
     return [];
   }
@@ -319,14 +389,17 @@ export async function runAdminCli(
   }
 
   let cliReconciler: StateReconciler | null = null;
+  const launchTaskIdsForWorkspace = (wsId: string) => readLaunchTaskIdsForWorkspace(deps.env, wsId);
   const service = new AdminService({
     env: deps.env,
     boards: deps.store,
+    launches: { taskIdsForWorkspace: launchTaskIdsForWorkspace },
     onTaskDone: async itemId => {
       cliReconciler ??= new StateReconciler({
         boards: service.boards,
         taxonomy: service.taxonomy,
         links: service.links,
+        launchTaskIdsForWorkspace,
         env: deps.env,
       });
       await cliReconciler.onTaskCompleted(itemId).catch(() => undefined);
@@ -337,7 +410,17 @@ export async function runAdminCli(
       const live = await loadLivePaseoWorkspaces(deps.env, repos);
       if (live.length) return live;
       const legacy = await deps.loadWorkspaces?.().catch(() => []) ?? [];
-      return legacy.map((w, idx) => ({ workspaceId: `legacy-${idx}`, projectId: w.projectId, name: null, cwd: w.cwd, status: "active" }));
+      return legacy.flatMap(w => {
+        const workspaceId = typeof w.workspaceId === "string" ? w.workspaceId.trim() : "";
+        if (!workspaceId) return [];
+        return [{
+          workspaceId,
+          projectId: w.projectId ?? null,
+          name: null,
+          cwd: w.cwd,
+          status: "active",
+        }];
+      });
     },
   });
   const ctx = {
@@ -414,7 +497,8 @@ export async function runAdminCli(
     }
     if (action === "ensure-space") {
       const workspaceId = args.values.get("workspace") ?? args.positionals[1] ?? ctx.workspaceId ?? undefined;
-      const poolId = args.values.get("pool") ?? args.values.get("project");
+      const hasPool = args.values.has("pool") || args.values.has("project");
+      const poolId = hasPool ? nullableOption(args.values.get("pool") ?? args.values.get("project")) : undefined;
       const name = args.values.get("name") ?? args.values.get("title");
       const color = args.values.has("color") ? poolColorSchema.parse(args.values.get("color")) : undefined;
       const repoIds = args.values.has("repos") ? splitCsv(args.values.get("repos")) : undefined;
@@ -478,8 +562,8 @@ export async function runAdminCli(
         title,
         body,
         ...(args.values.has("parent") ? { parentId: args.values.get("parent")?.trim() || null } : {}),
-        ...(hasProject ? { projectId: args.values.get("pool") ?? args.values.get("project") ?? null } : {}),
-        repoId: args.values.get("repo") ?? null,
+        ...(hasProject ? { projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")) } : {}),
+        repoId: nullableOption(args.values.get("repo")),
         status: args.values.has("status") ? statusSchema.parse(args.values.get("status")) : "todo",
         workType: args.values.has("work-type") ? workTypeSchema.parse(args.values.get("work-type")) : "requirement",
         priority: args.flags.has("high") ? "high" : (args.values.get("priority") as "normal" | "high" | undefined) ?? "normal",
@@ -552,8 +636,8 @@ export async function runAdminCli(
         ...(args.values.has("title") ? { title: args.values.get("title") } : {}),
         ...(args.flags.has("no-parent") ? { parentId: null } : args.values.has("parent") ? { parentId: args.values.get("parent")?.trim() || null } : {}),
         ...(body !== undefined ? { body } : {}),
-        ...(args.values.has("pool") || args.values.has("project") ? { projectId: args.values.get("pool") ?? args.values.get("project") } : {}),
-        ...(args.values.has("repo") ? { repoId: args.values.get("repo") } : {}),
+        ...(args.values.has("pool") || args.values.has("project") ? { projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")) } : {}),
+        ...(args.values.has("repo") ? { repoId: nullableOption(args.values.get("repo")) } : {}),
         ...(args.values.has("status") ? { status: statusSchema.parse(args.values.get("status")) } : {}),
         ...(args.values.has("work-type") ? { workType: workTypeSchema.parse(args.values.get("work-type")) } : {}),
         ...(args.values.has("auto-summary") ? { autoSummary: args.values.get("auto-summary") } : {}),
@@ -599,7 +683,7 @@ export async function runAdminCli(
         action: "idea_create",
         title,
         body,
-        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")),
         priority: args.flags.has("high") ? "high" : "normal",
         pinned: args.flags.has("pinned"),
         tags: splitCsv(args.values.get("tags")),
@@ -622,7 +706,7 @@ export async function runAdminCli(
       const data = await service.mutateIdeaPrompt({
         action: "idea_to_task",
         id,
-        ...(hasProject ? { projectId: args.values.get("pool") ?? args.values.get("project") ?? null } : {}),
+        ...(hasProject ? { projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")) } : {}),
         workType: args.values.has("work-type") ? workTypeSchema.parse(args.values.get("work-type")) : "requirement",
         keepIdea: args.flags.has("keep-idea"),
       }, ctx);
@@ -638,7 +722,7 @@ export async function runAdminCli(
         id,
         archetype: args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram",
         slug: args.values.get("slug"),
-        ...(hasProject ? { projectId: args.values.get("pool") ?? args.values.get("project") ?? null } : {}),
+        ...(hasProject ? { projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")) } : {}),
         bindCurrentSpace: !args.flags.has("no-bind-space"),
         keepIdea: args.flags.has("keep-idea"),
       }, ctx);
@@ -750,7 +834,7 @@ export async function runAdminCli(
         archetype,
         ...(theme ? { theme } : {}),
         description: await readBody(args, deps),
-        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")),
         taskIds,
         bindCurrentSpace: !args.flags.has("no-bind-space"),
         artboards: [{ id: "main", title, width: 1440, layout: archetype === "diagram" ? "diagram" : "flow" }],
@@ -837,7 +921,7 @@ export async function runAdminCli(
   if (args.command === "space") {
     const action = args.positionals[0] ?? "ls";
     if (action === "ls" || action === "list") {
-      const data = await service.query({ entity: "spaces", includeArchived: args.flags.has("all") || args.flags.has("include-archived"), limit: 100 });
+      const data = await service.query({ entity: "spaces", includeArchived: args.flags.has("all") || args.flags.has("include-archived"), limit: 100 }, ctx);
       const lines = (data.items as Array<{ workspaceId: string; title: string; taskIds: string[]; designIds: string[] }>)
         .map(s => `${s.workspaceId}\t${s.title}\ttasks=${s.taskIds.length}\tdesigns=${s.designIds.length}`);
       emit(lines.join("\n") || t("cli.adminNoSpaces"), data);
@@ -916,6 +1000,7 @@ export async function runAdminCli(
       boards: service.boards,
       taxonomy: service.taxonomy,
       links: service.links,
+      launchTaskIdsForWorkspace,
       env: deps.env,
     });
     const report = workspaceId

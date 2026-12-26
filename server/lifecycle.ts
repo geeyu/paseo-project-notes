@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { BoardItem, BoardSnapshot } from "../shared/board";
+import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/board";
 import type { LaunchRecord } from "../shared/launch";
 import type { LifecycleSettings } from "../shared/lifecycle";
+import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
@@ -9,7 +11,7 @@ import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
-import type { PaseoWorkspaceSyncHost } from "./workspace-sync";
+import { enqueueWorkspaceOp, type PaseoWorkspaceSyncHost } from "./workspace-sync";
 import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -34,7 +36,9 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
       if (item.kind !== "task" || item.deletedAt !== null || item.status === "done") continue;
       const belongs = mode === "per-pool"
         ? (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length))
-        : mode === "per-repo" ? item.repoId === entry.projectId : false;
+        : mode === "per-repo"
+          ? Boolean(entry.projectId) && (item.repoId ?? null) === entry.projectId
+          : false;
       if (belongs || linkedItemIds.has(item.id)) count++;
     }
   }
@@ -151,6 +155,7 @@ export class TaskLifecycle {
     }
     const loadedItems = await this.loadItemsByIds(candidateIds);
     const note = loadedItems.get(itemId) ?? null;
+    if (action === "restore" && note?.status === "done") return;
     const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
     const activeById = new Set<string>();
     for (const [id, item] of loadedItems) {
@@ -168,7 +173,9 @@ export class TaskLifecycle {
       }
       return false;
     };
-    if (restoring) await this.restoreSpaces(paseo, taskEntries, config);
+    const replacedWorkspaceIds = restoring
+      ? await this.restoreSpaces(paseo, taskEntries, config)
+      : new Set<string>();
     for (const record of taskRecords) {
       if (record.stage !== "started" || record.bound) continue;
       if (archiving) {
@@ -182,8 +189,15 @@ export class TaskLifecycle {
         await this.launches.markArchived(record.launchId, true);
       } else {
         if (!record.archivedAt) continue;
-        if (record.spaceId || this.isShared(record, taskEntries)) await this.restorePage(record, paseo);
-        else await this.restore(record);
+        if (record.spaceId || this.isShared(record, taskEntries)) {
+          // If the old Space was rebuilt into a new workspace, its old agent is dead and must NOT be unarchived or unmarked.
+          if (record.workspaceId && replacedWorkspaceIds.has(record.workspaceId)) {
+            continue;
+          }
+          await this.restorePage(record, paseo);
+        } else {
+          await this.restore(record);
+        }
         await this.launches.markArchived(record.launchId, false);
       }
     }
@@ -238,71 +252,94 @@ export class TaskLifecycle {
     const linkIndex = linkIndexIn !== undefined
       ? linkIndexIn
       : (this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null);
-    let boards: readonly BoardSnapshot[] | null = boardsIn ?? null;
     for (const entry of activeEntries) {
-      const linked = new Set([
-        ...allRecords.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!),
-        ...(linkIndex?.tasksBySpace.get(entry.workspaceId) ?? []),
-      ]);
-      if (!boards && linked.size > 0) {
-        const missingLinked = new Set([...linked].filter(id => !loadedItems.has(id)));
-        if (missingLinked.size > 0) {
-          const extra = await this.loadItemsByIds(missingLinked);
-          for (const [id, item] of extra) loadedItems.set(id, item);
+      await enqueueWorkspaceOp(entry.key, async () => {
+        // Re-read the latest Space entry inside the per-Space lock so a concurrent reopen cannot interleave with archive.
+        const latestEntry = (await this.deps.spaces!.read()).entries[entry.key];
+        if (!latestEntry || latestEntry.state !== "active") return;
+        const latestRecords = (await this.launches.records().catch(() => ({ records: allRecords }))).records;
+        const latestLinkIndex = this.deps.links
+          ? await this.deps.links.snapshotIndex().catch(() => linkIndex)
+          : linkIndex;
+        const linked = new Set([
+          ...latestRecords.filter(record => record.workspaceId === latestEntry.workspaceId && record.itemId).map(record => record.itemId!),
+          ...(latestLinkIndex?.tasksBySpace.get(latestEntry.workspaceId) ?? []),
+        ]);
+        if (!boardsIn && linked.size > 0) {
+          const refreshedLinked = await this.loadItemsByIds(linked);
+          const hasActiveLinked = [...linked].some(id => {
+            const item = refreshedLinked.get(id) ?? loadedItems.get(id);
+            return Boolean(item && item.kind === "task" && item.deletedAt === null && item.status !== "done");
+          });
+          if (hasActiveLinked) return;
         }
-        const hasActiveLinked = [...linked].some(id => {
-          const item = loadedItems.get(id);
-          return Boolean(item && item.kind === "task" && item.deletedAt === null && item.status !== "done");
-        });
-        if (hasActiveLinked) continue;
-      }
-      if (!boards) {
-        boards = this.deps.boards?.readAll ? await this.deps.boards.readAll().catch(() => []) : [];
-      }
-      const active = countActiveTasksForSpace(entry, boards, config.space.mode, linked);
-      if (active > 0) continue;
-      const pages = allRecords.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;
-      await this.deps.spaces.archiveSpace(paseo, { key: entry.key }, "tasks-finished", pages);
+        let boards: readonly BoardSnapshot[];
+        if (boardsIn) {
+          boards = boardsIn;
+        } else {
+          if (!this.deps.boards?.readAll) return; // Fail-closed: cannot verify zero active tasks without board snapshot.
+          try {
+            boards = await this.deps.boards.readAll();
+          } catch {
+            // Fail-closed: never archive a potentially live Space when reading boards fails.
+            return;
+          }
+        }
+        const active = countActiveTasksForSpace(latestEntry, boards, config.space.mode, linked);
+        if (active > 0) return;
+        const pages = latestRecords.filter(record => record.workspaceId === latestEntry.workspaceId && record.agentId && !record.bound).length;
+        await this.deps.spaces!.archiveSpace(paseo, { key: latestEntry.key }, "tasks-finished", pages);
+      });
     }
   }
 
-  private async restoreSpaces(paseo: Paseo, entries: readonly SpaceEntry[], config: WorkflowConfig | undefined): Promise<void> {
-    if (!this.deps.spaces) return;
+  private async restoreSpaces(paseo: Paseo, entries: readonly SpaceEntry[], config: WorkflowConfig | undefined): Promise<Set<string>> {
+    const replaced = new Set<string>();
+    if (!this.deps.spaces) return replaced;
     for (const entry of entries) {
-      if (entry.state !== "archived") continue;
-      const listed = await paseo.projects.list().then(result => result.projects).catch(() => []);
-      const updated = await this.deps.spaces.restoreSpace(paseo, entry.key, async existing => {
-        const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
-        if (existing.isolation === "managed" || !existing.projectId) {
-          const created = await createManagedWorkspace(paseo, {
-            idempotencyKey: `project-notes:space:${existing.key}:${existing.workspaceId}`,
+      await enqueueWorkspaceOp(entry.key, async () => {
+        const latestEntry = (await this.deps.spaces!.read()).entries[entry.key];
+        if (!latestEntry || latestEntry.state !== "archived") return;
+        const listed = await paseo.projects.list().then(result => result.projects).catch(() => []);
+        const updated = await this.deps.spaces!.restoreSpace(paseo, latestEntry.key, async existing => {
+          const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
+          const uniqueSuffix = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+          const idempotencyKey = `project-notes:space:${existing.key}:${existing.workspaceId}:${uniqueSuffix}`;
+          const realPoolId = existing.poolId && existing.poolId !== INBOX_PROJECT_ID ? existing.poolId : null;
+          if (existing.isolation === "managed" || !existing.projectId) {
+            const created = await createManagedWorkspace(paseo, {
+              idempotencyKey,
+              title: existing.title,
+              ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
+              scratchFolder: "managed-workspaces",
+              scratchPrefix: "space",
+              suffix,
+            });
+            return created.workspace.id;
+          }
+          const project = listed.find(item => item.projectId === existing.projectId);
+          if (!project) throw new Error(t("serverLaunch.projectMissing"));
+          const workspace = await paseo.workspaces.create({
+            idempotencyKey,
             title: existing.title,
-            ...(existing.poolId ? { metadata: { "project-notes.poolId": existing.poolId } } : {}),
-            scratchFolder: "managed-workspaces",
-            scratchPrefix: "space",
-            suffix,
+            ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
+            source: existing.isolation === "worktree" ? {
+              kind: "worktree", projectId: project.projectId, cwd: project.projectRootPath,
+              action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+            } : { kind: "directory", projectId: project.projectId, path: project.projectRootPath },
           });
-          return created.workspace.id;
-        }
-        const project = listed.find(item => item.projectId === existing.projectId);
-        if (!project) throw new Error(t("serverLaunch.projectMissing"));
-        const workspace = await paseo.workspaces.create({
-          idempotencyKey: `project-notes:space:${existing.key}:${existing.workspaceId}`,
-          title: existing.title,
-          source: existing.isolation === "worktree" ? {
-            kind: "worktree", projectId: project.projectId, cwd: project.projectRootPath,
-            action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
-          } : { kind: "directory", projectId: project.projectId, path: project.projectRootPath },
+          return workspace.id;
         });
-        return workspace.id;
+        // A rebuilt Space has a new workspace id; the task's launch records and graph links must follow it or pages lose their Space.
+        if (updated && updated.workspaceId !== latestEntry.workspaceId) {
+          replaced.add(latestEntry.workspaceId);
+          await this.launches.migrateWorkspace(latestEntry.workspaceId, updated.workspaceId);
+          await this.deps.links?.migrateWorkspaceLinks?.(latestEntry.workspaceId, updated.workspaceId).catch(() => undefined);
+        }
       });
-      // A rebuilt Space has a new workspace id; the task's launch records and graph links must follow it or pages lose their Space.
-      if (updated && updated.workspaceId !== entry.workspaceId) {
-        await this.launches.migrateWorkspace(entry.workspaceId, updated.workspaceId);
-        await this.deps.links?.migrateWorkspaceLinks?.(entry.workspaceId, updated.workspaceId).catch(() => undefined);
-      }
     }
     void config;
+    return replaced;
   }
 
   private async archivePage(record: LaunchRecord, paseo: Paseo): Promise<void> {

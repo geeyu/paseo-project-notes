@@ -84,7 +84,15 @@ export {
   type EnrichedDesignRecord,
   type TaskTransitionEvent,
 } from "./admin/read-queries";
-export { syncSingleTaskDesignsToPool } from "./admin/board-ops";
+export {
+  checkPoolDeletable,
+  cleanupDeletedPoolData,
+  syncSingleTaskDesignsToPool,
+  type CleanupDeletedPoolDataInput,
+  type CleanupDeletedPoolDataResult,
+  type PoolDeletableCheckInput,
+  type PoolDeletableCheckResult,
+} from "./admin/board-ops";
 export type { MigrateHistoricalOptions, MigrateHistoricalResult } from "./admin/migration";
 
 export interface AdminServiceDeps {
@@ -99,6 +107,9 @@ export interface AdminServiceDeps {
   designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
   onTaskDone?: (itemId: string) => Promise<void>;
   onTaskTransition?: (event: TaskTransitionEvent) => void;
+  onPoolDeleted?: (poolId: string, paseo?: unknown) => Promise<void>;
+  onPoolUpdated?: (poolId: string, repoIds: readonly string[], paseo?: unknown) => Promise<void>;
+  extraWorkspaceIds?: () => Iterable<string>;
   cliPath?: string | null;
   resolveCliPath?: () => Promise<string | null>;
   loadRepos?: () => Promise<BoardProject[]>;
@@ -158,6 +169,9 @@ export class AdminService {
       designs: deps.designs,
       onTaskDone: deps.onTaskDone,
       onTaskTransition: deps.onTaskTransition,
+      onPoolDeleted: deps.onPoolDeleted,
+      onPoolUpdated: deps.onPoolUpdated,
+      extraWorkspaceIds: deps.extraWorkspaceIds,
       cliPath: deps.cliPath ?? null,
       resolveCliPath: deps.resolveCliPath,
       loadRepos: deps.loadRepos ?? (async () => []),
@@ -176,8 +190,8 @@ export class AdminService {
     return overview(this.runtime, raw, ctx);
   }
 
-  query(raw: PmQueryInput) {
-    return query(this.runtime, raw);
+  query(raw: PmQueryInput, ctx: AdminContext = {}) {
+    return query(this.runtime, raw, ctx);
   }
 
   get(raw: PmGetInput, ctx: AdminContext = {}) {

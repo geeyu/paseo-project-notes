@@ -159,10 +159,10 @@ describe("Space lifecycle linked to tasks", () => {
     fresh.schedule(ITEM_A, "doing", paseo);
     await fresh.stop();
     expect((await spaces.read()).entries["pool:prj"]).toMatchObject({ workspaceId: "ws-2", state: "active" });
-    expect(await readJournal("launch-rebuilt-0001")).toMatchObject({ workspaceId: "ws-2", spaceId: "ws-2", agentId: "agent-a", archivedAt: null });
-    // A page of another task follows its Space to the rebuilt workspace; its own reopen restores its page later.
+    expect(await readJournal("launch-rebuilt-0001")).toMatchObject({ workspaceId: "ws-2", spaceId: "ws-2", agentId: "agent-a", archivedAt: now });
+    // A page of another task follows its Space to the rebuilt workspace; dead agents from the destroyed workspace are not unarchived.
     expect(await readJournal("launch-rebuilt-0002")).toMatchObject({ workspaceId: "ws-2", spaceId: "ws-2", agentId: "agent-b", archivedAt: now });
-    expect(unarchived).toEqual(["agent-a"]);
+    expect(unarchived).toEqual([]);
   });
 
   it("restores the Space before reopening its task pages", async () => {

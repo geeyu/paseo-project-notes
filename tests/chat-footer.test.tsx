@@ -141,7 +141,7 @@ describe("chat footer", () => {
     await press(tree, "绑定已有任务");
     await press(tree, "绑定：登录页崩溃");
     expect(bind).toHaveBeenCalled();
-    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-workspace" }), { itemId: note.itemId, sourceProjectId: "prj_x", workspaceId: "wks_1" });
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-workspace" }), { itemId: note.itemId, sourceProjectId: "prj_x", workspaceId: "wks_1", agentId: "agent-1" });
     expect(text(tree)).toContain("登录页崩溃");
   });
 
@@ -150,9 +150,10 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); });
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    // Real user pools render directly without a synthetic "随手记" / "未分类" option.
+    // Offers an explicit "未分类" option alongside user pools so projectless chats are never forced into pools[0].
     expect(text(tree)).not.toContain("随手记");
-    expect(text(tree)).not.toContain("未分类");
+    expect(text(tree)).toContain("未分类");
+    expect(text(tree)).toContain("Web 应用");
     // Defaults directly to 「从对话新建」 with extracted title, body and locally inferred work type.
     const title = tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!;
     expect(title.props.defaultValue).toBe("登录页点不动了");
@@ -163,7 +164,7 @@ describe("chat footer", () => {
     await press(tree, "Web 应用");
     await press(tree, "创建并绑定");
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-new-note" }), {
-      workspaceId: "wks_1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__",
+      workspaceId: "wks_1", agentId: "agent-1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__",
     });
     expect(text(tree)).toContain("Safari 下登录页一直转圈");
     expect(text(tree)).toContain("进行中");
@@ -227,7 +228,7 @@ describe("chat footer", () => {
       await act(async () => { title2.props.onChangeText("最终确认标题"); });
       await press(tree, "创建并绑定");
       expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-new-note" }), {
-        workspaceId: "wks_1", title: "最终确认标题", body: "对话原始正文", workType: "chore", poolId: "pool-1",
+        workspaceId: "wks_1", agentId: "agent-1", title: "最终确认标题", body: "对话原始正文", workType: "chore", poolId: "pool-1",
       });
     } finally {
       await act(async () => { tree.unmount(); });

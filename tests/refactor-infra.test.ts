@@ -491,7 +491,7 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
         expect.objectContaining({ id: "wks_orphan", projectId: null, projectName: null, title: "Loose dir" }),
       ]);
 
-      // CLI workspace registry ignores project-less records (`projectId: null`) without throwing.
+      // CLI workspace registry preserves both projectless (`projectId: null`) and bound active workspaces without throwing.
       const projectsDir = join(dir, "projects");
       await mkdir(projectsDir, { recursive: true });
       await writeFile(join(projectsDir, "workspaces.json"), JSON.stringify([
@@ -500,7 +500,10 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
         { workspaceId: "wks_archived", projectId: "prj_2", cwd: path.join(dir, "old"), archivedAt: "2026-12-20T00:00:00.000Z" },
       ]));
       const loaded = await loadPaseoWorkspaces({ PASEO_HOME: dir });
-      expect(loaded).toEqual([{ projectId: "prj_1", cwd: path.join(dir, "repo") }]);
+      expect(loaded).toEqual([
+        { workspaceId: "wks_orphan", projectId: null, cwd: dir },
+        { workspaceId: "wks_bound", projectId: "prj_1", cwd: path.join(dir, "repo") },
+      ]);
 
       // "waiting" status is treated as active across agentPhase and sendPlan.
       expect(agentPhase({ status: "waiting", pending: [], attention: null })).toBe("running");

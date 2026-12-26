@@ -34,6 +34,7 @@ import {
 } from "../shared/space-checklist-schema";
 import { t } from "../shared/text";
 import type { AnalyzeAgentHandle, AnalyzeAgentRequest } from "./analyze";
+import { fetchDaemonWorkspace } from "./daemon-rpc";
 import { syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "./workspace-sync";
 import * as canvasStore from "./canvas/store";
 import { keyFromDirectory } from "./canvas/paths";
@@ -99,6 +100,8 @@ interface ReconcilerPaseoRuntime {
     ref?: (id: string) => {
       metadata?: Record<string, unknown> | null;
       current?: () => { metadata?: Record<string, unknown> | null } | null;
+      refresh?: () => Promise<unknown> | unknown;
+      get?: () => Promise<unknown> | unknown;
       timeline?: { refetch?: (opts: unknown) => unknown; append?: (item: unknown) => Promise<unknown> };
       setMetadata?: (patch: Record<string, unknown>) => Promise<unknown>;
     } | null | undefined;
@@ -1345,9 +1348,10 @@ export class StateReconciler {
           if (!workspaceMetaHead && typeof rawWsHead === "string" && rawWsHead.trim()) {
             workspaceMetaHead = rawWsHead.trim();
           }
-        } else if (runtimePaseo.workspaces?.ref) {
-          // Projectless/managed Spaces are omitted from plugin `workspaces.list()`; fall back to direct `ref().refresh()`.
-          const wsRef = runtimePaseo.workspaces.ref(workspaceId);
+        } else {
+          // Projectless/managed Spaces are omitted from plugin `workspaces.list()`; fall back to direct `ref().refresh()`,
+          // and then loopback daemon `fetchDaemonWorkspace()` when `ref().refresh()` returns `null`.
+          const wsRef = runtimePaseo.workspaces?.ref?.(workspaceId);
           const refreshed = typeof wsRef?.refresh === "function"
             ? await withTimeout(Promise.resolve(wsRef.refresh()), 2_000).catch(() => null)
             : null;
@@ -1359,6 +1363,17 @@ export class StateReconciler {
             const rawDirectHead = direct.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
             if (!workspaceMetaHead && typeof rawDirectHead === "string" && rawDirectHead.trim()) {
               workspaceMetaHead = rawDirectHead.trim();
+            }
+          }
+          if (!refreshed && (!cwd || !workspaceMetaHead)) {
+            const daemonSnap = await fetchDaemonWorkspace(workspaceId).catch(() => null);
+            if (daemonSnap) {
+              cwd ??= daemonSnap.workspaceDirectory ?? null;
+              repoId ??= daemonSnap.projectId ?? null;
+              const rawDaemonHead = daemonSnap.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
+              if (!workspaceMetaHead && typeof rawDaemonHead === "string" && rawDaemonHead.trim()) {
+                workspaceMetaHead = rawDaemonHead.trim();
+              }
             }
           }
         }
@@ -1390,7 +1405,19 @@ export class StateReconciler {
             const page = await withTimeout(
               Promise.resolve(handle.timeline.refetch({ direction: "tail", limit: 24, projection: "projected", wholeTurns: true })),
               5_000,
-            ) as { entries?: unknown[]; rows?: unknown[] } | null;
+            ) as { entries?: unknown[]; rows?: unknown[]; agent?: unknown } | null;
+            if (page?.agent && typeof page.agent === "object") {
+              const pageAgent = page.agent as {
+                metadata?: Record<string, unknown> | null;
+                cwd?: string | null;
+              };
+              if (!agentMetadata && pageAgent.metadata && typeof pageAgent.metadata === "object") {
+                agentMetadata = pageAgent.metadata;
+              }
+              if (!cwd && typeof pageAgent.cwd === "string" && pageAgent.cwd.trim()) {
+                cwd = pageAgent.cwd.trim();
+              }
+            }
             for (const row of page?.entries ?? page?.rows ?? []) {
               const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
               if (item?.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
@@ -2003,7 +2030,8 @@ export class StateReconciler {
           ref?: (id: string) => {
             metadata?: Record<string, unknown> | null;
             current?: () => { metadata?: Record<string, unknown> | null } | null;
-            get?: () => Promise<unknown>;
+            refresh?: () => Promise<unknown> | unknown;
+            get?: () => Promise<unknown> | unknown;
           };
           list?: (opts: unknown) => Promise<{ entries?: Array<{ agent?: { id?: string; metadata?: Record<string, unknown> | null } }> }>;
         };
@@ -2013,6 +2041,23 @@ export class StateReconciler {
       if (fromCurrent && typeof fromCurrent === "object") return fromCurrent;
       if (ref?.metadata && typeof ref.metadata === "object") return ref.metadata;
       if (cachedMetadata) return cachedMetadata;
+      const directRead = typeof ref?.refresh === "function"
+        ? ref.refresh
+        : typeof ref?.get === "function"
+          ? ref.get
+          : null;
+      if (directRead) {
+        const refreshed = await withTimeout(Promise.resolve(directRead.call(ref)), 1_500).catch(() => null);
+        if (refreshed && typeof refreshed === "object") {
+          const rec = refreshed as Record<string, unknown>;
+          const candidate = (rec.agent && typeof rec.agent === "object" ? rec.agent : rec) as {
+            metadata?: unknown;
+          };
+          if (candidate.metadata && typeof candidate.metadata === "object") {
+            return candidate.metadata as Record<string, unknown>;
+          }
+        }
+      }
       if (typeof handle?.list === "function") {
         const listed = await withTimeout(
           Promise.resolve(handle.list({ filter: { includeArchived: false }, page: { limit: 200 } })),

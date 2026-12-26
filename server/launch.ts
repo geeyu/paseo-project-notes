@@ -218,14 +218,18 @@ export class LaunchService {
     this.file(record.launchId);
     await withFileLock(this.journalLock(record.launchId), async owned => {
       // Fields advanced through updateJournal (archive state, a rebuilt Space) win over a stale in-memory snapshot,
-      // so an async save callback cannot overwrite markArchived or migrateWorkspace. Stage and error stay authoritative
-      // from the caller so queued/rejected transitions still land.
+      // so an async save callback cannot overwrite markArchived or migrateWorkspace. However, when a run explicitly
+      // transitions to `workspace_ready` with a newly allocated workspaceId (e.g. a resumed queued launch after Space
+      // rebuild), the new workspaceId/spaceId is authoritative and must never be reverted to a stale disk value.
       const current = await this.read(record.launchId).catch(() => null);
+      const assigningWorkspace = record.stage === "workspace_ready" && Boolean(record.workspaceId);
+      const preserveSpaceId = !assigningWorkspace && Boolean(current?.spaceId) && current!.spaceId !== record.spaceId;
+      const preserveWorkspaceId = !assigningWorkspace && Boolean(current?.workspaceId) && current!.workspaceId !== record.workspaceId;
       const next: Journal = current ? {
         ...record,
         ...(current.archivedAt !== record.archivedAt ? { archivedAt: current.archivedAt } : {}),
-        ...(current.spaceId && current.spaceId !== record.spaceId ? { spaceId: current.spaceId } : {}),
-        ...(current.workspaceId && current.workspaceId !== record.workspaceId ? { workspaceId: current.workspaceId } : {}),
+        ...(preserveSpaceId ? { spaceId: current.spaceId } : {}),
+        ...(preserveWorkspaceId ? { workspaceId: current.workspaceId } : {}),
       } : record;
       await this.writeRecord(next, owned);
     });
@@ -344,14 +348,16 @@ export class LaunchService {
     input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; focus?: DesignIntentFocus; theme?: UiTokenTheme; repoMode?: "auto" | "none" },
     paseo: Paseo,
   ): Promise<{ agentId: string; workspaceId: string }> {
-    const { launchId, brief, poolId, profileId, archetype, focus, theme } = input;
+    const { launchId, brief, profileId, archetype, focus, theme } = input;
+    const poolId = input.poolId && input.poolId !== INBOX_PROJECT_ID ? input.poolId : undefined;
     const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
     const repoMode = input.repoMode ?? (!poolId && intent.suggestedRepoMode === "none" ? "none" : "auto");
     const listed = await this.projects.list(paseo).catch(() => []);
     const valid = new Set(listed.map(project => project.projectId));
     const library = await this.options.taxonomy?.read().catch(() => null) ?? null;
     const pool = poolId ? library?.pools.find(value => value.id === poolId) : undefined;
-    const useRepo = repoMode !== "none";
+    const poolIsProjectless = Boolean(pool && (pool.repoIds?.length ?? 0) === 0);
+    const useRepo = repoMode !== "none" && !poolIsProjectless;
     const repoId = useRepo
       ? resolveNoteRepoId({ poolRepoIds: pool?.repoIds ?? [], firstProjectId: listed[0]?.projectId }, valid)
       : null;
@@ -413,7 +419,7 @@ export class LaunchService {
     const workflowConfig = await this.workflowConfig().catch(() => null);
     const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";
     const promptBody = buildDesignLaunchPrompt(brief, intent, theme);
-    const agent = await paseo.workspaces.ref(workspace.id).agents.create({
+    const agent = await workspace.agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {
         provider: `${picked.providerId}/${picked.modelId}`,
@@ -537,14 +543,15 @@ export class LaunchService {
       this.checkAlive(); record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
       const project = prepared.project;
       const poolId = prepared.note.poolId ?? (prepared.note.projectId !== INBOX_PROJECT_ID ? prepared.note.projectId : null);
+      const realPoolId = poolId && poolId !== INBOX_PROJECT_ID ? poolId : null;
+      const spaceKey = config ? spaceKeyForNote(config.space.mode, prepared.note, project?.id ?? null) : null;
       const canUseSharedSpace = Boolean(
         config
-        && config.space.mode !== "per-task"
-        && (project !== null || (config.space.mode === "per-pool" && Boolean(poolId))),
+        && spaceKey
+        && (config.space.mode === "per-pool" || project !== null),
       );
-      if (canUseSharedSpace && config) {
-        const key = spaceKeyForNote(config.space.mode, prepared.note, project?.id ?? null);
-        if (!key) throw new Error(t("spaces.keyMissing"));
+      if (canUseSharedSpace && config && spaceKey) {
+        const key = spaceKey;
         await this.withSpaceGate(key, async () => {
           // Across plugin processes, one Space's slot check and page creation must not interleave either.
           const spaceLock = await acquireFileLock(path.join(this.root, `space-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.lock`));
@@ -562,7 +569,7 @@ export class LaunchService {
                 const created = await createManagedWorkspace(paseo, {
                   idempotencyKey,
                   title: workspaceTitle,
-                  ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+                  ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
                   scratchFolder: "managed-workspaces",
                   scratchPrefix: "space",
                   suffix,
@@ -572,7 +579,7 @@ export class LaunchService {
               }
               createdHandle = await paseo.workspaces.create({
                 idempotencyKey, title: workspaceTitle,
-                ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+                ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
                 source: isolation === "worktree" ? {
                   kind: "worktree", projectId: project.id, cwd: project.path,
                   action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
@@ -582,7 +589,11 @@ export class LaunchService {
               return createdHandle;
             });
             const workspaceId = ensured.entry.workspaceId;
-            if (poolId) await this.links.setSpaceProject(workspaceId, poolId).catch(() => undefined);
+            if (ensured.replacedWorkspaceId && ensured.replacedWorkspaceId !== workspaceId && ensured.migrateOldSpace) {
+              await this.migrateWorkspace(ensured.replacedWorkspaceId, workspaceId).catch(() => undefined);
+              await this.links.migrateWorkspaceLinks(ensured.replacedWorkspaceId, workspaceId).catch(() => undefined);
+            }
+            if (realPoolId) await this.links.setSpaceProject(workspaceId, realPoolId).catch(() => undefined);
             record.workspaceId = workspaceId; record.spaceId = workspaceId; record.stage = "workspace_ready"; await this.save(record);
             this.checkAlive();
             // A reused Space admits at most `concurrent` running pages; the rest wait in the ledger and resume later.
@@ -593,8 +604,17 @@ export class LaunchService {
               await this.save(record);
               return;
             }
-            // Shared Space: the design key is a per-task map entry; a failed metadata write never creates a page.
-            await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
+            // Project-backed shared Spaces require `design.keys` metadata before starting a page; managed/projectless
+            // Spaces degrade gracefully when an older host rejects `setMetadata` on managed workspaces.
+            if (!project || spaceIsolation === "managed") {
+              try {
+                await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
+              } catch (error) {
+                console.warn(`[project-notes] managed space design metadata write failed: ${message(error)}`);
+              }
+            } else {
+              await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
+            }
             await this.createPage(record, input, prepared, createdHandle ?? paseo.workspaces.ref(workspaceId));
           } finally { await spaceLock.release().catch(() => undefined); }
         });
@@ -606,7 +626,7 @@ export class LaunchService {
           const created = await createManagedWorkspace(paseo, {
             idempotencyKey: `project-notes:${input.launchId}:workspace`,
             title: input.title,
-            ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+            ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
             scratchFolder: "managed-workspaces",
             scratchPrefix: "task",
             suffix,
@@ -616,7 +636,7 @@ export class LaunchService {
           agentWorkspace = await paseo.workspaces.create({
             idempotencyKey: `project-notes:${input.launchId}:workspace`,
             title: input.title,
-            ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+            ...(realPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } } : {}),
             source: input.isolation === "worktree" ? {
               kind: "worktree", projectId: project.id, cwd: project.path,
               action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
@@ -625,12 +645,12 @@ export class LaunchService {
           });
         }
         record.workspaceId = agentWorkspace.id; record.stage = "workspace_ready"; await this.save(record);
-        if (poolId) await this.links.setSpaceProject(agentWorkspace.id, poolId).catch(() => undefined);
+        if (realPoolId) await this.links.setSpaceProject(agentWorkspace.id, realPoolId).catch(() => undefined);
         // The canvas keys off the Space, not the agent: recreating the agent keeps this id, so a relaunch cannot orphan it.
         try {
           await paseo.workspaces.ref(record.workspaceId ?? "").setMetadata({
             "design.key": `note-${input.itemId}`,
-            ...(poolId ? { [WORKSPACE_META_KEYS.POOL_ID]: poolId } : {}),
+            ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
           });
         } catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
         await this.createPage(record, input, prepared, agentWorkspace);
@@ -754,6 +774,45 @@ export class LaunchService {
         seenAgents.add(record.agentId);
         seenLaunches.add(record.launchId);
       }
+    } else {
+      // Projectless/managed Spaces may be omitted from plugin `agents.list()`; check known non-archived launch agents directly.
+      const refFn = (paseo.agents as unknown as {
+        ref?: (id: string) => { refresh?: () => Promise<unknown>; get?: () => Promise<unknown> } | null | undefined;
+      })?.ref;
+      if (typeof refFn === "function") {
+        const missingRecords = (await this.scanRecords()).filter(
+          record =>
+            record.workspaceId === workspaceId
+            && record.stage === "started"
+            && record.agentId
+            && !record.archivedAt
+            && record.launchId !== excludeLaunchId
+            && !seenAgents.has(record.agentId),
+        );
+        if (missingRecords.length > 0) {
+          const limit = pLimit(6);
+          await Promise.all(missingRecords.slice(0, 40).map(record => limit(async () => {
+            const agentId = record.agentId!;
+            try {
+              const ref = refFn.call(paseo.agents, agentId);
+              const reader = ref && typeof ref.refresh === "function"
+                ? ref.refresh
+                : ref && typeof ref.get === "function"
+                  ? ref.get
+                  : null;
+              if (!reader) return;
+              const raw = await withTimeout(Promise.resolve(reader.call(ref)), 2_000, t("serverLaunch.agentLookupTimeout"));
+              if (!raw || typeof raw !== "object") return;
+              const candidate = ("agent" in raw && raw.agent && typeof raw.agent === "object" ? raw.agent : raw) as Record<string, unknown>;
+              seenAgents.add(agentId);
+              seenLaunches.add(record.launchId);
+              const status = typeof candidate.status === "string" ? candidate.status : "";
+              if (candidate.archivedAt || (status !== "running" && status !== "initializing" && status !== "waiting")) return;
+              count++;
+            } catch { /* ignore individual refresh failures */ }
+          })));
+        }
+      }
     }
     // Pages this process is still creating or started before the daemon directory sees them; an agent the directory
     // already knows (running or idle) is never counted twice.
@@ -844,6 +903,7 @@ export class LaunchService {
   }
 
   private async rejectQueued(launchId: string, error: string) {
+    if (this.resuming.has(launchId)) return;
     const record = await this.read(launchId);
     if (!record || record.stage !== "queued") return;
     await this.save({ ...record, stage: "rejected", error });
@@ -861,14 +921,20 @@ export class LaunchService {
   /** Cancel every queued page of a Space, e.g. when the person closes it by hand. */
   async cancelQueuedInWorkspace(workspaceId: string): Promise<void> {
     for (const record of await this.scanRecords()) {
-      if (record.stage === "queued" && record.workspaceId === workspaceId) await this.rejectQueued(record.launchId, t("spaces.spaceClosed"));
+      if (record.stage === "queued" && record.workspaceId === workspaceId && !this.resuming.has(record.launchId)) {
+        await this.rejectQueued(record.launchId, t("spaces.spaceClosed"));
+      }
     }
   }
 
   // ---- Workspace binding & agent draft delegation ------------------------------------
 
-  bindableWorkspaces(paseo: Paseo, extraWorkspaceIds?: Iterable<string>): Promise<BindableWorkspace[]> {
-    return listBindableWorkspaces(paseo, extraWorkspaceIds);
+  bindableWorkspaces(
+    paseo: Paseo,
+    extraWorkspaceIds?: Iterable<string>,
+    agentIdByWorkspace?: ReadonlyMap<string, string>,
+  ): Promise<BindableWorkspace[]> {
+    return listBindableWorkspaces(paseo, extraWorkspaceIds, agentIdByWorkspace);
   }
 
   bind(input: { itemId: string; sourceProjectId: string; workspaceId: string; agentId?: string; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
@@ -895,10 +961,11 @@ export class LaunchService {
   }
 
   /** Tries to unarchive the session/workspace; false means the caller should restart a new session for the note. */
-  async restoreArchived(input: { launchId?: string; agentId?: string | null; workspaceId?: string | null }): Promise<{ restored: boolean; agentId: string | null; workspaceId: string | null }> {
+  async restoreArchived(input: { launchId?: string; agentId?: string | null; workspaceId?: string | null }): Promise<{ restored: boolean; agentId: string | null; workspaceId: string | null; wasProjectless: boolean }> {
     const record = input.launchId ? await this.read(input.launchId).catch(() => null) : null;
     const workspaceId = record?.workspaceId ?? input.workspaceId ?? null;
     const agentId = record?.agentId ?? input.agentId ?? null;
+    const wasProjectless = Boolean(record && (record.projectId === null || record.isolation === "managed"));
     let workspaceBack = false, agentBack = false;
     if (workspaceId) {
       try { await restoreWorkspace(workspaceId); workspaceBack = true; } catch { /* shared Spaces restore their page agent instead */ }
@@ -906,11 +973,14 @@ export class LaunchService {
     if (agentId) {
       try { await unarchiveAgent(agentId); agentBack = true; } catch { /* reported below */ }
     }
+    if (workspaceBack && workspaceId) {
+      await this.spaces.markActiveByWorkspaceId(workspaceId).catch(() => undefined);
+    }
     if (agentId ? agentBack : workspaceBack) {
       if (record) await this.markArchived(record.launchId, false).catch(() => undefined);
-      return { restored: true, agentId, workspaceId };
+      return { restored: true, agentId, workspaceId, wasProjectless };
     }
-    return { restored: false, agentId, workspaceId };
+    return { restored: false, agentId, workspaceId, wasProjectless };
   }
 
   /**
@@ -960,7 +1030,7 @@ export class LaunchService {
       : journalRecords;
     const revision = createHash("sha256").update(JSON.stringify(records)).digest("hex").slice(0, 16);
     if (!options.itemId) return { revision, records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS) };
-    const agents = options.paseo ? await this.itemAgents(options.paseo, options.itemId) : [];
+    const agents = options.paseo ? await this.itemAgents(options.paseo, options.itemId, records) : [];
     const launched = new Set(agents.flatMap(agent => agent.launchId ? [agent.launchId] : []));
     return { revision, records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))), agents };
   }
@@ -1028,12 +1098,64 @@ export class LaunchService {
     } finally { await handle.close(); }
   }
 
-  private async itemAgents(paseo: Paseo, itemId: string): Promise<LaunchAgent[]> {
+  private async itemAgents(paseo: Paseo, itemId: string, knownRecords?: readonly LaunchRecord[]): Promise<LaunchAgent[]> {
     const result = await withTimeout(paseo.agents.list({ filter: { labels: { [ITEM_LABEL]: itemId }, includeArchived: true }, page: { limit: 50 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
-    return result.entries.filter(entry => entry.agent.labels?.[ITEM_LABEL] === itemId).map(({ agent }) => ({
+    const listed: LaunchAgent[] = result.entries.filter(entry => entry.agent.labels?.[ITEM_LABEL] === itemId).map(({ agent }) => ({
       agentId: agent.id, launchId: agent.labels?.[LAUNCH_LABEL] ?? null, workspaceId: agent.workspaceId ?? null, title: agent.title ?? null,
       provider: agent.provider, status: agent.status, archivedAt: agent.archivedAt ?? null, createdAt: agent.createdAt, updatedAt: agent.updatedAt,
     }));
+    const seen = new Set(listed.map(agent => agent.agentId));
+    const refFn = (paseo.agents as unknown as {
+      ref?: (id: string) => { refresh?: () => Promise<unknown>; get?: () => Promise<unknown> } | null | undefined;
+    })?.ref;
+    if (typeof refFn === "function") {
+      const missingRecords = (knownRecords ?? await this.scanRecords()).filter(
+        record => record.itemId === itemId && record.agentId && !record.archivedAt && !seen.has(record.agentId),
+      );
+      if (missingRecords.length > 0) {
+        const limit = pLimit(6);
+        const hydrated = await Promise.all(missingRecords.slice(0, 20).map(record => limit(async (): Promise<LaunchAgent | null> => {
+          const agentId = record.agentId!;
+          try {
+            const ref = refFn.call(paseo.agents, agentId);
+            const reader = ref && typeof ref.refresh === "function"
+              ? ref.refresh
+              : ref && typeof ref.get === "function"
+                ? ref.get
+                : null;
+            if (!reader) return null;
+            const raw = await withTimeout(Promise.resolve(reader.call(ref)), 2_000, t("serverLaunch.agentLookupTimeout"));
+            if (!raw || typeof raw !== "object") return null;
+            const agent = ("agent" in raw && raw.agent && typeof raw.agent === "object" ? raw.agent : raw) as Record<string, unknown>;
+            const id = typeof agent.id === "string" && agent.id ? agent.id : agentId;
+            if (seen.has(id)) return null;
+            const labels = agent.labels && typeof agent.labels === "object" ? agent.labels as Record<string, string> : undefined;
+            const createdAt = typeof agent.createdAt === "string" ? agent.createdAt : record.at;
+            const updatedAt = typeof agent.updatedAt === "string" ? agent.updatedAt : createdAt;
+            return {
+              agentId: id,
+              launchId: labels?.[LAUNCH_LABEL] ?? record.launchId ?? null,
+              workspaceId: typeof agent.workspaceId === "string" ? agent.workspaceId : record.workspaceId ?? null,
+              title: typeof agent.title === "string" ? agent.title : null,
+              provider: typeof agent.provider === "string" ? agent.provider : "",
+              status: typeof agent.status === "string" ? agent.status : "idle",
+              archivedAt: typeof agent.archivedAt === "string" ? agent.archivedAt : null,
+              createdAt,
+              updatedAt,
+            };
+          } catch {
+            return null;
+          }
+        })));
+        for (const agent of hydrated) {
+          if (agent && !seen.has(agent.agentId)) {
+            seen.add(agent.agentId);
+            listed.push(agent);
+          }
+        }
+      }
+    }
+    return listed;
   }
 
   /** All task ids linked to a workspace via launch journals (used by reconciler to merge with links.json). */

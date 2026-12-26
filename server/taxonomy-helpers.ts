@@ -1,5 +1,5 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { boardProjects, type ProjectDirectory } from "./dashboard";
+import { boardProjects, historicalProjectName, type ProjectDirectory } from "./dashboard";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 import { countActiveTasksForSpace } from "./lifecycle";
 import type { LaunchService } from "./launch";
@@ -24,7 +24,7 @@ export function createTaxonomyHelpers(deps: {
     const [snapshots, listed] = await Promise.all([deps.store.readAll().catch(() => []), deps.projects.list(paseo).catch(() => [])]);
     const names = new Map(boardProjects(listed).map(project => [project.id, project.name]));
     // The inbox always exists, even before the first board file, so the first task has a home.
-    return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox") }, ...snapshots.map(snapshot => ({ id: snapshot.projectId, name: names.get(snapshot.projectId) ?? t("serverStore.historicalProject", { id: snapshot.projectId.slice(0, 12) }) }))];
+    return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox") }, ...snapshots.map(snapshot => ({ id: snapshot.projectId, name: names.get(snapshot.projectId) ?? historicalProjectName(snapshot.projectId) }))];
   };
   const removeUnusedSpaces = async (paseo: Paseo, reasonFor: (entry: SpaceEntry) => string | null) => {
     const [boards, config, { records }, file] = await Promise.all([

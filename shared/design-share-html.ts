@@ -1,6 +1,7 @@
 import { buildSrcdocBootScript } from "./canvas/boot-script";
 import { SHARE_RUNTIME_SOURCE } from "./canvas/generated/share-runtime-source";
 import { PROTOCOL_MARK } from "./canvas/runtime-constants";
+import { isRawInternalId, sanitizeDisplayTitle, shortEntityTag } from "./display-labels";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
 import { PRECISION_TOKENS_CSS } from "./precision-tokens";
 import type { ExportSnapshot, ReportArtboard, ReportDesign, ReportStage } from "./report";
@@ -18,6 +19,8 @@ export type ShareHtmlLang = "zh-CN" | "en";
 
 export interface DesignShareRenderOptions {
   lang?: ShareHtmlLang;
+  /** Optional taskId -> title map for single-design shares where `snapshot.notes` is empty. */
+  taskTitles?: ReadonlyMap<string, string> | Record<string, string>;
 }
 
 const REPORT_KIND_LABELS: Record<ShareHtmlLang, Record<string, string>> = {
@@ -547,10 +550,21 @@ function normalizeGroups(design: ReportDesign, L: ShareLabels): StageGroup[] {
   return groups;
 }
 
+function isSafeRelativePath(value: string): boolean {
+  if (!value || value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
+  return value.split("/").every(segment => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
 function isSafeArtboard(artboard: ReportArtboard, design: ReportDesign): boolean {
   if (isImageDataUri(artboard.relPath) || isImageDataUri(artboard.file)) return true;
+  if (design.exportPath && !isSafeRelativePath(design.exportPath)) return false;
   const rel = artboard.relPath ?? (design.exportPath ? `${design.exportPath}/${artboard.file}` : "");
-  return rel.length > 0 && !rel.startsWith("/") && !rel.includes("\\") && !rel.includes("..") && !rel.includes("\0");
+  return isSafeRelativePath(rel);
+}
+
+function displayReportTitle(report: { id: string; title?: string | null }): string {
+  return sanitizeDisplayTitle(report.title, { allowPlaceholder: true })
+    ?? (isRawInternalId(report.id) ? shortEntityTag(report.id) : report.id);
 }
 
 function encodeRelPath(relPath: string): string {
@@ -611,7 +625,7 @@ function renderNavGroup(groups: StageGroup[], design: ReportDesign, L: ShareLabe
   const reports = design.reports?.length
     ? `<div class="nav-stage">
   <div class="nav-stage-title" data-i18n="attachedReports">${L.attachedReports}</div>
-  ${design.reports.map(report => `<button type="button" class="nav-item nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(report.title)}</span><span class="nav-kind" data-report-kind="${escapeHtml(report.kind)}">${escapeHtml(reportKindLabels[report.kind] ?? report.kind)}</span></button>`).join("")}
+  ${design.reports.map(report => `<button type="button" class="nav-item nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(displayReportTitle(report))}</span><span class="nav-kind" data-report-kind="${escapeHtml(report.kind)}">${escapeHtml(reportKindLabels[report.kind] ?? report.kind)}</span></button>`).join("")}
 </div>`
     : "";
   return `<button type="button" class="nav-item nav-overview" data-goto="overview"><span class="nav-seq mono">00</span><span class="nav-label" data-i18n="navOverview">${L.navOverview}</span></button>
@@ -700,7 +714,28 @@ function actorLabelKey(actor: string | undefined): "actorUser" | "actorReconcile
   return null;
 }
 
-function renderOverviewHtml(design: ReportDesign, groups: StageGroup[], L: ShareLabels, reportKindLabels: Record<string, string>): string {
+function formatTaskRefDisplay(
+  taskId: string,
+  explicitTitle: unknown,
+  noteTitles: ReadonlyMap<string, string>,
+): { text: string; mono: boolean } {
+  const fromField = typeof explicitTitle === "string"
+    ? sanitizeDisplayTitle(explicitTitle, { allowPlaceholder: true })
+    : null;
+  if (fromField) return { text: fromField, mono: false };
+  const fromNotes = sanitizeDisplayTitle(noteTitles.get(taskId), { allowPlaceholder: true });
+  if (fromNotes) return { text: fromNotes, mono: false };
+  if (isRawInternalId(taskId)) return { text: shortEntityTag(taskId), mono: true };
+  return { text: taskId, mono: true };
+}
+
+function renderOverviewHtml(
+  design: ReportDesign,
+  groups: StageGroup[],
+  L: ShareLabels,
+  reportKindLabels: Record<string, string>,
+  noteTitles: ReadonlyMap<string, string>,
+): string {
   const overview = design.overview;
   const summary = overview?.summary ?? overview?.goal ?? design.description ?? "";
   const goal = overview?.goal ?? "";
@@ -723,7 +758,9 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[], L: Share
       metaItems.push(`<span class="delivery-meta-item"><span class="delivery-meta-key" data-i18n="deliveryBranch">${L.deliveryBranch}</span><code class="mono">${escapeHtml(delivery.branch)}</code></span>`);
     }
     if (delivery.taskId) {
-      metaItems.push(`<span class="delivery-meta-item"><span class="delivery-meta-key" data-i18n="deliveryTask">${L.deliveryTask}</span><code class="mono">${escapeHtml(delivery.taskId)}</code></span>`);
+      const deliveryWithTitle = delivery as typeof delivery & { taskTitle?: unknown };
+      const taskDisplay = formatTaskRefDisplay(delivery.taskId, deliveryWithTitle.taskTitle, noteTitles);
+      metaItems.push(`<span class="delivery-meta-item"><span class="delivery-meta-key" data-i18n="deliveryTask">${L.deliveryTask}</span><code${taskDisplay.mono ? ' class="mono"' : ""}>${escapeHtml(taskDisplay.text)}</code></span>`);
     }
     cards.push(`<article class="panel ov-wide delivery-card" data-delivery-record>
   <div class="delivery-head">
@@ -772,7 +809,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[], L: Share
 </div>`;
       }).join("");
       const chosenLabel = resolved && decision.chosenOptionId ? decision.options.find(option => option.id === decision.chosenOptionId)?.label : undefined;
-      const ev = decision.evidence as (NonNullable<typeof decision.evidence> & { summary?: string; userQuote?: string; reportId?: string }) | undefined;
+      const ev = decision.evidence as (NonNullable<typeof decision.evidence> & { summary?: string; userQuote?: string; reportId?: string; taskTitle?: unknown }) | undefined;
       const evSummary = typeof ev?.note === "string" && ev.note.trim() ? ev.note.trim() : typeof ev?.summary === "string" && ev.summary.trim() ? ev.summary.trim() : "";
       const evQuote = typeof ev?.quote === "string" && ev.quote.trim() ? ev.quote.trim() : typeof ev?.userQuote === "string" && ev.userQuote.trim() ? ev.userQuote.trim() : "";
       const evCommit = typeof ev?.commit === "string" && ev.commit.trim() ? ev.commit.trim() : "";
@@ -781,14 +818,19 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[], L: Share
       const evFiles = typeof ev?.filesChanged === "number" ? ev.filesChanged : null;
       const evMeta: string[] = [];
       if (evCommit) evMeta.push(`<span class="chip mono"><span data-i18n="evidenceCommit">${L.evidenceCommit}</span> <span>${escapeHtml(evCommit.slice(0, 12))}</span></span>`);
-      if (evTaskId) evMeta.push(`<span class="chip mono"><span data-i18n="evidenceTask">${L.evidenceTask}</span> <span>${escapeHtml(evTaskId)}</span></span>`);
+      if (evTaskId) {
+        const taskDisplay = formatTaskRefDisplay(evTaskId, ev?.taskTitle, noteTitles);
+        evMeta.push(`<span class="chip${taskDisplay.mono ? " mono" : ""}"><span data-i18n="evidenceTask">${L.evidenceTask}</span> <span>${escapeHtml(taskDisplay.text)}</span></span>`);
+      }
       if (evFiles !== null) evMeta.push(`<span class="chip mono" data-i18n="evidenceFiles" data-i18n-prefix="${evFiles} ">${evFiles} ${L.evidenceFiles}</span>`);
       if (evReportId) {
-        const hasReport = design.reports?.some(r => r.id === evReportId);
+        const matchedReport = design.reports?.find(r => r.id === evReportId);
+        const reportDisplay = sanitizeDisplayTitle(matchedReport?.title, { allowPlaceholder: true })
+          ?? (isRawInternalId(evReportId) ? shortEntityTag(evReportId) : evReportId);
         evMeta.push(
-          hasReport
-            ? `<button type="button" class="chip mono evidence-report-btn" data-goto="report" data-id="${escapeHtml(evReportId)}"><span data-i18n="evidenceReport">${L.evidenceReport}</span> <span>${escapeHtml(evReportId)}</span></button>`
-            : `<span class="chip mono"><span data-i18n="evidenceReport">${L.evidenceReport}</span> <span>${escapeHtml(evReportId)}</span></span>`,
+          matchedReport
+            ? `<button type="button" class="chip evidence-report-btn" data-goto="report" data-id="${escapeHtml(evReportId)}"><span data-i18n="evidenceReport">${L.evidenceReport}</span> <span>${escapeHtml(reportDisplay)}</span></button>`
+            : `<span class="chip mono"><span data-i18n="evidenceReport">${L.evidenceReport}</span> <span>${escapeHtml(reportDisplay)}</span></span>`,
         );
       }
       const hasEvidence = Boolean(evSummary || evQuote || evMeta.length);
@@ -828,7 +870,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[], L: Share
   }
   if (design.reports?.length) {
     const reports = design.reports.map(report => `<button type="button" class="panel report-card" data-goto="report" data-id="${escapeHtml(report.id)}">
-  <div class="report-card-head"><h3>${escapeHtml(report.title)}</h3><span class="tag" data-report-kind="${escapeHtml(report.kind)}">${escapeHtml(reportKindLabels[report.kind] ?? report.kind)}</span></div>
+  <div class="report-card-head"><h3>${escapeHtml(displayReportTitle(report))}</h3><span class="tag" data-report-kind="${escapeHtml(report.kind)}">${escapeHtml(reportKindLabels[report.kind] ?? report.kind)}</span></div>
   ${report.summary ? `<p class="muted">${escapeHtml(report.summary)}</p>` : ""}
 </button>`).join("");
     cards.push(`<section class="ov-section"><h2 class="section-title" data-i18n="attachedReports">${L.attachedReports}</h2><div class="report-list">${reports}</div></section>`);
@@ -1452,6 +1494,17 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
   const reportKindLabels = REPORT_KIND_LABELS[lang];
   const groups = normalizeGroups(design, L);
   const allBoards = groups.flatMap(group => group.artboards);
+  const noteTitles = new Map(snapshot.notes.map(note => [note.id, note.title]));
+  if (options?.taskTitles) {
+    const entries = typeof (options.taskTitles as ReadonlyMap<string, string>).entries === "function"
+      ? [...(options.taskTitles as ReadonlyMap<string, string>).entries()]
+      : Object.entries(options.taskTitles as Record<string, string>);
+    for (const [id, titleText] of entries) {
+      if (id && typeof titleText === "string" && titleText.trim() && !noteTitles.has(id)) {
+        noteTitles.set(id, titleText.trim());
+      }
+    }
+  }
   const status = statusOf(design, L);
   const title = design.title || snapshot.title;
   const nav = renderNavGroup(groups, design, L, reportKindLabels);
@@ -1492,7 +1545,7 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
     storyOrder: design.storyOrder ?? [],
     reports: (design.reports ?? []).map(report => ({
       id: report.id,
-      title: report.title,
+      title: displayReportTitle(report),
       kind: report.kind,
       format: report.format,
       content: report.content,
@@ -1572,7 +1625,7 @@ ${SHARE_PAGE_CSS}
   </section>
 
   <section class="view" id="view-overview" data-view="overview">
-    <div class="overview-wrap">${renderOverviewHtml(design, groups, L, reportKindLabels)}</div>
+    <div class="overview-wrap">${renderOverviewHtml(design, groups, L, reportKindLabels, noteTitles)}</div>
   </section>
 
   <section class="view" id="view-board" data-view="board">

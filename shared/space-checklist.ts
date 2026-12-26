@@ -29,7 +29,7 @@ export const spaceResolveProjectActionRpc = defineRpc({
     workspaceId: z.string().min(1).max(512),
     operation: z.enum(["confirm", "undo", "switch", "dismiss"]),
     targetPoolId: z.string().max(512).nullable().optional(),
-    targetPoolName: z.string().trim().min(1).max(60).optional(),
+    targetPoolName: z.string().trim().min(1).max(120).optional(),
     repoId: z.string().max(512).nullable().optional(),
     previousPoolId: z.string().max(512).nullable().optional(),
     migrateSpaceTasks: z.boolean().optional(),

@@ -91,12 +91,12 @@ export const restoreLaunchRpc = defineRpc({
   name: "project-notes.launch-restore",
   input: z.object({
     launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/).optional(),
-    agentId: z.string().min(1).max(200).optional(),
-    workspaceId: z.string().min(1).max(200).optional(),
+    agentId: z.string().min(1).max(512).optional(),
+    workspaceId: z.string().min(1).max(512).optional(),
     sourceProjectId: z.string().min(1).max(512),
     itemId: z.string().uuid(),
-    projectId: z.string().min(1).max(512),
-    repoId: z.string().max(512).optional(),
+    projectId: z.string().min(1).max(512).nullable(),
+    repoId: z.string().max(512).nullable().optional(),
   }),
   output: z.object({ mode: z.enum(["restored", "restarted"]), agentId: z.string().nullable(), workspaceId: z.string().nullable() }),
 });

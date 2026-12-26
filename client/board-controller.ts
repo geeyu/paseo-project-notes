@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tan
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import { NO_REPO_ID, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { promptsReadRpc, type PromptItem, type PromptsFile } from "../shared/prompts";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
@@ -35,7 +36,7 @@ import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { hasOpenWebOverlay, isEditableKeyTarget, listenWebKeydown } from "./web";
 import {
   boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, countWorkViews, createProjectLookup,
-  defaultRepoId, designIdsOf, errorText, filterBoardHierarchy, filterSearched, filterVisibleItems, groupByStatus,
+  designIdsOf, errorText, filterBoardHierarchy, filterSearched, filterVisibleItems, groupByStatus,
   indexItems, inferDraftFields, isInboxItem, isWorkItem, normalizeBoardView, poolIdOf, poolLabelOf,
   repoOptionsOf, reposForPool, rootDraft, selectWorkScopedItems, selectedItemsOf, splitItems, syncStateOf, unavailableText,
   type BoardView,
@@ -318,6 +319,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
     try {
       const next = await saveTaxonomy({ expectedRevision: current.revision, operation });
       queryClient.setQueryData(taxKey, next);
+      if (operation.type === "pool.delete") {
+        void invalidateProjectNotesQueries(queryClient, hostId, { includeDesigns: true, includeTaxonomy: true });
+      }
       return true;
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); return false; }
   };
@@ -374,9 +378,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }, [poolById, repos]);
   const defaultRepoFor = useCallback((poolId: string | null | undefined) => {
     const bound = boundRepoIds(poolId, poolById, repos);
-    if (bound.length > 0) return bound[0]!;
-    if (poolId && poolById.has(poolId)) return NO_REPO_ID;
-    return defaultRepoId(poolId, poolById, repos) ?? NO_REPO_ID;
+    return bound.length > 0 ? bound[0]! : NO_REPO_ID;
   }, [poolById, repos]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = activeSavedFilterId ? filterById.get(activeSavedFilterId) ?? null : null;
@@ -413,7 +415,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     appliedTask.current = itemId;
     setUiFilters({ kind: "all", includeTrash: false });
     setOperationError(null);
-    workbench.patch({ view: isInboxItem(item) ? "inbox" : "board", poolId: poolOf(item) });
+    workbench.patch({ view: isInboxItem(item) ? "inbox" : "board", poolId: effectiveItemPoolId(item) });
     setSidePeekExpanded(false);
     setSheet({ mode: "detail", key: itemKey(item) });
   }, [params, allItems, poolOf, setUiFilters, workbench]);
@@ -640,9 +642,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
 
   const createSubtask = useCallback((parent: BoardItem) => {
     setOperationError(null);
-    const parentPoolId = parent.poolId && parent.poolId !== INBOX_PROJECT_ID
-      ? parent.poolId
-      : (parent.projectId !== INBOX_PROJECT_ID ? parent.projectId : null);
+    const parentPoolId = effectiveItemPoolId(parent);
     const targetProjectId = projects.some(project => project.id === parent.projectId) ? parent.projectId : INBOX_PROJECT_ID;
     const draft = rootDraft({
       kind: "task",
@@ -818,11 +818,11 @@ export function useBoardController({ host, navigation, openScreen, services, par
     if (done) { setSelectedIds(null); toast.show(t("board.trashed"), { variant: "success" }); }
   };
 
-  const moveSelected = async (poolId: string) => {
+  const moveSelected = async (poolId: string | null) => {
     const items = moving;
     setMoving(null);
     if (!items?.length || bulkBusy) return;
-    const repoId = defaultRepoFor(poolId);
+    const repoId = poolId ? defaultRepoFor(poolId) : null;
     const done = await runBulkBoardOperations({
       items, perform, setBusy: setBulkBusy,
       operationOf: item => ({ type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId, ...(repoId ? { repoId } : {}) } }),
@@ -961,9 +961,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
     return true;
   };
 
-  const changeItemPool = async (item: BoardItem, poolId: string): Promise<boolean> => {
+  const changeItemPool = async (item: BoardItem, poolId: string | null): Promise<boolean> => {
     if (inFlight.current) return false;
-    const repoId = defaultRepoFor(poolId);
+    const repoId = poolId ? defaultRepoFor(poolId) : null;
     const result = await perform(
       item.projectId,
       { type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId, ...(repoId ? { repoId } : {}) } },
@@ -1205,7 +1205,10 @@ export function useBoardController({ host, navigation, openScreen, services, par
 
   const filing = (item: BoardItem) => ({
     poolName: poolLabel(item), pools,
-    onFiling: (poolId: string) => actions.update(item, { poolId }),
+    onFiling: (poolId: string | null) => {
+      const repoId = poolId ? defaultRepoFor(poolId) : null;
+      actions.update(item, { poolId, ...(repoId ? { repoId } : {}) });
+    },
   });
 
   const updateItem = async (item: BoardItem, fields: Partial<NoteFields>): Promise<boolean> =>

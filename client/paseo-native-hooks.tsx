@@ -11,6 +11,7 @@ import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { onTextChange } from "../shared/i18n";
+import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import {
   reconcileNowRpc,
   undoReconcileDesignRpc,
@@ -141,6 +142,32 @@ function toggleSpaceCockpit(
 
 function hairlineWidth(): number {
   return Platform?.OS === "web" ? 1 : 0.5;
+}
+
+function stripDesignPrefix(pill: string): string {
+  const prefix = `${t("boot.designLabel")} · `;
+  return (pill.startsWith(prefix) ? pill.slice(prefix.length) : pill).trim();
+}
+
+function designLifecycleLabel(state: string): string {
+  switch (state.trim().toLowerCase()) {
+    case "drafting":
+      return stripDesignPrefix(t("boot.designPillDraft"));
+    case "in_review":
+      return stripDesignPrefix(t("boot.designPillInReview"));
+    case "approved":
+      return t("boot.designStatusApproved");
+    case "revising":
+      return stripDesignPrefix(t("boot.designPillRevising", { version: "" }));
+    case "implementing":
+      return stripDesignPrefix(t("boot.designPillImplementing"));
+    case "delivered":
+      return stripDesignPrefix(t("boot.designPillDelivered"));
+    case "needs_sync":
+      return stripDesignPrefix(t("boot.designPillNeedsSync"));
+    default:
+      return state;
+  }
 }
 
 export interface NativeHooksDeps {
@@ -394,13 +421,15 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         };
       }, []);
 
-      const autoLabel = t("boot.newWorkspaceProjectAuto");
+      const defaultLabel = newWorkspace?.project == null
+        ? t("boot.newWorkspaceProjectNone")
+        : t("boot.newWorkspaceProjectAuto");
       const options = useMemo(
         () => [
-          { value: "", label: autoLabel },
+          { value: "", label: defaultLabel },
           ...pools.map(pool => ({ value: pool.id, label: pool.name })),
         ],
-        [pools, autoLabel],
+        [pools, defaultLabel],
       );
 
       if (typeof HostSelect !== "function" || !newWorkspace) return null;
@@ -651,7 +680,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                 }}
               >
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: metaFont + 1 }}>
-                  {`${tr.title} · ${tr.from} → ${tr.to}`}
+                  {`${sanitizeDesignLabel({ title: tr.title, slug: tr.slug }, t("boot.designLabel"))} · ${designLifecycleLabel(tr.from)} → ${designLifecycleLabel(tr.to)}`}
                 </Text>
                 {undone ? (
                   <Text style={{ color: colors.foregroundMuted, fontSize: metaFont }}>{t("boot.digestUndone")}</Text>
@@ -753,8 +782,8 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                 : operation === "switch"
                   ? {
                       targetPoolId: overrides?.targetPoolId ?? null,
-                      ...(overrides?.targetPoolName ? { targetPoolName: overrides.targetPoolName } : {}),
-                      migrateSpaceTasks: data.migrateSpaceTasks,
+                      ...(!overrides?.targetPoolId && overrides?.targetPoolName ? { targetPoolName: overrides.targetPoolName } : {}),
+                      migrateSpaceTasks: true,
                     }
                   : {}),
           });
@@ -765,9 +794,10 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           } else if (operation === "dismiss") {
             setResolvedLabel(t("boot.projectActionDoneDismissed"));
           } else if (operation === "confirm") {
-            setResolvedLabel(t("boot.projectActionDoneConfirmed", { name: res.poolName ?? data.targetPoolName }));
+            const confirmedName = sanitizeDisplayTitle(res.poolName) ?? sanitizeDisplayTitle(data.targetPoolName) ?? t("boot.projectActionUnassigned");
+            setResolvedLabel(t("boot.projectActionDoneConfirmed", { name: confirmedName }));
           } else {
-            const labelName = res.poolName ?? overrides?.targetPoolName ?? t("boot.projectActionUnassigned");
+            const labelName = sanitizeDisplayTitle(res.poolName) ?? sanitizeDisplayTitle(overrides?.targetPoolName) ?? t("boot.projectActionUnassigned");
             setResolvedLabel(t("boot.projectActionDoneSwitched", { name: labelName }));
           }
         } catch (err) {

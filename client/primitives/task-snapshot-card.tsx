@@ -3,6 +3,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import type React from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TaskSnapshot } from "../../shared/board";
+import { formatAuthorityRefDisplay } from "../../shared/display-labels";
 import { t } from "../../shared/text";
 import { fontSize, hairline, radius, relativeTime, space, toneColor } from "../kit";
 
@@ -21,6 +22,7 @@ export function isLocalPathRef(ref: string): boolean {
 export function TaskSnapshotCard({
   snapshot,
   autoSummary,
+  designTitles,
   theme,
   compact = false,
   onOpenRef,
@@ -29,6 +31,7 @@ export function TaskSnapshotCard({
 }: {
   snapshot: TaskSnapshot | null | undefined;
   autoSummary?: string | null;
+  designTitles?: ReadonlyMap<string, string> | Record<string, string>;
   theme: PluginTheme;
   compact?: boolean;
   onOpenRef?: (ref: string) => void;
@@ -106,87 +109,103 @@ export function TaskSnapshotCard({
         </View>
       ) : null}
 
-      {snapshot?.branch || snapshot?.headCommit ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-          {snapshot.branch ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: radius.sm,
-                backgroundColor: colors.surface2,
-                maxWidth: "100%",
-              }}
-            >
-              <Icon name="GitBranch" size={12} color={colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta }}>
-                {snapshot.branch}
-              </Text>
-            </View>
-          ) : null}
-          {snapshot.headCommit ? (
-            onOpenCommit ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("peek.commitOpenDiff", { sha: snapshot.headCommit.slice(0, 7) })}
-                onPress={() => onOpenCommit(snapshot.headCommit!)}
-                hitSlop={6}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  minHeight: minTouch,
-                  paddingHorizontal: compact ? 10 : 8,
-                  borderRadius: radius.sm,
-                  borderWidth: hairline,
-                  borderColor: toneColor(theme, "info", "line"),
-                  backgroundColor: pressed ? colors.surface2 : toneColor(theme, "info", "soft"),
-                })}
-              >
-                <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
-                <Text
-                  style={{
-                    color: toneColor(theme, "info", "text"),
-                    fontSize: fontSize.meta,
-                    fontWeight: "600",
-                    fontVariant: ["tabular-nums"],
-                  }}
-                >
-                  {snapshot.headCommit.slice(0, 7)}
-                </Text>
-                <Icon name="ArrowUpRight" size={11} color={toneColor(theme, "info", "mark")} />
-              </Pressable>
-            ) : (
+      {snapshot?.branch || snapshot?.headCommit ? (() => {
+        const gitPillHeight = compact ? 32 : 24;
+        const gitPillPadH = compact ? 10 : 8;
+        return (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {snapshot.branch ? (
               <View
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
+                  justifyContent: "center",
                   gap: 4,
-                  paddingHorizontal: 8,
+                  minHeight: gitPillHeight,
+                  paddingHorizontal: gitPillPadH,
                   paddingVertical: 3,
                   borderRadius: radius.sm,
-                  backgroundColor: toneColor(theme, "info", "soft"),
+                  borderWidth: hairline,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface2,
+                  maxWidth: "100%",
                 }}
               >
-                <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
-                <Text
-                  style={{
-                    color: toneColor(theme, "info", "text"),
-                    fontSize: fontSize.meta,
-                    fontWeight: "600",
-                    fontVariant: ["tabular-nums"],
-                  }}
-                >
-                  {snapshot.headCommit.slice(0, 7)}
+                <Icon name="GitBranch" size={12} color={colors.foregroundMuted} />
+                <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16 }}>
+                  {snapshot.branch}
                 </Text>
               </View>
-            )
-          ) : null}
-        </View>
-      ) : null}
+            ) : null}
+            {snapshot.headCommit ? (
+              onOpenCommit ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("peek.commitOpenDiff", { sha: snapshot.headCommit.slice(0, 7) })}
+                  onPress={() => onOpenCommit(snapshot.headCommit!)}
+                  hitSlop={compact ? { top: 8, bottom: 8, left: 6, right: 6 } : 6}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 4,
+                    minHeight: gitPillHeight,
+                    paddingHorizontal: gitPillPadH,
+                    paddingVertical: 3,
+                    borderRadius: radius.sm,
+                    borderWidth: hairline,
+                    borderColor: toneColor(theme, "info", "line"),
+                    backgroundColor: pressed ? colors.surface2 : toneColor(theme, "info", "soft"),
+                  })}
+                >
+                  <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
+                  <Text
+                    style={{
+                      color: toneColor(theme, "info", "text"),
+                      fontSize: fontSize.meta,
+                      lineHeight: 16,
+                      fontWeight: "600",
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {snapshot.headCommit.slice(0, 7)}
+                  </Text>
+                  <Icon name="ArrowUpRight" size={11} color={toneColor(theme, "info", "mark")} />
+                </Pressable>
+              ) : (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 4,
+                    minHeight: gitPillHeight,
+                    paddingHorizontal: gitPillPadH,
+                    paddingVertical: 3,
+                    borderRadius: radius.sm,
+                    borderWidth: hairline,
+                    borderColor: toneColor(theme, "info", "line"),
+                    backgroundColor: toneColor(theme, "info", "soft"),
+                  }}
+                >
+                  <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
+                  <Text
+                    style={{
+                      color: toneColor(theme, "info", "text"),
+                      fontSize: fontSize.meta,
+                      lineHeight: 16,
+                      fontWeight: "600",
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {snapshot.headCommit.slice(0, 7)}
+                  </Text>
+                </View>
+              )
+            ) : null}
+          </View>
+        );
+      })() : null}
 
       {snapshot?.completed?.length ? (
         <View style={{ gap: 4 }}>
@@ -262,11 +281,12 @@ export function TaskSnapshotCard({
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {snapshot.authorityRefs.map(ref => {
               const local = isLocalPathRef(ref);
+              const displayRef = formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") });
               const chipInner = (
                 <>
                   <Icon name={local ? "FileCode2" : "Link2"} size={12} color={toneColor(theme, "accent", "mark")} />
                   <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta }}>
-                    {ref}
+                    {displayRef}
                   </Text>
                 </>
               );
@@ -292,7 +312,7 @@ export function TaskSnapshotCard({
                 <Pressable
                   key={ref}
                   accessibilityRole="button"
-                  accessibilityLabel={local ? t("peek.openFileRef", { path: ref }) : ref}
+                  accessibilityLabel={local ? t("peek.openFileRef", { path: displayRef }) : displayRef}
                   onPress={() => onOpenRef(ref)}
                   hitSlop={6}
                   style={({ pressed }) => [baseStyle, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}

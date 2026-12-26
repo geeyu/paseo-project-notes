@@ -1,3 +1,4 @@
+import { sanitizeDisplayTitle } from "./display-labels";
 import { escapeHtml } from "./html-utils";
 import { PRECISION_TOKENS_CSS } from "./precision-tokens";
 import type { ExportRecord } from "./report";
@@ -35,6 +36,25 @@ const SCOPE_LABELS: Record<ShareHubLang, Record<ExportRecord["scope"], string>> 
     tasks: "Tasks report",
   },
 };
+
+const FALLBACK_TITLES: Record<ShareHubLang, Record<ExportRecord["scope"], string>> = {
+  "zh-CN": {
+    design: "设计分享", // i18n-ignore
+    board: "看板报表", // i18n-ignore
+    pool: "项目报表", // i18n-ignore
+    tasks: "任务报表", // i18n-ignore
+  },
+  en: {
+    design: "Design Share",
+    board: "Board Report",
+    pool: "Project Report",
+    tasks: "Tasks Report",
+  },
+};
+
+function cleanHubLabel(value: string | null | undefined): string | null {
+  return sanitizeDisplayTitle(value, { allowPlaceholder: true });
+}
 
 const HUB_LABELS_ZH = {
   pageTitle: "分享中心 · Paseo Design Hub", // i18n-ignore
@@ -147,19 +167,24 @@ export function renderShareHubHtml(items: readonly ShareHubItem[], options: Shar
     const scopeTone = record.scope === "design" ? "accent" : "ok";
     const kind = broken ? "broken" : record.scope === "design" ? "design" : "report";
     const timeStr = formatLocalTime(record.snapshotAt || record.createdAt);
-    const slugTag = record.designSlug || record.poolId || "";
+    const slugTag = cleanHubLabel(record.designSlug) ?? cleanHubLabel(record.poolName) ?? "";
+    const rowTitle =
+      cleanHubLabel(record.title)
+      ?? cleanHubLabel(slugTag)
+      ?? FALLBACK_TITLES[lang][record.scope]
+      ?? scopeLabel;
     const shortId = record.shareId.slice(0, 8);
-    const search = [record.title, scopeLabel, record.scope, slugTag, record.shareId, record.id, timeStr]
+    const search = [rowTitle, scopeLabel, record.scope, slugTag, shortId, timeStr]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
 
     return `<div class="row${broken ? " broken" : ""}" data-kind="${escapeHtml(kind)}" data-search="${escapeHtml(search)}">
       <a class="row-main" href="${escapeHtml(openHref)}"${broken ? ' aria-disabled="true" tabindex="-1"' : ""}>
-        <div class="row-title">${escapeHtml(record.title || slugTag || record.id)}</div>
+        <div class="row-title">${escapeHtml(rowTitle)}</div>
         <div class="row-meta">
           <span class="tag ${broken ? "danger" : scopeTone}">${broken ? L.brokenBadge : escapeHtml(scopeLabel)}</span>
-          ${slugTag ? `<span class="mono slug">${escapeHtml(slugTag)}</span>` : ""}
+          ${slugTag && slugTag !== rowTitle ? `<span class="mono slug">${escapeHtml(slugTag)}</span>` : ""}
           ${typeof artboardCount === "number" && artboardCount > 0 ? `<span class="mono">${artboardCount}${L.boardsSuffix}</span>` : ""}
           ${timeStr ? `<span class="mono">${escapeHtml(timeStr)}</span>` : ""}
           <span class="mono id-hash">#${escapeHtml(shortId)}</span>
@@ -336,7 +361,7 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
   background: rgba(118, 118, 128, 0.11);
   border: 0;
   color: var(--t-text-primary);
-  font-size: 15px;
+  font-size: 16px;
   outline: none;
   transition: background-color var(--t-dur-fast) var(--t-ease-out);
 }
@@ -391,7 +416,7 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
 .segmented {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   padding: 4px;
   border-radius: var(--t-r-pill);
   background: rgba(118, 118, 128, 0.11);
@@ -400,8 +425,8 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
 .seg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
+  gap: 6px;
+  min-height: 32px;
   padding: 0 13px;
   border-radius: var(--t-r-pill);
   font-size: var(--t-fs-meta);

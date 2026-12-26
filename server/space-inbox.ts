@@ -1,5 +1,11 @@
 import path from "node:path";
 import pLimit from "p-limit";
+import {
+  resolvePoolDisplayName,
+  resolveSpaceDisplayTitle,
+  sanitizeDesignLabel,
+  sanitizeDisplayTitle,
+} from "../shared/display-labels";
 import { designRef, parseDesignRef } from "../shared/links";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/schema";
 import {
@@ -12,7 +18,10 @@ import {
   type SpaceInboxSnapshot,
   type SpaceSummaryDigest,
 } from "../shared/space-checklist";
+import type { SpaceEntry } from "../shared/spaces";
+import { t } from "../shared/text";
 import { keyFromDirectory } from "./canvas/paths";
+import { fetchDaemonWorkspacesByIds, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
 import {
   designLibraryRoot,
   listDesigns,
@@ -28,9 +37,11 @@ import type { DesignStatusService } from "./design-status";
 import { resolveTaskDevAgentIds } from "./dev-agents";
 import type { LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
-import type { BoardStore } from "./store";
+import { SpaceStore } from "./space-store";
+import { pluginDataRoot, type BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
 import { withTimeout } from "./timeout";
+import { getDefaultWorkspaceTitleCache, type WorkspaceTitleCache } from "./workspace-titles";
 
 export interface SpaceInboxServiceDeps {
   boards: BoardStore;
@@ -38,8 +49,14 @@ export interface SpaceInboxServiceDeps {
   links: LinkStore;
   launches: LaunchService;
   designs?: DesignStatusService;
+  spaces?: SpaceStore;
+  workspaceTitles?: WorkspaceTitleCache;
+  /** Optional override for loopback daemon batch workspace hydration (defaults to `fetchDaemonWorkspacesByIds`). */
+  fetchDaemonWorkspace?: (ids: readonly string[]) => Promise<Map<string, DaemonWorkspaceSnapshot>>;
   /** Optional provider of active workspace IDs observed via hooks/RPCs (includes projectless Spaces omitted by plugin workspaces.list). */
   extraWorkspaceIds?: () => Iterable<string>;
+  /** Optional provider of last-seen active agent ID for a workspace (e.g. projectless Spaces without launch records). */
+  extraAgentIdForWorkspace?: (workspaceId: string) => string | null | undefined;
   env?: Record<string, string | undefined>;
 }
 
@@ -57,6 +74,7 @@ interface RawWorkspace {
   statusEnteredAt?: string | null;
   updatedAt?: string | null;
   archivedAt?: string | null;
+  archivingAt?: string | null;
   internal?: boolean;
   metadata?: Record<string, unknown> | null;
 }
@@ -151,7 +169,7 @@ function latestIso(candidates: Array<string | null | undefined>, fallback: strin
   return best || fallback;
 }
 
-async function fetchPaseoWorkspaceById(paseo: unknown, workspaceId: string): Promise<RawWorkspace | null> {
+async function fetchPaseoWorkspaceById(paseo: unknown, workspaceId: string): Promise<RawWorkspace | "internal" | null> {
   if (!isRecord(paseo) || !isRecord(paseo.workspaces) || typeof paseo.workspaces.ref !== "function") return null;
   try {
     const ref = (paseo.workspaces.ref as (id: string) => unknown)(workspaceId);
@@ -160,7 +178,8 @@ async function fetchPaseoWorkspaceById(paseo: unknown, workspaceId: string): Pro
     const raw = isRecord(refreshed)
       ? refreshed
       : (typeof ref.current === "function" ? (ref.current as () => unknown)() : null);
-    if (!isRecord(raw) || raw.internal === true) return null;
+    if (!isRecord(raw)) return null;
+    if (raw.internal === true) return "internal";
     const id = nonEmptyString(raw.id) ?? workspaceId;
     const dir = nonEmptyString(raw.workspaceDirectory)
       ?? nonEmptyString(raw.directory)
@@ -173,6 +192,23 @@ async function fetchPaseoWorkspaceById(paseo: unknown, workspaceId: string): Pro
   } catch {
     return null;
   }
+}
+
+function fromDaemonSnapshot(snap: DaemonWorkspaceSnapshot): RawWorkspace | null {
+  if (snap.internal === true) return null;
+  return {
+    id: snap.id,
+    name: snap.name ?? null,
+    title: snap.title ?? null,
+    projectId: snap.projectId ?? null,
+    workspaceDirectory: snap.workspaceDirectory ?? null,
+    status: snap.status ?? null,
+    activityAt: snap.activityAt ?? null,
+    archivedAt: snap.archivedAt ?? null,
+    archivingAt: snap.archivingAt ?? null,
+    internal: snap.internal,
+    metadata: snap.metadata ?? null,
+  };
 }
 
 async function fetchPaseoAgentById(paseo: unknown, agentId: string): Promise<RawAgent | null> {
@@ -213,8 +249,13 @@ async function listPaseoWorkspaces(paseo: unknown): Promise<RawWorkspace[]> {
   }
 }
 
-async function listPaseoAgents(paseo: unknown, workspaceId?: string): Promise<RawAgent[]> {
-  if (!isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.list !== "function") return [];
+async function listPaseoAgentsWithStatus(
+  paseo: unknown,
+  workspaceId?: string,
+): Promise<{ ok: boolean; agents: RawAgent[] }> {
+  if (!isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.list !== "function") {
+    return { ok: false, agents: [] };
+  }
   try {
     const result = (await withTimeout(
       Promise.resolve(
@@ -228,7 +269,7 @@ async function listPaseoAgents(paseo: unknown, workspaceId?: string): Promise<Ra
       ),
       4_000,
     )) as { entries?: unknown[] } | null;
-    if (!Array.isArray(result?.entries)) return [];
+    if (!Array.isArray(result?.entries)) return { ok: false, agents: [] };
     const list: RawAgent[] = [];
     for (const rawEntry of result.entries) {
       if (!isRecord(rawEntry)) continue;
@@ -237,32 +278,46 @@ async function listPaseoAgents(paseo: unknown, workspaceId?: string): Promise<Ra
       if (!id) continue;
       list.push(candidate as unknown as RawAgent);
     }
-    return list;
+    return { ok: true, agents: list };
   } catch {
-    return [];
+    return { ok: false, agents: [] };
   }
 }
 
-function isInteractiveAgent(agent: RawAgent): boolean {
-  if (agent.archivedAt) return false;
+async function listPaseoAgents(paseo: unknown, workspaceId?: string): Promise<RawAgent[]> {
+  return (await listPaseoAgentsWithStatus(paseo, workspaceId)).agents;
+}
+
+function isTopLevelAgent(agent: RawAgent): boolean {
   if (agent.background) return false;
   if (agent.parentAgentId) return false;
   if (agent.labels?.["paseo.parent-agent-id"]) return false;
   return true;
 }
 
+function isInteractiveAgent(agent: RawAgent): boolean {
+  if (agent.archivedAt) return false;
+  return isTopLevelAgent(agent);
+}
+
 function detectPermissionBlock(agent: RawAgent): { blocked: boolean; count: number; at?: string } {
-  const pendingLen = Array.isArray(agent.pendingPermissions) ? agent.pendingPermissions.length : 0;
-  const pendingCount = typeof agent.pendingPermissionCount === "number" ? agent.pendingPermissionCount : 0;
+  const hasPendingList = Array.isArray(agent.pendingPermissions);
+  const hasPendingCount =
+    typeof agent.pendingPermissionCount === "number" && Number.isFinite(agent.pendingPermissionCount);
+  const hasExplicitPending = hasPendingList || hasPendingCount;
+  const pendingLen = hasPendingList ? agent.pendingPermissions!.length : 0;
+  const pendingCount = hasPendingCount ? agent.pendingPermissionCount! : 0;
   const meta = parseNeedsYouMeta(agent.metadata, AGENT_META_KEYS.NEEDS_YOU);
   const metaPermission = meta?.reason === "permission" && (meta.count === undefined || meta.count > 0);
   const attention = agent.attentionReason ?? agent.attention;
-  const isWaitingPermission =
+  const liveWaitingPermission =
     pendingLen > 0
     || pendingCount > 0
     || attention === "permission"
     || agent.status === "waiting_permission"
-    || metaPermission;
+    || agent.status === "waiting";
+  const explicitZeroLive = hasExplicitPending && !liveWaitingPermission;
+  const isWaitingPermission = liveWaitingPermission || (!explicitZeroLive && metaPermission);
   if (!isWaitingPermission) return { blocked: false, count: 0 };
   const count = Math.max(1, pendingLen, pendingCount, meta?.count ?? 0);
   return { blocked: true, count, at: meta?.at ?? agent.attentionTimestamp ?? undefined };
@@ -335,10 +390,29 @@ function buildLinkedTaskEntry(
  * and strictly blocking `needsYou` signals with zero redundant design scans and early `workspaceId` pushdown.
  */
 export class SpaceInboxService {
+  private lazySpacesStore: SpaceStore | null = null;
+
   constructor(private readonly deps: SpaceInboxServiceDeps) {}
 
   private env(): Record<string, string | undefined> {
     return this.deps.env ?? process.env;
+  }
+
+  private spacesStore(): SpaceStore {
+    if (this.deps.spaces) return this.deps.spaces;
+    if (!this.lazySpacesStore) {
+      this.lazySpacesStore = new SpaceStore(pluginDataRoot(this.env()));
+    }
+    return this.lazySpacesStore;
+  }
+
+  private titleCache(): WorkspaceTitleCache {
+    return this.deps.workspaceTitles ?? getDefaultWorkspaceTitleCache(this.env());
+  }
+
+  private fetchDaemonWorkspaces(ids: readonly string[]): Promise<Map<string, DaemonWorkspaceSnapshot>> {
+    const fn = this.deps.fetchDaemonWorkspace ?? fetchDaemonWorkspacesByIds;
+    return fn(ids);
   }
 
   async read(
@@ -364,6 +438,8 @@ export class SpaceInboxService {
       paseoAgents,
       libraryEntries,
       designMetas,
+      spacesFile,
+      cachedTitleByWs,
     ] = await Promise.all([
       this.deps.boards.readAll().catch(() => []),
       this.deps.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
@@ -373,10 +449,16 @@ export class SpaceInboxService {
       listPaseoAgents(paseo),
       listDesigns({ root }).catch(() => []),
       readDesignMeta(env).catch(() => ({} as Record<string, DesignMeta>)),
+      this.spacesStore().read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
+      this.titleCache().snapshot().catch(() => new Map<string, string>()),
     ]);
 
     const launchRecords = launchResult.records ?? [];
     const poolById = new Map(taxonomy.pools.map(pool => [pool.id, pool]));
+    const storedByWs = new Map<string, SpaceEntry>();
+    for (const entry of Object.values(spacesFile.entries)) {
+      if (entry.workspaceId) storedByWs.set(entry.workspaceId, entry);
+    }
 
     // Active non-deleted tasks indexed by id.
     const activeTasks: BoardItem[] = [];
@@ -393,23 +475,40 @@ export class SpaceInboxService {
     for (const ws of paseoWorkspaces) workspaceById.set(ws.id, ws);
 
     const interactiveAgents = paseoAgents.filter(isInteractiveAgent);
-    const activeAgentIds = interactiveAgents.length > 0 ? new Set(interactiveAgents.map(a => a.id)) : null;
+    const seenInteractiveIds = new Set(interactiveAgents.map(a => a.id));
+
+    // Preserve archived top-level agents strictly for display title recovery (never active / NeedsYou).
+    const archivedAgentByWs = new Map<string, RawAgent>();
+    const registerArchivedAgent = (wsId: string, agent: RawAgent): void => {
+      const existing = archivedAgentByWs.get(wsId);
+      if (!existing || agentRecency(agent) > agentRecency(existing)) {
+        archivedAgentByWs.set(wsId, agent);
+      }
+    };
+    for (const agent of paseoAgents) {
+      if (!agent.archivedAt || !isTopLevelAgent(agent)) continue;
+      const wsId = nonEmptyString(agent.workspaceId);
+      if (wsId) registerArchivedAgent(wsId, agent);
+    }
 
     // Pick primary interactive agent per workspace (blocking/running prioritized, then most recent).
     const primaryAgentByWs = new Map<string, RawAgent>();
-    for (const agent of interactiveAgents) {
-      const wsId = nonEmptyString(agent.workspaceId);
-      if (!wsId) continue;
+    const registerPrimaryAgent = (wsId: string, agent: RawAgent): void => {
       const existing = primaryAgentByWs.get(wsId);
       if (!existing) {
         primaryAgentByWs.set(wsId, agent);
-        continue;
+        return;
       }
       const nextScore = agentPriorityScore(agent);
       const prevScore = agentPriorityScore(existing);
       if (nextScore > prevScore || (nextScore === prevScore && agentRecency(agent) > agentRecency(existing))) {
         primaryAgentByWs.set(wsId, agent);
       }
+    };
+    for (const agent of interactiveAgents) {
+      const wsId = nonEmptyString(agent.workspaceId);
+      if (!wsId) continue;
+      registerPrimaryAgent(wsId, agent);
     }
 
     // Collect task IDs per workspace from both links.json and launch records.
@@ -449,44 +548,115 @@ export class SpaceInboxService {
     }
 
     // Hydrate candidate workspaces absent from `workspaces.list()` (e.g. projectless/managed Spaces in Paseo 0.22.x plugins).
+    const internalWsIds = new Set<string>();
     const missingWsIds = [...candidateWsIds].filter(id => !workspaceById.has(id)).slice(0, 30);
     if (missingWsIds.length > 0) {
       const wsLimit = pLimit(6);
       await Promise.all(missingWsIds.map(id => wsLimit(async () => {
         const fetched = await fetchPaseoWorkspaceById(paseo, id);
-        if (fetched) workspaceById.set(fetched.id, fetched);
+        if (fetched === "internal") {
+          internalWsIds.add(id);
+        } else if (fetched) {
+          workspaceById.set(fetched.id, fetched);
+        }
       })));
+
+      // Fallback to loopback daemon WS for projectless Spaces omitted by plugin `ref().refresh()`.
+      const stillMissingWsIds = missingWsIds.filter(id => !workspaceById.has(id) && !internalWsIds.has(id));
+      if (stillMissingWsIds.length > 0) {
+        const daemonMap = await this.fetchDaemonWorkspaces(stillMissingWsIds).catch(() => new Map<string, DaemonWorkspaceSnapshot>());
+        for (const [id, snap] of daemonMap.entries()) {
+          const normalized = fromDaemonSnapshot(snap);
+          if (normalized) workspaceById.set(normalized.id, normalized);
+          else if (snap.internal === true) internalWsIds.add(id);
+        }
+      }
+
+      for (const id of internalWsIds) {
+        candidateWsIds.delete(id);
+      }
     }
 
-    // Hydrate primary agent from launch records for workspaces omitted by `agents.list()` (projectless Spaces).
-    const missingAgentLaunches: Array<{ wsId: string; agentId: string }> = [];
+    // Hydrate agents absent from `agents.list()` (projectless Spaces) using both `extraAgentIdForWorkspace`
+    // and `launchRecords`, pushing live interactive agents into `interactiveAgents` while preserving archived
+    // agent titles strictly for Space display title resolution.
+    const missingAgents: Array<{ wsId: string | null; agentId: string }> = [];
+    const queuedAgentIds = new Set<string>(seenInteractiveIds);
+    const queueCandidateAgent = (wsId: string | null, rawAgentId: string | null | undefined): void => {
+      const agentId = nonEmptyString(rawAgentId);
+      if (!agentId || queuedAgentIds.has(agentId)) return;
+      queuedAgentIds.add(agentId);
+      missingAgents.push({ wsId, agentId });
+    };
     for (const wsId of candidateWsIds) {
       if (primaryAgentByWs.has(wsId)) continue;
-      const latestRecord = launchRecords.find(r => r.workspaceId === wsId && r.agentId && !r.archivedAt);
-      if (latestRecord?.agentId) missingAgentLaunches.push({ wsId, agentId: latestRecord.agentId });
+      queueCandidateAgent(wsId, this.deps.extraAgentIdForWorkspace?.(wsId));
+      const wsActiveLaunches = launchRecords
+        .filter(r => r.workspaceId === wsId && r.agentId && !r.archivedAt)
+        .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+      for (const rec of wsActiveLaunches) {
+        queueCandidateAgent(wsId, rec.agentId);
+      }
+      if (wsActiveLaunches.length === 0) {
+        const latestArchived = launchRecords
+          .filter(r => r.workspaceId === wsId && r.agentId && r.archivedAt)
+          .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0];
+        if (latestArchived?.agentId) {
+          queueCandidateAgent(wsId, latestArchived.agentId);
+        }
+      }
     }
-    if (missingAgentLaunches.length > 0) {
+    for (const rec of launchRecords) {
+      if (!rec.archivedAt && rec.agentId) {
+        queueCandidateAgent(rec.workspaceId ?? null, rec.agentId);
+      }
+    }
+    if (missingAgents.length > 0) {
       const agLimit = pLimit(6);
-      await Promise.all(missingAgentLaunches.slice(0, 20).map(({ wsId, agentId }) => agLimit(async () => {
+      await Promise.all(missingAgents.slice(0, 20).map(({ wsId, agentId }) => agLimit(async () => {
         const agent = await fetchPaseoAgentById(paseo, agentId);
-        if (agent && isInteractiveAgent(agent)) {
-          primaryAgentByWs.set(wsId, { ...agent, workspaceId: agent.workspaceId ?? wsId });
+        if (!agent) return;
+        const resolvedWsId = nonEmptyString(agent.workspaceId) ?? wsId;
+        if (isInteractiveAgent(agent)) {
+          const normalized: RawAgent = { ...agent, workspaceId: resolvedWsId };
+          if (!seenInteractiveIds.has(normalized.id)) {
+            seenInteractiveIds.add(normalized.id);
+            interactiveAgents.push(normalized);
+          }
+          if (resolvedWsId) {
+            registerPrimaryAgent(resolvedWsId, normalized);
+          }
+        } else if (isTopLevelAgent(agent) && agent.archivedAt && resolvedWsId) {
+          registerArchivedAgent(resolvedWsId, { ...agent, workspaceId: resolvedWsId });
         }
       })));
     }
 
-    // Precompute poolId per workspace: 1. workspace.metadata[POOL_ID]  2. linkIdx.projectBySpace  3. linked task poolId
+    const visibleInteractiveAgents = internalWsIds.size > 0
+      ? interactiveAgents.filter(agent => {
+          const wsId = nonEmptyString(agent.workspaceId);
+          return !wsId || !internalWsIds.has(wsId);
+        })
+      : interactiveAgents;
+
+    const activeAgentIds = visibleInteractiveAgents.length > 0 ? new Set(visibleInteractiveAgents.map(a => a.id)) : null;
+
+    // Precompute poolId per workspace: 1. linkIdx.projectBySpace  2. valid workspace.metadata[POOL_ID]  3. linked task poolId (unless user explicitly unassigned)
     const poolIdByWs = new Map<string, string | null>();
     for (const wsId of candidateWsIds) {
       const ws = workspaceById.get(wsId);
-      const fromMeta = normalizePoolId(ws?.metadata?.[WORKSPACE_META_KEYS.POOL_ID]);
       const fromLink = normalizePoolId(linkIdx?.projectBySpace.get(wsId));
+      const rawFromMeta = normalizePoolId(ws?.metadata?.[WORKSPACE_META_KEYS.POOL_ID]);
+      const validFromMeta = rawFromMeta && poolById.has(rawFromMeta) ? rawFromMeta : null;
+      const unassignedByUser = ws?.metadata?.[WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER] === true;
       let fromTask: string | null = null;
-      for (const taskId of taskIdsByWs.get(wsId) ?? []) {
-        const candidatePool = normalizePoolId(taskById.get(taskId)?.poolId);
-        if (candidatePool) { fromTask = candidatePool; break; }
+      if (!fromLink && !validFromMeta && !unassignedByUser) {
+        for (const taskId of taskIdsByWs.get(wsId) ?? []) {
+          const candidatePool = normalizePoolId(taskById.get(taskId)?.poolId);
+          if (candidatePool) { fromTask = candidatePool; break; }
+        }
       }
-      poolIdByWs.set(wsId, fromMeta ?? fromLink ?? fromTask ?? null);
+      poolIdByWs.set(wsId, fromLink ?? validFromMeta ?? (unassignedByUser ? null : fromTask));
     }
 
     // Map directory-derived design keys back to workspaces (including hydrated projectless Spaces).
@@ -531,11 +701,14 @@ export class SpaceInboxService {
       generatedAt,
     });
 
-    const { allSpaceEntries, spaceById, allNeedsYou } = this.projectSpacesAndNeedsYou({
+    const { allSpaceEntries, allNeedsYou } = this.projectSpacesAndNeedsYou({
       candidateWsIds,
       workspaceById,
+      storedByWs,
+      cachedTitleByWs,
       primaryAgentByWs,
-      interactiveAgents,
+      archivedAgentByWs,
+      interactiveAgents: visibleInteractiveAgents,
       taskIdsByWs,
       taskById,
       poolIdByWs,
@@ -579,53 +752,126 @@ export class SpaceInboxService {
       linkIdx,
       launchResult,
       paseoWorkspaces,
-      paseoAgents,
+      paseoAgentsResult,
       designMetas,
+      spacesFile,
+      cachedTitleByWs,
     ] = await Promise.all([
       this.deps.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
       this.deps.links.snapshotIndex().catch(() => null as LinkIndex | null),
       this.deps.launches.records().catch(() => ({ revision: "", records: [] })),
       listPaseoWorkspaces(paseo),
-      listPaseoAgents(paseo, wsFilter),
+      listPaseoAgentsWithStatus(paseo, wsFilter),
       readDesignMeta(env).catch(() => ({} as Record<string, DesignMeta>)),
+      this.spacesStore().read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
+      this.titleCache().snapshot().catch(() => new Map<string, string>()),
     ]);
+    const paseoAgents = paseoAgentsResult.agents;
 
     const launchRecords = launchResult.records ?? [];
     const poolById = new Map(taxonomy.pools.map(pool => [pool.id, pool]));
+    const storedByWs = new Map<string, SpaceEntry>();
+    for (const entry of Object.values(spacesFile.entries)) {
+      if (entry.workspaceId) storedByWs.set(entry.workspaceId, entry);
+    }
 
     let ws = paseoWorkspaces.find(entry => entry.id === wsFilter) ?? null;
     if (!ws) {
-      ws = await fetchPaseoWorkspaceById(paseo, wsFilter);
+      const fetched = await fetchPaseoWorkspaceById(paseo, wsFilter);
+      if (fetched === "internal") {
+        return this.finalizeSnapshot(generatedAt, [], [], []);
+      }
+      if (fetched) {
+        ws = fetched;
+      } else {
+        const daemonMap = await this.fetchDaemonWorkspaces([wsFilter]).catch(() => new Map<string, DaemonWorkspaceSnapshot>());
+        const snap = daemonMap.get(wsFilter);
+        if (snap?.internal === true) {
+          return this.finalizeSnapshot(generatedAt, [], [], []);
+        }
+        if (snap) ws = fromDaemonSnapshot(snap);
+      }
     }
     const workspaceById = new Map<string, RawWorkspace>();
     if (ws) workspaceById.set(ws.id, ws);
 
     const allInteractive = paseoAgents.filter(isInteractiveAgent);
     const wsAgents = allInteractive.filter(agent => nonEmptyString(agent.workspaceId) === wsFilter);
+    const activeAgentIdSet = new Set<string>();
+    const inspectedAgentIds = new Set<string>();
+    for (const agent of paseoAgents) {
+      inspectedAgentIds.add(agent.id);
+      if (!agent.archivedAt) activeAgentIdSet.add(agent.id);
+    }
+    for (const agent of wsAgents) {
+      activeAgentIdSet.add(agent.id);
+    }
+
+    const archivedAgentByWs = new Map<string, RawAgent>();
+    const registerArchivedAgent = (wsId: string, agent: RawAgent): void => {
+      const existing = archivedAgentByWs.get(wsId);
+      if (!existing || agentRecency(agent) > agentRecency(existing)) {
+        archivedAgentByWs.set(wsId, agent);
+      }
+    };
+    for (const agent of paseoAgents) {
+      if (!agent.archivedAt || !isTopLevelAgent(agent)) continue;
+      if (nonEmptyString(agent.workspaceId) === wsFilter) {
+        registerArchivedAgent(wsFilter, agent);
+      }
+    }
 
     const primaryAgentByWs = new Map<string, RawAgent>();
-    for (const agent of wsAgents) {
+    const registerPrimaryWsAgent = (agent: RawAgent): void => {
       const existing = primaryAgentByWs.get(wsFilter);
       if (!existing) {
         primaryAgentByWs.set(wsFilter, agent);
-        continue;
+        return;
       }
       const nextScore = agentPriorityScore(agent);
       const prevScore = agentPriorityScore(existing);
       if (nextScore > prevScore || (nextScore === prevScore && agentRecency(agent) > agentRecency(existing))) {
         primaryAgentByWs.set(wsFilter, agent);
       }
+    };
+    for (const agent of wsAgents) {
+      registerPrimaryWsAgent(agent);
     }
 
+    let hydratedAnyAgent = false;
     const wsLaunches = launchRecords.filter(r => r.workspaceId === wsFilter);
     if (!primaryAgentByWs.has(wsFilter)) {
-      const fallbackAgentId = wsLaunches.find(r => r.agentId && !r.archivedAt)?.agentId;
-      if (fallbackAgentId) {
+      const launchAgentId = wsLaunches
+        .filter(r => r.agentId && !r.archivedAt)
+        .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0]?.agentId;
+      const archivedLaunchAgentId = wsLaunches
+        .filter(r => r.agentId && r.archivedAt)
+        .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0]?.agentId;
+      const fallbackAgentIds = [
+        ...new Set(
+          [launchAgentId, this.deps.extraAgentIdForWorkspace?.(wsFilter), archivedLaunchAgentId]
+            .map(id => nonEmptyString(id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      for (const fallbackAgentId of fallbackAgentIds) {
+        if (inspectedAgentIds.has(fallbackAgentId)) continue;
         const fetchedAgent = await fetchPaseoAgentById(paseo, fallbackAgentId);
-        if (fetchedAgent && isInteractiveAgent(fetchedAgent)) {
+        if (!fetchedAgent) continue;
+        hydratedAnyAgent = true;
+        inspectedAgentIds.add(fetchedAgent.id);
+        if (!fetchedAgent.archivedAt) {
+          activeAgentIdSet.add(fetchedAgent.id);
+        }
+        if (isInteractiveAgent(fetchedAgent)) {
           const normalized = { ...fetchedAgent, workspaceId: fetchedAgent.workspaceId ?? wsFilter };
-          primaryAgentByWs.set(wsFilter, normalized);
-          wsAgents.push(normalized);
+          registerPrimaryWsAgent(normalized);
+          if (!wsAgents.some(a => a.id === normalized.id)) {
+            wsAgents.push(normalized);
+          }
+          break;
+        } else if (isTopLevelAgent(fetchedAgent) && fetchedAgent.archivedAt) {
+          registerArchivedAgent(wsFilter, { ...fetchedAgent, workspaceId: fetchedAgent.workspaceId ?? wsFilter });
         }
       }
     }
@@ -695,6 +941,8 @@ export class SpaceInboxService {
     const hasWorkspacePresence = Boolean(
       ws
       || wsAgents.length > 0
+      || archivedAgentByWs.has(wsFilter)
+      || storedByWs.has(wsFilter)
       || wsTaskIds.size > 0
       || (linkIdx?.designsBySpace.get(wsFilter)?.length ?? 0) > 0
       || linkIdx?.projectBySpace.has(wsFilter)
@@ -702,14 +950,64 @@ export class SpaceInboxService {
     );
     const candidateWsIds = new Set<string>(hasWorkspacePresence ? [wsFilter] : []);
 
-    const fromMeta = normalizePoolId(ws?.metadata?.[WORKSPACE_META_KEYS.POOL_ID]);
     const fromLink = normalizePoolId(linkIdx?.projectBySpace.get(wsFilter));
+    const rawFromMeta = normalizePoolId(ws?.metadata?.[WORKSPACE_META_KEYS.POOL_ID]);
+    const validFromMeta = rawFromMeta && poolById.has(rawFromMeta) ? rawFromMeta : null;
+    const unassignedByUser = ws?.metadata?.[WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER] === true;
     let fromTask: string | null = null;
-    for (const taskId of wsTaskIds) {
-      const candidatePool = normalizePoolId(taskById.get(taskId)?.poolId);
-      if (candidatePool) { fromTask = candidatePool; break; }
+    if (!fromLink && !validFromMeta && !unassignedByUser) {
+      for (const taskId of wsTaskIds) {
+        const candidatePool = normalizePoolId(taskById.get(taskId)?.poolId);
+        if (candidatePool) { fromTask = candidatePool; break; }
+      }
     }
-    const poolIdByWs = new Map<string, string | null>([[wsFilter, fromMeta ?? fromLink ?? fromTask ?? null]]);
+    const poolIdByWs = new Map<string, string | null>([
+      [wsFilter, fromLink ?? validFromMeta ?? (unassignedByUser ? null : fromTask)],
+    ]);
+
+    // Hydrate any unarchived dev-agent launches tied to this Space's tasks that were absent from `agents.list()`
+    // so `activeAgentIds` accurately distinguishes live projectless dev agents from archived ones.
+    const launchDevAgentIdsToProbe: string[] = [];
+    for (const record of launchRecords) {
+      if (record.archivedAt || !record.agentId) continue;
+      if (record.workspaceId !== wsFilter && (!record.itemId || !wsTaskIds.has(record.itemId))) continue;
+      const agId = nonEmptyString(record.agentId);
+      if (!agId || inspectedAgentIds.has(agId) || launchDevAgentIdsToProbe.includes(agId)) continue;
+      launchDevAgentIdsToProbe.push(agId);
+      if (launchDevAgentIdsToProbe.length >= 12) break;
+    }
+    if (launchDevAgentIdsToProbe.length > 0) {
+      const devLimit = pLimit(6);
+      await Promise.all(
+        launchDevAgentIdsToProbe.map(agentId =>
+          devLimit(async () => {
+            const fetched = await fetchPaseoAgentById(paseo, agentId);
+            if (!fetched) return;
+            hydratedAnyAgent = true;
+            inspectedAgentIds.add(fetched.id);
+            if (!fetched.archivedAt) {
+              activeAgentIdSet.add(fetched.id);
+              const resolvedWsId = nonEmptyString(fetched.workspaceId);
+              if (resolvedWsId === wsFilter && isInteractiveAgent(fetched)) {
+                registerPrimaryWsAgent({ ...fetched, workspaceId: wsFilter });
+                if (!wsAgents.some(a => a.id === fetched.id)) {
+                  wsAgents.push({ ...fetched, workspaceId: wsFilter });
+                }
+              }
+            } else if (isTopLevelAgent(fetched) && nonEmptyString(fetched.workspaceId) === wsFilter) {
+              registerArchivedAgent(wsFilter, { ...fetched, workspaceId: wsFilter });
+            }
+          }),
+        ),
+      );
+    }
+
+    const canDetermineActiveAgents =
+      activeAgentIdSet.size > 0
+      || archivedAgentByWs.size > 0
+      || hydratedAnyAgent
+      || paseoAgentsResult.ok;
+    const activeAgentIds = canDetermineActiveAgents ? activeAgentIdSet : null;
 
     const cwdKeyToWsIds = new Map<string, string[]>();
     if (cwdKey) cwdKeyToWsIds.set(cwdKey, [wsFilter]);
@@ -734,7 +1032,7 @@ export class SpaceInboxService {
       launchWsByTask,
       cwdKeyToWsIds,
       poolIdByWs,
-      activeAgentIds: null,
+      activeAgentIds,
       generatedAt,
       restrictToWorkspaceId: wsFilter,
     });
@@ -742,7 +1040,10 @@ export class SpaceInboxService {
     const { allSpaceEntries, allNeedsYou } = this.projectSpacesAndNeedsYou({
       candidateWsIds,
       workspaceById,
+      storedByWs,
+      cachedTitleByWs,
       primaryAgentByWs,
+      archivedAgentByWs,
       interactiveAgents: wsAgents,
       taskIdsByWs,
       taskById,
@@ -895,7 +1196,10 @@ export class SpaceInboxService {
   private projectSpacesAndNeedsYou(args: {
     candidateWsIds: ReadonlySet<string>;
     workspaceById: ReadonlyMap<string, RawWorkspace>;
+    storedByWs: ReadonlyMap<string, SpaceEntry>;
+    cachedTitleByWs: ReadonlyMap<string, string>;
     primaryAgentByWs: ReadonlyMap<string, RawAgent>;
+    archivedAgentByWs: ReadonlyMap<string, RawAgent>;
     interactiveAgents: readonly RawAgent[];
     taskIdsByWs: ReadonlyMap<string, ReadonlySet<string>>;
     taskById: ReadonlyMap<string, BoardItem>;
@@ -966,20 +1270,39 @@ export class SpaceInboxService {
         }));
 
       const poolId = args.poolIdByWs.get(wsId) ?? null;
-      const poolName = poolId ? args.poolById.get(poolId)?.name ?? null : null;
-      const title =
-        nonEmptyString(ws?.title)
-        ?? nonEmptyString(ws?.name)
-        ?? nonEmptyString(agent?.title)
-        ?? nonEmptyString(linkedTaskItems[0]?.title)
-        ?? wsId;
+      const poolName = resolvePoolDisplayName(poolId, {
+        poolName: poolId ? args.poolById.get(poolId)?.name : null,
+        fallback: null,
+      });
+      const stored = args.storedByWs.get(wsId) ?? null;
+      const cachedTitle = args.cachedTitleByWs.get(wsId) ?? null;
+      const archivedAgent = args.archivedAgentByWs.get(wsId) ?? null;
       const projectId = nonEmptyString(ws?.projectId) ?? linkedTaskItems[0]?.projectId ?? null;
       const wsLaunches = args.launchRecordsByWs.get(wsId) ?? [];
       const archived = Boolean(
         ws?.archivedAt
+        || ws?.archivingAt
         || ws?.status === "archived"
-        || (!ws && !agent && wsLaunches.length > 0 && wsLaunches.every(r => Boolean(r.archivedAt))),
+        || (!ws && !agent && (
+          stored?.state === "archived"
+          || Boolean(archivedAgent)
+          || (wsLaunches.length > 0 && wsLaunches.every(r => Boolean(r.archivedAt)))
+        )),
       );
+      const title = resolveSpaceDisplayTitle({
+        wsTitle: ws?.title,
+        wsName: ws?.name,
+        storedTitle: stored?.title,
+        cachedTitle,
+        agentTitle: agent?.title ?? archivedAgent?.title,
+        taskTitles: linkedTaskItems.map(i => i.title),
+        archived,
+        formatMultiTask: (first, count) =>
+          t("boot.spaceMultiTaskTitle", { title: first, count }) || `${first} (+${count - 1})`,
+        untitledFallback: t("boot.spaceUntitled"),
+        archivedFallback: t("boot.spaceArchivedUntitled"),
+      });
+      this.titleCache().remember(wsId, ws?.title, ws?.name, agent?.title, archivedAgent?.title);
       const summaryDigest = parseSummaryDigestMeta(ws?.metadata) ?? null;
       const updatedAt = latestIso(
         [
@@ -988,6 +1311,8 @@ export class SpaceInboxService {
           ws?.updatedAt,
           agent?.lastUserMessageAt,
           agent?.updatedAt,
+          archivedAgent?.lastUserMessageAt,
+          archivedAgent?.updatedAt,
           summaryDigest?.at,
           linkedTaskItems[0]?.updatedAt,
         ],
@@ -1000,9 +1325,9 @@ export class SpaceInboxService {
         projectId,
         poolId,
         poolName,
-        agentId: agent?.id ?? null,
-        agentStatus: nonEmptyString(agent?.status),
-        attention: agentAttentionLabel(agent, ws),
+        agentId: archived ? null : (agent?.id ?? null),
+        agentStatus: archived ? null : nonEmptyString(agent?.status),
+        attention: archived ? null : agentAttentionLabel(agent, ws),
         archived,
         summaryDigest,
         linkedTasks,
@@ -1018,7 +1343,13 @@ export class SpaceInboxService {
     for (const agent of args.interactiveAgents) {
       const wsId = nonEmptyString(agent.workspaceId);
       const space = wsId ? spaceById.get(wsId) : undefined;
-      const agentTitle = (nonEmptyString(agent.title) ?? space?.title ?? agent.id).slice(0, 240);
+      if (space?.archived === true) continue;
+      const agentTitle = (
+        sanitizeDisplayTitle(agent.title, { allowPlaceholder: false })
+        ?? sanitizeDisplayTitle(space?.title, { allowPlaceholder: false })
+        ?? sanitizeDisplayTitle(agent.title, { allowPlaceholder: true })
+        ?? (t("boot.unnamedAgent") || "Session agent")
+      ).slice(0, 240);
       const subtitle = space?.title && space.title !== agentTitle ? space.title.slice(0, 300) : undefined;
       const poolId = space?.poolId ?? null;
 
@@ -1073,7 +1404,11 @@ export class SpaceInboxService {
       if (!hasActiveSpace && !hasActiveTask && designAgeMs > STALE_ORPHAN_DESIGN_MS) continue;
 
       // Strictly emit AT MOST ONE blocker chip per design (decision > design_review > dev_sync) to prevent duplicates.
-      const designTitle = design.title.slice(0, 240);
+      const designTitle = sanitizeDesignLabel({
+        title: design.title,
+        slug: design.slug,
+        key: design.key,
+      }).slice(0, 240);
       if (design.openDecisions > 0) {
         allNeedsYou.push({
           id: `decision:${design.ref}`,

@@ -6,6 +6,8 @@ import { QueryClient, QueryClientContext, QueryClientProvider, useQuery, useQuer
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID } from "../shared/board";
+import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../shared/display-labels";
+import { NO_REPO_ID } from "../shared/launch";
 import { spaceInboxRpc, type SpaceInboxEntry } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -173,7 +175,7 @@ function ProjectTreeSidebarBody({
     const unassigned: SpaceInboxEntry[] = [];
 
     for (const entry of activeSpaces) {
-      const normalizedPoolId = entry.poolId && entry.poolId !== INBOX_PROJECT_ID ? entry.poolId : null;
+      const normalizedPoolId = entry.poolId && entry.poolId !== INBOX_PROJECT_ID && entry.poolId !== NO_REPO_ID ? entry.poolId : null;
       if (normalizedPoolId) {
         const list = byPool.get(normalizedPoolId);
         if (list) list.push(entry);
@@ -207,7 +209,7 @@ function ProjectTreeSidebarBody({
       const { activeTasks, needsAlert } = computeGroupMeta(entries);
       result.push({
         id: pool.id,
-        name: pool.name,
+        name: resolvePoolDisplayName(pool.id, { poolName: pool.name, fallback: t("boot.chatFooterInbox") }) ?? t("boot.chatFooterInbox"),
         color: poolColorToHue(pool.color),
         spaces: entries,
         activeTasks,
@@ -218,9 +220,14 @@ function ProjectTreeSidebarBody({
     for (const [poolId, entries] of byPool) {
       if (consumedPoolIds.has(poolId)) continue;
       const { activeTasks, needsAlert } = computeGroupMeta(entries);
+      const rawPoolName = entries[0]?.poolName;
+      const safeName = resolvePoolDisplayName(poolId, {
+        poolName: rawPoolName && rawPoolName !== INBOX_PROJECT_ID && rawPoolName !== NO_REPO_ID ? rawPoolName : null,
+        fallback: t("boot.chatFooterInbox"),
+      }) ?? t("boot.chatFooterInbox");
       result.push({
         id: poolId,
-        name: entries[0]?.poolName ?? poolId,
+        name: safeName,
         color: "blue",
         spaces: entries,
         activeTasks,
@@ -383,11 +390,19 @@ function ProjectTreeSidebarBody({
                       const selected = active.workspace?.id === sp.workspaceId;
                       const activeCount = sp.linkedTasks.filter(task => task.status !== "done").length;
                       const alertTone = needsByWorkspace.get(sp.workspaceId);
+                      const spaceTitle = resolveSpaceDisplayTitle({
+                        wsTitle: sp.title,
+                        taskTitles: sp.linkedTasks.map(task => task.title),
+                        archived: sp.archived,
+                        formatMultiTask: (first, count) => t("boot.spaceMultiTaskTitle", { title: first, count }),
+                        untitledFallback: t("boot.spaceUntitled"),
+                        archivedFallback: t("boot.spaceArchivedUntitled"),
+                      });
                       return (
                         <Pressable
                           key={sp.workspaceId}
                           accessibilityRole="button"
-                          accessibilityLabel={sp.title}
+                          accessibilityLabel={spaceTitle}
                           accessibilityState={{ selected }}
                           onPress={() => handleOpenSpace(sp)}
                           style={({ pressed }) => ({
@@ -417,7 +432,7 @@ function ProjectTreeSidebarBody({
                               fontWeight: selected ? "600" : "400",
                             }}
                           >
-                            {sp.title}
+                            {spaceTitle}
                           </Text>
                           {activeCount > 0 ? (
                             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>

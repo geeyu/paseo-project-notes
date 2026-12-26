@@ -8,12 +8,14 @@ import { useState } from "react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { bindWorkspaceRpc, bindableWorkspacesRpc, cancelQueuedRpc, launchesRpc, restoreLaunchRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
+import { resolveSpaceDisplayTitle, sanitizeDisplayTitle } from "../shared/display-labels";
 import { stageKind, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
 import { Badge, Banner, Button, SearchField, fontSize, hairline, radius, relativeTime, space, toneColor, type Tone } from "./kit";
 import { LIVE_PHASES, PHASE_TONES, byRecent, launchEntries, launchPending, lastActivity, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { Breathe, Ping } from "./motion";
+import { queryKeys } from "./queries/keys";
 import { useForeground } from "./use-foreground";
 
 /** What cards and the detail need to show a note's launches: the live directory, the records, and how to open an agent. */
@@ -158,6 +160,16 @@ export function PhaseDot({ theme, phase, size = 8 }: { theme: PluginTheme; phase
 export function WorkspaceBinder({ theme, hostId, item, open, onOpenChange }: { theme: PluginTheme; hostId: string; item: { id: string; projectId: string } | null; open: boolean; onOpenChange: (open: boolean) => void }) {
   const list = useRpc(bindableWorkspacesRpc), bind = useRpc(bindWorkspaceRpc), queryClient = useQueryClient();
   const [search, setSearch] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => {
+    setSearch("");
+    setError(null);
+    setBusy(false);
+  }, [open, item?.id]);
   const query = useQuery({ queryKey: ["project-notes", "bindable-workspaces", hostId], queryFn: () => list({}), enabled: open && !!item, staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
   const needle = search.trim().toLowerCase();
   const rows = (query.data?.workspaces ?? []).filter(workspace => !needle || `${workspace.title ?? ""} ${workspace.name} ${workspace.projectName ?? ""} ${workspace.agentTitle ?? ""} ${workspace.directory ?? ""}`.toLowerCase().includes(needle)).slice(0, 100);
@@ -169,13 +181,15 @@ export function WorkspaceBinder({ theme, hostId, item, open, onOpenChange }: { t
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
         queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", item.id] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, item.id) }),
       ]);
-      onOpenChange(false);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setBusy(false); }
+      if (mountedRef.current) onOpenChange(false);
+    } catch (failure) { if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { if (mountedRef.current) setBusy(false); }
   };
   const { colors } = theme;
-  return <Modal title={t("bind.title")} open={open} onOpenChange={onOpenChange}>
+  return <Modal title={t("bind.title")} open={open} onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("bind.hint")}</Text>
       <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("bind.search")} accessibilityLabel={t("bind.search")} />
@@ -186,15 +200,25 @@ export function WorkspaceBinder({ theme, hostId, item, open, onOpenChange }: { t
         <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("bind.empty")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("bind.emptyHint")}</Text>
       </View> : null}
-      {rows.map(workspace => <Pressable key={workspace.id} accessibilityRole="button" accessibilityLabel={t("bind.linkTo", { title: workspace.title ?? workspace.name })} disabled={busy}
-        onPress={() => void link(workspace)}
-        style={({ pressed }) => ({ gap: 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1 })}>
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{workspace.title ?? workspace.name}</Text>
-        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-          {[workspace.projectName, workspace.agentTitle, workspace.provider, workspaceStatusLabel(workspace.status)].filter(Boolean).join(t("ui.metaSeparator"))}
-        </Text>
-        {workspace.directory ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{workspace.directory}</Text> : null}
-      </Pressable>)}
+      {rows.map(workspace => {
+        const displayTitle = resolveSpaceDisplayTitle({
+          wsTitle: workspace.title,
+          wsName: workspace.name,
+          agentTitle: workspace.agentTitle,
+          untitledFallback: t("boot.spaceUntitled"),
+        });
+        const cleanAgentTitle = sanitizeDisplayTitle(workspace.agentTitle, { allowPlaceholder: true });
+        const secondaryAgentTitle = cleanAgentTitle && cleanAgentTitle !== displayTitle ? cleanAgentTitle : null;
+        const cleanProjectName = sanitizeDisplayTitle(workspace.projectName, { allowPlaceholder: true });
+        const metaLine = [cleanProjectName, secondaryAgentTitle, workspace.provider, workspaceStatusLabel(workspace.status)].filter(Boolean).join(t("ui.metaSeparator"));
+        return <Pressable key={workspace.id} accessibilityRole="button" accessibilityLabel={t("bind.linkTo", { title: displayTitle })} disabled={busy}
+          onPress={() => void link(workspace)}
+          style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", gap: 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1 })}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{displayTitle}</Text>
+          {metaLine ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{metaLine}</Text> : null}
+          {workspace.directory ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{workspace.directory}</Text> : null}
+        </Pressable>;
+      })}
     </Modal.Content>
   </Modal>;
 }
@@ -273,7 +297,7 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
     setAbandoned(current => new Set([...current, entry.launchId!]));
   };
   const sessionTitle = (entry: LaunchEntry): string => {
-    const title = entry.title?.trim();
+    const title = sanitizeDisplayTitle(entry.title, { allowPlaceholder: true });
     if (title) return title;
     if (config) {
       const stageName = entry.workflowStage ?? null;

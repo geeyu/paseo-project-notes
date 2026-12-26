@@ -13,7 +13,7 @@ export const poolSchema = z.object({
   order: z.number().int(),
   createdAt: z.string(),
   /** Paseo projects (code repositories) this pool starts work in; the first is the default. */
-  repoIds: z.array(z.string().max(512)).max(20).default([]),
+  repoIds: z.array(z.string().trim().min(1).max(512)).max(20).default([]),
 });
 /** A saved view: the filters a person uses often, kept as a tab rather than retyped. */
 export const savedFilterSchema = z.object({
@@ -35,7 +35,7 @@ export type SavedFilter = z.infer<typeof savedFilterSchema>;
 
 export const taxonomyOperationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pool.create"), name: z.string().trim().min(1).max(60), color: poolColorSchema.optional() }),
-  z.object({ type: z.literal("pool.update"), id: z.string().min(1).max(512), name: z.string().trim().min(1).max(60).optional(), color: poolColorSchema.optional(), repoIds: z.array(z.string().max(512)).max(20).optional() }),
+  z.object({ type: z.literal("pool.update"), id: z.string().min(1).max(512), name: z.string().trim().min(1).max(60).optional(), color: poolColorSchema.optional(), repoIds: z.array(z.string().trim().min(1).max(512)).max(20).optional() }),
   z.object({ type: z.literal("pool.move"), id: z.string().min(1).max(512), delta: z.union([z.literal(-1), z.literal(1)]) }),
   z.object({ type: z.literal("pool.delete"), id: z.string().min(1).max(512) }),
   z.object({ type: z.literal("filter.create"), filter: savedFilterSchema.omit({ id: true }) }),

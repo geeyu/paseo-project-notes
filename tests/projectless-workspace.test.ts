@@ -14,13 +14,19 @@ import {
 } from "../shared/launch";
 import { spaceInboxRpc } from "../shared/space-checklist";
 import { writeTaxonomyRpc } from "../shared/taxonomy";
-import { ensureSpaceProject, isManagedWorkspacePath } from "../server/auto-project";
+import { ensureSpaceProject, isInternalOrManagedPath, isManagedWorkspacePath } from "../server/auto-project";
+import { ActiveAgentDirectory } from "../server/active-agents";
+import { checkPoolDeletable, cleanupDeletedPoolData } from "../server/admin/board-ops";
 import { createManagedWorkspace, LaunchService } from "../server/launch";
 import { LinkStore } from "../server/links";
 import { noteLaunchInput, orchestrationInput, resolveNoteRepoId } from "../server/orchestrate";
 import { SpaceInboxService } from "../server/space-inbox";
+import { SpacesService, SpaceStore } from "../server/spaces";
 import { BoardStore } from "../server/store";
-import { TaxonomyStore } from "../server/taxonomy";
+import { applyTaxonomyOperation, TaxonomyStore } from "../server/taxonomy";
+import { recomputeWorkspaceNeedsYou } from "../server/workspace-sync";
+import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
+import type { WorkflowConfig } from "../shared/workflows";
 import type { PluginRpcContract, RpcOutput } from "@getpaseo/plugin";
 import type { input as ZodInput } from "zod";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -377,7 +383,7 @@ describe.sequential("projectless / managed workspace end-to-end support", () => 
         expectedRevision: 0,
         operation: { type: "pool.create", name: "纯规划池", color: "blue" },
       });
-      const planningPool = tax.pools[0]!;
+      const planningPool = tax.pools.find(pool => pool.name === "纯规划池")!;
       const created = await call(writeBoardRpc, {
         projectId: INBOX_PROJECT_ID,
         requestId: "projless-pool-task-1",
@@ -441,5 +447,204 @@ describe.sequential("projectless / managed workspace end-to-end support", () => 
     } finally {
       if (typeof cleanup === "function") await cleanup();
     }
+  });
+
+  it("blocks internal plugin-data paths (reconcile/analyze) and respects POOL_UNASSIGNED_BY_USER opt-out", async () => {
+    expect(isInternalOrManagedPath(join(root, "plugin-data", "paseo-project-notes", "reconcile"))).toBe(true);
+    expect(isInternalOrManagedPath(join(root, "plugin-data", "paseo-project-notes", "analyze"))).toBe(true);
+    expect(isInternalOrManagedPath(join(root, "workspaces", "wks_12345678"))).toBe(true);
+    expect(isInternalOrManagedPath("/home/geeyu/space/code/real-project")).toBe(false);
+
+    const taxonomy = new TaxonomyStore(join(root, "data"));
+    const links = new LinkStore({ file: join(root, "data", "links.json") });
+    const boards = new BoardStore(join(root, "data"));
+    const noopPaseo = {
+      workspaces: {
+        ref: (id: string) => ({
+          refresh: async () => ({
+            id,
+            name: "reconcile",
+            title: "reconcile",
+            workspaceDirectory: join(root, "plugin-data", "paseo-project-notes", "reconcile"),
+            projectId: null,
+            internal: true,
+            metadata: {},
+          }),
+          setMetadata: async () => undefined,
+        }),
+      },
+      projects: { list: async () => ({ projects: [] }) },
+    };
+
+    const internalRes = await ensureSpaceProject(
+      { taxonomy, links, boards },
+      {
+        paseo: noopPaseo as never,
+        workspaceId: "wks_internal_reconcile",
+        cwd: join(root, "plugin-data", "paseo-project-notes", "reconcile"),
+        workspaceName: "reconcile",
+      },
+    );
+    expect(internalRes.poolId).toBeNull();
+    expect(internalRes.status).toBe("skipped");
+    expect((await taxonomy.read()).pools).toHaveLength(0);
+
+    const optedOutPaseo = {
+      workspaces: {
+        ref: (id: string) => ({
+          refresh: async () => ({
+            id,
+            name: "独立会话",
+            title: "独立会话",
+            workspaceDirectory: "/home/geeyu/space/code/real-repo",
+            projectId: "prj_real",
+            internal: false,
+            metadata: { [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: true },
+          }),
+          setMetadata: async () => undefined,
+        }),
+      },
+      projects: { list: async () => ({ projects: [{ projectId: "prj_real", projectDisplayName: "real-repo", projectRootPath: "/home/geeyu/space/code/real-repo", projectKind: "git" }] }) },
+    };
+    const optedOutRes = await ensureSpaceProject(
+      { taxonomy, links, boards },
+      {
+        paseo: optedOutPaseo as never,
+        workspaceId: "wks_user_unassigned",
+        cwd: "/home/geeyu/space/code/real-repo",
+      },
+    );
+    expect(optedOutRes.poolId).toBeNull();
+    expect(optedOutRes.status).toBe("skipped");
+  });
+
+  it("allows deleting pools with only done tasks or dangling design links, and cleans up residual data", async () => {
+    const dataDir = join(root, "pool-delete-data");
+    const taxonomy = new TaxonomyStore(dataDir);
+    const boards = new BoardStore(dataDir);
+    const links = new LinkStore({ file: join(dataDir, "links.json") });
+
+    const createdTax = await taxonomy.write(0, t => applyTaxonomyOperation(t, { type: "pool.create", name: "临时测试池", color: "blue" }));
+    const poolId = createdTax.pools[0]!.id;
+    const doneTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "done-task-in-pool",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "已完结任务", body: "", status: "done", priority: "normal", pinned: false, poolId },
+      },
+    });
+    await links.setDesignProject("dsn-dead0001/missing-on-disk", poolId);
+    await links.setSpaceProject("wks_stale_pool", poolId);
+
+    const check = await checkPoolDeletable({ poolId, boards, links, env: { PASEO_HOME: root } });
+    expect(check.deletable).toBe(true);
+    expect(check.activeTaskCount).toBe(0);
+    expect(check.activeDesignCount).toBe(0);
+
+    const cleaned = await cleanupDeletedPoolData({ poolId, boards, links, env: { PASEO_HOME: root } });
+    expect(cleaned.clearedTasks).toBe(1);
+    expect(cleaned.affectedSpaces).toContain("wks_stale_pool");
+
+    const updatedDone = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === doneTask.itemId);
+    expect(updatedDone?.poolId).toBeNull();
+    const afterLinks = await links.snapshotIndex();
+    expect(afterLinks.designsByProject.get(poolId)).toBeUndefined();
+    expect(afterLinks.spacesByProject.get(poolId)).toBeUndefined();
+  });
+
+  it("hydrates projectless agents in recomputeWorkspaceNeedsYou and ActiveAgentDirectory via agents.ref().refresh()", async () => {
+    const metadataWrites: Array<Record<string, unknown>> = [];
+    const paseo = {
+      agents: {
+        list: async () => ({ entries: [], pageInfo: { nextCursor: null, hasMore: false } }),
+        subscribe: () => () => undefined,
+        ref: (id: string) => ({
+          refresh: async () => {
+            if (id === "ag_projless_blocked") {
+              return {
+                agent: {
+                  id,
+                  workspaceId: "wks_projless_1",
+                  status: "waiting",
+                  pendingPermissions: [{ id: "perm_1" }],
+                  archivedAt: null,
+                  internal: false,
+                },
+                project: null,
+              };
+            }
+            if (id === "ag_projless_archived") {
+              return { agent: { id, workspaceId: "wks_projless_1", status: "idle", archivedAt: "2026-12-26T01:00:00.000Z" }, project: null };
+            }
+            return null;
+          },
+        }),
+      },
+      workspaces: {
+        ref: () => ({
+          setMetadata: async (patch: Record<string, unknown>) => { metadataWrites.push(patch); },
+        }),
+      },
+    };
+
+    const attention = await recomputeWorkspaceNeedsYou(paseo as never, "wks_projless_1", {
+      knownAgentIds: ["ag_projless_blocked"],
+    });
+    expect(attention).toEqual({ count: 1, needsYou: true });
+    expect(metadataWrites.at(-1)).toMatchObject({
+      [WORKSPACE_META_KEYS.NEEDS_YOU]: expect.objectContaining({ count: 1, reason: "permission" }),
+    });
+
+    const directory = new ActiveAgentDirectory();
+    const activeIds = await directory.list(paseo as never, ["ag_projless_blocked", "ag_projless_archived"]);
+    expect(activeIds?.has("ag_projless_blocked")).toBe(true);
+    expect(activeIds?.has("ag_projless_archived")).toBe(false);
+  });
+
+  it("SpacesService.ensureSpace replaces mismatched 0-repo/bound-repo Spaces and rejects archived descriptors", async () => {
+    const spaces = new SpacesService(new SpaceStore(join(root, "spaces-data")), {
+      restoreWorkspace: async () => { throw new Error("cannot restore"); },
+    });
+    let createdCount = 0;
+    const paseo = {
+      workspaces: {
+        ref: (id: string) => ({
+          refresh: async () => ({
+            id,
+            status: id === "wks_archived_old" ? "archived" : "idle",
+            archivingAt: id === "wks_archived_old" ? "2026-12-26T00:00:00.000Z" : null,
+          }),
+        }),
+      },
+    };
+    const config = {
+      version: 1,
+      space: { mode: "per-pool", isolation: "local", concurrent: 2, title: "{{pool.name}}" },
+      roles: {},
+      skills: { roots: [], default: [] },
+      workflows: { default: "direct", items: { direct: { name: "Direct", stages: [{ id: "implement", role: "orchestrator" }] } } },
+      templates: { task: "{title}", parent: "{title}", syncNote: "", analyze: "{}", designDoc: "" },
+    } as unknown as WorkflowConfig;
+
+    const first = await spaces.ensureSpace(
+      paseo as never,
+      config,
+      { key: "pool:p1", projectId: null, projectPath: null, projectKind: null, poolId: "p1", title: "纯规划", isolation: "managed" },
+      async () => ({ id: `wks_created_${++createdCount}` }),
+    );
+    expect(first.created).toBe(true);
+    expect(first.entry.workspaceId).toBe("wks_created_1");
+
+    // Switching the same pool from 0-repo (managed) to bound-repo (local) MUST NOT reuse the managed Space.
+    const second = await spaces.ensureSpace(
+      paseo as never,
+      config,
+      { key: "pool:p1", projectId: "prj_new_repo", projectPath: "/repo/new", projectKind: "git", poolId: "p1", title: "绑定仓库", isolation: "local" },
+      async () => ({ id: `wks_created_${++createdCount}` }),
+    );
+    expect(second.created).toBe(true);
+    expect(second.entry.workspaceId).toBe("wks_created_2");
+    expect(second.replacedWorkspaceId).toBe("wks_created_1");
   });
 });

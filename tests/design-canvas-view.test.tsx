@@ -287,6 +287,14 @@ describe("DesignCanvasView implementation handoff", () => {
   ])("degrades gracefully when the dashboard lookup %s", async (_label, dashboard) => {
     const external = vi.fn(async (contract: PluginRpcContract) => {
       if (contract.name === "project-notes.dashboard") return dashboard();
+      if (contract.name === "project-notes.launch-options") {
+        return {
+          projects: [],
+          providers: [{ id: "omp", label: "OMP", status: "ready", models: [{ id: "m1", label: "m1", isDefault: true }], modes: [], defaultModeId: "full" }],
+          agents: [],
+          defaults: { isolation: "local", provider: "omp", model: "m1" },
+        };
+      }
       throw new Error(`unexpected ${contract.name}`);
     });
     await mount({ rpc: external });
@@ -294,6 +302,7 @@ describe("DesignCanvasView implementation handoff", () => {
     await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
     expect(via).toBe("agent");
     expect(host.createAgent).toHaveBeenCalledTimes(1);
+    expect(host.createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: { provider: "omp/m1", modeId: "full" } }));
     expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
   });
 
@@ -345,6 +354,20 @@ describe("DesignCanvasView implementation handoff", () => {
   });
 
   it("keeps the direct agent fallback for a design without a note", async () => {
+    host.handlers.set("project-notes.launch-options", async () => ({
+      projects: [],
+      project: null,
+      providers: [{
+        id: "antigravity",
+        label: "Antigravity",
+        status: "ready",
+        error: null,
+        models: [{ id: "gemini-pro", label: "Pro", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }],
+        modes: [],
+        defaultModeId: null,
+      }],
+      agents: [],
+    }));
     const unowned: DesignLibraryEntryView = { ...entry, noteId: undefined };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
@@ -357,6 +380,7 @@ describe("DesignCanvasView implementation handoff", () => {
     await act(async () => { via = await api.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
     expect(via).toBe("agent");
     expect(host.createAgent).toHaveBeenCalledTimes(1);
+    expect(host.createAgent).toHaveBeenCalledWith(expect.objectContaining({ config: { provider: "antigravity/gemini-pro" } }));
     expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
   });
 

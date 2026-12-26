@@ -4,6 +4,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem } from "../shared/board";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import { poolColorSchema, taxonomyOperationSchema, type Pool, type TaxonomyOperation } from "../shared/taxonomy";
 import { ActionMenu, Banner, Button, IconButton, InlineInput, Spacer, fontSize, hairline, hue, radius, space, toneColor, type Hue } from "./kit";
 import { WideSheet } from "./wide-sheet";
@@ -51,12 +52,14 @@ function BoundRepoRow({ theme, repo, isDefault, canMoveUp, canMoveDown, last = f
 }
 
 /** Projects and the repositories they launch from. Includes color swatch picker, ordering, and accurate task counts (including Inbox). */
-export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, items, apply, onReorderPool, error, onDismiss }: {
+export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: {
   theme: PluginTheme; open: boolean; onClose: () => void;
   pools: readonly Pool[]; repos: readonly { id: string; name: string; path?: string }[];
   stats: { pool: Map<string, number>; totalPool?: Map<string, number> };
   /** All non-deleted board items so deleteCount includes Inbox tasks as well as todo/doing/done. */
   items?: readonly BoardItem[];
+  /** Active (non-archived) design counts per pool so pool delete warnings reflect both tasks and designs. */
+  designCounts?: ReadonlyMap<string, number>;
   apply(operation: TaxonomyOperation): Promise<boolean>;
   /** Optional fallback callback when server taxonomy schema does not yet expose `pool.move`. */
   onReorderPool?(poolId: string, delta: -1 | 1): void;
@@ -87,14 +90,31 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
   const selectedIndex = orderedPools.findIndex(pool => pool.id === (selectedPoolId ?? orderedPools[0]?.id));
   const selectedPool = selectedIndex >= 0 ? orderedPools[selectedIndex]! : null;
 
-  // Count ALL non-deleted work items (inbox + todo + doing + done + legacy idea) per pool.
+  // Project badge count: ALL non-deleted work items (inbox + todo + doing + done + legacy idea) canonically in each pool.
   const totalWorkByPool = useMemo(() => {
     if (items) {
       const map = new Map<string, number>();
       for (const item of items) {
         if (item.deletedAt !== null) continue;
         if (item.kind !== "task" && item.kind !== "idea") continue;
-        const pid = item.poolId ?? item.projectId;
+        const pid = effectiveItemPoolId(item);
+        if (!pid) continue;
+        map.set(pid, (map.get(pid) ?? 0) + 1);
+      }
+      return map;
+    }
+    return stats.totalPool ?? stats.pool;
+  }, [items, stats.totalPool, stats.pool]);
+
+  // Pre-delete blocking count aligned 100% with backend `checkPoolDeletable`:
+  // only non-deleted, non-prompt, non-done items canonically belonging to the pool block deletion.
+  const blockingWorkByPool = useMemo(() => {
+    if (items) {
+      const map = new Map<string, number>();
+      for (const item of items) {
+        if (item.deletedAt !== null || item.kind === "prompt" || item.status === "done") continue;
+        const pid = effectiveItemPoolId(item);
+        if (!pid) continue;
         map.set(pid, (map.get(pid) ?? 0) + 1);
       }
       return map;
@@ -164,7 +184,8 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
   };
 
   const deletePool = async (pool: Pool) => {
-    if (busy) return;
+    const poolBlocking = (blockingWorkByPool.get(pool.id) ?? 0) + (designCounts?.get(pool.id) ?? 0);
+    if (busy || poolBlocking > 0) return;
     setBusy(true); setLocalError(null);
     try {
       if (await apply({ type: "pool.delete", id: pool.id })) {
@@ -178,7 +199,10 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
 
   const message = localError ?? error ?? null;
   const card: object = { gap: space.md, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 };
-  const deleteCount = selectedPool ? totalWorkByPool.get(selectedPool.id) ?? 0 : 0;
+  const deleteCount = selectedPool
+    ? (blockingWorkByPool.get(selectedPool.id) ?? 0) + (designCounts?.get(selectedPool.id) ?? 0)
+    : 0;
+  const showingDeleteConfirm = Boolean(selectedPool && confirmPoolDelete === selectedPool.id);
   const addableRepos = selectedPool ? repos.filter(repo => !(selectedPool.repoIds ?? []).includes(repo.id)) : [];
 
   const renderColorSwatches = (activeColor: PoolColor, onPick: (color: PoolColor) => void, prefix: string) => (
@@ -216,7 +240,7 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
   return <WideSheet theme={theme} title={t("taxonomyUi.title")} open={open} onClose={onClose} maxWidth={860}>
     <View style={{ gap: space.md }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taxonomyUi.manageHint")}</Text>
-      {message ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
+      {message && !showingDeleteConfirm ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
 
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -238,7 +262,7 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
             const poolHue = poolColorHue(pool.color);
             const dotColor = hue(theme, poolHue, "solid");
             return <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} accessibilityState={{ selected }}
-              onPress={() => { setSelectedPoolId(pool.id); setConfirmPoolDelete(null); }}
+              onPress={() => { setSelectedPoolId(pool.id); setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }}
               style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 34, paddingHorizontal: space.sm + 2, borderRadius: radius.md,
                 borderWidth: hairline, borderColor: selected ? hue(theme, poolHue, "line") : colors.border, backgroundColor: selected ? hue(theme, poolHue, "soft") : pressed ? colors.surface2 : colors.surface0 })}>
               <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: dotColor }} />
@@ -263,7 +287,7 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
           <Button theme={theme} label={t("library.rename")} icon="Pencil" size="sm" variant="secondary" disabled={busy}
             onPress={() => { setRenamingPool(selectedPool.id); setPoolRename(selectedPool.name); setConfirmPoolDelete(null); }} />
           <Button theme={theme} label={t("library.deletePool")} icon="Trash2" tone="danger" size="sm" variant="secondary" disabled={busy}
-            onPress={() => { setConfirmPoolDelete(selectedPool.id); setRenamingPool(null); setLocalError(null); }} />
+            onPress={() => { setConfirmPoolDelete(selectedPool.id); setRenamingPool(null); setLocalError(null); onDismiss?.(); }} />
         </View>
 
         {renamingPool === selectedPool.id ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
@@ -277,9 +301,10 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
           <Banner theme={theme} tone="warning" message={deleteCount > 0
             ? t("taxonomyUi.poolDeleteWithTasks", { name: selectedPool.name, count: deleteCount })
             : t("taxonomyUi.poolDeleteEmpty", { name: selectedPool.name })} />
+          {message ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button theme={theme} label={t("board.cancel")} size="sm" onPress={() => setConfirmPoolDelete(null)} />
-            <Button theme={theme} label={t("taxonomyUi.poolDeleteConfirm")} tone="danger" size="sm" busy={busy} onPress={() => void deletePool(selectedPool)} />
+            <Button theme={theme} label={t("board.cancel")} size="sm" onPress={() => { setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }} />
+            <Button theme={theme} label={t("taxonomyUi.poolDeleteConfirm")} tone="danger" size="sm" busy={busy} disabled={busy || deleteCount > 0} onPress={() => void deletePool(selectedPool)} />
           </View>
         </View> : null}
 

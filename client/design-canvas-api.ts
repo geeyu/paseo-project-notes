@@ -32,7 +32,7 @@ import {
 import type { DesignLibraryEntryView } from "../shared/report-schema";
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../shared/reconcile";
 import { readDashboardRpc } from "../shared/board";
-import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
+import { launchOptionsRpc, orchestrateRpc, type LaunchReceipt } from "../shared/launch";
 import { workflowsReadRpc } from "../shared/workflows";
 import { implementStage } from "./workflow-form";
 import type { DashboardData } from "./sync";
@@ -69,12 +69,44 @@ export async function sendAgentQueued(paseo: QueuedAgentHost, agentId: string, t
   }
 }
 
-/** New implementation agents get the setup of the agent the user started last (same rule as design-canvas). */
-async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{ provider: string; modeId?: string }> {
-  const { entries } = await paseo.agents.list({ sort: [{ key: "created_at", direction: "desc" }], page: { limit: 20 } });
-  const agent = entries.map(entry => entry.agent).find(candidate => !candidate.internal);
-  if (!agent) return { provider: "claude" };
-  return { provider: agent.model ? `${agent.provider}/${agent.model}` : agent.provider, ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}) };
+/** New implementation agents reuse the latest non-internal agent, falling back to the first ready provider/agent from `launchOptionsRpc`. */
+async function defaultAgentConfig(
+  paseo: ReturnType<typeof usePaseo>,
+  callRpc: CallRpc,
+): Promise<{ provider: string; modeId?: string }> {
+  try {
+    const { entries } = await paseo.agents.list({ sort: [{ key: "created_at", direction: "desc" }], page: { limit: 20 } });
+    const agent = entries.map(entry => entry.agent).find(candidate => !candidate.internal);
+    if (agent) {
+      return {
+        provider: agent.model ? `${agent.provider}/${agent.model}` : agent.provider,
+        ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}),
+      };
+    }
+  } catch {
+    // Fall through to launchOptionsRpc discovery.
+  }
+  const options = await callRpc(launchOptionsRpc, {}).catch(() => null);
+  const readyProviders = (options?.providers ?? []).filter(provider => provider.status === "ready");
+  const readyIds = new Set(readyProviders.map(provider => provider.id));
+  const configuredAgent = (options?.agents ?? []).find(
+    candidate => Boolean(candidate.provider?.trim()) && (readyIds.size === 0 || readyIds.has(candidate.provider)),
+  );
+  if (configuredAgent) {
+    return {
+      provider: configuredAgent.model ? `${configuredAgent.provider}/${configuredAgent.model}` : configuredAgent.provider,
+      ...(configuredAgent.modeId ? { modeId: configuredAgent.modeId } : {}),
+    };
+  }
+  const provider = readyProviders[0] ?? options?.providers?.[0];
+  if (provider) {
+    const defaultModel = provider.models.find(model => model.isDefault) ?? provider.models[0];
+    return {
+      provider: defaultModel ? `${provider.id}/${defaultModel.id}` : provider.id,
+      ...(provider.defaultModeId ? { modeId: provider.defaultModeId } : {}),
+    };
+  }
+  throw new Error("No ready agent provider available");
 }
 
 interface NoteOrigin {
@@ -149,7 +181,7 @@ export type ExtraRpcEntry = readonly [unknown, (input: never) => Promise<unknown
 /** Binds the design canvas RPC contracts against the host surface via `useRpc`. */
 export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRpc {
   const callList = useRpc(listDesigns), callGet = useRpc(getDesign), callVersion = useRpc(getDesignVersion);
-  const callDashboard = useRpc(readDashboardRpc), callWorkflows = useRpc(workflowsReadRpc), callOrchestrate = useRpc(orchestrateRpc);
+  const callDashboard = useRpc(readDashboardRpc), callWorkflows = useRpc(workflowsReadRpc), callOrchestrate = useRpc(orchestrateRpc), callLaunchOptions = useRpc(launchOptionsRpc);
   const callAddComment = useRpc(addComment), callUpdateComment = useRpc(updateComment), callDeleteComment = useRpc(deleteComment);
   const callMarkSent = useRpc(markCommentsSent), callMoveElement = useRpc(moveElement), callEditText = useRpc(editText);
   const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
@@ -173,7 +205,7 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
       [reopenDecisionRpc, callReopenDecision], [undoReconcileDesignRpc, callUndoReconcile],
       [runDesignGate, callRunDesignGate],
       [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
-      [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate],
+      [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate], [launchOptionsRpc, callLaunchOptions],
       ...(extra ?? []),
     ]);
     return ((contract: { name: string }, input: unknown) => {
@@ -181,7 +213,7 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
       if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
       return handler(input as never);
     }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, extra]);
+  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
 }
 
 /** Shared implementation-handoff action used by both the desktop workbench and mobile viewer. */
@@ -246,7 +278,7 @@ export function useStartImplementation(
     // Same Space as the design task: a separate implementation page opens, the design stays here to look back at.
     if (workspaceId) {
       try {
-        const config = await defaultAgentConfig(current);
+        const config = await defaultAgentConfig(current, rpc);
         const agent = await current.workspaces.ref(workspaceId).agents.create({
           config,
           title: translate("implementationTitle", { title }),

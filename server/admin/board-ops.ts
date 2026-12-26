@@ -9,6 +9,7 @@ import {
   type PmProjectInput,
   type PmTaskInput,
 } from "../../shared/admin-contract";
+import { itemBelongsToPoolCanonical } from "../../shared/display-labels";
 import { designRef, isValidLinkEndpoints, parseDesignRef } from "../../shared/links";
 import {
   INBOX_PROJECT_ID,
@@ -27,8 +28,17 @@ import {
 } from "../../shared/tree";
 import { ensureSpaceProject } from "../auto-project";
 import { keyFromDirectory } from "../canvas/paths";
-import { listDesigns, updateDesignMeta } from "../design-library";
+import {
+  designLibraryRoot,
+  listDesigns,
+  readDesignMeta,
+  REPORT_LIBRARY_KEY,
+  updateDesignKeyMeta,
+  updateDesignMeta,
+  type DesignMeta,
+} from "../design-library";
 import type { LinkStore } from "../links";
+import type { BoardStore } from "../store";
 import { applyTaxonomyOperation } from "../taxonomy";
 import { syncWorkspaceMetadataSafe } from "../workspace-sync";
 import { createDesign } from "./design-ops";
@@ -133,6 +143,168 @@ export async function syncSingleTaskDesignsToPool(
   return updated;
 }
 
+export interface PoolDeletableCheckInput {
+  poolId: string;
+  boards: Pick<BoardStore, "readAll">;
+  links: Pick<LinkStore, "snapshotIndex">;
+  env?: Record<string, string | undefined>;
+}
+
+export interface PoolDeletableCheckResult {
+  deletable: boolean;
+  hasActiveTasks: boolean;
+  hasActiveDesigns: boolean;
+  activeTaskCount: number;
+  activeDesignCount: number;
+  affectedSpaces: string[];
+}
+
+function normalizeNullableId(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Unified pre-delete safety check shared by `AdminService.mutateProject` and `writeTaxonomyRpc`:
+ * - Counts ONLY non-deleted, non-prompt, non-done tasks belonging to `poolId`
+ *   (items explicitly moved out via `poolId: null` are excluded even when legacy `projectId === poolId`).
+ * - Counts ONLY non-archived designs that physically exist on disk (archived or dangling `design_project`
+ *   edges never lock an empty pool from deletion).
+ * - Fail-closed: propagates storage/disk read errors from `boards.readAll()`, `links.snapshotIndex()`,
+ *   and `listDesigns()` rather than silently returning empty arrays.
+ */
+export async function checkPoolDeletable(input: PoolDeletableCheckInput): Promise<PoolDeletableCheckResult> {
+  const { poolId, boards, links, env = process.env } = input;
+  const root = designLibraryRoot(env);
+  const [snapshots, linkIndex, diskDesigns, designMeta] = await Promise.all([
+    boards.readAll(),
+    links.snapshotIndex(),
+    listDesigns({ root }),
+    readDesignMeta(env).catch((): Record<string, DesignMeta> => ({})),
+  ]);
+
+  let activeTaskCount = 0;
+  for (const board of snapshots) {
+    for (const item of board.items) {
+      if (item.deletedAt !== null || item.kind === "prompt" || item.status === "done") continue;
+      if (itemBelongsToPoolCanonical(item, poolId)) activeTaskCount += 1;
+    }
+  }
+
+  const diskDesignRefs = new Set<string>();
+  for (const entry of diskDesigns) {
+    if (entry.key === REPORT_LIBRARY_KEY) continue;
+    diskDesignRefs.add(designRef(entry.key, entry.slug));
+  }
+
+  const candidateDesignRefs = new Set<string>(linkIndex.designsByProject.get(poolId) ?? []);
+  for (const entry of diskDesigns) {
+    if (entry.key === REPORT_LIBRARY_KEY) continue;
+    const ref = designRef(entry.key, entry.slug);
+    if (linkIndex.projectByDesign.has(ref)) continue;
+    const entryMeta = designMeta[ref];
+    const folderPool = designMeta[entry.key]?.poolId;
+    const effectivePool = entryMeta?.poolId !== undefined ? entryMeta.poolId : folderPool;
+    if (effectivePool === poolId) candidateDesignRefs.add(ref);
+  }
+
+  let activeDesignCount = 0;
+  for (const ref of candidateDesignRefs) {
+    if (!diskDesignRefs.has(ref)) continue;
+    if (designMeta[ref]?.archived) continue;
+    activeDesignCount += 1;
+  }
+
+  const hasActiveTasks = activeTaskCount > 0;
+  const hasActiveDesigns = activeDesignCount > 0;
+  const affectedSpaces = [...(linkIndex.spacesByProject.get(poolId) ?? [])];
+  return {
+    deletable: !hasActiveTasks && !hasActiveDesigns,
+    hasActiveTasks,
+    hasActiveDesigns,
+    activeTaskCount,
+    activeDesignCount,
+    affectedSpaces,
+  };
+}
+
+export interface CleanupDeletedPoolDataInput {
+  poolId: string;
+  boards: Pick<BoardStore, "readAll" | "write">;
+  links: Pick<LinkStore, "snapshotIndex" | "unlink">;
+  env?: Record<string, string | undefined>;
+}
+
+export interface CleanupDeletedPoolDataResult {
+  clearedTasks: number;
+  clearedDesigns: number;
+  affectedSpaces: string[];
+}
+
+/**
+ * Cleans up residual references after a pool is deleted from `taxonomy.json`:
+ * 1. Clears `poolId: null` on remaining non-deleted (`done`) tasks canonically belonging to `poolId`
+ *    (covering legacy items where `poolId === undefined && projectId === poolId`). Soft-deleted items
+ *    are left untouched to avoid any risk of resurrecting deleted tasks via multi-step restore/update/delete.
+ * 2. Removes residual `design_project` and `space_project` edges and clears `poolId: null` in `design-meta.json`.
+ */
+export async function cleanupDeletedPoolData(
+  input: CleanupDeletedPoolDataInput,
+): Promise<CleanupDeletedPoolDataResult> {
+  const { poolId, boards, links, env = process.env } = input;
+  const [snapshots, linkIndex, designMeta] = await Promise.all([
+    boards.readAll().catch(() => []),
+    links.snapshotIndex().catch(() => null),
+    readDesignMeta(env).catch((): Record<string, DesignMeta> => ({})),
+  ]);
+
+  let clearedTasks = 0;
+  for (const board of snapshots) {
+    for (const item of board.items) {
+      if (item.kind === "prompt" || item.deletedAt !== null) continue;
+      if (!itemBelongsToPoolCanonical(item, poolId)) continue;
+      const written = await boards.write({
+        projectId: board.projectId,
+        requestId: `pool-del-clear-${randomUUID()}`,
+        operation: {
+          type: "update",
+          id: item.id,
+          expectedRevision: item.revision,
+          fields: { poolId: null },
+        },
+      }).catch(() => null);
+      if (written) clearedTasks += 1;
+    }
+  }
+
+  const affectedSpaces = [...(linkIndex?.spacesByProject.get(poolId) ?? [])];
+  const designRefsToClear = new Set<string>(linkIndex?.designsByProject.get(poolId) ?? []);
+  const folderKeysToClear = new Set<string>();
+  for (const [metaKey, entry] of Object.entries(designMeta)) {
+    if (entry.poolId !== poolId) continue;
+    if (metaKey.includes("/")) designRefsToClear.add(metaKey);
+    else folderKeysToClear.add(metaKey);
+  }
+
+  await links.unlink({ relation: "design_project", toType: "project", toId: poolId }).catch(() => undefined);
+  await links.unlink({ relation: "space_project", toType: "project", toId: poolId }).catch(() => undefined);
+
+  let clearedDesigns = 0;
+  for (const ref of designRefsToClear) {
+    const parsed = parseDesignRef(ref);
+    if (!parsed) continue;
+    await updateDesignMeta(parsed.key, parsed.slug, { poolId: null }, env).catch(() => undefined);
+    clearedDesigns += 1;
+  }
+  for (const folderKey of folderKeysToClear) {
+    await updateDesignKeyMeta(folderKey, { poolId: null }, env).catch(() => undefined);
+    clearedDesigns += 1;
+  }
+
+  return { clearedTasks, clearedDesigns, affectedSpaces };
+}
+
 function renderTemplateVars(template: string, vars: Record<string, string>): { rendered: string; missing: string[] } {
   const missing = new Set<string>();
   const rendered = template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, rawKey: string) => {
@@ -169,7 +341,7 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
     let wsCwd: string | null = workspaceId === ctx.workspaceId ? (ctx.cwd ?? null) : null;
     if (!wsRepoId || !wsName || !wsCwd) {
       const live = await runtime.loadWorkspaces().catch(() => []);
-      const hit = live.find(w => w.workspaceId === workspaceId);
+      const hit = live.find(w => w.workspaceId === workspaceId && w.status !== "internal" && w.status !== "archived");
       if (hit) {
         wsRepoId ??= hit.projectId ?? null;
         wsName ??= hit.name ?? null;
@@ -234,28 +406,52 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
         ...(input.repoIds !== undefined ? { repoIds: input.repoIds } : {}),
       }),
     );
+    if (input.repoIds !== undefined && runtime.onPoolUpdated) {
+      await runtime.onPoolUpdated(input.id, input.repoIds, ctx.paseo).catch(() => undefined);
+    }
     runtime.stateBus?.emit("*", "board");
     return { project: next.pools.find(p => p.id === input.id), revision: next.revision };
   }
   // delete
   if (!current.pools.some(p => p.id === input.id)) throw new AdminError("NOT_FOUND", `Project not found: ${input.id}`);
-  const [items, linkIndex] = await Promise.all([allItems(runtime), runtime.links.snapshotIndex()]);
-  const hasTasks = items.some(item => item.deletedAt === null && item.kind === "task" && (item.poolId ?? item.projectId) === input.id);
-  const hasDesigns = (linkIndex.designsByProject.get(input.id)?.length ?? 0) > 0;
-  if (hasTasks || hasDesigns) {
+  const check = await checkPoolDeletable({
+    poolId: input.id,
+    boards: runtime.boards,
+    links: runtime.links,
+    env: runtime.env,
+  });
+  if (!check.deletable) {
     throw new AdminError("PROJECT_IN_USE", `Project ${input.id} still has active tasks or linked designs`);
   }
   const next = await runtime.taxonomy.write(current.revision, value =>
     applyTaxonomyOperation(value, { type: "pool.delete", id: input.id }),
   );
-  const affectedSpaces = [...(linkIndex.spacesByProject.get(input.id) ?? [])];
-  await runtime.links.unlink({ relation: "space_project", toType: "project", toId: input.id }).catch(() => undefined);
+  const cleanup = await cleanupDeletedPoolData({
+    poolId: input.id,
+    boards: runtime.boards,
+    links: runtime.links,
+    env: runtime.env,
+  });
+  const affectedSpaces = [...new Set([...check.affectedSpaces, ...cleanup.affectedSpaces])];
   if (ctx.paseo && affectedSpaces.length > 0) {
     for (const wsId of affectedSpaces) {
       void syncWorkspaceMetadataSafe(ctx.paseo, wsId, { [WORKSPACE_META_KEYS.POOL_ID]: null }).catch(() => undefined);
     }
   }
+  if (runtime.onPoolDeleted) {
+    await runtime.onPoolDeleted(input.id, ctx.paseo).catch(() => undefined);
+  } else {
+    await runtime.spaces.update(file => {
+      for (const [key, entry] of Object.entries(file.entries)) {
+        if (key === `pool:${input.id}` || entry.poolId === input.id) {
+          delete file.entries[key];
+        }
+      }
+    }).catch(() => undefined);
+  }
   runtime.stateBus?.emit(affectedSpaces.length > 0 ? [...affectedSpaces, "*"] : "*", "link");
+  if (cleanup.clearedTasks > 0) runtime.stateBus?.emit("*", "board");
+  if (cleanup.clearedDesigns > 0) runtime.stateBus?.emit("*", "design");
   return { deleted: input.id, revision: next.revision };
 }
 
@@ -294,8 +490,9 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     let tax = await runtime.taxonomy.read().catch(() => null);
     let poolId: string | null = null;
     if (input.projectId !== undefined) {
-      poolId = input.projectId === "unassigned" ? null : (input.projectId ?? null);
-      if (poolId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === poolId)) {
+      const normalized = normalizeNullableId(input.projectId);
+      poolId = !normalized || normalized === "unassigned" ? null : normalized;
+      if (poolId && tax && !tax.pools.some(p => p.id === poolId)) {
         throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${poolId}. Valid ids: ${tax.pools.map(p => p.id).join(", ")}`);
       }
     } else if (parentTask?.poolId) {
@@ -304,7 +501,7 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       poolId = await runtime.links.spaceProjectOf(ctx.workspaceId).catch(() => null);
       if (!poolId) {
         const live = await runtime.loadWorkspaces().catch(() => []);
-        const hit = live.find(w => w.workspaceId === ctx.workspaceId);
+        const hit = live.find(w => w.workspaceId === ctx.workspaceId && w.status !== "internal" && w.status !== "archived");
         const ensured = await ensureSpaceProject(
           {
             taxonomy: runtime.taxonomy,
@@ -333,7 +530,7 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       }
     }
 
-    let repoId = input.repoId ?? parentTask?.repoId ?? null;
+    let repoId = (input.repoId !== undefined ? normalizeNullableId(input.repoId) : null) ?? parentTask?.repoId ?? null;
     if (!repoId && poolId) {
       const pool = tax?.pools.find(p => p.id === poolId);
       repoId = pool?.repoIds[0] ?? null;
@@ -660,10 +857,11 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       patch.parentId = nextParent;
     }
     if (input.projectId !== undefined) {
-      const nextPoolId = input.projectId === "unassigned" ? null : input.projectId;
+      const normalized = normalizeNullableId(input.projectId);
+      const nextPoolId = !normalized || normalized === "unassigned" ? null : normalized;
       checkLock("poolId", nextPoolId !== (existing.poolId ?? null));
       const tax = await runtime.taxonomy.read().catch(() => null);
-      if (nextPoolId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === nextPoolId)) {
+      if (nextPoolId && tax && !tax.pools.some(p => p.id === nextPoolId)) {
         throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${nextPoolId}`);
       }
       patch.poolId = nextPoolId;
@@ -674,7 +872,11 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
         }
       }
     }
-    if (input.repoId !== undefined) { checkLock("repoId", input.repoId !== (existing.repoId ?? null)); patch.repoId = input.repoId; }
+    if (input.repoId !== undefined) {
+      const nextRepoId = normalizeNullableId(input.repoId);
+      checkLock("repoId", nextRepoId !== (existing.repoId ?? null));
+      patch.repoId = nextRepoId;
+    }
     if (input.status !== undefined) {
       checkLock("status", input.status !== existing.status);
       patch.status = input.status;
@@ -742,7 +944,10 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
       pinned: input.pinned,
       tags: input.tags ?? [],
       parentId: null,
-      poolId: input.projectId === "unassigned" ? null : (input.projectId ?? null),
+      poolId: (() => {
+        const normalized = normalizeNullableId(input.projectId);
+        return !normalized || normalized === "unassigned" ? null : normalized;
+      })(),
       lastActor: actor,
     });
     const written = await runtime.boards.write({ projectId: INBOX_PROJECT_ID, requestId, operation: { type: "create", fields } });
@@ -767,14 +972,15 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
     if (!isInboxIdeaNode(idea)) {
       throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
     }
-    const targetProjectId = input.projectId !== undefined
-      ? (input.projectId === "unassigned" ? null : input.projectId)
+    const normalizedTarget = input.projectId !== undefined ? normalizeNullableId(input.projectId) : undefined;
+    const targetProjectId = normalizedTarget !== undefined
+      ? (!normalizedTarget || normalizedTarget === "unassigned" ? null : normalizedTarget)
       : (idea.poolId ?? null);
 
     if (!input.keepIdea) {
       // Unified Notion WorkNode model: in-place transition inbox -> todo preserving the exact same UUID.
       const tax = await runtime.taxonomy.read().catch(() => null);
-      if (targetProjectId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === targetProjectId)) {
+      if (targetProjectId && tax && !tax.pools.some(p => p.id === targetProjectId)) {
         throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${targetProjectId}`);
       }
       const nextPool = targetProjectId ? tax?.pools.find(p => p.id === targetProjectId) : undefined;
@@ -923,7 +1129,7 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
     }
     const extraDesignRefs: string[] = [];
     const workspaces = await runtime.loadWorkspaces().catch(() => []);
-    const ws = workspaces.find(w => w.workspaceId === input.workspaceId);
+    const ws = workspaces.find(w => w.workspaceId === input.workspaceId && w.status !== "internal");
     const cwd = ws?.cwd ?? (ctx.workspaceId === input.workspaceId ? ctx.cwd : null);
     if (cwd) {
       const wsKey = keyFromDirectory(cwd);

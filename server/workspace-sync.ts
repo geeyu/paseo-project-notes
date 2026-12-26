@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import pLimit from "p-limit";
 import { z } from "zod";
 import { t } from "../shared/i18n";
 import type { BoardItem } from "../shared/schema";
@@ -13,6 +14,7 @@ import {
   type SpaceTaskStats,
 } from "../shared/space-checklist-schema";
 import { keyFromDirectory } from "./canvas/paths";
+import { fetchDaemonWorkspace } from "./daemon-rpc";
 import type { LinkStore } from "./links";
 import type { BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
@@ -40,6 +42,9 @@ export interface PaseoWorkspaceSyncHost {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     list?: (options?: any) => Promise<unknown> | unknown;
     ref?: (agentId: string) => {
+      current?: () => unknown;
+      refresh?: () => Promise<unknown> | unknown;
+      get?: () => Promise<unknown> | unknown;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       setMetadata?: (patch: Record<string, any>) => Promise<unknown> | unknown;
       timeline?: {
@@ -93,6 +98,9 @@ const workspaceOpQueues = new Map<string, Promise<unknown>>();
 /** Bounded in-memory cache of workspaces whose pending project action outbox was confirmed empty or flushed. */
 const MAX_FLUSHED_PENDING_CACHE = 512;
 const flushedPendingActionWorkspaces = new Set<string>();
+/** Bounded in-memory set of consumed pending action IDs preventing replay across concurrent hooks. */
+const MAX_CONSUMED_ACTION_IDS = 512;
+const consumedPendingActionIds = new Set<string>();
 
 function markPendingActionFlushed(workspaceId: string): void {
   const key = workspaceId.trim();
@@ -102,6 +110,17 @@ function markPendingActionFlushed(workspaceId: string): void {
   if (flushedPendingActionWorkspaces.size > MAX_FLUSHED_PENDING_CACHE) {
     const oldest = flushedPendingActionWorkspaces.values().next().value;
     if (oldest !== undefined) flushedPendingActionWorkspaces.delete(oldest);
+  }
+}
+
+function rememberConsumedActionId(actionId: string): void {
+  const key = actionId.trim();
+  if (!key) return;
+  consumedPendingActionIds.delete(key);
+  consumedPendingActionIds.add(key);
+  if (consumedPendingActionIds.size > MAX_CONSUMED_ACTION_IDS) {
+    const oldest = consumedPendingActionIds.values().next().value;
+    if (oldest !== undefined) consumedPendingActionIds.delete(oldest);
   }
 }
 
@@ -118,6 +137,7 @@ export function isPendingActionFlushed(workspaceId: string): boolean {
 
 export function clearPendingActionFlushCache(): void {
   flushedPendingActionWorkspaces.clear();
+  consumedPendingActionIds.clear();
 }
 
 export function enqueueWorkspaceOp<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
@@ -374,61 +394,106 @@ function parseAgentNeedsMeta(metadata: unknown): { reason?: string; count?: numb
   return { reason, count };
 }
 
+export interface RecomputeWorkspaceNeedsYouOptions {
+  onAgentInspected?: (info: { agentId: string; livePermissionCount: number }) => void;
+  /** Additional candidate agent IDs for this Space (e.g. projectless agents omitted from plugin `agents.list()`). */
+  knownAgentIds?: Iterable<string>;
+  /**
+   * When true, allows clearing `WORKSPACE_META_KEYS.NEEDS_YOU` to `null` even when `agents.list()` and
+   * `knownAgentIds` yield zero verified active agents (e.g. explicit clear after resolving the last known blocker).
+   */
+  allowClearWhenEmpty?: boolean;
+}
+
 /**
  * Recomputes a Space's aggregate `needsYou` pending count from live non-archived top-level agents
- * and writes `WORKSPACE_META_KEYS.NEEDS_YOU` (`null` when 0).
+ * and writes `WORKSPACE_META_KEYS.NEEDS_YOU` (`null` when 0 and at least one active agent was verified
+ * or `allowClearWhenEmpty === true`).
  */
 export async function recomputeWorkspaceNeedsYou(
   paseo: PaseoWorkspaceSyncHost | undefined,
   workspaceId: string,
-  options?: { onAgentInspected?: (info: { agentId: string; livePermissionCount: number }) => void },
+  options?: RecomputeWorkspaceNeedsYouOptions,
 ): Promise<{ count: number; needsYou: boolean }> {
   const wsId = workspaceId.trim();
-  if (!wsId || !isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.list !== "function") {
+  const agents = isRecord(paseo) && isRecord(paseo.agents)
+    ? (paseo.agents as NonNullable<PaseoWorkspaceSyncHost["agents"]>)
+    : null;
+  if (!wsId) {
+    return { count: 0, needsYou: false };
+  }
+  const listFn = agents && typeof agents.list === "function" ? agents.list : null;
+  const refFn = agents && typeof agents.ref === "function" ? agents.ref : null;
+  if (!listFn && !refFn) {
+    if (options?.allowClearWhenEmpty === true) {
+      await syncWorkspaceMetadataSafe(paseo, wsId, {
+        [WORKSPACE_META_KEYS.NEEDS_YOU]: null,
+      });
+    }
     return { count: 0, needsYou: false };
   }
 
-  let listed: unknown;
-  try {
-    listed = await withTimeout(
-      Promise.resolve(
-        paseo.agents.list({
-          workspaceId: wsId,
-          filter: { workspaceId: wsId, includeArchived: false },
-          page: { limit: 200 },
-        }),
-      ),
-      2_500,
-    );
-  } catch {
+  let rawList: unknown[] | null = null;
+  if (listFn) {
+    try {
+      const listed = await withTimeout(
+        Promise.resolve(
+          listFn.call(agents, {
+            workspaceId: wsId,
+            filter: { workspaceId: wsId, includeArchived: false },
+            page: { limit: 200 },
+          }),
+        ),
+        2_500,
+      );
+      rawList = isRecord(listed)
+        ? (Array.isArray(listed.entries) ? listed.entries : Array.isArray(listed.agents) ? listed.agents : null)
+        : Array.isArray(listed)
+          ? listed
+          : null;
+    } catch {
+      rawList = null;
+    }
+  }
+
+  if (!rawList && (!refFn || !options?.knownAgentIds)) {
+    if (options?.allowClearWhenEmpty === true) {
+      await syncWorkspaceMetadataSafe(paseo, wsId, {
+        [WORKSPACE_META_KEYS.NEEDS_YOU]: null,
+      });
+    }
     return { count: 0, needsYou: false };
   }
 
-  const rawList = isRecord(listed)
-    ? (Array.isArray(listed.entries) ? listed.entries : Array.isArray(listed.agents) ? listed.agents : null)
-    : Array.isArray(listed)
-      ? listed
-      : null;
-
-  if (!rawList) return { count: 0, needsYou: false };
-
+  const seenAgentIds = new Set<string>();
   let permissionCount = 0;
   let errorCount = 0;
+  let verifiedActiveAgents = 0;
 
-  for (const rawEntry of rawList) {
-    if (!isRecord(rawEntry)) continue;
+  const inspectAgent = (rawEntry: unknown, fallbackId?: string): void => {
+    if (!isRecord(rawEntry)) return;
     const agent = isRecord(rawEntry.agent) ? rawEntry.agent : rawEntry;
+    const inspectedAgentId = nonEmptyString(agent.id) ?? (fallbackId ? nonEmptyString(fallbackId) : null);
+    if (inspectedAgentId) {
+      if (seenAgentIds.has(inspectedAgentId)) return;
+      seenAgentIds.add(inspectedAgentId);
+    }
     const agentWsId = nonEmptyString(agent.workspaceId);
-    if (agentWsId && agentWsId !== wsId) continue;
-    if (agent.archivedAt || agent.background || agent.parentAgentId) continue;
+    if (agentWsId && agentWsId !== wsId) return;
+    if (agent.archivedAt || agent.background || agent.parentAgentId) return;
     const labels = isRecord(agent.labels) ? agent.labels : null;
-    if (labels?.["paseo.parent-agent-id"]) continue;
+    if (labels?.["paseo.parent-agent-id"]) return;
 
-    const pendingLen = Array.isArray(agent.pendingPermissions) ? agent.pendingPermissions.length : 0;
-    const pendingNum =
+    verifiedActiveAgents += 1;
+
+    const pendingList = Array.isArray(agent.pendingPermissions) ? agent.pendingPermissions : null;
+    const pendingNumRaw =
       typeof agent.pendingPermissionCount === "number" && Number.isFinite(agent.pendingPermissionCount)
         ? clampNeedsCount(agent.pendingPermissionCount)
-        : 0;
+        : null;
+    const hasExplicitPending = pendingList !== null || pendingNumRaw !== null;
+    const pendingLen = pendingList ? pendingList.length : 0;
+    const pendingNum = pendingNumRaw ?? 0;
     const status = nonEmptyString(agent.status);
     const attention = nonEmptyString(agent.attentionReason) ?? nonEmptyString(agent.attention);
     const meta = parseAgentNeedsMeta(agent.metadata);
@@ -439,14 +504,17 @@ export async function recomputeWorkspaceNeedsYou(
       pendingLen > 0
       || pendingNum > 0
       || status === "waiting_permission"
+      || status === "waiting"
       || attention === "permission";
     const livePermissionCount = liveWaitingPermission ? Math.max(1, pendingLen, pendingNum) : 0;
-    const inspectedAgentId = nonEmptyString(agent.id);
-    if (inspectedAgentId && options?.onAgentInspected) {
+    // Distinguish "host omitted pendingPermissions" (e.g. agents.list summary) from explicit `pendingPermissions: []`:
+    // only report `livePermissionCount === 0` when the host explicitly provided a pending-permissions field.
+    if (inspectedAgentId && options?.onAgentInspected && (liveWaitingPermission || hasExplicitPending)) {
       options.onAgentInspected({ agentId: inspectedAgentId, livePermissionCount });
     }
 
-    const waitingPermission = liveWaitingPermission || metaPerm;
+    const explicitZeroLivePermissions = hasExplicitPending && !liveWaitingPermission;
+    const waitingPermission = liveWaitingPermission || (!explicitZeroLivePermissions && metaPerm);
     if (waitingPermission) {
       permissionCount += Math.max(1, pendingLen, pendingNum, metaPerm ? (meta?.count ?? 0) : 0);
     }
@@ -459,22 +527,78 @@ export async function recomputeWorkspaceNeedsYou(
     if (errored) {
       errorCount += 1;
     }
+  };
+
+  for (const rawEntry of rawList ?? []) {
+    inspectAgent(rawEntry);
+  }
+
+  // Hydrate known agent IDs absent from `agents.list()` (e.g. projectless agents on Paseo 0.22.4 plugin connections).
+  if (refFn && options?.knownAgentIds) {
+    const missingIds: string[] = [];
+    const queued = new Set<string>();
+    for (const rawId of options.knownAgentIds) {
+      const id = nonEmptyString(rawId);
+      if (!id || seenAgentIds.has(id) || queued.has(id)) continue;
+      queued.add(id);
+      missingIds.push(id);
+      if (missingIds.length >= 20) break;
+    }
+    if (missingIds.length > 0) {
+      const limit = pLimit(6);
+      const hydrated = await Promise.all(
+        missingIds.map(id =>
+          limit(async () => {
+            try {
+              const handle = refFn.call(agents, id);
+              if (!isRecord(handle)) return null;
+              const read =
+                typeof handle.refresh === "function"
+                  ? handle.refresh
+                  : typeof handle.get === "function"
+                    ? handle.get
+                    : null;
+              if (!read) return null;
+              const raw = await withTimeout(Promise.resolve(read.call(handle)), 1_500);
+              if (!isRecord(raw)) return null;
+              return { id, raw };
+            } catch {
+              return null;
+            }
+          }),
+        ),
+      );
+      for (const entry of hydrated) {
+        if (entry) inspectAgent(entry.raw, entry.id);
+      }
+    }
+  }
+
+  if (!rawList && verifiedActiveAgents === 0 && options?.allowClearWhenEmpty !== true) {
+    return { count: 0, needsYou: false };
   }
 
   const count = clampNeedsCount(permissionCount + errorCount);
-  const nowIso = new Date().toISOString();
-  await syncWorkspaceMetadataSafe(paseo, wsId, {
-    [WORKSPACE_META_KEYS.NEEDS_YOU]:
-      count > 0
-        ? spaceNeedsYouMetaSchema.parse({
-            count,
-            reason: permissionCount > 0 ? "permission" : "error",
-            at: nowIso,
-          })
-        : null,
-  });
+  if (count > 0) {
+    const nowIso = new Date().toISOString();
+    await syncWorkspaceMetadataSafe(paseo, wsId, {
+      [WORKSPACE_META_KEYS.NEEDS_YOU]: spaceNeedsYouMetaSchema.parse({
+        count,
+        reason: permissionCount > 0 ? "permission" : "error",
+        at: nowIso,
+      }),
+    });
+    return { count, needsYou: true };
+  }
 
-  return { count, needsYou: count > 0 };
+  // Never blindly wipe existing NEEDS_YOU when `agents.list()` returned 0 entries and no knownAgentId was verified.
+  if (verifiedActiveAgents > 0 || options?.allowClearWhenEmpty === true) {
+    await syncWorkspaceMetadataSafe(paseo, wsId, {
+      [WORKSPACE_META_KEYS.NEEDS_YOU]: null,
+    });
+  }
+
+  return { count: 0, needsYou: false };
 }
 
 /** Persists or clears `WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION` on a workspace. */
@@ -504,11 +628,12 @@ async function readWorkspaceMetadata(
     return isRecord(raw.metadata) ? raw.metadata : null;
   };
 
+  let directMeta: Record<string, unknown> | null = null;
   try {
     if (typeof workspaces.ref === "function") {
       const handle = workspaces.ref(workspaceId);
       if (isRecord(handle)) {
-        const directMeta =
+        directMeta =
           (typeof handle.current === "function" ? extractMeta(handle.current()) : null)
           ?? (isRecord(handle.metadata) ? handle.metadata : null);
         if (directMeta && directMeta[WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION] != null) {
@@ -521,8 +646,10 @@ async function readWorkspaceMetadata(
             return refreshedMeta;
           }
           if (refreshedMeta) return refreshedMeta;
+          if (isRecord(refreshed) && refreshed.metadata === undefined) {
+            return directMeta ?? {};
+          }
         }
-        if (directMeta) return directMeta;
       }
     }
 
@@ -530,18 +657,26 @@ async function readWorkspaceMetadata(
       const got = await withTimeout(Promise.resolve(workspaces.get(workspaceId)), 1_500).catch(() => null);
       const gotMeta = extractMeta(got);
       if (gotMeta) return gotMeta;
+      if (isRecord(got) && got.metadata === undefined) return {};
     }
 
     if (typeof workspaces.list === "function") {
       const listed = await withTimeout(Promise.resolve(workspaces.list({ page: { limit: 200 } })), 1_500).catch(() => null);
       const entries = isRecord(listed) && Array.isArray(listed.entries) ? listed.entries : [];
       const found = entries.find(entry => isRecord(entry) && nonEmptyString(entry.id) === workspaceId);
-      return extractMeta(found);
+      const foundMeta = extractMeta(found);
+      if (foundMeta) return foundMeta;
     }
+
+    // Fallback to loopback daemon WS when plugin `ref().refresh()` returned null (projectless Spaces on Paseo 0.22.x).
+    const daemonSnap = await fetchDaemonWorkspace(workspaceId).catch(() => null);
+    const daemonMeta = extractMeta(daemonSnap);
+    if (daemonMeta) return daemonMeta;
+    if (daemonSnap && daemonSnap.metadata === undefined) return directMeta ?? {};
   } catch {
-    return null;
+    return directMeta;
   }
-  return null;
+  return directMeta;
 }
 
 /**
@@ -578,6 +713,13 @@ export async function flushPendingProjectAction(deps: {
         return false;
       }
       const payload = parsed.data;
+      const actionKey =
+        payload.actionId
+        ?? `${wsId}:${payload.createdAt}:${payload.kind}:${payload.targetPoolId ?? ""}:${payload.targetPoolName}`;
+      if (consumedPendingActionIds.has(actionKey)) {
+        shouldClear = true;
+        return false;
+      }
 
       const nowMs = (deps.now ?? Date.now)();
       const createdMs = Date.parse(payload.createdAt);
@@ -649,6 +791,7 @@ export async function flushPendingProjectAction(deps: {
 
       const emitted = await emitProjectActionTimelineCard(deps.paseo, agentId, cardData);
       if (emitted) {
+        rememberConsumedActionId(actionKey);
         shouldClear = true;
       }
       return emitted;

@@ -4,6 +4,7 @@ import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
+import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import type { NeedsYouItem } from "../shared/space-checklist";
 import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
@@ -11,7 +12,7 @@ import { basename, filePathFromLink } from "../shared/files";
 import { Button, IconButton, ProjectMark, StatusDot, Tabs, control, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
-import type { DesignStatus } from "../shared/launch";
+import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
 import { StatusGlyph, StatusSegmented } from "./primitives/task-status";
 import { PAGE_PILL_TONES, pagePillState, type NotesFilters, type PagePillState } from "./store";
 
@@ -470,9 +471,11 @@ interface ActiveFilter { key: string; label: string; clear: Partial<NotesFilters
 
 export function activeFilterList(filters: Pick<NotesFilters, "poolId" | "workType" | "priority">, pools: readonly { id: string; name: string }[]): ActiveFilter[] {
   const list: ActiveFilter[] = [];
-  if (filters.poolId !== null) {
-    const name = pools.find(pool => pool.id === filters.poolId)?.name ?? filters.poolId;
-    list.push({ key: "pool", label: t("filters.chipLabel", { name: t("filters.groupPool"), value: name }), clear: { poolId: null } });
+  if (filters.poolId !== null && filters.poolId !== INBOX_PROJECT_ID && filters.poolId !== NO_REPO_ID) {
+    const matched = pools.find(pool => pool.id === filters.poolId);
+    if (matched?.name) {
+      list.push({ key: "pool", label: t("filters.chipLabel", { name: t("filters.groupPool"), value: matched.name }), clear: { poolId: null } });
+    }
   }
   if (filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: "all" } });
   if (filters.priority === "high") list.push({ key: "priority", label: t("filters.chipLabel", { name: t("filters.groupPriority"), value: t("ui.priority") }), clear: { priority: "all" } });
@@ -503,34 +506,38 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss
   const renderChip = (entry: NeedsYouItem) => {
     const meta = kindMeta(entry.kind);
     const canDismiss = Boolean(onDismiss && entry.designKey && entry.designSlug);
+    const isDesignBlocker = entry.kind === "decision" || entry.kind === "design_review" || entry.kind === "dev_sync";
+    const displayTitle = isDesignBlocker
+      ? sanitizeDesignLabel({ title: entry.title, slug: entry.designSlug, key: entry.designKey }, t("boot.designLabel"))
+      : sanitizeDisplayTitle(entry.title) ?? sanitizeDisplayTitle(entry.subtitle) ?? t("boot.unnamedAgent");
     return <View key={entry.id} style={{
       flexDirection: "row", alignItems: "center",
-      minHeight: compact ? 32 : 26, borderRadius: radius.full,
+      minHeight: compact ? 34 : 28, borderRadius: radius.full,
       borderWidth: hairline, borderColor: toneColor(theme, meta.tone, "line"),
       backgroundColor: colors.surface0, maxWidth: compact ? 300 : 320, flexShrink: 0, overflow: "hidden",
     }}>
       <Pressable testID={`needs-you-item-${entry.id}`} accessibilityRole="button"
-        accessibilityLabel={`${entry.title} - ${t("cockpit.needsYouJump")}`}
+        accessibilityLabel={`${displayTitle} - ${t("cockpit.needsYouJump")}`}
         hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
         onPress={() => onJump(entry)}
         style={state => ({
           flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0,
-          minHeight: compact ? 32 : 26, paddingLeft: compact ? 10 : 9, paddingRight: canDismiss ? 6 : (compact ? 10 : 9),
+          minHeight: compact ? 34 : 28, paddingVertical: 4, paddingLeft: compact ? 10 : 9, paddingRight: canDismiss ? 6 : (compact ? 10 : 9),
           backgroundColor: hover(state).pressed ? colors.surface2 : "transparent",
         })}>
         <Icon name={meta.icon} size={13} color={toneColor(theme, meta.tone, "mark")} />
-        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{entry.title}</Text>
+        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16, fontWeight: "500" }}>{displayTitle}</Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
-          <Text style={{ color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
+          <Text style={{ color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
           <Icon name="ArrowUpRight" size={12} color={toneColor(theme, meta.tone, "mark")} />
         </View>
       </Pressable>
       {canDismiss ? <Pressable testID={`needs-you-dismiss-${entry.id}`} accessibilityRole="button"
-        accessibilityLabel={`${t("cockpit.needsYouDismiss")}: ${entry.title}`}
+        accessibilityLabel={`${t("cockpit.needsYouDismiss")}: ${displayTitle}`}
         hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
         onPress={() => onDismiss?.(entry)}
         style={state => ({
-          minHeight: compact ? 32 : 26, paddingHorizontal: 7, alignItems: "center", justifyContent: "center",
+          minHeight: compact ? 34 : 28, paddingHorizontal: 7, alignItems: "center", justifyContent: "center",
           borderLeftWidth: hairline, borderLeftColor: toneColor(theme, meta.tone, "line"),
           backgroundColor: hover(state).pressed ? colors.surface2 : "transparent",
         })}>

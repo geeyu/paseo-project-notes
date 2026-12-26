@@ -7,9 +7,10 @@ import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "r
 import { Modal, Icon, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
+import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
 import { Banner, Button, Chip, EmptyState, IconButton, aria, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
-import { AgentPickerList } from "./agent-picker";
+import { AgentPickerList, agentDisplayName } from "./agent-picker";
 import { AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
@@ -175,7 +176,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   /** Opens this task's design directly on one attached report. */
   onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
   /** Where the task is filed, and the tree to move it in. */
-  poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string) => void;
+  poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
   hideStart?: boolean; hideEdit?: boolean;
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
@@ -229,7 +230,14 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const tab = controlledTab ?? innerTab;
   const setTab = (next: "overview" | "designs") => { if (controlledTab === undefined) setInnerTab(next); onTabChange?.(next); };
   useEffect(() => { setRepairRevision(null); setActionError(null); if (controlledTab === undefined) setInnerTab("overview"); }, [item.id, item.revision, controlledTab]);
-  useEffect(() => { setSelectedProfileId(null); setAgentMenuOpen(false); onProfileChange?.(null); }, [item.id]);
+  useEffect(() => {
+    setSelectedProfileId(null);
+    setAgentMenuOpen(false);
+    setNewDesignOpen(false);
+    setNewDesignBrief("");
+    setDesignError(null);
+    onProfileChange?.(null);
+  }, [item.id]);
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
   const toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
@@ -306,8 +314,19 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     else actions.status(item, "todo");
   };
 
-  const projectLabel = poolName ?? project?.name ?? t("board.unnamedProject");
-  const canMove = !trashed && (item.kind === "task" || item.kind === "idea") && Boolean(onFiling);
+  const projectLabel = sanitizeDisplayTitle(poolName) ?? sanitizeDisplayTitle(project?.name) ?? t("board.unnamedProject");
+  const designTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of designs) {
+      const label = sanitizeDesignLabel({ title: entry.title, slug: entry.slug, key: entry.key }, "");
+      if (!label) continue;
+      if (entry.key && entry.slug) map.set(`${entry.key}/${entry.slug}`, label);
+      if (entry.slug && !map.has(entry.slug)) map.set(entry.slug, label);
+    }
+    return map;
+  }, [designs]);
+  const itemPoolId = effectiveItemPoolId(item);
+  const canMove = !trashed && (item.kind === "task" || item.kind === "idea") && Boolean(onFiling) && ((pools?.length ?? 0) > 0 || itemPoolId !== null);
   const pages = spacePages ?? [];
   const launch = detailLaunchInfo(launches, item.id);
   const primary = launch.primary, phase = launch.phase;
@@ -328,7 +347,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   });
   const agents = agentOptions.data?.agents ?? [];
   const selectedAgent = agents.find(agent => agent.id === selectedProfileId);
-  const selectedAgentLabel = selectedAgent ? selectedAgent.name || selectedAgent.id : t("detailUi.defaultAgent");
+  const selectedAgentLabel = selectedAgent ? agentDisplayName(selectedAgent) : t("detailUi.defaultAgent");
   const selectAgent = (id: string | null) => { setSelectedProfileId(id); setAgentMenuOpen(false); onProfileChange?.(id); };
   const agentPickerError = agentOptions.isError ? (agentOptions.error instanceof Error ? agentOptions.error.message : t("launchUi.requestFailed")) : null;
   const agentTrigger = <Pressable key="agent" testID="detail-agent-trigger" accessibilityRole="button" accessibilityLabel={t("detail.chooseAgent")}
@@ -346,6 +365,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const closeNewDesign = () => {
     if (designSending) return;
     setNewDesignOpen(false);
+    setNewDesignBrief("");
     setDesignError(null);
   };
   const submitNewDesign = async () => {
@@ -447,12 +467,12 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View>
         <View testID="detail-meta" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs + 2 }}>
           {canMove
-            ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} onPress={() => { if (!busy) setMoveOpen(true); }}
-                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: pressed ? colors.surface2 : colors.surface2, opacity: pressed ? 0.8 : 1 })}>
+            ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} hitSlop={8} onPress={() => { if (!busy) setMoveOpen(true); }}
+                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 4, minHeight: compact ? 36 : undefined, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: pressed ? colors.surface2 : colors.surface2, opacity: pressed ? 0.8 : 1 })}>
                 <Icon name="Folder" size={13} color={colors.foregroundMuted} />
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </Pressable>
-            : <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
+            : <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: compact ? 36 : undefined, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
                 <Icon name="Folder" size={13} color={colors.foregroundMuted} />
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </View>}
@@ -462,9 +482,11 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
               accessibilityRole="button"
               accessibilityLabel={t("reparent.action")}
               disabled={busy}
+              hitSlop={8}
               onPress={() => { if (!busy) setReparentOpen(true); }}
               style={({ pressed }) => ({
                 flexDirection: "row", alignItems: "center", gap: 4, maxWidth: 200,
+                minHeight: compact ? 36 : undefined,
                 paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full,
                 borderWidth: hairline, borderColor: currentParent ? toneColor(theme, "accent", "line") : colors.border,
                 backgroundColor: currentParent ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1,
@@ -554,6 +576,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <TaskSnapshotCard
         snapshot={item.snapshot ?? null}
         autoSummary={item.autoSummary}
+        designTitles={designTitles}
         theme={theme}
         compact={compact}
         onOpenRef={ref => {
@@ -572,7 +595,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.subtasksTitle")}</Text>
         {subRollup ? <RollupPill theme={theme} rollup={subRollup} showPercent compact={compact} /> : null}
         <View style={{ flex: 1 }} />
-        {triggerCreateSubtask ? <Button theme={theme} label={t("detail.addSubtask")} icon="Plus" size="sm" variant="ghost" disabled={busy} onPress={() => triggerCreateSubtask(item)} /> : null}
+        {subNodes.length > 0 && triggerCreateSubtask ? <Button theme={theme} label={t("detail.addSubtask")} icon="Plus" size="sm" variant="ghost" disabled={busy} onPress={() => triggerCreateSubtask(item)} /> : null}
       </View>
       {subRollup && subRollup.totalDescendants > 0 ? <View style={{ height: 5, borderRadius: 3, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.1), overflow: "hidden" }}>
         <View style={{ width: `${Math.max(0, Math.min(100, subRollup.progressPct))}%`, height: "100%", borderRadius: 3, backgroundColor: subRollup.progressPct >= 100 ? toneColor(theme, "success", "mark") : toneColor(theme, "info", "mark") }} />
@@ -661,9 +684,15 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     <Modal title={t("detail.move")} open={moveOpen && canMove} onOpenChange={open => { if (!open) setMoveOpen(false); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
+        <Pressable key="__unassigned__" testID="detail-move-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
+          onPress={() => { onFiling?.(null); setMoveOpen(false); }}
+          style={({ pressed }) => ({ minHeight: compact ? 44 : 40, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === null ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
+          <Icon name="Inbox" size={14} color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("boot.moveToUnassigned")}</Text>
+        </Pressable>
         {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name}
           onPress={() => { onFiling?.(pool.id); setMoveOpen(false); }}
-          style={({ pressed }) => ({ minHeight: 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: item.poolId === pool.id ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
+          style={({ pressed }) => ({ minHeight: compact ? 44 : 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === pool.id ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
           <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{pool.name}</Text>
         </Pressable>)}
         <Button theme={theme} label={t("detail.cancel")} onPress={() => setMoveOpen(false)} />

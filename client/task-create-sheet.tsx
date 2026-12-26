@@ -14,6 +14,7 @@ import {
   type TaskStatus,
 } from "../shared/board";
 import { bindWorkspaceRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
+import { formatAuthorityRefDisplay, sanitizeDesignLabel } from "../shared/display-labels";
 import type { SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -37,6 +38,7 @@ export interface TaskCreateDraft {
   parentTitle?: string | null;
   parentProjectId?: string;
   sourceDesignRefs?: readonly string[];
+  designTitles?: Record<string, string>;
 }
 
 export interface TaskCreateResult {
@@ -55,6 +57,8 @@ export interface TaskCreateSheetProps {
   pools: readonly Pool[];
   repos: readonly { id: string; name: string }[];
   workspaceId?: string | null;
+  agentId?: string | null;
+  projectlessSpace?: boolean;
   mode: "create" | "subtask" | "spinoff" | "edit";
   /** Required when `mode === "edit"`. */
   editingItem?: BoardItem | null;
@@ -91,6 +95,7 @@ export function buildSpinoffDraft(
   task: Pick<SpaceInboxTask, "title" | "body" | "workType" | "priority" | "poolId" | "repoId" | "autoSummary" | "snapshot" | "designRefs">,
   fallbackPoolId?: string | null,
   fallbackRepoId?: string | null,
+  designTitles?: ReadonlyMap<string, string> | Record<string, string>,
 ): TaskCreateDraft {
   const sections: string[] = [];
   if (task.autoSummary?.trim()) {
@@ -114,15 +119,38 @@ export function buildSpinoffDraft(
       for (const line of snap.nextSteps) snapLines.push(`  - ${line}`);
     }
     if (snap.authorityRefs?.length) {
-      snapLines.push(`- ${t("detail.snapshotRefs")}: ${snap.authorityRefs.join(", ")}`);
+      const formattedRefs = snap.authorityRefs.map(ref =>
+        formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") }),
+      );
+      snapLines.push(`- ${t("detail.snapshotRefs")}: ${formattedRefs.join(", ")}`);
     }
     if (snapLines.length) sections.push(snapLines.join("\n"));
   }
   if (task.designRefs?.length) {
-    sections.push(`${t("cockpit.designsSectionTitle")}: ${task.designRefs.join(", ")}`);
+    const formattedDesignRefs = task.designRefs.map(ref =>
+      formatAuthorityRefDisplay(ref.startsWith("design:") ? ref : `design:${ref}`, {
+        designTitles,
+        designPrefix: t("boot.designLabel"),
+      }),
+    );
+    sections.push(`${t("cockpit.designsSectionTitle")}: ${formattedDesignRefs.join(", ")}`);
   }
   if (task.body?.trim()) {
     sections.push(task.body.trim());
+  }
+  let serializedDesignTitles: Record<string, string> | undefined;
+  if (designTitles) {
+    const record: Record<string, string> = {};
+    if (typeof (designTitles as ReadonlyMap<string, string>).forEach === "function") {
+      (designTitles as ReadonlyMap<string, string>).forEach((value, key) => {
+        if (value) record[key] = value;
+      });
+    } else {
+      for (const [key, value] of Object.entries(designTitles as Record<string, string>)) {
+        if (value) record[key] = value;
+      }
+    }
+    if (Object.keys(record).length > 0) serializedDesignTitles = record;
   }
   return {
     title: task.title,
@@ -133,6 +161,7 @@ export function buildSpinoffDraft(
     poolId: task.poolId ?? fallbackPoolId ?? null,
     repoId: task.repoId ?? fallbackRepoId ?? null,
     sourceDesignRefs: task.designRefs ?? [],
+    ...(serializedDesignTitles ? { designTitles: serializedDesignTitles } : {}),
   };
 }
 
@@ -168,6 +197,8 @@ export function TaskCreateSheet({
   pools,
   repos,
   workspaceId,
+  agentId,
+  projectlessSpace,
   mode,
   editingItem,
   initialDraft,
@@ -188,6 +219,7 @@ export function TaskCreateSheet({
   const [launchedTarget, setLaunchedTarget] = useState<{ agentId?: string | null; workspaceId?: string | null } | null>(null);
   const [openKey, setOpenKey] = useState(0);
   const mountedRef = useRef(true);
+  const createdItemRef = useRef<{ itemId: string; projectId: string } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -197,6 +229,7 @@ export function TaskCreateSheet({
   }, []);
 
   useEffect(() => {
+    createdItemRef.current = null;
     if (open) {
       setError(null);
       setBusy(false);
@@ -217,8 +250,23 @@ export function TaskCreateSheet({
 
   const defaultRepo = (poolId: string): string | null => {
     const pool = poolById.get(poolId);
-    const firstBound = pool?.repoIds?.find(id => repoById.has(id));
-    return firstBound ?? validRepos[0]?.id ?? NO_REPO_ID;
+    if (pool) {
+      const firstBound = pool.repoIds?.find(id => repoById.has(id));
+      if (firstBound) return firstBound;
+      if (
+        mode === "subtask"
+        && initialDraft?.repoId
+        && initialDraft.repoId !== INBOX_PROJECT_ID
+        && initialDraft.repoId !== NO_REPO_ID
+        && repoById.has(initialDraft.repoId)
+      ) {
+        return initialDraft.repoId;
+      }
+      return NO_REPO_ID;
+    }
+    if (repoById.has(poolId)) return poolId;
+    if (projectlessSpace) return NO_REPO_ID;
+    return validRepos[0]?.id ?? NO_REPO_ID;
   };
 
   const invalidateAfterMutation = (itemId: string) => {
@@ -245,8 +293,7 @@ export function TaskCreateSheet({
     const resolvedRepo =
       draftRepo
       ?? (initialDraft?.poolId ? defaultRepo(initialDraft.poolId) : null)
-      ?? validRepos[0]?.id
-      ?? NO_REPO_ID;
+      ?? (projectlessSpace ? NO_REPO_ID : (validRepos[0]?.id ?? NO_REPO_ID));
     return {
       original: null,
       projectId: targetProjectId,
@@ -263,7 +310,7 @@ export function TaskCreateSheet({
         ...(mode === "subtask" && initialDraft?.parentId ? { parentId: initialDraft.parentId } : {}),
       },
     };
-  }, [mode, editingItem, initialDraft, validRepos, poolById, repoById, targetProjectId]);
+  }, [mode, editingItem, initialDraft, validRepos, poolById, repoById, targetProjectId, projectlessSpace]);
 
   const modalTitle =
     mode === "subtask"
@@ -314,30 +361,36 @@ export function TaskCreateSheet({
         return;
       }
 
-      const createFields: NoteFields = {
-        ...fields,
-        kind: "task",
-        title: normalizedTitle,
-        status: fields.status ?? initialDraft?.status ?? "todo",
-        workType: fields.workType ?? "requirement",
-        poolId: fields.poolId ?? null,
-        repoId: safeRepoId,
-        parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
-      };
-      const created = await writeBoard({
-        projectId: targetProjectId,
-        requestId: nextRequestId("create"),
-        operation: { type: "create", fields: createFields },
-      });
-      if (!mountedRef.current) return;
+      let createdItem = createdItemRef.current;
+      if (!createdItem) {
+        const createFields: NoteFields = {
+          ...fields,
+          kind: "task",
+          title: normalizedTitle,
+          status: fields.status ?? initialDraft?.status ?? "todo",
+          workType: fields.workType ?? "requirement",
+          poolId: fields.poolId ?? null,
+          repoId: safeRepoId,
+          parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
+        };
+        const created = await writeBoard({
+          projectId: targetProjectId,
+          requestId: nextRequestId("create"),
+          operation: { type: "create", fields: createFields },
+        });
+        createdItem = { itemId: created.itemId, projectId: targetProjectId };
+        createdItemRef.current = createdItem;
+        if (!mountedRef.current) return;
+      }
 
       const shouldBindCurrentSpace = (mode === "create" || mode === "subtask") && Boolean(workspaceId);
       if (shouldBindCurrentSpace && workspaceId) {
         try {
           await bindWorkspace({
-            itemId: created.itemId,
-            sourceProjectId: targetProjectId,
+            itemId: createdItem.itemId,
+            sourceProjectId: createdItem.projectId,
             workspaceId,
+            ...(agentId ? { agentId } : {}),
           });
         } catch {
           // Task was still created cleanly; avoid discarding the created result.
@@ -345,7 +398,7 @@ export function TaskCreateSheet({
       }
 
       if (!mountedRef.current) return;
-      invalidateAfterMutation(created.itemId);
+      invalidateAfterMutation(createdItem.itemId);
       if (mode === "spinoff") {
         toast.show(t("cockpit.spinoffCreated"), { variant: "success" });
       } else if (shouldBindCurrentSpace) {
@@ -353,7 +406,9 @@ export function TaskCreateSheet({
       } else {
         toast.show(t("cockpit.taskCreated"), { variant: "success" });
       }
-      onCreated?.({ itemId: created.itemId, projectId: targetProjectId });
+      const result = createdItem;
+      createdItemRef.current = null;
+      onCreated?.({ itemId: result.itemId, projectId: result.projectId });
       onClose();
     } catch (err) {
       if (mountedRef.current) {
@@ -375,38 +430,44 @@ export function TaskCreateSheet({
         : fields.repoId && fields.repoId !== INBOX_PROJECT_ID
           ? fields.repoId
           : null;
-      const createFields: NoteFields = {
-        ...fields,
-        kind: "task",
-        title: normalizedTitle,
-        status: "doing",
-        workType: fields.workType ?? "requirement",
-        poolId: fields.poolId ?? null,
-        repoId: safeRepoId,
-        parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
-      };
-      const created = await writeBoard({
-        projectId: targetProjectId,
-        requestId: nextRequestId("create-start"),
-        operation: { type: "create", fields: createFields },
-      });
-      if (!mountedRef.current) return;
+      let createdItem = createdItemRef.current;
+      if (!createdItem) {
+        const createFields: NoteFields = {
+          ...fields,
+          kind: "task",
+          title: normalizedTitle,
+          status: "doing",
+          workType: fields.workType ?? "requirement",
+          poolId: fields.poolId ?? null,
+          repoId: safeRepoId,
+          parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
+        };
+        const created = await writeBoard({
+          projectId: targetProjectId,
+          requestId: nextRequestId("create-start"),
+          operation: { type: "create", fields: createFields },
+        });
+        createdItem = { itemId: created.itemId, projectId: targetProjectId };
+        createdItemRef.current = createdItem;
+        invalidateAfterMutation(createdItem.itemId);
+        if (!mountedRef.current) return;
+      }
 
       const receipt = await orchestrate({
         launchId: nextRequestId("launch"),
-        sourceProjectId: targetProjectId,
-        itemId: created.itemId,
-        projectId: targetProjectId,
-        ...(createFields.repoId ? { repoId: createFields.repoId } : {}),
+        sourceProjectId: createdItem.projectId,
+        itemId: createdItem.itemId,
+        projectId: createdItem.projectId,
+        ...(safeRepoId ? { repoId: safeRepoId } : {}),
         ...(workflowId ? { workflow: workflowId } : {}),
         ...(profileId ? { profileId } : {}),
       });
       if (!mountedRef.current) return;
 
-      invalidateAfterMutation(created.itemId);
+      invalidateAfterMutation(createdItem.itemId);
       onCreated?.({
-        itemId: created.itemId,
-        projectId: targetProjectId,
+        itemId: createdItem.itemId,
+        projectId: createdItem.projectId,
         launchedAgentId: receipt.agentId,
         launchedWorkspaceId: receipt.workspaceId,
       });
@@ -415,6 +476,8 @@ export function TaskCreateSheet({
         setError(receipt.error);
         return;
       }
+
+      createdItemRef.current = null;
 
       toast.show(t("cockpit.taskLaunchedNewSpace"), { variant: "success" });
       if (receipt.agentId && onOpenAgent) {
@@ -505,9 +568,19 @@ export function TaskCreateSheet({
               </View>
               {designRefs.length > 0 ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-                  {designRefs.map(ref => (
-                    <Badge key={ref} theme={theme} icon="Palette" label={ref.split("/").pop() ?? ref} tone="info" />
-                  ))}
+                  {designRefs.map(ref => {
+                    const resolvedTitle = initialDraft?.designTitles?.[ref]
+                      ?? initialDraft?.designTitles?.[ref.replace(/^design:/i, "")];
+                    return (
+                      <Badge
+                        key={ref}
+                        theme={theme}
+                        icon="Palette"
+                        label={sanitizeDesignLabel({ title: resolvedTitle, ref }, t("boot.designLabel"))}
+                        tone="info"
+                      />
+                    );
+                  })}
                 </View>
               ) : null}
             </View>

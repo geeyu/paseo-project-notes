@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { LaunchOptions } from "../shared/launch";
+import { isRawInternalId, sanitizeDisplayTitle } from "../shared/display-labels";
 import { t } from "../shared/text";
 import { Button, aria, fontSize, hairline, radius, space, toneColor } from "./kit";
 
@@ -36,6 +37,12 @@ export function thinkingLabel(thinkingOptionId: string | null | undefined): stri
   const value = thinkingOptionId?.trim();
   if (!value) return null;
   return THINKING_LABELS[value.toLowerCase()] ?? value;
+}
+
+/** Resolves a human-friendly Agent preset name without exposing raw internal IDs. */
+export function agentDisplayName(agent: Pick<AgentOption, "id" | "name">): string {
+  return sanitizeDisplayTitle(agent.name)
+    ?? (isRawInternalId(agent.id) ? t("boot.unnamedAgent") : (agent.id.trim() || t("boot.unnamedAgent")));
 }
 
 /** One muted line under an Agent's name: model · runtime · mode · thinking. */
@@ -88,14 +95,15 @@ export function AgentPickerList({ theme, agents, selectedId, onSelect, loading =
       </>)}
       {agents.map(agent => {
         const selected = selectedId === agent.id;
+        const name = agentDisplayName(agent);
         const meta = agentMetaLine(agent);
         const notes = agent.notes?.trim();
         return <View key={agent.id}>
           <View style={{ height: hairline, backgroundColor: colors.border }} />
-          {row(agent.id, selected, agent.name || agent.id, () => { if (!disabled) onSelect(agent.id); }, <>
+          {row(agent.id, selected, name, () => { if (!disabled) onSelect(agent.id); }, <>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
               <Icon name="Bot" size={15} color={selected ? accentMark : colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{agent.name || agent.id}</Text>
+              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{name}</Text>
               {selected ? check : null}
             </View>
             {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}

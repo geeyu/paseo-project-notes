@@ -6,7 +6,8 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
-import { newFields, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
+import { INBOX_PROJECT_ID, newFields, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
+import { effectiveItemPoolId, resolvePoolDisplayName } from "../shared/display-labels";
 import { Banner, Button, Chip, IconButton, Segmented, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
 import { uploadMediaPathRpc } from "../shared/board";
@@ -18,7 +19,7 @@ import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
-import { AgentPickerList } from "./agent-picker";
+import { AgentPickerList, agentDisplayName } from "./agent-picker";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
 export function editorFor(item: BoardItem): Editor {
@@ -36,7 +37,7 @@ export function editorFor(item: BoardItem): Editor {
       ...(item.due !== undefined ? { due: item.due } : {}),
       ...(item.tags !== undefined ? { tags: item.tags } : {}),
       ...(item.source !== undefined ? { source: item.source } : {}),
-      poolId: item.poolId ?? null,
+      poolId: effectiveItemPoolId(item),
       ...(item.repoId !== undefined ? { repoId: item.repoId } : {}),
       ...(item.workType ? { workType: item.workType } : {}),
     },
@@ -66,12 +67,13 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   pools?: readonly { id: string; name: string; repoIds?: readonly string[] }[];
   /** The repositories this note may start in: the pool's bound list, or the one fallback when it has none. */
   repos?: readonly { id: string; name: string }[];
-  onFiling?: (poolId: string) => void; onManage?: () => void;
+  onFiling?: (poolId: string | null) => void; onManage?: () => void;
   /** The repository a pool starts in when the person files the note under it. */
   defaultRepo?: (poolId: string) => string | null;
   onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
+  const [explicitUnassigned, setExplicitUnassigned] = useState(false);
   const [parentPickerOpen, setParentPickerOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
@@ -99,12 +101,13 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const pasteImages = usePasteImages(message => setPasteNotice(t("editor.imageRejected", { message })));
   const uploadPath = useRpc(uploadMediaPathRpc);
   const latest = useRef(editor); latest.current = { ...editor, fields };
-  // Filing can move the note to a pool with another repository set; fall back to its first repository unless explicitly projectless.
+  // Filing can move the note to a pool with another repository set; fall back to the pool's default repository (or NO_REPO_ID) rather than hijacking repos[0].
   useEffect(() => {
-    if (fields.repoId === undefined && repos.length) {
-      setFields(previous => (previous.repoId !== undefined ? previous : { ...previous, repoId: repos[0]!.id }));
+    if (fields.repoId === undefined) {
+      const fallback = defaultRepo?.(fields.poolId ?? editor.projectId) ?? (repos[0]?.id ?? NO_REPO_ID);
+      setFields(previous => (previous.repoId !== undefined ? previous : { ...previous, repoId: fallback }));
     }
-  }, [repos, fields.repoId]);
+  }, [repos, fields.repoId, fields.poolId, editor.projectId, defaultRepo]);
   const viewed = useRef({ id: editor.original?.id ?? "new", revision: editor.original?.revision ?? 0 });
   // An explicit 载入最新 replaces the draft; the board's own refreshes must never overwrite what is being typed.
   useEffect(() => {
@@ -112,6 +115,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     if (id === viewed.current.id && revision === viewed.current.revision) return;
     viewed.current = { id, revision };
     setFields(editor.fields);
+    setExplicitUnassigned(false);
   }, [editor.original?.id, editor.original?.revision, editor.fields]);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -193,9 +197,22 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     finally { if (mounted.current) setEnhancing(false); }
   }
   const { colors } = theme;
-  const resolvedPoolId = fields.poolId ?? pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? editor.projectId;
-  const pool = pools.find(value => value.id === resolvedPoolId) ?? null;
-  const poolLabel = pool?.name ?? poolName ?? t("board.unnamedProject");
+  const poolLookup = useMemo(() => new Map(pools.map(entry => [entry.id, entry.name])), [pools]);
+  const resolvedPoolId = explicitUnassigned
+    ? null
+    : fields.poolId === null
+      ? (pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? null)
+      : (fields.poolId ?? pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? (editor.projectId !== INBOX_PROJECT_ID ? editor.projectId : null));
+  const pool = resolvedPoolId ? pools.find(value => value.id === resolvedPoolId) ?? null : null;
+  const originalPoolId = editor.original ? effectiveItemPoolId(editor.original) : null;
+  const poolLabel = resolvedPoolId === null
+    ? t("board.inbox")
+    : (resolvePoolDisplayName(resolvedPoolId, {
+        poolName: pool?.name ?? (resolvedPoolId === originalPoolId ? poolName : null),
+        lookup: poolLookup,
+        fallback: t("board.inbox"),
+      }) ?? t("board.inbox"));
+  const canChangeFiling = pools.length > 0 || resolvedPoolId !== null || Boolean(onManage);
   const resolvedParentLabel = useMemo(() => {
     const pid = fields.parentId;
     if (!pid) return undefined;
@@ -270,12 +287,18 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
             <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
               {poolLabel}
             </Text>
-            <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} />
+            {canChangeFiling ? <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
           </View>
           {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
-          {filingOpen ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
-            {pools.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} onPress={() => { onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
-              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId ? toneColor(theme, "accent", "soft") : "transparent" }}>
+          {filingOpen && canChangeFiling ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
+            {pools.length > 0 || resolvedPoolId !== null ? <Pressable key="__unassigned__" testID="editor-filing-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
+              onPress={() => { setExplicitUnassigned(true); onFiling?.(null); update({ poolId: null }); setFilingOpen(false); }}
+              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: compact ? 44 : 32, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: resolvedPoolId === null ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent" })}>
+              <Icon name="Inbox" size={14} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{t("boot.moveToUnassigned")}</Text>
+            </Pressable> : null}
+            {pools.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} onPress={() => { setExplicitUnassigned(false); onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
+              style={{ justifyContent: "center", minHeight: compact ? 44 : 32, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === resolvedPoolId ? toneColor(theme, "accent", "soft") : "transparent" }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{value.name}</Text>
             </Pressable>)}
             {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" variant="ghost" onPress={onManage} /> : null}
@@ -296,7 +319,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
             return <>
               <Pressable accessibilityRole="button" accessibilityLabel={t("editor.repoPickerLabel")} aria-expanded={repoOpen} disabled={busy || allRepoChoices.length <= 1}
                 onPress={() => { if (!busy && allRepoChoices.length > 1) setRepoOpen(value => !value); }}
-                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 30 }}>
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 30 }}>
                 <Icon name={isProjectless ? "Box" : "FolderGit2"} size={15} color={colors.foregroundMuted} />
                 <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.repo")}</Text>
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{current.name}</Text>
@@ -308,7 +331,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
                   const noneChoice = repo.id === NO_REPO_ID;
                   return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
                     onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
+                    style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
                     <Icon name={selected ? "Check" : noneChoice ? "Box" : "FolderGit2"} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
                     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
                   </Pressable>;
@@ -338,11 +361,11 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
           <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
             <Pressable accessibilityRole="button" accessibilityLabel={t("editor.execAgent")} aria-expanded={agentOpen} disabled={busy}
               onPress={() => { if (!busy) setAgentOpen(value => !value); }}
-              style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 30 }}>
+              style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 30 }}>
               <Icon name="Bot" size={15} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.execAgent")}</Text>
               <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                {selectedAgent?.name ?? t("editor.agentDefault")}
+                {selectedAgent ? agentDisplayName(selectedAgent) : t("editor.agentDefault")}
               </Text>
               <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
             </Pressable>

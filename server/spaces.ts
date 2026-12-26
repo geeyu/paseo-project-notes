@@ -1,13 +1,15 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { INBOX_PROJECT_ID } from "../shared/board";
+import { isRawInternalId } from "../shared/display-labels";
 import type { BoardSnapshot } from "../shared/schema";
-import type { LaunchRecord } from "../shared/launch";
+import { NO_REPO_ID, type LaunchRecord } from "../shared/launch";
 import {
   spaceEntrySchema, type SpaceEntry, type SpacePanelSpace, type SpacePage, type SpacesFile, type SpaceTaskGroup,
 } from "../shared/spaces";
 import { renderSpaceTitle, type SpaceConfig, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
-import { restoreWorkspace } from "./daemon-rpc";
+import { fetchDaemonWorkspace, restoreWorkspace, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
 import { SpaceStore } from "./space-store";
 
 export { SpaceStore } from "./space-store";
@@ -31,7 +33,7 @@ export function spaceKeyFor(mode: SpaceConfig["mode"], target: { poolId?: string
     return poolId ? `pool:${poolId}` : null;
   }
   const repoId = target.repoId ?? target.projectId;
-  return repoId ? `repo:${repoId}` : null;
+  return repoId && repoId !== INBOX_PROJECT_ID && repoId !== NO_REPO_ID ? `repo:${repoId}` : null;
 }
 
 /** The Space key a board note belongs to under the configured mode. */
@@ -54,6 +56,7 @@ export function spaceTitle(config: WorkflowConfig, vars: { poolName?: string | n
 
 export interface SpaceDeps {
   restoreWorkspace?: (workspaceId: string) => Promise<void>;
+  fetchDaemonWorkspace?: (workspaceId: string) => Promise<DaemonWorkspaceSnapshot | null>;
 }
 
 /** A page an agent runs in: what `workspaces.create` needs to build a fresh Space. */
@@ -69,14 +72,41 @@ export interface SpaceCreatePlan {
   isolation: SpaceEntry["isolation"];
 }
 
-export interface EnsureSpaceResult { entry: SpaceEntry; created: boolean; restored: boolean }
+export interface EnsureSpaceResult {
+  entry: SpaceEntry;
+  created: boolean;
+  restored: boolean;
+  replacedWorkspaceId?: string;
+  /** True only when the replaced Space was unusable/archived and rebuilt, so callers should migrate launch records & links. */
+  migrateOldSpace?: boolean;
+  /** True when an existing Space was replaced because its plan (`projectId` / `isolation`) changed. */
+  replacedWasReplacedDueToMismatch?: boolean;
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+function spaceMissingError(target: string | undefined): Error {
+  const clean = typeof target === "string" ? target.trim() : "";
+  if (!clean || isRawInternalId(clean)) {
+    return new Error(t("boot.spaceMissingGeneric") || "Workspace not found");
+  }
+  return new Error(t("spaces.missing", { key: clean }) || `Space not found: ${clean}`);
+}
+
+function isUsableWorkspaceDescriptor(workspace: unknown): boolean {
+  if (!isObject(workspace)) return false;
+  if (workspace.archivedAt || workspace.archivingAt || workspace.status === "archived" || workspace.internal === true) {
+    return false;
+  }
+  return true;
+}
+
 export class SpacesService {
   private readonly restore: (workspaceId: string) => Promise<void>;
+  private readonly fetchWorkspace: (workspaceId: string) => Promise<DaemonWorkspaceSnapshot | null>;
   constructor(private readonly store = new SpaceStore(), deps: SpaceDeps = {}) {
     this.restore = deps.restoreWorkspace ?? restoreWorkspace;
+    this.fetchWorkspace = deps.fetchDaemonWorkspace ?? fetchDaemonWorkspace;
   }
 
   async read(): Promise<SpacesFile> { return this.store.read(); }
@@ -85,7 +115,12 @@ export class SpacesService {
   async ensureSpace(paseo: Paseo, config: WorkflowConfig, plan: SpaceCreatePlan, createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceEntry["isolation"]) => Promise<{ id: string }>): Promise<EnsureSpaceResult> {
     const file = await this.store.read();
     const existing = file.entries[plan.key];
-    if (existing) {
+    const matchesPlan = Boolean(
+      existing
+      && (existing.projectId ?? null) === (plan.projectId ?? null)
+      && (existing.isolation === "managed") === (plan.isolation === "managed"),
+    );
+    if (existing && matchesPlan) {
       if (existing.state === "active" && await this.workspaceUsable(paseo, existing.workspaceId)) {
         return { entry: existing, created: false, restored: false };
       }
@@ -98,21 +133,73 @@ export class SpacesService {
           }
         } catch { /* The old workspace could not be restored; a fresh one replaces the binding below. */ }
       }
+      // Existing Space matched the plan but is unusable/unrestorable: rebuild and migrate its records/links.
+      return this.createSpace(plan, createWorkspace, existing, {
+        migrateOldSpace: true,
+        replacedDueToMismatch: false,
+      });
     }
-    return this.createSpace(plan, createWorkspace, existing);
+    if (existing) {
+      // Plan changed (e.g. 0-repo <-> bound-repo): only migrate if the old Space is already unusable/archived.
+      // Never forcefully uproot active tasks/links from a Space that is still running.
+      const oldStillUsable = existing.state === "active" && await this.workspaceUsable(paseo, existing.workspaceId);
+      return this.createSpace(plan, createWorkspace, existing, {
+        migrateOldSpace: !oldStillUsable,
+        replacedDueToMismatch: true,
+      });
+    }
+    return this.createSpace(plan, createWorkspace, undefined, {
+      migrateOldSpace: false,
+      replacedDueToMismatch: false,
+    });
   }
 
-  private async createSpace(plan: SpaceCreatePlan, createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceEntry["isolation"]) => Promise<{ id: string }>, existing: SpaceEntry | undefined): Promise<EnsureSpaceResult> {
-    const idempotencyKey = existing ? `project-notes:space:${plan.key}:${existing.workspaceId}` : `project-notes:space:${plan.key}`;
+  private async createSpace(
+    plan: SpaceCreatePlan,
+    createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceEntry["isolation"]) => Promise<{ id: string }>,
+    existing: SpaceEntry | undefined,
+    meta: { migrateOldSpace: boolean; replacedDueToMismatch: boolean },
+  ): Promise<EnsureSpaceResult> {
+    const uniqueSuffix = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    const idempotencyKey = existing
+      ? `project-notes:space:${plan.key}:${existing.workspaceId}:${uniqueSuffix}`
+      : `project-notes:space:${plan.key}:${uniqueSuffix}`;
     const workspace = await createWorkspace(idempotencyKey, plan.title, plan.isolation);
     const now = new Date().toISOString();
     const entry: SpaceEntry = {
       key: plan.key, workspaceId: workspace.id, title: plan.title, projectId: plan.projectId,
-      ...(plan.poolId ? { poolId: plan.poolId } : {}),
+      ...(plan.poolId && plan.poolId !== INBOX_PROJECT_ID ? { poolId: plan.poolId } : {}),
       isolation: plan.isolation, state: "active", createdAt: existing?.createdAt ?? now, updatedAt: now,
     };
     await this.store.update(current => { current.entries[plan.key] = entry; });
-    return { entry, created: true, restored: false };
+    const replacedWorkspaceId = existing && existing.workspaceId !== workspace.id ? existing.workspaceId : undefined;
+    return {
+      entry,
+      created: true,
+      restored: false,
+      ...(replacedWorkspaceId ? {
+        replacedWorkspaceId,
+        migrateOldSpace: meta.migrateOldSpace,
+        ...(meta.replacedDueToMismatch ? { replacedWasReplacedDueToMismatch: true } : {}),
+      } : {}),
+    };
+  }
+
+  /** Marks any archived Space entry matching `workspaceId` back to `"active"` after an external restore succeeds. */
+  async markActiveByWorkspaceId(workspaceId: string): Promise<boolean> {
+    const wsId = workspaceId.trim();
+    if (!wsId) return false;
+    let updated = false;
+    await this.store.update(current => {
+      const now = new Date().toISOString();
+      for (const [key, entry] of Object.entries(current.entries)) {
+        if (entry.workspaceId === wsId && entry.state !== "active") {
+          current.entries[key] = spaceEntrySchema.parse({ ...entry, state: "active", updatedAt: now });
+          updated = true;
+        }
+      }
+    });
+    return updated;
   }
 
   private async touch(key: string, change: (entry: SpaceEntry) => SpaceEntry): Promise<SpaceEntry> {
@@ -123,7 +210,7 @@ export class SpacesService {
       result = spaceEntrySchema.parse(change(entry));
       current.entries[key] = result;
     });
-    if (!result) throw new Error(t("spaces.missing", { key }));
+    if (!result) throw spaceMissingError(key);
     return result;
   }
 
@@ -132,8 +219,10 @@ export class SpacesService {
     if (ref && typeof ref.refresh === "function") {
       try {
         const workspace = await ref.refresh();
-        return workspace !== null && workspace !== undefined;
-      } catch { return false; }
+        if (isObject(workspace)) return isUsableWorkspaceDescriptor(workspace);
+      } catch { /* fall through to daemon loopback fallback */ }
+      const daemonWs = await this.fetchWorkspace(workspaceId).catch(() => null);
+      return isUsableWorkspaceDescriptor(daemonWs);
     }
     // A host double without `ref().refresh`: scan the active workspace directory.
     try {
@@ -141,14 +230,16 @@ export class SpacesService {
       const visited = new Set<string>();
       for (let page = 0; page < 50; page++) {
         const result = await paseo.workspaces.list({ page: { limit: 200, ...(cursor ? { cursor } : {}) } });
-        if (result.entries.some(entry => entry.id === workspaceId)) return true;
-        if (!result.pageInfo?.hasMore) return false;
+        const hit = result.entries.find(entry => entry.id === workspaceId);
+        if (hit) return isUsableWorkspaceDescriptor(hit);
+        if (!result.pageInfo?.hasMore) break;
         const next = result.pageInfo.nextCursor;
-        if (!next || visited.has(next)) return false;
+        if (!next || visited.has(next)) break;
         visited.add(next); cursor = next;
       }
-    } catch { return false; }
-    return false;
+    } catch { /* fall through to daemon loopback fallback */ }
+    const daemonWs = await this.fetchWorkspace(workspaceId).catch(() => null);
+    return isUsableWorkspaceDescriptor(daemonWs);
   }
 
   /** Archive the stored Space for a key (or workspace) and append the archive log; tasks are untouched. */
@@ -205,8 +296,8 @@ export class SpacesService {
     return updated;
   }
 
-  /** Overlay `design.keys[itemId] = note-<itemId>` on the Space metadata, keeping existing keys; failures propagate. */
-  async bindDesign(paseo: Paseo, workspaceId: string, itemId: string): Promise<void> {
+  /** Overlay `design.keys[itemId] = <designKey>` on the Space metadata, keeping existing keys; failures propagate. */
+  async bindDesign(paseo: Paseo, workspaceId: string, itemId: string, designKey = `note-${itemId}`): Promise<void> {
     const ref = paseo.workspaces.ref(workspaceId) as unknown as {
       metadata?: unknown; current?: () => { metadata?: unknown } | null; refresh?: () => Promise<{ metadata?: unknown } | null>;
       setMetadata?: (patch: Record<string, unknown>) => Promise<void>;
@@ -215,39 +306,90 @@ export class SpacesService {
     let metadata: unknown = ref.metadata;
     if (!isObject(metadata)) metadata = ref.current?.()?.metadata;
     if (!isObject(metadata) && typeof ref.refresh === "function") {
-      const fresh = await ref.refresh();
-      metadata = fresh?.metadata;
+      try {
+        const fresh = await ref.refresh();
+        metadata = fresh?.metadata;
+      } catch { /* fall through to daemon loopback fallback */ }
+    }
+    if (!isObject(metadata)) {
+      const daemonWs = await this.fetchWorkspace(workspaceId).catch(() => null);
+      metadata = daemonWs?.metadata;
     }
     const keys = isObject(metadata) && isObject(metadata["design.keys"]) ? metadata["design.keys"] : {};
-    const designKey = `note-${itemId}`;
     await ref.setMetadata({ ...(isObject(metadata) ? metadata : {}), "design.keys": { ...keys, [itemId]: designKey }, "design.key": designKey });
   }
 
   async closeSpace(paseo: Paseo, selector: { key?: string; workspaceId?: string }, records: readonly LaunchRecord[]): Promise<SpaceEntry> {
     const file = await this.store.read();
     const entry = selector.key ? file.entries[selector.key] : Object.values(file.entries).find(value => value.workspaceId === selector.workspaceId);
-    if (!entry) throw new Error(t("spaces.missing", { key: selector.key ?? selector.workspaceId ?? "" }));
+    if (!entry) throw spaceMissingError(selector.key ?? selector.workspaceId);
     if (entry.state === "archived") return entry;
-    const pages = await this.liveAgents(paseo, entry.workspaceId).catch(() => null);
-    const archivedPages = pages !== null ? pages.length : records.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.archivedAt).length;
+    const knownAgentIds = records
+      .filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.archivedAt)
+      .map(record => record.agentId!);
+    const pages = await this.liveAgents(paseo, entry.workspaceId, knownAgentIds).catch(() => null);
+    const archivedPages = pages !== null ? pages.length : knownAgentIds.length;
     const archived = await this.archiveSpace(paseo, { key: entry.key }, "manual-close", archivedPages);
     return archived!;
   }
 
-  /** Non-archived agents of one workspace, when the agent directory is reachable. */
-  async liveAgents(paseo: Paseo, workspaceId: string): Promise<{ id: string; status: string }[]> {
+  /** Non-archived agents of one workspace, when the agent directory is reachable (falls back to ref().refresh() for known projectless agents). */
+  async liveAgents(
+    paseo: Paseo,
+    workspaceId: string,
+    knownAgentIds?: Iterable<string>,
+  ): Promise<{ id: string; status: string }[]> {
     const agents: { id: string; status: string }[] = [];
+    const seen = new Set<string>();
     let cursor: string | undefined;
     const visited = new Set<string>();
     for (let page = 0; page < 20; page++) {
       const result = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
       for (const { agent } of result.entries) {
-        if (agent.workspaceId === workspaceId && !agent.archivedAt) agents.push({ id: agent.id, status: agent.status });
+        if (agent.workspaceId === workspaceId && !agent.archivedAt) {
+          seen.add(agent.id);
+          agents.push({ id: agent.id, status: agent.status });
+        }
       }
       if (!result.pageInfo?.hasMore) break;
       const next = result.pageInfo.nextCursor;
       if (!next || visited.has(next)) break;
       visited.add(next); cursor = next;
+    }
+    if (agents.length === 0 && knownAgentIds) {
+      const refFn = (paseo.agents as unknown as {
+        ref?: (id: string) => { refresh?: () => Promise<unknown>; get?: () => Promise<unknown> } | null | undefined;
+      })?.ref;
+      if (typeof refFn === "function") {
+        const ids = [...new Set(knownAgentIds)]
+          .map(id => id.trim())
+          .filter(id => id && !seen.has(id))
+          .slice(0, 40);
+        await Promise.all(ids.map(async id => {
+          try {
+            const ref = refFn.call(paseo.agents, id);
+            const reader = ref && typeof ref.refresh === "function"
+              ? ref.refresh
+              : ref && typeof ref.get === "function"
+                ? ref.get
+                : null;
+            if (!reader) return;
+            const raw = await reader.call(ref);
+            if (!isObject(raw)) return;
+            const candidate = isObject(raw.agent) ? raw.agent : raw;
+            if (candidate.archivedAt) return;
+            const agentWsId = typeof candidate.workspaceId === "string" ? candidate.workspaceId : null;
+            if (agentWsId && agentWsId !== workspaceId) return;
+            const status = typeof candidate.status === "string" ? candidate.status : null;
+            if (!status) return;
+            const resolvedId = typeof candidate.id === "string" && candidate.id ? candidate.id : id;
+            if (!seen.has(resolvedId)) {
+              seen.add(resolvedId);
+              agents.push({ id: resolvedId, status });
+            }
+          } catch { /* ignore individual refresh failures */ }
+        }));
+      }
     }
     return agents;
   }
@@ -258,7 +400,8 @@ export class SpacesService {
     const result: SpacePanelSpace[] = [];
     for (const entry of entries) {
       const pages = records.filter(record => record.workspaceId === entry.workspaceId).map((record): SpacePage => ({ ...record, queued: record.stage === "queued" }));
-      const live = paseo ? await this.liveAgents(paseo, entry.workspaceId).catch(() => null) : null;
+      const knownAgentIds = pages.filter(page => page.agentId && !page.archivedAt).map(page => page.agentId!);
+      const live = paseo ? await this.liveAgents(paseo, entry.workspaceId, knownAgentIds).catch(() => null) : null;
       const liveStatus = new Map(live?.map(agent => [agent.id, agent.status]) ?? []);
       const withLive = pages.map(page => ({ ...page, liveStatus: page.agentId ? liveStatus.get(page.agentId) ?? null : null }));
       const grouped = new Map<string, string[]>();

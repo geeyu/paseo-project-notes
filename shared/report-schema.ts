@@ -70,6 +70,7 @@ export const exportRecordSchema = z.object({
   designKey: z.string().max(128).optional(),
   designSlug: z.string().max(128).optional(),
   poolId: z.string().min(1).max(512).optional(),
+  poolName: z.string().max(200).optional(),
   itemIds: z.array(z.string().max(200)).max(2000).optional(),
   include: reportIncludeSchema.optional(),
 });
@@ -102,6 +103,7 @@ export const reportNoteSchema = z.object({
   tags: z.array(z.string().max(60)),
   parentId: z.string().nullable().optional(),
   poolId: z.string().nullable().optional(),
+  poolName: z.string().max(200).nullable().optional(),
   repoId: z.string().nullable().optional(),
   workType: z.string().max(40).optional(),
   completedAt: z.string().nullable().optional(),

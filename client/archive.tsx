@@ -4,7 +4,8 @@ import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { BoardItem } from "../shared/board";
+import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import type { Pool } from "../shared/taxonomy";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, relativeTime, space } from "./kit";
 import { ArchiveTabs, StatusGlyph, itemKey, type ArchiveTab, type NoteActions } from "./ui";
@@ -64,7 +65,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
     const counts = new Map<string, number>();
     const source = tab === "done" ? allDoneItems : allTrashItems;
     for (const item of source) {
-      const pid = item.poolId ?? item.projectId;
+      const pid = effectiveItemPoolId(item) ?? INBOX_PROJECT_ID;
       counts.set(pid, (counts.get(pid) ?? 0) + 1);
     }
     if (pools && pools.length > 0) {
@@ -74,14 +75,14 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
     }
     const derived = new Map<string, string>();
     for (const item of source) {
-      const pid = item.poolId ?? item.projectId;
+      const pid = effectiveItemPoolId(item) ?? INBOX_PROJECT_ID;
       if (!derived.has(pid)) derived.set(pid, poolLabel(item));
     }
     return [...derived.entries()].map(([id, name]) => ({ id, name, count: counts.get(id) ?? 0 }));
   }, [tab, allDoneItems, allTrashItems, pools, poolFilterId, poolLabel]);
 
   const filterList = (list: readonly BoardItem[]) => {
-    const byPool = poolFilterId === null ? list : list.filter(item => (item.poolId ?? item.projectId) === poolFilterId);
+    const byPool = poolFilterId === null ? list : list.filter(item => (effectiveItemPoolId(item) ?? INBOX_PROJECT_ID) === poolFilterId);
     const trimmed = search.trim();
     if (!trimmed) return byPool;
     const indexed = byPool.map(item => ({ item, text: searchText(item, { poolName: poolLabel(item) }) }));

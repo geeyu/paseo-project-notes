@@ -1,17 +1,17 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { openExternalLink } from "./open-url";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import {
   defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
 } from "../shared/report-schema";
 import { reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
-import { Banner, Button, Chip, EmptyState, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, Chip, EmptyState, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor, useOwnedText } from "./kit";
 
 type ShareMode = "lan" | "static";
 const SHARE_MODES: readonly ShareMode[] = ["lan", "static"];
@@ -77,6 +77,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   const [showCustom, setShowCustom] = useState(false);
   const [showAddressConfig, setShowAddressConfig] = useState(false);
   const [customDraft, setCustomDraft] = useState("");
+  const customInput = useOwnedText(customDraft, setCustomDraft);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<ReportExportResult | null>(null);
   const [offlineResult, setOfflineResult] = useState<ReportExportResult | null>(null);
@@ -253,9 +254,9 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
       <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: allowAllInterfaces ? "600" : "400" }}>{t("reportExport.allowAllInterfaces")}</Text>
     </Pressable>
     {showCustom ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-      <TextInput value={customDraft} onChangeText={setCustomDraft} placeholder={t("reportExport.customOriginPlaceholder")}
-        accessibilityLabel={t("reportExport.customOriginLabel")} autoCapitalize="none" autoCorrect={false}
-        style={{ flex: 1, minWidth: 0, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 16 }} />
+      <TextInput key={customInput.generation} ref={customInput.input} defaultValue={customInput.seed} onChangeText={customInput.onType} placeholder={t("reportExport.customOriginPlaceholder")}
+        placeholderTextColor={colors.foregroundMuted} accessibilityLabel={t("reportExport.customOriginLabel")} autoCapitalize="none" autoCorrect={false}
+        style={{ flex: 1, minWidth: 0, minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 16 }} />
       <Button theme={theme} label={savingConfig ? t("reportExport.saving") : t("reportExport.saveShareAddress")} size="sm" variant="primary"
         busy={savingConfig} disabled={savingConfig || !customDraft.trim()} onPress={() => void persistShareConfig({ ...shareConfig, mode: "custom", customOrigin: customDraft.trim() })} />
     </View> : null}

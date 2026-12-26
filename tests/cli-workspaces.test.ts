@@ -51,7 +51,7 @@ describe("Paseo workspace project ownership", () => {
     const { home, env, workspace, worktree, run } = await fixture();
     const file = join(home, "projects", "workspaces.json");
     await writeFile(file, JSON.stringify([workspace, { ...workspace, workspaceId: "old", archivedAt: "2026-01-01T00:00:00Z" }]));
-    expect(await loadPaseoWorkspaces(env)).toEqual([{ projectId: "prj_first", cwd: worktree }]);
+    expect(await loadPaseoWorkspaces(env)).toEqual([{ workspaceId: "wks_example", projectId: "prj_first", cwd: worktree }]);
     await writeFile(file, "{}");
     await expect(loadPaseoWorkspaces(env)).rejects.toThrow(/无法读取 Paseo 工作区归属[\s\S]*--project/);
     expect((await run(["add", "--project", "prj_first", "--title", "显式指定归属"])).projectId).toBe("prj_first");

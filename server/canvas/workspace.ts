@@ -1,5 +1,7 @@
 import { LRUCache } from "lru-cache";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { t } from "../../shared/text";
+import { fetchDaemonWorkspace } from "../daemon-rpc";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -12,10 +14,34 @@ export async function workspaceRoot(paseo: PaseoApi, workspaceId: string): Promi
   if (workspaceId.startsWith("pn:")) return workspaceId;
   const cached = cache.get(workspaceId);
   if (cached && Date.now() - cached.at < TTL_MS) return cached.directory;
-  const handle = paseo.workspaces.ref(workspaceId);
-  await handle.refresh();
-  const directory = handle.directory;
-  if (!directory) throw new Error(`Workspace ${workspaceId} has no directory on this host`);
+
+  let directory: string | null = null;
+  try {
+    const handle = paseo.workspaces.ref(workspaceId);
+    const refreshed = await handle.refresh().catch(() => null);
+    const refreshedDir =
+      refreshed && typeof refreshed === "object"
+        ? ((refreshed as { workspaceDirectory?: string | null; directory?: string | null }).workspaceDirectory
+          ?? (refreshed as { directory?: string | null }).directory
+          ?? null)
+        : null;
+    directory =
+      (typeof handle.directory === "string" && handle.directory.trim() ? handle.directory.trim() : null)
+      ?? (typeof refreshedDir === "string" && refreshedDir.trim() ? refreshedDir.trim() : null);
+  } catch {
+    directory = null;
+  }
+
+  if (!directory) {
+    const daemonSnap = await fetchDaemonWorkspace(workspaceId).catch(() => null);
+    if (daemonSnap?.workspaceDirectory) {
+      directory = daemonSnap.workspaceDirectory;
+    }
+  }
+
+  if (!directory) {
+    throw new Error(t("boot.spaceMissingGeneric"));
+  }
   cache.set(workspaceId, { directory, at: Date.now() });
   return directory;
 }

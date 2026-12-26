@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { designStatusRpc, type DesignStatus } from "../shared/launch";
+import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { fontSize, hairline, radius, space, toneColor, type Tone } from "./kit";
 import { useForeground } from "./visibility";
 
@@ -120,7 +121,7 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
   if (!status) return null;
   const slug = status.slug ?? null;
   const badge = designStatusBadge(status) ?? { label: designLegacyLabel(status), tone: "info" as Tone };
-  const title = status.title ?? t("designs.cardUntitled");
+  const title = sanitizeDesignLabel({ title: status.title, slug: status.slug, key: status.key }, t("designs.cardUntitled"));
   const artboards = (status.stageArtboards ?? []).reduce((sum, stage) => sum + stage.artboards.length, 0);
   const baseline = status.activeBaseline
     ? t("designs.cardActiveBaseline", { version: status.activeBaseline })
@@ -149,13 +150,16 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
       <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
     </Pressable>
     {status.reports?.length ? <View style={{ borderTopWidth: hairline, borderTopColor: colors.border }}>
-      {status.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("designs.openReport", { title: report.title })}
-        onPress={() => onOpenReport?.(report.id, slug)}
-        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
-        <Icon name="FileText" size={12} color={toneColor(theme, "accent", "mark")} />
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{report.title}</Text>
-        <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
-      </Pressable>)}
+      {status.reports.map(report => {
+        const reportTitle = sanitizeDisplayTitle(report.title) ?? t("designGallery.statusReport");
+        return <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("designs.openReport", { title: reportTitle })}
+          onPress={() => onOpenReport?.(report.id, slug)}
+          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+          <Icon name="FileText" size={12} color={toneColor(theme, "accent", "mark")} />
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{reportTitle}</Text>
+          <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
+        </Pressable>;
+      })}
     </View> : null}
   </View>;
 }

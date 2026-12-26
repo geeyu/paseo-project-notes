@@ -973,7 +973,7 @@ describe("minimal settings and filter entry points", () => {
 
     await press(root, "Git 项目");
     await press(root, "删除项目");
-    expect(texts(root)).toContain("确定删除「Git 项目」吗？该下的 1 个任务会保留。");
+    expect(texts(root)).toContain("「Git 项目」下仍有 1 项未完成任务或活跃设计，请先移走或归档后再删除。");
   });
 });
 

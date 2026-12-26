@@ -1,6 +1,11 @@
+import {
+  resolveSpaceDisplayTitle,
+  sanitizeDisplayTitle,
+  shortEntityTag,
+} from "./display-labels";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
 import { renderDesignShareHtml } from "./design-share-html";
-import type { ExportSnapshot, ReportDesign, ReportNote, ReportScope } from "./report-schema";
+import type { ExportSnapshot, ReportDesign, ReportLaunch, ReportNote, ReportScope, ReportSpacePage } from "./report-schema";
 
 export { escapeHtml, safeJsonForScript };
 export * from "./report-schema";
@@ -98,7 +103,71 @@ const L = {
   stageTitle: "设计画板", // i18n-ignore
   docSuffix: " · 设计稿", // i18n-ignore
   tasks: "选定任务", // i18n-ignore
+  inbox: "未分类", // i18n-ignore
+  untitledSpace: "未命名会话", // i18n-ignore
+  archivedSpace: "已归档会话", // i18n-ignore
+  launchRecord: "启动记录", // i18n-ignore
+  sessionFallback: "会话", // i18n-ignore
 };
+
+const LAUNCH_LIFECYCLE_STATUSES = new Set([
+  "started",
+  "starting",
+  "launching",
+  "running",
+  "queued",
+  "idle",
+  "ended",
+  "archived",
+  "failed",
+  "rejected",
+  "done",
+]);
+
+function cleanProjectLabel(name: string | null | undefined, id: string | null | undefined): string {
+  const cleanName = sanitizeDisplayTitle(name, { allowPlaceholder: true });
+  if (cleanName) return cleanName;
+  const rawId = typeof id === "string" ? id.trim() : "";
+  if (rawId === "__inbox__") return L.inbox;
+  return sanitizeDisplayTitle(rawId, { allowPlaceholder: true }) ?? "";
+}
+
+function cleanPoolLabel(poolName: string | null | undefined): string {
+  return sanitizeDisplayTitle(poolName, { allowPlaceholder: true }) ?? "";
+}
+
+function renderSpacePageCard(page: ReportSpacePage): string {
+  const pageTitle =
+    sanitizeDisplayTitle(page.title, { allowPlaceholder: true })
+    ?? (page.pageId ? `${L.sessionFallback} ${shortEntityTag(page.pageId)}` : L.sessionFallback);
+  const spaceLabel = resolveSpaceDisplayTitle({
+    wsTitle: page.spaceTitle,
+    wsName: page.spaceId,
+    archived: page.status === "archived",
+    untitledFallback: L.untitledSpace,
+    archivedFallback: L.archivedSpace,
+  });
+  const pills = [spaceLabel, page.stage ?? "", page.status ?? ""].filter(Boolean);
+  return `<article class="card"><h3>${escapeHtml(pageTitle)}</h3><div class="sub">${pills.map(item => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div></article>`;
+}
+
+function renderLaunchCard(launch: ReportLaunch, noteTitleById: ReadonlyMap<string, string>): string {
+  const linkedNoteTitle = launch.itemId
+    ? sanitizeDisplayTitle(noteTitleById.get(launch.itemId), { allowPlaceholder: true })
+    : null;
+  const cleanStage = sanitizeDisplayTitle(launch.stage, { allowPlaceholder: true });
+  const stageHeading = cleanStage && !LAUNCH_LIFECYCLE_STATUSES.has(cleanStage.toLowerCase()) ? cleanStage : null;
+  const heading =
+    linkedNoteTitle
+    ?? stageHeading
+    ?? (launch.launchId ? `${L.launchRecord} ${shortEntityTag(launch.launchId)}` : L.launchRecord);
+  const pills: string[] = [];
+  if (cleanStage && cleanStage !== heading) pills.push(cleanStage);
+  if (launch.status && launch.status !== heading && launch.status !== cleanStage) pills.push(launch.status);
+  const dateText = formatDate(launch.createdAt);
+  if (dateText) pills.push(dateText);
+  return `<article class="card"><h3>${escapeHtml(heading)}</h3><div class="sub">${pills.map(item => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div></article>`;
+}
 
 function scopeLabel(scope: ReportScope): string {
   return scope === "board" ? L.board : scope === "pool" ? L.pool : scope === "tasks" ? L.tasks : L.design;
@@ -148,12 +217,14 @@ function renderNoteCard(note: ReportNote): string {
   const comments = note.comments?.length
     ? `<div class="comments"><h4>${L.comments}${L.openParen}${note.comments.length}${L.closeParen}</h4><ul>${note.comments.map(comment => `<li>${escapeHtml(comment.body)}${comment.resolution ? ` <span class="pill">${escapeHtml(comment.resolution)}</span>` : ""}</li>`).join("")}</ul></div>`
     : "";
+  const projectLabel = cleanProjectLabel(note.projectName, note.projectId);
+  const poolLabel = cleanPoolLabel(note.poolName);
   const meta = [
-    note.projectName ?? note.projectId,
+    projectLabel,
     note.status,
     note.kind,
     note.priority === "high" ? L.highPriority : "",
-    note.poolId ? `${L.poolPrefix}${note.poolId}` : "",
+    poolLabel ? `${L.poolPrefix}${poolLabel}` : "",
     note.workType ?? "",
     note.due ? `${L.duePrefix}${note.due}` : "",
     formatDate(note.updatedAt),
@@ -168,12 +239,13 @@ function renderNoteCard(note: ReportNote): string {
 }
 
 function renderDesignCard(design: ReportDesign): string {
-  const exportPath = design.exportPath ?? null;
+  const rawExportPath = design.exportPath ?? null;
+  const exportPath = rawExportPath && isSafeRelativeFile(rawExportPath) ? rawExportPath : null;
   const artboards = design.artboards.map(artboard => {
     const safeFile = isSafeRelativeFile(artboard.file);
     if (exportPath && safeFile) {
       const player = `player.html?design=${encodeURIComponent(`${design.key}/${design.slug}`)}&artboard=${encodeURIComponent(artboard.id)}`;
-      const direct = `${exportPath}/${encodePath(artboard.file)}`;
+      const direct = `${encodePath(exportPath)}/${encodePath(artboard.file)}`;
       return `<a href="${escapeHtml(player)}">${escapeHtml(artboard.title)}</a><a href="${escapeHtml(direct)}" target="_blank" rel="noopener">${L.openDirect}</a>`;
     }
     return `<span>${escapeHtml(artboard.title)}</span>`;
@@ -181,9 +253,14 @@ function renderDesignCard(design: ReportDesign): string {
   const comments = design.comments?.length
     ? `<div class="comments"><h4>${L.comments}${L.openParen}${design.comments.length}${L.closeParen}</h4><ul>${design.comments.map(comment => `<li>${escapeHtml(comment.body)}${comment.resolution ? ` <span class="pill">${escapeHtml(comment.resolution)}</span>` : ""}</li>`).join("")}</ul></div>`
     : "";
+  const designMeta = [
+    sanitizeDisplayTitle(design.slug, { allowPlaceholder: true }) ?? "",
+    design.kind ?? "",
+    design.lastCommit ? `${L.snapshot}${design.lastCommit.slice(0, 8)}` : "",
+  ].filter(Boolean);
   return `<article class="card design-card">
   <h3>${escapeHtml(design.title)}</h3>
-  <div class="sub"><span class="pill">${escapeHtml(design.slug)}</span>${design.kind ? `<span class="pill">${escapeHtml(design.kind)}</span>` : ""}<span class="pill">${escapeHtml(design.key)}</span>${design.lastCommit ? `<span class="pill">${L.snapshot}${escapeHtml(design.lastCommit.slice(0, 8))}</span>` : ""}</div>
+  <div class="sub">${designMeta.map(item => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div>
   ${design.description ? `<div class="body">${escapeHtml(design.description)}</div>` : ""}
   <div class="artboards">${artboards || `<span class="empty">${L.noArtboards}</span>`}</div>
   ${comments}
@@ -192,8 +269,9 @@ function renderDesignCard(design: ReportDesign): string {
 
 /** Offline, read-only index page. Inline style and script only; no remote font, script or image. */
 export function renderReportIndexHtml(snapshot: ExportSnapshot): string {
-  if (snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath) {
-    return renderDesignShareHtml(snapshot, snapshot.designs[0]!);
+  const singleDesign = snapshot.scope === "design" && snapshot.designs.length === 1 ? snapshot.designs[0] : null;
+  if (singleDesign?.exportPath && isSafeRelativeFile(singleDesign.exportPath)) {
+    return renderDesignShareHtml(snapshot, singleDesign);
   }
   const notesMarkup = snapshot.notes.length
     ? snapshot.notes.map(renderNoteCard).join("\n")
@@ -201,17 +279,18 @@ export function renderReportIndexHtml(snapshot: ExportSnapshot): string {
   const designsMarkup = snapshot.designs.length
     ? snapshot.designs.map(renderDesignCard).join("\n")
     : `<p class="empty">${L.emptyDesigns}</p>`;
+  const noteTitleById = new Map(snapshot.notes.map(note => [note.id, note.title]));
   const pagesMarkup = snapshot.spacePages?.length
-    ? `<section><h2>${L.spacePages}${L.openParen}${snapshot.spacePages.length}${L.closeParen}</h2><div class="cards">${snapshot.spacePages.map(page => `<article class="card"><h3>${escapeHtml(page.title)}</h3><div class="sub"><span class="pill">${escapeHtml(page.spaceTitle ?? page.spaceId)}</span><span class="pill">${escapeHtml(page.stage ?? "")}</span><span class="pill">${escapeHtml(page.status ?? "")}</span></div></article>`).join("")}</div></section>`
+    ? `<section><h2>${L.spacePages}${L.openParen}${snapshot.spacePages.length}${L.closeParen}</h2><div class="cards">${snapshot.spacePages.map(renderSpacePageCard).join("")}</div></section>`
     : "";
   const launchesMarkup = snapshot.launches?.length
-    ? `<section><h2>${L.launches}${L.openParen}${snapshot.launches.length}${L.closeParen}</h2><div class="cards">${snapshot.launches.map(launch => `<article class="card"><h3>${escapeHtml(launch.launchId)}</h3><div class="sub"><span class="pill">${escapeHtml(launch.stage ?? "")}</span><span class="pill">${escapeHtml(launch.status ?? "")}</span><span class="pill">${escapeHtml(formatDate(launch.createdAt))}</span></div></article>`).join("")}</div></section>`
+    ? `<section><h2>${L.launches}${L.openParen}${snapshot.launches.length}${L.closeParen}</h2><div class="cards">${snapshot.launches.map(launch => renderLaunchCard(launch, noteTitleById)).join("")}</div></section>`
     : "";
   const playerData = snapshot.designs.map(design => ({
     id: `${design.key}/${design.slug}`,
     slug: design.slug,
     title: design.title,
-    exportPath: design.exportPath ?? null,
+    exportPath: design.exportPath && isSafeRelativeFile(design.exportPath) ? design.exportPath : null,
     artboards: design.artboards,
   }));
   return `<!doctype html>
@@ -225,7 +304,7 @@ export function renderReportIndexHtml(snapshot: ExportSnapshot): string {
 <body>
 <header class="page">
   <h1>${escapeHtml(snapshot.title)}</h1>
-  <div class="meta"><span>${L.scope}${escapeHtml(scopeLabel(snapshot.scope))}</span><span>${L.snapshotAt}${escapeHtml(formatDate(snapshot.snapshotAt))}</span><span>${L.exportId}${escapeHtml(snapshot.id)}</span><span>${L.readonly}</span></div>
+  <div class="meta"><span>${L.scope}${escapeHtml(scopeLabel(snapshot.scope))}</span><span>${L.snapshotAt}${escapeHtml(formatDate(snapshot.snapshotAt))}</span><span>${L.exportId}${escapeHtml(shortEntityTag(snapshot.id))}</span><span>${L.readonly}</span></div>
 </header>
 <main>
   <div class="toolbar"><input id="filter" type="search" placeholder="${L.filterPlaceholder}" aria-label="${L.filterLabel}"></div>
@@ -264,11 +343,11 @@ window.__REPORT__ = ${safeJsonForScript({ id: snapshot.id, designs: playerData }
 /** Interactive, offline artboard player: picks a design and an artboard, shows it in an iframe. */
 export function renderDesignPlayerHtml(snapshot: ExportSnapshot): string {
   const data = snapshot.designs
-    .filter(design => Boolean(design.exportPath))
+    .filter(design => Boolean(design.exportPath && isSafeRelativeFile(design.exportPath)))
     .map(design => ({
       id: `${design.key}/${design.slug}`,
       title: design.title,
-      exportPath: design.exportPath,
+      exportPath: design.exportPath!,
       artboards: design.artboards.map(artboard => ({
         id: artboard.id,
         title: artboard.title,
@@ -320,7 +399,7 @@ window.__REPORT__ = ${safeJsonForScript({ title: snapshot.title, designs: data }
   title.textContent = design.title;
   document.title = design.title + "${L.docSuffix}";
   function srcOf(artboard) {
-    return String(design.exportPath).replace(/\\/+$/, "") + "/" + artboard.file.split("/").map(encodeURIComponent).join("/");
+    return String(design.exportPath).replace(/\\/+$/, "").split("/").map(encodeURIComponent).join("/") + "/" + artboard.file.split("/").map(encodeURIComponent).join("/");
   }
   function select(artboard) {
     stage.src = srcOf(artboard);

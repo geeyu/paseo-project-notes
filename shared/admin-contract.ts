@@ -75,7 +75,7 @@ export type AdminEntityGet = z.infer<typeof adminEntityGetSchema>;
 
 export const pmOverviewInputSchema = z.object({
   scope: z.enum(["context", "all"]).default("context").describe("context focuses on current Space + compact summary; all includes full project/design overview"),
-  workspaceId: z.string().max(160).optional().describe("Explicit Paseo workspace id; auto-filled in Paseo sessions"),
+  workspaceId: z.string().max(512).optional().describe("Explicit Paseo workspace id; auto-filled in Paseo sessions"),
   include: z.array(z.enum(["currentSpace", "projects", "boardSummary", "designs", "ideas", "prompts", "shares"])).optional()
     .describe("Sections to include; omitted returns a balanced compact snapshot"),
 });
@@ -91,7 +91,7 @@ export const pmQueryInputSchema = z.object({
   lifecycleState: designLifecycleStateSchema.optional().describe("Filter designs by drafting | in_review | approved | implementing | delivered | revising"),
   archetype: designArchetypeSchema.optional().describe("Filter designs by diagram | spec | ui"),
   taskId: z.string().max(160).optional().describe("Filter designs/spaces/links connected to this task"),
-  workspaceId: z.string().max(160).optional().describe("Filter designs/tasks/links connected to this Space"),
+  workspaceId: z.string().max(512).optional().describe("Filter designs/tasks/links connected to this Space"),
   unlinkedOnly: z.boolean().optional().describe("For designs: only return designs with zero linked tasks"),
   query: z.string().max(200).optional().describe("Case-insensitive substring match against title/body/slug/tags"),
   includeDone: z.boolean().optional().describe("For tasks: include done items (default false unless status='done')"),
@@ -120,14 +120,14 @@ export const pmProjectInputSchema = z.discriminatedUnion("action", [
     action: z.literal("create"),
     name: z.string().trim().min(1).max(60),
     color: poolColorSchema.optional(),
-    repoIds: z.array(z.string().max(512)).max(20).optional(),
+    repoIds: z.array(z.string().trim().min(1).max(512)).max(20).optional(),
   }),
   z.object({
     action: z.literal("update"),
     id: z.string().min(1).max(512),
     name: z.string().trim().min(1).max(60).optional(),
     color: poolColorSchema.optional(),
-    repoIds: z.array(z.string().max(512)).max(20).optional(),
+    repoIds: z.array(z.string().trim().min(1).max(512)).max(20).optional(),
   }),
   z.object({
     action: z.literal("delete"),
@@ -136,10 +136,10 @@ export const pmProjectInputSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("ensure_space"),
     workspaceId: z.string().min(1).max(512).optional().describe("Target Space workspaceId; defaults to current Paseo Space"),
-    poolId: z.string().min(1).max(512).optional().describe("Existing logical project/pool id to bind or switch to"),
+    poolId: z.string().min(1).max(512).nullable().optional().describe("Existing logical project/pool id to bind or switch to (or null to unassign)"),
     name: z.string().trim().min(1).max(60).optional().describe("Logical project name to match or auto-create if no pool exists yet"),
     color: poolColorSchema.optional(),
-    repoIds: z.array(z.string().max(512)).max(20).optional(),
+    repoIds: z.array(z.string().trim().min(1).max(512)).max(20).optional(),
     confidence: z.enum(["high", "low"]).default("high").describe("high = auto-apply immediately with 1-click undo card; low = when Space is already bound elsewhere, emit a 1-click confirmation card first"),
     reason: z.string().max(400).optional().describe("Concise factual reason shown on the timeline action card"),
     migrateSpaceTasks: z.boolean().default(true).describe("When switching Space project, also move unlocked tasks in this Space to the target project"),
@@ -344,7 +344,7 @@ export const pmLinkInputSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("sync_space_to_task"),
-    workspaceId: z.string().min(1).max(160),
+    workspaceId: z.string().min(1).max(512),
     taskId: taskIdRefSchema,
     role: linkRoleSchema.default("primary"),
   }),
@@ -381,7 +381,7 @@ export const adminDesignCreateInputSchema = z.object({
   projectId: z.string().max(512).nullable().optional().describe("Optional project/pool id to associate"),
   taskIds: z.array(taskIdRefSchema).max(20).optional().describe("Optional task ids (UUID or 8+ hex prefix) to associate (empty array = standalone design)"),
   bindCurrentSpace: z.boolean().default(true).describe("Attach this design to the current Space in links.json so it shows immediately in the chat footer"),
-  workspaceId: z.string().max(160).optional().describe("Explicit workspace id override"),
+  workspaceId: z.string().max(512).optional().describe("Explicit workspace id override"),
 });
 export type AdminDesignCreateInput = z.input<typeof adminDesignCreateInputSchema>;
 

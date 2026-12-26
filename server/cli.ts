@@ -23,6 +23,7 @@ import {
 } from "../shared/schema";
 import { addDays, localDay, normalizeTags } from "../shared/organize";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
+import { LinkStore } from "./links";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "./report";
 import {
   clearReportServerState, createReportHubServer, createReportServer, selectReportHost,
@@ -34,6 +35,7 @@ import { loadLocaleFromDisk } from "./i18n-server";
 import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_VALUE_OPTIONS, adminSubcommandUsage, adminUsage, runAdminCli } from "./cli-admin";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
+class CwdProjectUnmatchedError extends CliError { constructor(message: string) { super(message); } }
 
 export interface ReportCliDeps {
   /** 数据根，默认 `$PASEO_HOME/plugin-data/paseo-project-notes`。 */
@@ -58,7 +60,7 @@ export interface CliDeps {
   report?: ReportCliDeps;
 }
 
-export interface BoardWorkspace { projectId: string; cwd: string }
+export interface BoardWorkspace { workspaceId?: string; projectId: string | null; cwd: string }
 
 const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.inbox"), path: "" });
 /** UTF-8 takes at most 3 bytes per UTF-16 unit, so a larger body file or stdin can never pass the body limit. */
@@ -154,6 +156,7 @@ export function resolveProject(ref: string | undefined, projects: readonly Board
     if (closest) {
       const equallyClose = matches.filter(workspace => path.resolve(workspace.cwd).length === path.resolve(closest.cwd).length);
       if (new Set(equallyClose.map(workspace => workspace.projectId)).size > 1) throw new CliError(t("cli.ambiguousWorkspace", { target }));
+      if (closest.projectId === null) return null;
       const project = projects.find(project => project.id === closest.projectId);
       if (!project) throw new CliError(t("cli.workspaceProjectMissing", { target }));
       return project;
@@ -169,7 +172,7 @@ export function resolveProject(ref: string | undefined, projects: readonly Board
   if (ref === undefined || ref.trim() === "") {
     const found = byPath(cwd);
     if (found) return found;
-    throw new CliError(t("cli.cwdNoProject", { cwd }));
+    throw new CwdProjectUnmatchedError(t("cli.cwdNoProject", { cwd }));
   }
   const wanted = ref.trim();
   // i18n-ignore: the original Chinese CLI alias remains accepted as input for existing scripts.
@@ -400,7 +403,36 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
 
   if (args.command === "add") {
     const projects = await deps.loadProjects();
-    const project = await resolveCliProject(args.values.get("project"), projects, deps, deps.env.PASEO_AGENT_CWD ?? deps.cwd);
+    const effectiveCwd = deps.env.PASEO_AGENT_CWD ?? deps.cwd;
+    const explicitProjectRef = args.values.get("project");
+    let project: BoardProject;
+    let inheritedPoolId: string | null = null;
+    if (explicitProjectRef?.trim()) {
+      project = await resolveCliProject(explicitProjectRef, projects, deps, effectiveCwd);
+    } else {
+      try {
+        project = await resolveCliProject(undefined, projects, deps, effectiveCwd);
+      } catch (error) {
+        if (!(error instanceof CwdProjectUnmatchedError)) throw error;
+        project = inbox();
+        let wsId = deps.env.PASEO_WORKSPACE_ID?.trim() || null;
+        if (!wsId && deps.loadWorkspaces) {
+          const workspaces = await deps.loadWorkspaces().catch(() => []);
+          const resolvedCwd = await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd));
+          const matched = workspaces
+            .filter(ws => {
+              if (!ws.workspaceId) return false;
+              const wsRoot = path.resolve(ws.cwd);
+              return resolvedCwd === wsRoot || resolvedCwd.startsWith(wsRoot.endsWith(path.sep) ? wsRoot : wsRoot + path.sep);
+            })
+            .sort((a, b) => path.resolve(b.cwd).length - path.resolve(a.cwd).length)[0];
+          wsId = matched?.workspaceId ?? null;
+        }
+        if (wsId) {
+          inheritedPoolId = await new LinkStore({ env: deps.env }).spaceProjectOf(wsId).catch(() => null);
+        }
+      }
+    }
     if (!args.values.has("title")) throw new CliError(t("cli.titleRequired"));
     const fields: NoteFields = fieldsSchema.parse({
       kind: args.values.get("kind") ?? "task",
@@ -411,12 +443,13 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       pinned: args.flags.has("pinned"),
       due: parseDue(args.values.get("due")) ?? null,
       tags: normalizeTags((args.values.get("tags") ?? "").split(",")),
+      ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}),
       lastActor: deps.env.PASEO_AGENT_ID ? "agent" : "user",
     });
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
     const result = await deps.store.write({ projectId: project.id, requestId, operation: { type: "create", fields } });
     emit(t(result.replayed ? "cli.createdReplay" : "cli.created", { kind: kindLabel(fields.kind), title: fields.title, project: project.name, id: result.itemId }),
-      { itemId: result.itemId, replayed: result.replayed, projectId: project.id, projectName: project.name, requestId });
+      { itemId: result.itemId, replayed: result.replayed, projectId: project.id, projectName: project.name, ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}), requestId });
     return 0;
   }
 
@@ -465,7 +498,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       partial.lastActor = deps.env.PASEO_AGENT_ID ? "agent" : "user";
       operation = { type: "update", id: targetId, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
     }
-    const result = await deps.store.write({ projectId: item.projectId, requestId, operation });
+    const result = await deps.store.write(
+      { projectId: item.projectId, requestId, operation },
+      args.command === "done" || args.command === "update" ? { clearAutoTransitionOnStatus: true } : undefined,
+    );
     const updated = result.board.items.find(x => x.id === targetId)!;
     emit(t(result.replayed ? "cli.updatedReplay" : "cli.updated", { item: formatItem(updated, project.name) }), { ...updated, projectName: project.name, replayed: result.replayed, requestId });
     return 0;
@@ -578,7 +614,10 @@ export async function loadPaseoProjects(env: Record<string, string | undefined>)
     const raw = await readFileLimited(path.join(paseoHome(env), "projects", "projects.json"), MAX_PROJECTS_BYTES, "projects.json ");
     const rows = z.array(z.object({ projectId: z.string(), rootPath: z.string(), displayName: z.string(), customName: z.string().nullable().optional(), archivedAt: z.string().nullable().optional() })).parse(JSON.parse(raw));
     return rows.filter(row => !row.archivedAt).map(row => ({ id: row.projectId, name: row.customName ?? row.displayName, path: row.rootPath }));
-  } catch (e) { errors.push(`projects.json: ${(e as Error).message}`); }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    errors.push(`projects.json: ${(e as Error).message}`);
+  }
   throw new CliError(t("cli.projectsReadFailed", { errors: errors.join(t("cli.errorSeparator")) }));
 }
 
@@ -590,7 +629,7 @@ export async function loadPaseoWorkspaces(env: Record<string, string | undefined
     const rows = z.array(z.object({
       workspaceId: z.string(), projectId: z.string().nullable(), cwd: z.string().refine(path.isAbsolute), archivedAt: z.string().nullable(),
     })).parse(JSON.parse(raw));
-    return rows.flatMap(({ projectId, cwd, archivedAt }) => (!archivedAt && projectId ? [{ projectId, cwd }] : []));
+    return rows.flatMap(({ workspaceId, projectId, cwd, archivedAt }) => (!archivedAt ? [{ workspaceId, projectId, cwd }] : []));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new CliError(t("cli.workspacesReadFailed", { error: (error as Error).message }));

@@ -2,12 +2,12 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { BoardItem } from "../../shared/board";
 import { t as translateKey } from "../../shared/i18n";
 import { buildWorkTree, collectDescendantIds, flattenWorkTree } from "../../shared/tree";
 import { isWorkItem } from "../board-selectors";
-import { Badge, fontSize, hairline, radius, space, toneColor } from "../kit";
+import { Badge, SearchField, fontSize, hairline, radius, space, toneColor } from "../kit";
 import { StatusGlyph } from "./task-status";
 
 export type NoteItem = BoardItem;
@@ -110,47 +110,14 @@ export function ReparentPicker({
     >
       <Modal.Content>
         <View style={{ gap: space.sm, paddingBottom: space.sm }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: space.sm,
-              minHeight: 44,
-              paddingHorizontal: space.md,
-              borderRadius: radius.md,
-              borderWidth: hairline,
-              borderColor: colors.border,
-              backgroundColor: colors.surface2,
-            }}
-          >
-            <Icon name="Search" size={15} color={colors.foregroundMuted} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={translateKey("reparent.searchPlaceholder")}
-              placeholderTextColor={colors.foregroundMuted}
-              accessibilityLabel={translateKey("reparent.searchPlaceholder")}
-              editable={!busy}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                color: colors.foreground,
-                fontSize: 16,
-                paddingVertical: 8,
-              }}
-            />
-            {query ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={translateKey("kitUi.clearSearch")}
-                onPress={() => setQuery("")}
-                hitSlop={8}
-                style={{ minWidth: 32, minHeight: 32, alignItems: "center", justifyContent: "center" }}
-              >
-                <Icon name="X" size={14} color={colors.foregroundMuted} />
-              </Pressable>
-            ) : null}
-          </View>
+          <SearchField
+            theme={theme}
+            value={query}
+            onChangeText={next => { if (!busy) setQuery(next); }}
+            placeholder={translateKey("reparent.searchPlaceholder")}
+            accessibilityLabel={translateKey("reparent.searchPlaceholder")}
+            grow={false}
+          />
 
           {currentParentId !== null ? (
             <Pressable

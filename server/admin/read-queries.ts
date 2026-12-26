@@ -15,9 +15,11 @@ import {
   type DesignKind,
   type DesignLifecycleState,
 } from "../../shared/canvas/design";
+import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../../shared/display-labels";
 import { designRef, parseDesignRef } from "../../shared/links";
 import type { PromptItem } from "../../shared/prompts-schema";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject } from "../../shared/schema";
+import { t } from "../../shared/text";
 import {
   ancestorChain,
   buildWorkTree,
@@ -46,6 +48,7 @@ import type { WorkspaceStateBus } from "../state-bus";
 import type { BoardStore, NoteItem } from "../store";
 import type { TaxonomyStore } from "../taxonomy";
 import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
+import { getDefaultWorkspaceTitleCache } from "../workspace-titles";
 
 const EMPTY_ROLLUP: WorkTreeRollup = {
   totalDescendants: 0,
@@ -98,6 +101,9 @@ export interface AdminRuntime {
   readonly designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
   readonly onTaskDone?: (itemId: string) => Promise<void>;
   readonly onTaskTransition?: (event: TaskTransitionEvent) => void;
+  readonly onPoolDeleted?: (poolId: string, paseo?: unknown) => Promise<void>;
+  readonly onPoolUpdated?: (poolId: string, repoIds: readonly string[], paseo?: unknown) => Promise<void>;
+  readonly extraWorkspaceIds?: () => Iterable<string>;
   readonly cliPath: string | null;
   readonly resolveCliPath?: () => Promise<string | null>;
   readonly loadRepos: () => Promise<BoardProject[]>;
@@ -322,7 +328,7 @@ export async function listEnrichedDesigns(runtime: AdminRuntime): Promise<Enrich
       ...(manifest?.summary ? { summary: manifest.summary } : {}),
       directory: dir,
       projectId,
-      projectName: projectId ? (poolNames.get(projectId) ?? projectId) : null,
+      projectName: resolvePoolDisplayName(projectId, { lookup: poolNames, fallback: null }),
       taskIds,
       workspaceIds: linkedSpaces,
       lifecycleState: state?.workflow.state ?? "drafting",
@@ -423,8 +429,9 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
     );
     const spaceTaskSet = new Set(spaceTaskIds);
     const spaceTasks = tasks.filter(t => spaceTaskSet.has(t.id));
+    const poolNames = new Map(tax.pools.map(p => [p.id, p.name]));
     const spacePoolId = workspaceId ? (index.projectBySpace.get(workspaceId) ?? null) : null;
-    const spacePoolName = spacePoolId ? (tax.pools.find(p => p.id === spacePoolId)?.name ?? spacePoolId) : null;
+    const spacePoolName = resolvePoolDisplayName(spacePoolId, { lookup: poolNames, fallback: null });
     out.currentSpace = {
       workspaceId,
       projectId: spacePoolId,
@@ -535,7 +542,7 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
 
 // ---- 2. pm_query -------------------------------------------------------------------
 
-export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
+export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: AdminContext = {}) {
   const input = pmQueryInputSchema.parse(raw);
   const needle = input.query?.trim().toLowerCase() ?? "";
   let resolvedTaskIdFilter = input.taskId;
@@ -593,44 +600,146 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
   }
 
   if (input.entity === "spaces") {
-    const [file, live, linkIndex] = await Promise.all([
+    const titleCache = getDefaultWorkspaceTitleCache(runtime.env);
+    const [file, live, linkIndex, cachedTitles, items] = await Promise.all([
       runtime.spaces.read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
       runtime.loadWorkspaces().catch(() => []),
       runtime.links.snapshotIndex().catch(() => null),
+      titleCache.snapshot().catch(() => new Map<string, string>()),
+      allItems(runtime).catch(() => [] as BoardItem[]),
     ]);
+    const taskTitleById = new Map<string, string>();
+    for (const item of items) {
+      if (item.deletedAt === null && item.kind === "task") {
+        taskTitleById.set(item.id, item.title);
+      }
+    }
+    const storedByWs = new Map(Object.values(file.entries).map(entry => [entry.workspaceId, entry]));
+    const resolveSpaceTitle = (
+      wsId: string,
+      wsName: string | null | undefined,
+      storedTitle: string | null | undefined,
+      taskIds: readonly string[],
+      archived: boolean,
+    ): string => {
+      titleCache.remember(wsId, wsName, storedTitle);
+      return resolveSpaceDisplayTitle({
+        wsTitle: wsName,
+        storedTitle,
+        cachedTitle: cachedTitles.get(wsId),
+        taskTitles: taskIds.map(id => taskTitleById.get(id)),
+        archived,
+        formatMultiTask: (first, count) => t("boot.spaceMultiTaskTitle", { title: first, count }) || `${first} (+${count - 1})`,
+        untitledFallback: t("boot.spaceUntitled"),
+        archivedFallback: t("boot.spaceArchivedUntitled"),
+      });
+    };
+
+    const normalizeSpaceProjectId = (rawId: unknown): string | null => {
+      const value = typeof rawId === "string" ? rawId.trim() : "";
+      if (!value || value === INBOX_PROJECT_ID) return null;
+      return value;
+    };
+
     const byId = new Map<string, Record<string, unknown>>();
+    const rejectedIds = new Set<string>();
     for (const entry of Object.values(file.entries)) {
-      if (!input.includeArchived && entry.state === "archived") continue;
+      if (!input.includeArchived && entry.state === "archived") {
+        rejectedIds.add(entry.workspaceId);
+        continue;
+      }
+      const taskIds = await unifiedSpaceTaskIds(runtime, linkIndex, entry.workspaceId);
       byId.set(entry.workspaceId, {
         workspaceId: entry.workspaceId,
         key: entry.key,
-        title: entry.title,
-        projectId: linkIndex?.projectBySpace.get(entry.workspaceId) ?? entry.poolId ?? entry.projectId,
+        title: resolveSpaceTitle(entry.workspaceId, null, entry.title, taskIds, entry.state === "archived"),
+        projectId: normalizeSpaceProjectId(linkIndex?.projectBySpace.get(entry.workspaceId) ?? entry.poolId ?? entry.projectId),
         state: entry.state,
-        taskIds: await unifiedSpaceTaskIds(runtime, linkIndex, entry.workspaceId),
+        taskIds,
         designIds: linkIndex?.designsBySpace.get(entry.workspaceId) ?? [],
         updatedAt: entry.updatedAt,
       });
     }
     for (const ws of live) {
+      if (ws.status === "internal") {
+        rejectedIds.add(ws.workspaceId);
+        byId.delete(ws.workspaceId);
+        continue;
+      }
+      if (ws.status === "archived" && !input.includeArchived) {
+        rejectedIds.add(ws.workspaceId);
+        byId.delete(ws.workspaceId);
+        continue;
+      }
       const existing = byId.get(ws.workspaceId);
-      const taskIds = Array.isArray(existing?.taskIds)
-        ? existing.taskIds
+      const stored = storedByWs.get(ws.workspaceId);
+      const taskIds: string[] = Array.isArray(existing?.taskIds)
+        ? (existing.taskIds as string[])
         : await unifiedSpaceTaskIds(runtime, linkIndex, ws.workspaceId);
+      const effectiveCwd = ws.cwd || (ctx.workspaceId === ws.workspaceId ? (ctx.cwd ?? "") : "");
+      const status = ws.status ?? "active";
+      const isArchived = status === "archived";
       byId.set(ws.workspaceId, {
         ...(existing ?? {}),
         workspaceId: ws.workspaceId,
-        title: existing?.title ?? ws.name ?? ws.workspaceId,
-        projectId: linkIndex?.projectBySpace.get(ws.workspaceId) ?? existing?.projectId ?? ws.projectId ?? null,
-        cwd: ws.cwd,
-        cwdDesignKey: keyFromDirectory(ws.cwd),
-        status: ws.status ?? "active",
+        title: resolveSpaceTitle(ws.workspaceId, ws.name, stored?.title, taskIds, isArchived),
+        projectId: normalizeSpaceProjectId(linkIndex?.projectBySpace.get(ws.workspaceId) ?? existing?.projectId ?? ws.projectId),
+        ...(effectiveCwd ? { cwd: effectiveCwd, cwdDesignKey: keyFromDirectory(effectiveCwd) } : {}),
+        ...(isArchived ? { state: "archived" } : {}),
+        status,
         taskIds,
         designIds: linkIndex?.designsBySpace.get(ws.workspaceId) ?? [],
       });
     }
+    // Aggregate Spaces known from linkIndex, extraWorkspaceIds, and current ctx.workspaceId so projectless Spaces never disappear,
+    // while strictly honoring host-rejected (internal/archived) IDs so they can never be revived as active.
+    const extraSpaceIds = new Set<string>();
+    if (linkIndex) {
+      for (const wsId of linkIndex.projectBySpace.keys()) extraSpaceIds.add(wsId);
+      for (const wsId of linkIndex.tasksBySpace.keys()) extraSpaceIds.add(wsId);
+      for (const wsId of linkIndex.designsBySpace.keys()) extraSpaceIds.add(wsId);
+    }
+    if (runtime.extraWorkspaceIds) {
+      try {
+        for (const wsId of runtime.extraWorkspaceIds()) {
+          if (wsId && wsId.trim()) extraSpaceIds.add(wsId.trim());
+        }
+      } catch { /* ignore */ }
+    }
+    if (ctx.workspaceId && ctx.workspaceId.trim()) {
+      extraSpaceIds.add(ctx.workspaceId.trim());
+    }
+    for (const wsId of extraSpaceIds) {
+      if (rejectedIds.has(wsId)) continue;
+      const existing = byId.get(wsId);
+      if (existing) {
+        if (!existing.cwd && ctx.workspaceId === wsId && ctx.cwd) {
+          existing.cwd = ctx.cwd;
+          existing.cwdDesignKey = keyFromDirectory(ctx.cwd);
+        }
+        continue;
+      }
+      const archivedEntry = Object.values(file.entries).find(entry => entry.workspaceId === wsId && entry.state === "archived");
+      if (archivedEntry && !input.includeArchived) continue;
+      const wsCwd = ctx.workspaceId === wsId && ctx.cwd ? ctx.cwd : null;
+      const taskIds = await unifiedSpaceTaskIds(runtime, linkIndex, wsId);
+      byId.set(wsId, {
+        workspaceId: wsId,
+        title: resolveSpaceTitle(wsId, null, archivedEntry?.title, taskIds, Boolean(archivedEntry)),
+        projectId: normalizeSpaceProjectId(linkIndex?.projectBySpace.get(wsId)),
+        ...(wsCwd ? { cwd: wsCwd, cwdDesignKey: keyFromDirectory(wsCwd) } : {}),
+        status: archivedEntry ? "archived" : "active",
+        taskIds,
+        designIds: linkIndex?.designsBySpace.get(wsId) ?? [],
+      });
+    }
     let rows = [...byId.values()];
     if (input.workspaceId) rows = rows.filter(r => r.workspaceId === input.workspaceId);
+    if (input.projectId) {
+      rows = input.projectId === "unassigned"
+        ? rows.filter(r => !r.projectId || r.projectId === INBOX_PROJECT_ID)
+        : rows.filter(r => r.projectId === input.projectId);
+    }
     if (resolvedTaskIdFilter) rows = rows.filter(r => Array.isArray(r.taskIds) && r.taskIds.includes(resolvedTaskIdFilter));
     if (needle) rows = rows.filter(r => JSON.stringify(r).toLowerCase().includes(needle));
     return { entity: "spaces", total: rows.length, items: rows.slice(0, input.limit) };
@@ -768,7 +877,22 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     ]);
     const stored = Object.values(file.entries).find(e => e.workspaceId === input.id || e.key === input.id);
     const ws = live.find(w => w.workspaceId === input.id);
+    if (ws?.status === "internal") {
+      throw new AdminError("NOT_FOUND", `Space not found: ${input.id}`);
+    }
     const workspaceId = ws?.workspaceId ?? stored?.workspaceId ?? input.id;
+    const isCurrentCtxSpace = Boolean(ctx.workspaceId && (ctx.workspaceId === input.id || ctx.workspaceId === workspaceId));
+    let isExtraKnownSpace = false;
+    if (runtime.extraWorkspaceIds) {
+      try {
+        for (const id of runtime.extraWorkspaceIds()) {
+          if (id === input.id || id === workspaceId) {
+            isExtraKnownSpace = true;
+            break;
+          }
+        }
+      } catch { /* ignore */ }
+    }
     const unifiedTaskIds = await unifiedSpaceTaskIds(runtime, linkIndex, workspaceId);
     const hasSpaceLinks = Boolean(
       unifiedTaskIds.length > 0
@@ -777,10 +901,11 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
         || linkIndex.projectBySpace.has(workspaceId)
       )),
     );
-    if (!stored && !ws && !hasSpaceLinks) {
+    if (!stored && !ws && !hasSpaceLinks && !isCurrentCtxSpace && !isExtraKnownSpace) {
       throw new AdminError("NOT_FOUND", `Space not found: ${input.id}`);
     }
-    const cwdDesignKey = ws?.cwd ? keyFromDirectory(ws.cwd) : null;
+    const effectiveCwd = (ws?.cwd || null) ?? (isCurrentCtxSpace ? (ctx.cwd ?? null) : null);
+    const cwdDesignKey = effectiveCwd ? keyFromDirectory(effectiveCwd) : null;
     const designIds = new Set(linkIndex?.designsBySpace.get(workspaceId) ?? []);
     if (cwdDesignKey) {
       const legacy = await listDesigns({ root: designsRoot(runtime) }).catch(() => []);
@@ -825,18 +950,33 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
         openComments: d.openComments,
         taskIds: d.taskIds,
       }));
+    const poolNames = new Map(tax.pools.map(p => [p.id, p.name]));
     const projectId = linkIndex?.projectBySpace.get(workspaceId) ?? stored?.poolId ?? stored?.projectId ?? null;
-    const projectName = projectId ? (tax.pools.find(p => p.id === projectId)?.name ?? projectId) : null;
+    const projectName = resolvePoolDisplayName(projectId, { lookup: poolNames, fallback: null });
+    const state = ws?.status === "archived" ? "archived" : (stored?.state ?? ws?.status ?? "active");
+    const titleCache = getDefaultWorkspaceTitleCache(runtime.env);
+    const cachedTitle = await titleCache.get(workspaceId).catch(() => null);
+    titleCache.remember(workspaceId, ws?.name, stored?.title);
+    const title = resolveSpaceDisplayTitle({
+      wsTitle: ws?.name,
+      storedTitle: stored?.title,
+      cachedTitle,
+      taskTitles: spaceTasks.map(task => task.title),
+      archived: state === "archived",
+      formatMultiTask: (first, count) => t("boot.spaceMultiTaskTitle", { title: first, count }) || `${first} (+${count - 1})`,
+      untitledFallback: t("boot.spaceUntitled"),
+      archivedFallback: t("boot.spaceArchivedUntitled"),
+    });
     const links = include.has("links")
       ? await runtime.links.list().then(edges => edges.filter(e => e.fromId === workspaceId || e.toId === workspaceId)).catch(() => [])
       : undefined;
     return {
       workspaceId,
-      title: stored?.title ?? ws?.name ?? workspaceId,
+      title,
       projectId,
       projectName,
-      state: stored?.state ?? ws?.status ?? "active",
-      cwd: ws?.cwd ?? null,
+      state,
+      cwd: effectiveCwd,
       cwdDesignKey,
       taskIds: [...taskIdSet],
       tasks,

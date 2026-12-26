@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { sanitizeDisplayTitle } from "../shared/display-labels";
 import { precheckReportExport, type ReportExportResult, type ReportExportRpcInput } from "../shared/report";
 import { t } from "../shared/text";
 import { assertSafeSegment, designLibraryRoot, listDesigns } from "./design-library";
@@ -9,19 +10,33 @@ import { buildExport, getExportRecord, publishReport, reportRoot } from "./repor
 
 type Paseo = PluginHandlerContext["paseo"];
 
+function designErrorLabel(key: string | undefined, slug: string): string {
+  const cleanSlug = sanitizeDisplayTitle(slug, { allowPlaceholder: true });
+  const cleanKey = sanitizeDisplayTitle(key, { allowPlaceholder: true });
+  if (cleanKey && cleanSlug && cleanKey !== cleanSlug) return `${cleanKey}/${cleanSlug}`;
+  if (cleanSlug) return cleanSlug;
+  if (cleanKey) return cleanKey;
+  return t("designs.cardUntitled");
+}
+
 /** Resolves the design directory a report export targets. */
 export async function resolveDesignDir(key: string | undefined, slug: string): Promise<string> {
   const root = designLibraryRoot();
   const inside = async (safeKey: string, safeSlug: string) => {
     const dir = path.join(root, safeKey, safeSlug);
     const info = await stat(dir).catch(() => null);
-    if (!info?.isDirectory()) throw new Error(t("reportExport.errorDesignNotFound", { design: `${safeKey}/${safeSlug}` }));
+    if (!info?.isDirectory()) throw new Error(t("reportExport.errorDesignNotFound", { design: designErrorLabel(safeKey, safeSlug) }));
     return dir;
   };
-  if (key) return inside(assertSafeSegment(key, "key"), assertSafeSegment(slug, "slug"));
+  if (key) {
+    return inside(
+      assertSafeSegment(key, t("serverDesign.segmentLibraryKey")),
+      assertSafeSegment(slug, t("serverDesign.segmentDesignSlug")),
+    );
+  }
   const matches = (await listDesigns()).filter(entry => entry.slug === slug);
-  if (!matches.length) throw new Error(t("reportExport.errorDesignNotFound", { design: slug }));
-  if (matches.length > 1) throw new Error(t("reportExport.errorDesignAmbiguous", { design: slug }));
+  if (!matches.length) throw new Error(t("reportExport.errorDesignNotFound", { design: designErrorLabel(undefined, slug) }));
+  if (matches.length > 1) throw new Error(t("reportExport.errorDesignAmbiguous", { design: designErrorLabel(undefined, slug) }));
   return inside(matches[0]!.key, matches[0]!.slug);
 }
 

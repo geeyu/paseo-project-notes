@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { Image, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { fileReferences, readFileRpc, type FileReference } from "../shared/files";
 import { Button, IconButton, fontSize, hairline, radius, space, toneColor } from "./kit";
@@ -69,7 +69,7 @@ export function FilePreviewDialog({ theme, hostId, file, onClose }: { theme: Plu
         {data.kind === "text" ? <>
           <ScrollView style={{ maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
             contentContainerStyle={{ padding: space.md }}>
-            <Text selectable style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 19, fontFamily: "Menlo, monospace" }}>{data.text}</Text>
+            <Text selectable style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 19, fontFamily: typeof Platform?.select === "function" ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" }) : "Menlo, monospace" }}>{data.text}</Text>
           </ScrollView>
           {data.truncated ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
         </> : null}

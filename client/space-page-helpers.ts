@@ -1,6 +1,8 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
+import { INBOX_PROJECT_ID } from "../shared/board";
 import { currentLanguage } from "../shared/i18n";
+import { NO_REPO_ID } from "../shared/launch";
 import type { SpaceEntry, SpacePage, SpacePanelSpace } from "../shared/spaces";
 import { t } from "../shared/text";
 import { stageKind, workflowsReadRpc, type SpaceConfig } from "../shared/workflows";
@@ -27,10 +29,12 @@ export function spaceKeyForNote(
   if (mode === "per-task") return null;
   if (mode === "per-pool") {
     const poolId = note.poolId ?? note.projectId;
-    return poolId ? `pool:${poolId}` : null;
+    if (!poolId || poolId === NO_REPO_ID) return null;
+    return `pool:${poolId}`;
   }
   const repoId = note.repoId ?? note.projectId;
-  return repoId ? `repo:${repoId}` : null;
+  if (!repoId || repoId === NO_REPO_ID || repoId === INBOX_PROJECT_ID) return null;
+  return `repo:${repoId}`;
 }
 
 /** The Space a note belongs to: bound key first, then the Space that already holds one of its pages. */

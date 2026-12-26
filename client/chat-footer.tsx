@@ -66,12 +66,16 @@ function registerWorkspaceFooter(workspaceId: string, token: symbol): () => void
   };
 }
 
-function ownsSpaceLevelDialog(seq: number, workspaceId: string, token: symbol): boolean {
-  if (spaceDialogOwner && spaceDialogOwner.seq === seq) return spaceDialogOwner.token === token;
+function isSpaceDialogOwner(seq: number, token: symbol): boolean {
+  return spaceDialogOwner !== null && spaceDialogOwner.seq === seq && spaceDialogOwner.token === token;
+}
+
+function claimSpaceLevelDialog(seq: number, workspaceId: string, token: symbol): void {
+  if (spaceDialogOwner && spaceDialogOwner.seq === seq) return;
   const list = workspaceFooters.get(workspaceId);
-  if (list && list.length > 0 && list[list.length - 1] !== token) return false;
+  if (list && list.length > 0 && list[list.length - 1] !== token) return;
   spaceDialogOwner = { seq, token };
-  return true;
+  emitOwnerChange();
 }
 
 function getSharedDialogQueryClient(): QueryClient {
@@ -154,19 +158,31 @@ export function ChatNoteFooter({
   const [designRefreshTick, setDesignRefreshTick] = useState(0);
   const [stateRevision, setStateRevision] = useState(0);
 
-  const footerToken = useRef<symbol | null>(null);
-  if (!footerToken.current) footerToken.current = Symbol(`chat-footer:${agentId}`);
-  const ownerToken = footerToken.current;
-  useSyncExternalStore(subscribeOwner, () => ownerVersion, () => ownerVersion);
+  const [ownerToken] = useState(() => Symbol(`chat-footer:${agentId}`));
+  const ownerSnap = useSyncExternalStore(subscribeOwner, () => ownerVersion, () => ownerVersion);
   useEffect(() => (workspaceId ? registerWorkspaceFooter(workspaceId, ownerToken) : undefined), [workspaceId, ownerToken]);
+  useEffect(() => () => {
+    if (spaceDialogOwner?.token === ownerToken) {
+      spaceDialogOwner = null;
+      emitOwnerChange();
+    }
+  }, [ownerToken]);
 
   const rawDialog = useSpaceDialog(agentId, workspaceId);
-  const dialog = rawDialog && !rawDialog.agentId && workspaceId
-    ? (ownsSpaceLevelDialog(rawDialog.seq, workspaceId, ownerToken) ? rawDialog : null)
+  const isSpaceLevelDialog = Boolean(rawDialog && !rawDialog.agentId && workspaceId);
+  const dialog = isSpaceLevelDialog && rawDialog
+    ? (isSpaceDialogOwner(rawDialog.seq, ownerToken) ? rawDialog : null)
     : rawDialog;
   useEffect(() => {
-    if (!rawDialog && spaceDialogOwner?.token === ownerToken) spaceDialogOwner = null;
-  }, [rawDialog, ownerToken]);
+    if (isSpaceLevelDialog && rawDialog && workspaceId) {
+      claimSpaceLevelDialog(rawDialog.seq, workspaceId, ownerToken);
+      return;
+    }
+    if (!rawDialog && spaceDialogOwner?.token === ownerToken) {
+      spaceDialogOwner = null;
+      emitOwnerChange();
+    }
+  }, [isSpaceLevelDialog, rawDialog, workspaceId, ownerToken, ownerSnap]);
 
   const activeNoteRef = useRef<FooterNote | null>(null);
   const prevDialogKind = useRef<NonNullable<typeof dialog>["kind"] | null>(null);
@@ -615,6 +631,14 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
   const [refiningDraft, setRefiningDraft] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const dirtyRef = useRef({ title: false, body: false, pool: false, type: false });
+  const mountedRef = useRef(true);
+  const poolsRef = useRef<Pool[]>([]);
+  const poolsLoadedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (open) return;
@@ -628,6 +652,8 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     setDraftBody("");
     setPoolId(null);
     setWorkType("requirement");
+    poolsRef.current = [];
+    poolsLoadedRef.current = false;
     dirtyRef.current = { title: false, body: false, pool: false, type: false };
   }, [open]);
 
@@ -649,9 +675,11 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     });
     client.rpc(readTaxonomyRpc, {}).then(value => {
       if (!live) return;
+      poolsRef.current = value.pools;
+      poolsLoadedRef.current = true;
       setPools(value.pools);
-      if (!dirtyRef.current.pool && value.pools.length) {
-        setPoolId(current => (current && value.pools.some(pool => pool.id === current) ? current : value.pools[0]!.id));
+      if (!dirtyRef.current.pool) {
+        setPoolId(current => (current && value.pools.some(pool => pool.id === current) ? current : null));
       }
     }, () => undefined);
     return () => { live = false; };
@@ -667,7 +695,10 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
       if (!dirtyRef.current.type) setWorkType(value.workType);
       if (!dirtyRef.current.title) setDraftTitle(value.title);
       if (!dirtyRef.current.body) setDraftBody(value.body);
-      if (!dirtyRef.current.pool && value.poolId) setPoolId(value.poolId);
+      if (!dirtyRef.current.pool && value.poolId) {
+        const validPool = !poolsLoadedRef.current || poolsRef.current.some(pool => pool.id === value.poolId);
+        setPoolId(validPool ? value.poolId : null);
+      }
     };
     client.rpc(spaceDraftRpc, { agentId, refine: false }).then(fast => {
       if (!live) return;
@@ -689,10 +720,14 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
   }, [client, open, agentId]);
 
   const poolNames = useMemo(() => new Map(pools.map(pool => [pool.id, pool.name])), [pools]);
-  const poolOptions = useMemo(() => (pools.length
-    ? pools.map(pool => ({ id: pool.id as string | null, name: pool.name }))
-    : [{ id: null as string | null, name: t("boot.chatFooterInbox") }]), [pools]);
-  const selectedPoolName = (poolId ? poolNames.get(poolId) : null) ?? poolOptions[0]?.name ?? t("boot.chatFooterInbox");
+  const poolOptions = useMemo(
+    () => [
+      { id: null as string | null, name: t("boot.chatFooterInbox") },
+      ...pools.map(pool => ({ id: pool.id as string | null, name: pool.name })),
+    ],
+    [pools],
+  );
+  const selectedPoolName = poolId ? (poolNames.get(poolId) ?? t("boot.chatFooterInbox")) : t("boot.chatFooterInbox");
   const needle = search.trim().toLowerCase();
   const rows = useMemo(() => (items ?? []).filter(item => {
     if (!needle) return true;
@@ -704,11 +739,21 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      await client.rpc(bindWorkspaceRpc, { itemId: item.id, sourceProjectId: item.projectId, workspaceId, ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}) });
+      await client.rpc(bindWorkspaceRpc, {
+        itemId: item.id,
+        sourceProjectId: item.projectId,
+        workspaceId,
+        ...(agentId ? { agentId } : {}),
+        ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}),
+      });
+      if (!mountedRef.current) return;
       onBound({ projectId: item.projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null });
       onOpenChange(false);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setBusy(false); }
+    } catch (failure) {
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   const create = async () => {
@@ -716,17 +761,27 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     if (!title || busy) return;
     setBusy(true); setError(null);
     try {
-      const targetPoolId = poolId ?? poolOptions[0]?.id ?? undefined;
+      const validPoolId = poolId && (!poolsLoadedRef.current || poolsRef.current.some(pool => pool.id === poolId))
+        ? poolId
+        : null;
       const record = await client.rpc(bindNewNoteRpc, {
-        workspaceId, title, body: draftBody, workType,
-        poolId: targetPoolId,
+        workspaceId,
+        ...(agentId ? { agentId } : {}),
+        title,
+        body: draftBody,
+        workType,
+        poolId: validPoolId,
         ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}),
       });
+      if (!mountedRef.current) return;
       if (!record.itemId) throw new Error(t("launchUi.requestFailed"));
       onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "doing", workType });
       onOpenChange(false);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-    finally { setBusy(false); }
+    } catch (failure) {
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   const fieldStyle = {
@@ -742,7 +797,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
   };
 
   return (
-    <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={onOpenChange}>
+    <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}>
       <Modal.Content>
         <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md, paddingBottom: space.sm }}>
           <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xs, borderRadius: radius.lg, backgroundColor: colors.surface2 }}>
@@ -828,12 +883,12 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                     <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterNewPool")}</Text>
                     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, textAlign: "right", color: colors.foreground, fontSize: meta, fontWeight: "600" }}>{selectedPoolName}</Text>
                   </View>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                     {poolOptions.map(option => {
-                      const selected = poolId === option.id || (poolId === null && option.id === poolOptions[0]?.id);
+                      const selected = poolId === option.id;
                       return (
                         <Pressable
-                          key={option.id ?? "__inbox__"}
+                          key={option.id ?? "__unassigned__"}
                           accessibilityRole="button"
                           accessibilityLabel={option.name}
                           accessibilityState={{ selected }}
@@ -842,7 +897,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                             flexDirection: "row",
                             alignItems: "center",
                             gap: 5,
-                            minHeight: 30,
+                            minHeight: compact ? 44 : 30,
                             paddingHorizontal: 10,
                             borderRadius: radius.md,
                             borderWidth: hairline,
@@ -855,7 +910,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                         </Pressable>
                       );
                     })}
-                  </ScrollView>
+                  </View>
                 </View>
 
                 <View style={{ height: hairline, backgroundColor: colors.border }} />
@@ -886,7 +941,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                             alignItems: "center",
                             justifyContent: "center",
                             gap: 5,
-                            minHeight: 34,
+                            minHeight: compact ? 44 : 34,
                             paddingHorizontal: space.sm,
                             borderRadius: radius.md,
                             borderWidth: hairline,
