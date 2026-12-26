@@ -414,4 +414,61 @@ describe("Space lifecycle linked to tasks", () => {
       await failClosedLifecycle.stop();
     }
   });
+
+  it("never auto-archives externally managed (paseo-bot / dispatch-*) launches on done, while still allowing explicit delete", async () => {
+    await journal("dispatch-butler-0001", { itemId: ITEM_A, workspaceId: "ws-1", spaceId: null, agentId: "agent-bot-1" });
+    const paseo = fakePaseo();
+    board.items[0]!.status = "done";
+    lifecycle.schedule(ITEM_A, "done", paseo);
+    await lifecycle.stop();
+    expect(archivedWorkspaces).toEqual([]);
+    expect(archivedAgents).toEqual([]);
+    expect((await readJournal("dispatch-butler-0001")).archivedAt).toBeUndefined();
+
+    // Also skip auto-archive when a non-dispatch launch carries paseo.managed-by=paseo-bot on its live agent snapshot
+    await journal("launch-labeled-bot", { itemId: ITEM_B, workspaceId: "ws-1", spaceId: null, agentId: "agent-bot-2" });
+    const labeledPaseo = fakePaseo();
+    (labeledPaseo.agents as unknown as { ref: ReturnType<typeof vi.fn> }).ref = vi.fn((id: string) => ({
+      id,
+      refresh: vi.fn(async () => ({ agent: { id, status: "idle", labels: { "paseo.managed-by": "paseo-bot" } } })),
+      archive: vi.fn(async () => { archivedAgents.push(id); }),
+    }));
+    board.items[1]!.status = "done";
+    lifecycle.schedule(ITEM_B, "done", labeledPaseo);
+    await lifecycle.stop();
+    expect(archivedWorkspaces).toEqual([]);
+    expect(archivedAgents).toEqual([]);
+
+    // Explicit delete still archives normally
+    board.items[0]!.deletedAt = now;
+    lifecycle.scheduleDelete(ITEM_A, paseo);
+    await lifecycle.stop();
+    expect(archivedAgents).toEqual(["agent-bot-1"]);
+  });
+
+  it("defers done auto-archive while a non-bot agent is still running mid-turn, then archives cleanly on agent.turn.after", async () => {
+    await journal("launch-running-0001", { itemId: ITEM_A, workspaceId: "ws-1", spaceId: null, agentId: "agent-running" });
+    let liveStatus: "running" | "idle" = "running";
+    const runningPaseo = fakePaseo();
+    (runningPaseo.agents as unknown as { ref: ReturnType<typeof vi.fn> }).ref = vi.fn((id: string) => ({
+      id,
+      refresh: vi.fn(async () => ({ agent: { id, status: liveStatus, labels: {} } })),
+      archive: vi.fn(async () => { archivedAgents.push(id); }),
+    }));
+
+    board.items[0]!.status = "done";
+    lifecycle.schedule(ITEM_A, "done", runningPaseo);
+    await lifecycle.stop();
+    // Must NOT kill the running turn mid-flight
+    expect(archivedAgents).toEqual([]);
+    expect(archivedWorkspaces).toEqual([]);
+    expect((await readJournal("launch-running-0001")).archivedAt).toBeUndefined();
+
+    // Once the turn finishes and status becomes idle, onAgentTurnAfter archives cleanly
+    liveStatus = "idle";
+    lifecycle.onAgentTurnAfter("agent-running", runningPaseo);
+    await lifecycle.stop();
+    expect(archivedAgents).toEqual(["agent-running"]);
+    expect((await readJournal("launch-running-0001")).archivedAt).toEqual(expect.any(String));
+  });
 });

@@ -865,6 +865,7 @@ export default function contribute(server: PluginServerContext) {
           return;
         }
         if (outcome.kind !== "completed") return;
+        lifecycle.onAgentTurnAfter(agent.id, paseo);
         reconciler.scheduleWorkspace({ workspaceId: agent.workspaceId, agentId: agent.id, turnId, trigger: "agent.turn.after", paseo });
       }));
     } catch { /* older host without agent.turn.after */ }

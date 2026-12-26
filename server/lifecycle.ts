@@ -10,8 +10,78 @@ import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
+import { withTimeout } from "./timeout";
 import type { PaseoWorkspaceSyncHost } from "./workspace-sync";
 import { t } from "../shared/text";
+
+const AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS = 800;
+
+interface LiveAgentLifecycleSnapshot {
+  status?: string | null;
+  labels?: Record<string, string>;
+}
+
+function unwrapAgentSnapshot(raw: unknown): LiveAgentLifecycleSnapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const candidate =
+    record.agent && typeof record.agent === "object"
+      ? (record.agent as Record<string, unknown>)
+      : record;
+  const status = typeof candidate.status === "string" ? candidate.status : null;
+  const rawLabels = candidate.labels;
+  const labels =
+    rawLabels && typeof rawLabels === "object" && !Array.isArray(rawLabels)
+      ? Object.fromEntries(
+          Object.entries(rawLabels as Record<string, unknown>).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        )
+      : undefined;
+  return { status, labels };
+}
+
+async function inspectLiveAgentForLifecycle(
+  agentId: string | null | undefined,
+  paseo: Paseo,
+): Promise<LiveAgentLifecycleSnapshot | null> {
+  if (!agentId) return null;
+  const refFn = (paseo as unknown as { agents?: { ref?: (id: string) => unknown } })?.agents?.ref;
+  if (typeof refFn !== "function") return null;
+  const handle = refFn(agentId) as { refresh?: () => Promise<unknown>; current?: () => unknown } | null | undefined;
+  if (!handle) return null;
+  if (typeof handle.refresh === "function") {
+    const refreshed = await withTimeout(
+      Promise.resolve().then(() => handle.refresh!()),
+      AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS,
+      "agent lifecycle inspect",
+    ).catch(() => null);
+    if (refreshed) return unwrapAgentSnapshot(refreshed);
+  }
+  if (typeof handle.current === "function") {
+    try {
+      return unwrapAgentSnapshot(handle.current());
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true when an external orchestrator (`paseo-bot` TriggerBus / `pm_dispatch`) owns
+ * post-turn verification and archive decisions for this launch. Auto-archiving on `done`
+ * would race the running turn (producing `outcome="canceled"`) and bypass Butler archive policy.
+ */
+export function isExternallyManagedLaunch(
+  record: Pick<LaunchRecord, "launchId">,
+  liveAgent: LiveAgentLifecycleSnapshot | null,
+): boolean {
+  if (record.launchId.startsWith("dispatch-")) return true;
+  const labels = liveAgent?.labels;
+  if (!labels) return false;
+  return labels["paseo.managed-by"] === "paseo-bot" || labels["paseo.wake.owner"] === "trigger-bus";
+}
 
 type Paseo = PluginHandlerContext["paseo"];
 type LifecyclePaseo = Paseo | PaseoWorkspaceSyncHost;
@@ -54,6 +124,8 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
  */
 export class TaskLifecycle {
   private queues = new Map<string, Promise<void>>();
+  /** Non-bot tasks whose `done` auto-archive was deferred because their agent was mid-turn. */
+  private deferredDoneByAgent = new Map<string, Set<string>>();
   constructor(
     private readonly launches: LaunchService,
     private readonly settings: () => Promise<LifecycleSettings>,
@@ -62,11 +134,41 @@ export class TaskLifecycle {
 
   /** Serial per task: a quick done → doing → done must not interleave archive and restore. */
   schedule(itemId: string, status: "inbox" | "todo" | "doing" | "done", paseo: LifecyclePaseo): void {
+    if (status !== "done") {
+      this.clearDeferredItem(itemId);
+    }
     this.enqueue(itemId, status === "done" ? "done" : "reopen", paseo as Paseo);
+  }
+
+  /** Re-runs any `done` auto-archive deferred while this agent was still mid-turn. */
+  onAgentTurnAfter(agentId: string, paseo: LifecyclePaseo): void {
+    const items = this.deferredDoneByAgent.get(agentId);
+    if (!items || items.size === 0) return;
+    this.deferredDoneByAgent.delete(agentId);
+    for (const itemId of items) {
+      this.enqueue(itemId, "done", paseo as Paseo);
+    }
+  }
+
+  private deferDoneForAgent(agentId: string, itemId: string): void {
+    let items = this.deferredDoneByAgent.get(agentId);
+    if (!items) {
+      items = new Set();
+      this.deferredDoneByAgent.set(agentId, items);
+    }
+    items.add(itemId);
+  }
+
+  private clearDeferredItem(itemId: string): void {
+    for (const [agentId, items] of this.deferredDoneByAgent) {
+      items.delete(itemId);
+      if (items.size === 0) this.deferredDoneByAgent.delete(agentId);
+    }
   }
 
   /** Soft-deleting a task archives its pages and recomputes the Space (tasks are excluded from active counts). */
   scheduleDelete(itemId: string, paseo: LifecyclePaseo): void {
+    this.clearDeferredItem(itemId);
     this.enqueue(itemId, "delete", paseo as Paseo);
   }
 
@@ -172,10 +274,23 @@ export class TaskLifecycle {
       return false;
     };
     if (restoring) await this.restoreSpaces(paseo, taskEntries, config);
+    const preserveWorkspaces = new Set<string>();
     for (const record of taskRecords) {
       if (record.stage !== "started" || record.bound) continue;
       if (archiving) {
         if (record.archivedAt) continue;
+        if (action === "done") {
+          const liveAgent = await inspectLiveAgentForLifecycle(record.agentId, paseo);
+          if (isExternallyManagedLaunch(record, liveAgent)) {
+            if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
+            continue;
+          }
+          if (liveAgent?.status === "running" && record.agentId) {
+            this.deferDoneForAgent(record.agentId, itemId);
+            if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
+            continue;
+          }
+        }
         // Never archive a workspace while another active task is still running inside it.
         if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
           await this.archivePage(record, paseo);
@@ -194,8 +309,13 @@ export class TaskLifecycle {
       }
     }
     if (archiving && (action === "done" || action === "delete") && config?.space.mode !== "per-task") {
-      // Recompute the Space only after the task's pages are archived; it archives when no active task remains.
-      await this.reconcileSpace(itemId, paseo, true, undefined, config, taskEntries, allRecords, linkIndex, loadedItems);
+      // Recompute the Space only after the task's pages are archived; skip Spaces with deferred or externally managed runs.
+      const filteredEntries = preserveWorkspaces.size > 0
+        ? taskEntries.filter(entry => !preserveWorkspaces.has(entry.workspaceId))
+        : taskEntries;
+      if (filteredEntries.length > 0) {
+        await this.reconcileSpace(itemId, paseo, true, undefined, config, filteredEntries, allRecords, linkIndex, loadedItems);
+      }
     }
   }
 
@@ -267,6 +387,10 @@ export class TaskLifecycle {
       }
       const active = countActiveTasksForSpace(entry, boards, config.space.mode, linked);
       if (active > 0) continue;
+      // Never auto-archive a shared Space while an externally orchestrated (`dispatch-*`) run is still unarchived inside it.
+      if (allRecords.some(record => record.workspaceId === entry.workspaceId && !record.archivedAt && !record.bound && record.launchId.startsWith("dispatch-"))) {
+        continue;
+      }
       // Fail-Closed Layer-1 Git gate: never auto-archive a dirty Space with uncommitted changes, unpushed commits, or stashes.
       const gitGate = await this.checkWorkspaceGitSafe(entry.workspaceId, paseo);
       if (!gitGate.safe) continue;
