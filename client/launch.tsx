@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
-import { launchOptionsRpc, orchestrateRpc } from "../shared/launch";
+import { launchOptionsRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
 import { workflowsReadRpc } from "../shared/workflows";
 import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { designWorkflowId } from "./workflow-form";
@@ -49,9 +49,14 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, navigation
   });
   const allowedRepos = repoIds?.length ? new Set(repoIds) : null;
   const repos = (options.data?.projects ?? []).filter(project => project.id !== INBOX_PROJECT_ID && project.path.trim() && (!allowedRepos || allowedRepos.has(project.id)));
-  const selectedRepoId = repoId && repos.some(repo => repo.id === repoId) ? repoId
-    : [defaultRepoId, item.repoId].find(id => id && repos.some(repo => repo.id === id)) ?? repos[0]?.id ?? null;
-  const showRepos = repos.length > 1 || (!item.repoId && repos.length > 0);
+  const selectedRepoId = repoId === NO_REPO_ID
+    ? NO_REPO_ID
+    : repoId && repos.some(repo => repo.id === repoId)
+      ? repoId
+      : item.repoId === NO_REPO_ID
+        ? NO_REPO_ID
+        : [defaultRepoId, item.repoId].find(id => id && repos.some(repo => repo.id === id)) ?? repos[0]?.id ?? NO_REPO_ID;
+  const showRepos = repos.length > 1 || (!item.repoId && repos.length > 0) || item.repoId === NO_REPO_ID || (!options.isPending && repos.length === 0);
   const agents = options.data?.agents ?? [];
   const startLabel = designFirst && showModes ? t("launchUi.startDesign") : t("launchUi.start");
 
@@ -118,6 +123,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, navigation
           {showRepos ? <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("launchUi.repoLabel")}</Text>
             {repos.map(repo => pick(`repo:${repo.id}`, repo.name, selectedRepoId === repo.id, () => setRepoId(repo.id)))}
+            {pick(`repo:${NO_REPO_ID}`, t("launchUi.repoNone"), selectedRepoId === NO_REPO_ID, () => setRepoId(NO_REPO_ID))}
           </View> : null}
         </ScrollView>
         {error ? <View style={{ paddingHorizontal: space.lg, paddingBottom: space.sm }}><Banner theme={theme} tone="danger" message={error} /></View> : null}

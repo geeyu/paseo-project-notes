@@ -14,7 +14,7 @@ import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
-import { launchOptionsRpc } from "../shared/launch";
+import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
@@ -99,8 +99,12 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const pasteImages = usePasteImages(message => setPasteNotice(t("editor.imageRejected", { message })));
   const uploadPath = useRpc(uploadMediaPathRpc);
   const latest = useRef(editor); latest.current = { ...editor, fields };
-  // Filing can move the note to a pool with another repository set; fall back to its first repository at once.
-  useEffect(() => { if (!fields.repoId && repos.length) setFields(previous => previous.repoId ? previous : { ...previous, repoId: repos[0]!.id }); }, [repos, fields.repoId]);
+  // Filing can move the note to a pool with another repository set; fall back to its first repository unless explicitly projectless.
+  useEffect(() => {
+    if (fields.repoId === undefined && repos.length) {
+      setFields(previous => (previous.repoId !== undefined ? previous : { ...previous, repoId: repos[0]!.id }));
+    }
+  }, [repos, fields.repoId]);
   const viewed = useRef({ id: editor.original?.id ?? "new", revision: editor.original?.revision ?? 0 });
   // An explicit 载入最新 replaces the draft; the board's own refreshes must never overwrite what is being typed.
   useEffect(() => {
@@ -279,37 +283,40 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         </View>
         <View style={{ height: hairline, backgroundColor: colors.border }} />
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
-          {repos.length === 0 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Icon name="FolderGit2" size={15} color={colors.foregroundMuted} />
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.repo")}</Text>
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.repoEmpty")}</Text>
-          </View>
-            : (() => {
-              const defaultId = defaultRepo?.(fields.poolId ?? editor.projectId) ?? repos[0]?.id;
-              const current = repos.find(repo => repo.id === fields.repoId) ?? repos.find(repo => repo.id === defaultId) ?? repos[0]!;
-              return <>
-                <Pressable accessibilityRole="button" accessibilityLabel={t("editor.repoPickerLabel")} aria-expanded={repoOpen} disabled={busy}
-                  onPress={() => { if (!busy) setRepoOpen(value => !value); }}
-                  style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 30 }}>
-                  <Icon name="FolderGit2" size={15} color={colors.foregroundMuted} />
-                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.repo")}</Text>
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{current.name}</Text>
-                  <Icon name={repoOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
-                </Pressable>
-                {repoOpen ? <View style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.xs }}>
-                  {repos.map(repo => {
-                    const selected = repo.id === current.id;
-                    return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
-                      onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
-                      style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
-                      <Icon name={selected ? "Check" : "FolderGit2"} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
-                    </Pressable>;
-                  })}
-                </View> : null}
-              </>;
-            })()}
-          {compact ? null : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>}
+          {(() => {
+            const noRepoOption = { id: NO_REPO_ID, name: t("editor.repoNone") };
+            const allRepoChoices = [...repos, noRepoOption];
+            const defaultId = defaultRepo?.(fields.poolId ?? editor.projectId) ?? (repos[0]?.id ?? NO_REPO_ID);
+            const current = fields.repoId === NO_REPO_ID
+              ? noRepoOption
+              : repos.find(repo => repo.id === fields.repoId)
+                ?? (defaultId === NO_REPO_ID ? noRepoOption : repos.find(repo => repo.id === defaultId))
+                ?? noRepoOption;
+            const isProjectless = current.id === NO_REPO_ID;
+            return <>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("editor.repoPickerLabel")} aria-expanded={repoOpen} disabled={busy || allRepoChoices.length <= 1}
+                onPress={() => { if (!busy && allRepoChoices.length > 1) setRepoOpen(value => !value); }}
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 30 }}>
+                <Icon name={isProjectless ? "Box" : "FolderGit2"} size={15} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.repo")}</Text>
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{current.name}</Text>
+                {allRepoChoices.length > 1 ? <Icon name={repoOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} /> : null}
+              </Pressable>
+              {repoOpen && allRepoChoices.length > 1 ? <View style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.xs }}>
+                {allRepoChoices.map(repo => {
+                  const selected = repo.id === current.id;
+                  const noneChoice = repo.id === NO_REPO_ID;
+                  return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
+                    onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
+                    <Icon name={selected ? "Check" : noneChoice ? "Box" : "FolderGit2"} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
+                  </Pressable>;
+                })}
+              </View> : null}
+              {compact ? null : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{isProjectless ? t("editor.repoNoneHint") : t("editor.repoDefaultHint")}</Text>}
+            </>;
+          })()}
         </View>
         {showParentRow ? <>
           <View style={{ height: hairline, backgroundColor: colors.border }} />

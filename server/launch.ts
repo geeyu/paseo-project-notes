@@ -10,7 +10,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
 import { atomicWriteFile, statKey } from "./atomic-io";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
-import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
+import { launchInputSchema, launchReceiptSchema, NO_REPO_ID, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
@@ -37,6 +37,7 @@ import {
   clip,
   defaultProvider,
   loadLaunchOptions,
+  managedCatalogDirectory,
   MAX_ERROR_CHARS,
   providerCatalog,
   type AgentPreset,
@@ -67,8 +68,48 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
 });
 type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
-type Prepared = { project: LaunchOptions["projects"][number]; note: BoardItem; attachments: Attachment[]; options?: Record<string, unknown> };
+type Prepared = { project: LaunchOptions["projects"][number] | null; note: BoardItem; attachments: Attachment[]; options?: Record<string, unknown> };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
+
+/**
+ * Creates a projectless Paseo managed workspace (`source: { kind: "managed_directory" }`).
+ * On older daemons that do not yet advertise `features.projectlessWorkspaces`, gracefully falls back to
+ * a dedicated directory under `<pluginDataRoot>/<scratchFolder>/<scratchPrefix>-<suffix>`.
+ */
+export async function createManagedWorkspace(
+  paseo: Paseo,
+  options: {
+    idempotencyKey: string;
+    title: string;
+    metadata?: Record<string, string | number | boolean | null>;
+    scratchFolder: string;
+    scratchPrefix: string;
+    suffix: string;
+  },
+): Promise<{ workspace: PaseoWorkspaceHandle; fallbackDir: string | null }> {
+  try {
+    const workspace = await paseo.workspaces.create({
+      idempotencyKey: options.idempotencyKey,
+      title: options.title,
+      ...(options.metadata ? { metadata: options.metadata } : {}),
+      source: { kind: "managed_directory" },
+    });
+    return { workspace, fallbackDir: null };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error ?? "");
+    const unsupported = /projectless|managed_directory|Update the host|invalid_union|Invalid discriminator/i.test(detail);
+    if (!unsupported) throw error;
+    const scratchDir = path.join(pluginDataRoot(), options.scratchFolder, `${options.scratchPrefix}-${options.suffix}`);
+    await mkdir(scratchDir, { recursive: true });
+    const workspace = await paseo.workspaces.create({
+      idempotencyKey: `${options.idempotencyKey}:dir`,
+      title: options.title,
+      ...(options.metadata ? { metadata: options.metadata } : {}),
+      source: { kind: "directory", path: scratchDir },
+    });
+    return { workspace, fallbackDir: scratchDir };
+  }
+}
 
 /** The text a first prompt carries for a non-text attachment; the daemon renders uploaded_file the same way. */
 function attachmentText(attachment: Attachment): string {
@@ -231,9 +272,9 @@ export class LaunchService {
           agentLookupComplete = true;
         } catch { /* A failed lookup is not proof that no resource exists. */ }
       }
-      if (paseo && !workspaceId && !found && !record.agentId && isolation !== "local") {
+      if (paseo && !workspaceId && !found && !record.agentId && isolation !== "local" && isolation !== "managed") {
         try {
-          const result = await this.findWorkspace(paseo, id, projectId);
+          const result = await this.findWorkspace(paseo, id, projectId ?? undefined);
           workspaceId = result.workspace?.id ?? null;
           if (result.workspace) { projectId = result.workspace.projectId ?? projectId; isolation = "worktree"; }
           lookupComplete = agentLookupComplete && result.complete;
@@ -316,9 +357,6 @@ export class LaunchService {
       : null;
 
     const suffix = launchSuffix(launchId);
-    const scratchDir = !repoId ? path.join(pluginDataRoot(), "design-workspaces", `design-${suffix}`) : null;
-    if (scratchDir) await mkdir(scratchDir, { recursive: true });
-
     let providers: LaunchOptions["providers"];
     let agents: LaunchOptions["agents"];
     let project: LaunchOptions["project"] = null;
@@ -328,12 +366,13 @@ export class LaunchService {
       providers = options.providers;
       agents = options.agents;
     } else {
+      const catalogDir = await managedCatalogDirectory();
       const [catalog, presetList] = await Promise.all([
-        providerCatalog(paseo, scratchDir!, budget(24_000)),
+        providerCatalog(paseo, catalogDir, budget(24_000)),
         agentPresets(paseo).catch(() => []),
       ]);
       providers = catalog.some(provider => provider.status === "loading")
-        ? await providerCatalog(paseo, scratchDir!, budget(24_000), true)
+        ? await providerCatalog(paseo, catalogDir, budget(24_000), true)
         : catalog;
       agents = presetList.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({
         id, name, provider, model, modeId, thinkingOptionId, notes,
@@ -342,18 +381,31 @@ export class LaunchService {
 
     const picked = await defaultProvider(paseo, providers, agents, profileId);
     const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
-    const workspace = await paseo.workspaces.create({
-      idempotencyKey: `project-notes:${launchId}:workspace`,
-      title,
-      ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
-      source: project
-        ? project.kind === "git"
+    let workspace: PaseoWorkspaceHandle;
+    let fallbackDir: string | null = null;
+    if (project) {
+      workspace = await paseo.workspaces.create({
+        idempotencyKey: `project-notes:${launchId}:workspace`,
+        title,
+        ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+        source: project.kind === "git"
           ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
-          : { kind: "directory", projectId: project.id, path: project.path }
-        : { kind: "directory", path: scratchDir! },
-    });
+          : { kind: "directory", projectId: project.id, path: project.path },
+      });
+    } else {
+      const created = await createManagedWorkspace(paseo, {
+        idempotencyKey: `project-notes:${launchId}:workspace`,
+        title,
+        ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+        scratchFolder: "design-workspaces",
+        scratchPrefix: "design",
+        suffix,
+      });
+      workspace = created.workspace;
+      fallbackDir = created.fallbackDir;
+    }
     if (poolId) {
-      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? scratchDir;
+      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? fallbackDir;
       if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
       await this.links.setSpaceProject(workspace.id, poolId).catch(() => undefined);
       await workspace.setMetadata({ [WORKSPACE_META_KEYS.POOL_ID]: poolId }).catch(() => undefined);
@@ -428,9 +480,15 @@ export class LaunchService {
     const board = await this.boards.read(input.sourceProjectId);
     const note = board.items.find(x => x.id === input.itemId && !x.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    const options = await loadLaunchOptions(paseo, input.projectId, () => this.projects.list(paseo));
-    if (!options.project) throw new Error(t("serverLaunch.projectMissing"));
-    if (input.isolation === "worktree" && options.project.kind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
+    const isManaged = input.isolation === "managed" || input.projectId === null;
+    const options = await loadLaunchOptions(
+      paseo,
+      isManaged ? NO_REPO_ID : input.projectId!,
+      () => this.projects.list(paseo),
+      { allowProjectless: isManaged },
+    );
+    if (!isManaged && !options.project) throw new Error(t("serverLaunch.projectMissing"));
+    if (input.isolation === "worktree" && options.project?.kind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
     if (input.baseBranch && (input.baseBranch.startsWith("-") || /[\r\n\0]/.test(input.baseBranch))) throw new Error(t("serverLaunch.invalidBranch"));
     const provider = options.providers.find(p => p.id === input.provider && p.status === "ready");
     if (!provider) throw new Error(t("serverLaunch.providerUnavailable"));
@@ -478,23 +536,43 @@ export class LaunchService {
       const config = await this.workflowConfig();
       this.checkAlive(); record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
       const project = prepared.project;
-      if (config && config.space.mode !== "per-task") {
-        const key = spaceKeyForNote(config.space.mode, prepared.note, project.id);
+      const poolId = prepared.note.poolId ?? (prepared.note.projectId !== INBOX_PROJECT_ID ? prepared.note.projectId : null);
+      const canUseSharedSpace = Boolean(
+        config
+        && config.space.mode !== "per-task"
+        && (project !== null || (config.space.mode === "per-pool" && Boolean(poolId))),
+      );
+      if (canUseSharedSpace && config) {
+        const key = spaceKeyForNote(config.space.mode, prepared.note, project?.id ?? null);
         if (!key) throw new Error(t("spaces.keyMissing"));
         await this.withSpaceGate(key, async () => {
           // Across plugin processes, one Space's slot check and page creation must not interleave either.
           const spaceLock = await acquireFileLock(path.join(this.root, `space-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.lock`));
           try {
-            const poolId = prepared.note.poolId ?? prepared.note.projectId;
-            const title = spaceTitle(config, { poolName: input.poolName ?? null, repoName: project.name, title: input.title, projectId: project.id, poolId, repoId: project.id });
+            const spacePoolId = prepared.note.poolId ?? prepared.note.projectId;
+            const title = spaceTitle(config, { poolName: input.poolName ?? null, repoName: project?.name ?? null, title: input.title, projectId: project?.id ?? null, poolId: spacePoolId, repoId: project?.id ?? null });
             let createdHandle: PaseoWorkspaceHandle | null = null;
+            const spaceIsolation = project ? config.space.isolation : "managed";
             const ensured = await this.spaces.ensureSpace(paseo, config, {
-              key, projectId: project.id, projectPath: project.path, projectKind: project.kind, poolId, poolName: input.poolName ?? null,
-              repoName: project.name, title, isolation: config.space.isolation,
+              key, projectId: project?.id ?? null, projectPath: project?.path ?? null, projectKind: project?.kind ?? null, poolId: spacePoolId, poolName: input.poolName ?? null,
+              repoName: project?.name ?? null, title, isolation: spaceIsolation,
             }, async (idempotencyKey, workspaceTitle, isolation) => {
               const suffix = launchSuffix(idempotencyKey);
+              if (!project || isolation === "managed") {
+                const created = await createManagedWorkspace(paseo, {
+                  idempotencyKey,
+                  title: workspaceTitle,
+                  ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+                  scratchFolder: "managed-workspaces",
+                  scratchPrefix: "space",
+                  suffix,
+                });
+                createdHandle = created.workspace;
+                return createdHandle;
+              }
               createdHandle = await paseo.workspaces.create({
                 idempotencyKey, title: workspaceTitle,
+                ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
                 source: isolation === "worktree" ? {
                   kind: "worktree", projectId: project.id, cwd: project.path,
                   action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
@@ -504,6 +582,7 @@ export class LaunchService {
               return createdHandle;
             });
             const workspaceId = ensured.entry.workspaceId;
+            if (poolId) await this.links.setSpaceProject(workspaceId, poolId).catch(() => undefined);
             record.workspaceId = workspaceId; record.spaceId = workspaceId; record.stage = "workspace_ready"; await this.save(record);
             this.checkAlive();
             // A reused Space admits at most `concurrent` running pages; the rest wait in the ledger and resume later.
@@ -522,19 +601,38 @@ export class LaunchService {
       } else {
         const suffix = launchSuffix(input.launchId);
         // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
-        const agentWorkspace = await paseo.workspaces.create({
-          idempotencyKey: `project-notes:${input.launchId}:workspace`,
-          title: input.title,
-          source: input.isolation === "worktree" ? {
-            kind: "worktree", projectId: project.id, cwd: project.path,
-            action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
-            ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
-          } : { kind: "directory", projectId: project.id, path: project.path },
-        });
+        let agentWorkspace: PaseoWorkspaceHandle;
+        if (!project || input.isolation === "managed") {
+          const created = await createManagedWorkspace(paseo, {
+            idempotencyKey: `project-notes:${input.launchId}:workspace`,
+            title: input.title,
+            ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+            scratchFolder: "managed-workspaces",
+            scratchPrefix: "task",
+            suffix,
+          });
+          agentWorkspace = created.workspace;
+        } else {
+          agentWorkspace = await paseo.workspaces.create({
+            idempotencyKey: `project-notes:${input.launchId}:workspace`,
+            title: input.title,
+            ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
+            source: input.isolation === "worktree" ? {
+              kind: "worktree", projectId: project.id, cwd: project.path,
+              action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+              ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+            } : { kind: "directory", projectId: project.id, path: project.path },
+          });
+        }
         record.workspaceId = agentWorkspace.id; record.stage = "workspace_ready"; await this.save(record);
+        if (poolId) await this.links.setSpaceProject(agentWorkspace.id, poolId).catch(() => undefined);
         // The canvas keys off the Space, not the agent: recreating the agent keeps this id, so a relaunch cannot orphan it.
-        try { await paseo.workspaces.ref(record.workspaceId ?? "").setMetadata({ "design.key": `note-${input.itemId}` }); }
-        catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
+        try {
+          await paseo.workspaces.ref(record.workspaceId ?? "").setMetadata({
+            "design.key": `note-${input.itemId}`,
+            ...(poolId ? { [WORKSPACE_META_KEYS.POOL_ID]: poolId } : {}),
+          });
+        } catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
         await this.createPage(record, input, prepared, agentWorkspace);
       }
     } catch (e) {
@@ -769,11 +867,11 @@ export class LaunchService {
 
   // ---- Workspace binding & agent draft delegation ------------------------------------
 
-  bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspace[]> {
-    return listBindableWorkspaces(paseo);
+  bindableWorkspaces(paseo: Paseo, extraWorkspaceIds?: Iterable<string>): Promise<BindableWorkspace[]> {
+    return listBindableWorkspaces(paseo, extraWorkspaceIds);
   }
 
-  bind(input: { itemId: string; sourceProjectId: string; workspaceId: string; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
+  bind(input: { itemId: string; sourceProjectId: string; workspaceId: string; agentId?: string; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
     return bindWorkspace(this.bindRuntime, input, paseo);
   }
 
@@ -786,7 +884,7 @@ export class LaunchService {
   }
 
   bindNew(
-    input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean },
+    input: { workspaceId: string; agentId?: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean },
     paseo: Paseo,
   ): Promise<LaunchRecord> {
     return bindNewWorkspace(this.bindRuntime, input, paseo);

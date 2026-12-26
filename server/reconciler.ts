@@ -65,7 +65,20 @@ interface ReconcilerPaseoRuntime {
       }>;
     }>;
     ref?: (id: string) => {
-      current?: () => { metadata?: Record<string, unknown> | null } | null;
+      directory?: string | null;
+      current?: () => {
+        workspaceDirectory?: string | null;
+        projectRootPath?: string | null;
+        projectId?: string | null;
+        metadata?: Record<string, unknown> | null;
+      } | null;
+      refresh?: () => Promise<{
+        workspaceDirectory?: string | null;
+        directory?: string | null;
+        projectRootPath?: string | null;
+        projectId?: string | null;
+        metadata?: Record<string, unknown> | null;
+      } | null | undefined>;
       metadata?: Record<string, unknown> | null;
     } | null | undefined;
   };
@@ -1331,6 +1344,22 @@ export class StateReconciler {
           const rawWsHead = ws.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
           if (!workspaceMetaHead && typeof rawWsHead === "string" && rawWsHead.trim()) {
             workspaceMetaHead = rawWsHead.trim();
+          }
+        } else if (runtimePaseo.workspaces?.ref) {
+          // Projectless/managed Spaces are omitted from plugin `workspaces.list()`; fall back to direct `ref().refresh()`.
+          const wsRef = runtimePaseo.workspaces.ref(workspaceId);
+          const refreshed = typeof wsRef?.refresh === "function"
+            ? await withTimeout(Promise.resolve(wsRef.refresh()), 2_000).catch(() => null)
+            : null;
+          const direct = refreshed ?? wsRef?.current?.() ?? null;
+          if (direct) {
+            const directDir = "directory" in direct && typeof direct.directory === "string" ? direct.directory : null;
+            cwd = direct.workspaceDirectory ?? directDir ?? direct.projectRootPath ?? wsRef?.directory ?? null;
+            repoId = direct.projectId ?? null;
+            const rawDirectHead = direct.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
+            if (!workspaceMetaHead && typeof rawDirectHead === "string" && rawDirectHead.trim()) {
+              workspaceMetaHead = rawDirectHead.trim();
+            }
           }
         }
       } catch { /* ignore */ }

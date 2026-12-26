@@ -5,7 +5,7 @@ import type { LifecycleSettings } from "../shared/lifecycle";
 import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
-import type { LaunchService } from "./launch";
+import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
@@ -272,9 +272,20 @@ export class TaskLifecycle {
       if (entry.state !== "archived") continue;
       const listed = await paseo.projects.list().then(result => result.projects).catch(() => []);
       const updated = await this.deps.spaces.restoreSpace(paseo, entry.key, async existing => {
+        const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
+        if (existing.isolation === "managed" || !existing.projectId) {
+          const created = await createManagedWorkspace(paseo, {
+            idempotencyKey: `project-notes:space:${existing.key}:${existing.workspaceId}`,
+            title: existing.title,
+            ...(existing.poolId ? { metadata: { "project-notes.poolId": existing.poolId } } : {}),
+            scratchFolder: "managed-workspaces",
+            scratchPrefix: "space",
+            suffix,
+          });
+          return created.workspace.id;
+        }
         const project = listed.find(item => item.projectId === existing.projectId);
         if (!project) throw new Error(t("serverLaunch.projectMissing"));
-        const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
         const workspace = await paseo.workspaces.create({
           idempotencyKey: `project-notes:space:${existing.key}:${existing.workspaceId}`,
           title: existing.title,

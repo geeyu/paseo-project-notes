@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
+import pLimit from "p-limit";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { INBOX_PROJECT_ID } from "../shared/board";
@@ -98,8 +99,91 @@ function conciseDraftTitle(said: readonly string[]): string {
   return Array.from(clause).slice(0, SPACE_DRAFT_TITLE_MAX).join("").trim();
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+/**
+ * Fetches a single workspace by ID directly via `workspaces.ref(id).refresh()` (`fetch_workspace_request`).
+ * Required for projectless/managed workspaces (`projectId === null`), which Paseo 0.22.x plugin connections
+ * omit from `workspaces.list()` because plugins do not advertise `CLIENT_CAPS.projectlessWorkspaces`.
+ * Returns `null` when the workspace is archived, internal, or deleted; returns `undefined` when the host
+ * double does not implement `workspaces.ref().refresh()`.
+ */
+async function fetchWorkspaceDescriptorById(
+  paseo: Paseo,
+  workspaceId: string,
+): Promise<BindableWorkspace | null | undefined> {
+  const workspaces = isRecord(paseo) && isRecord(paseo.workspaces) ? paseo.workspaces : null;
+  if (!workspaces || typeof workspaces.ref !== "function") return undefined;
+  const ref = (workspaces.ref as (id: string) => unknown)(workspaceId);
+  if (!isRecord(ref) || typeof ref.refresh !== "function") return undefined;
+  try {
+    const refreshed = await withTimeout(Promise.resolve((ref.refresh as () => unknown)()), 2_000, t("serverLaunch.workspaceLookupTimeout"));
+    const candidate = isRecord(refreshed)
+      ? refreshed
+      : (typeof ref.current === "function" ? (ref.current as () => unknown)() : null);
+    if (!isRecord(candidate)) return null;
+    if (candidate.internal === true || candidate.archivedAt || candidate.status === "archived") return null;
+    const id = nonEmptyString(candidate.id) ?? workspaceId;
+    const directory =
+      nonEmptyString(candidate.workspaceDirectory)
+      ?? nonEmptyString(candidate.directory)
+      ?? nonEmptyString(candidate.projectRootPath)
+      ?? (typeof ref.directory === "string" && ref.directory.trim() ? ref.directory.trim() : null);
+    return {
+      id,
+      name: nonEmptyString(candidate.name) ?? nonEmptyString(candidate.title) ?? id,
+      title: nonEmptyString(candidate.title),
+      projectId: nonEmptyString(candidate.projectId),
+      projectName: nonEmptyString(candidate.projectDisplayName),
+      directory,
+      status: nonEmptyString(candidate.status) ?? "idle",
+      activityAt: nonEmptyString(candidate.activityAt) ?? nonEmptyString(candidate.statusEnteredAt) ?? nonEmptyString(candidate.updatedAt),
+      agentId: null,
+      agentTitle: null,
+      provider: null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Reads an individual agent's basic display fields directly via `agents.ref(id).refresh()` when available. */
+async function fetchAgentDescriptorById(
+  paseo: Paseo,
+  agentId: string,
+): Promise<{ id: string; title: string | null; provider: string | null } | null> {
+  const agents = isRecord(paseo) && isRecord(paseo.agents) ? paseo.agents : null;
+  if (!agents || typeof agents.ref !== "function") return null;
+  const ref = (agents.ref as (id: string) => unknown)(agentId);
+  if (!isRecord(ref)) return null;
+  const read = typeof ref.refresh === "function" ? ref.refresh : typeof ref.get === "function" ? ref.get : null;
+  if (!read) return null;
+  try {
+    const raw = await withTimeout(Promise.resolve((read as () => unknown).call(ref)), 1_500, t("serverLaunch.agentLookupTimeout"));
+    if (!isRecord(raw)) return null;
+    const agent = isRecord(raw.agent) ? raw.agent : raw;
+    if (agent.archivedAt) return null;
+    return {
+      id: nonEmptyString(agent.id) ?? agentId,
+      title: nonEmptyString(agent.title),
+      provider: nonEmptyString(agent.provider),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Paseo's active workspaces and their most recently used agent, for linking one to a note. */
-export async function bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspace[]> {
+export async function bindableWorkspaces(
+  paseo: Paseo,
+  extraWorkspaceIds?: Iterable<string>,
+): Promise<BindableWorkspace[]> {
   const [workspaces, agents] = await Promise.all([
     paseo.workspaces.list({ page: { limit: 200 } }),
     paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }),
@@ -111,16 +195,90 @@ export async function bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspac
     const stamp = (value: typeof agent) => value.lastUserMessageAt ?? value.updatedAt ?? value.createdAt ?? "";
     if (!previous || stamp(agent) > stamp(previous)) latest.set(agent.workspaceId, agent);
   }
-  return workspaces.entries.filter(workspace => !workspace.internal).map(workspace => {
+  const byId = new Map<string, BindableWorkspace>();
+  for (const workspace of workspaces.entries) {
+    if (workspace.internal) continue;
     const agent = latest.get(workspace.id) ?? null;
-    return {
+    byId.set(workspace.id, {
       id: workspace.id, name: workspace.name, title: workspace.title ?? null,
       projectId: workspace.projectId ?? null, projectName: workspace.projectDisplayName ?? null,
       directory: workspace.workspaceDirectory ?? workspace.projectRootPath ?? null, status: workspace.status,
       activityAt: workspace.activityAt ?? workspace.statusEnteredAt ?? null,
       agentId: agent?.id ?? null, agentTitle: agent?.title ?? null, provider: agent?.provider ?? null,
-    };
-  }).sort((a, b) => (b.activityAt ?? "").localeCompare(a.activityAt ?? ""));
+    });
+  }
+  // Hydrate known active projectless/managed workspaces omitted from plugin `workspaces.list()`.
+  if (extraWorkspaceIds) {
+    const missing = [...new Set(extraWorkspaceIds)]
+      .map(id => id.trim())
+      .filter(id => id && !byId.has(id))
+      .slice(0, 40);
+    if (missing.length > 0) {
+      const limit = pLimit(6);
+      await Promise.all(missing.map(id => limit(async () => {
+        const fetched = await fetchWorkspaceDescriptorById(paseo, id);
+        if (!fetched) return;
+        const agent = latest.get(id) ?? null;
+        byId.set(fetched.id, {
+          ...fetched,
+          agentId: agent?.id ?? fetched.agentId,
+          agentTitle: agent?.title ?? fetched.agentTitle,
+          provider: agent?.provider ?? fetched.provider,
+        });
+      })));
+    }
+  }
+  return [...byId.values()].sort((a, b) => (b.activityAt ?? "").localeCompare(a.activityAt ?? ""));
+}
+
+/** Resolves one target workspace for binding, supporting both project-owned and projectless/managed Spaces. */
+async function resolveWorkspaceForBind(
+  paseo: Paseo,
+  workspaceId: string,
+  hintAgentId?: string,
+): Promise<BindableWorkspace | null> {
+  // 1. Check active workspace directory first so project-owned Spaces keep full repo & agent metadata.
+  const fromList = (await bindableWorkspaces(paseo).catch(() => [])).find(entry => entry.id === workspaceId) ?? null;
+  if (fromList) {
+    if (hintAgentId && !fromList.agentId) return { ...fromList, agentId: hintAgentId };
+    return fromList;
+  }
+
+  // 2. Fallback to direct `workspaces.ref(id).refresh()` (`fetch_workspace_request`) for projectless/managed Spaces
+  //    that Paseo 0.22.x plugin connections omit from `workspaces.list()`.
+  const direct = await fetchWorkspaceDescriptorById(paseo, workspaceId);
+  if (!direct) return null;
+
+  let agentId = nonEmptyString(hintAgentId);
+  let agentTitle: string | null = null;
+  let provider: string | null = null;
+  if (agentId) {
+    const agent = await fetchAgentDescriptorById(paseo, agentId);
+    if (agent) {
+      agentId = agent.id;
+      agentTitle = agent.title;
+      provider = agent.provider;
+    }
+  } else if (isRecord(paseo) && isRecord(paseo.agents) && typeof paseo.agents.list === "function") {
+    try {
+      const agents = await withTimeout(
+        paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }),
+        2_000,
+        t("serverLaunch.agentLookupTimeout"),
+      );
+      const candidates = agents.entries
+        .map(e => e.agent)
+        .filter(a => !a.archivedAt && a.workspaceId === workspaceId && !a.background && !a.labels?.["paseo.parent-agent-id"]);
+      const stamp = (a: (typeof candidates)[number]) => a.lastUserMessageAt ?? a.updatedAt ?? a.createdAt ?? "";
+      const best = candidates.sort((a, b) => stamp(b).localeCompare(stamp(a)))[0];
+      if (best) {
+        agentId = best.id;
+        agentTitle = best.title ?? null;
+        provider = best.provider ?? null;
+      }
+    } catch { /* best-effort agent enrichment */ }
+  }
+  return { ...direct, agentId, agentTitle, provider };
 }
 
 /**
@@ -130,7 +288,7 @@ export async function bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspac
  */
 export async function bindWorkspace(
   runtime: LaunchBindRuntime,
-  input: { itemId: string; sourceProjectId: string; workspaceId: string; syncDesigns?: boolean },
+  input: { itemId: string; sourceProjectId: string; workspaceId: string; agentId?: string; syncDesigns?: boolean },
   paseo: Paseo,
 ): Promise<LaunchRecord> {
   const board = await runtime.boards.read(input.sourceProjectId);
@@ -140,7 +298,7 @@ export async function bindWorkspace(
   const existingRecords = (await runtime.scanRecords()).filter(record => record.workspaceId === input.workspaceId);
   const samePair = existingRecords.find(record => record.itemId === input.itemId);
   if (samePair) return samePair;
-  const workspace = (await bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
+  const workspace = await resolveWorkspaceForBind(paseo, input.workspaceId, input.agentId);
   if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
   const launchId = `bind-${createHash("sha256").update(`${input.sourceProjectId}:${input.itemId}:${input.workspaceId}`).digest("hex").slice(0, 16)}`;
   const at = new Date().toISOString();
@@ -244,22 +402,31 @@ export async function draftFromAgent(
 /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */
 export async function bindNewWorkspace(
   runtime: LaunchBindRuntime,
-  input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean },
+  input: { workspaceId: string; agentId?: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean },
   paseo: Paseo,
 ): Promise<LaunchRecord> {
-  const workspace = (await bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
+  const workspace = await resolveWorkspaceForBind(paseo, input.workspaceId, input.agentId);
   if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
+  const cleanPoolId = input.poolId && input.poolId !== INBOX_PROJECT_ID ? input.poolId : null;
   const created = await runtime.boards.write({
     projectId: INBOX_PROJECT_ID, requestId: `bindnew-${randomUUID()}`,
     operation: { type: "create", fields: {
       kind: "task", title: input.title, body: input.body, status: "doing", priority: "normal", pinned: false,
-      ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
+      ...(input.workType ? { workType: input.workType } : {}), poolId: cleanPoolId, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
     } },
   });
+  // If this Space had no project yet and the user explicitly filed the task into a real project pool, bind Space -> Pool.
+  if (cleanPoolId) {
+    const existingSpacePool = await runtime.links.spaceProjectOf(input.workspaceId).catch(() => null);
+    if (!existingSpacePool) {
+      await runtime.links.setSpaceProject(input.workspaceId, cleanPoolId).catch(() => undefined);
+    }
+  }
   return bindWorkspace(runtime, {
     itemId: created.itemId,
     sourceProjectId: INBOX_PROJECT_ID,
     workspaceId: input.workspaceId,
+    ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.syncDesigns !== undefined ? { syncDesigns: input.syncDesigns } : {}),
   }, paseo);
 }

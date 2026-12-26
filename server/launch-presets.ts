@@ -1,11 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { LaunchOptions } from "../shared/launch";
+import { NO_REPO_ID, type LaunchOptions } from "../shared/launch";
 import { t } from "../shared/text";
 import { withTimeout, type PaseoProject } from "./dashboard";
-import { paseoHome } from "./store";
+import { paseoHome, pluginDataRoot } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = () => Promise<PaseoProject[]>;
@@ -162,13 +162,35 @@ export async function providerCatalog(paseo: Paseo, cwd: string, left: (maxMs: n
   return value;
 }
 
-export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listProjects: ListProjects = async () => (await paseo.projects.list()).projects): Promise<LaunchOptions> {
+/** Ensures a clean absolute directory used to probe Paseo's provider catalog during projectless launches. */
+export async function managedCatalogDirectory(): Promise<string> {
+  const dir = path.join(pluginDataRoot(), "managed-workspaces");
+  await mkdir(dir, { recursive: true }).catch(() => undefined);
+  return dir;
+}
+
+export async function loadLaunchOptions(
+  paseo: Paseo,
+  projectId?: string,
+  listProjects: ListProjects = async () => (await paseo.projects.list()).projects,
+  options: { allowProjectless?: boolean } = {},
+): Promise<LaunchOptions> {
   const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
-  const project = projects.find(p => p.id === projectId) ?? null;
+  const projectless = projectId === NO_REPO_ID || (!projectId && options.allowProjectless === true);
+  const project = projectId && projectId !== NO_REPO_ID ? projects.find(p => p.id === projectId) ?? null : null;
   if (!project) {
-    const agents = await agentPresets(paseo).catch(() => []);
+    if (!projectless && !options.allowProjectless) {
+      const agents = await agentPresets(paseo).catch(() => []);
+      return {
+        projects, project: null, providers: [],
+        agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({ id, name, provider, model, modeId, thinkingOptionId, notes })),
+      };
+    }
+    const catalogCwd = await managedCatalogDirectory();
+    const [catalog, agents] = await Promise.all([providerCatalog(paseo, catalogCwd, budget(24_000)), agentPresets(paseo).catch(() => [])]);
+    const providers = catalog.some(provider => provider.status === "loading") ? await providerCatalog(paseo, catalogCwd, budget(24_000), true) : catalog;
     return {
-      projects, project: null, providers: [],
+      projects, project: null, providers,
       agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({ id, name, provider, model, modeId, thinkingOptionId, notes })),
     };
   }

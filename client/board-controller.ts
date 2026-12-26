@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tan
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
-import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
+import { NO_REPO_ID, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { promptsReadRpc, type PromptItem, type PromptsFile } from "../shared/prompts";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
 import { WORKSPACE_META_KEYS, spaceDismissNeedsYouRpc, spaceInboxRpc, type NeedsYouItem, type PagePeekParams, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
@@ -366,8 +366,18 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const poolOf = useCallback(poolIdOf, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
   const repoIdsFor = useCallback((poolId: string | null | undefined) => boundRepoIds(poolId, poolById, repos), [poolById, repos]);
-  const reposFor = useCallback((poolId: string | null | undefined) => reposForPool(poolId, poolById, repos), [poolById, repos]);
-  const defaultRepoFor = useCallback((poolId: string | null | undefined) => defaultRepoId(poolId, poolById, repos), [poolById, repos]);
+  const reposFor = useCallback((poolId: string | null | undefined) => {
+    const ids = boundRepoIds(poolId, poolById, repos);
+    if (ids.length > 0) return reposForPool(poolId, poolById, repos);
+    // For a 0-repo pool (or unassigned Inbox), expose all available repos alongside the projectless option.
+    return repos;
+  }, [poolById, repos]);
+  const defaultRepoFor = useCallback((poolId: string | null | undefined) => {
+    const bound = boundRepoIds(poolId, poolById, repos);
+    if (bound.length > 0) return bound[0]!;
+    if (poolId && poolById.has(poolId)) return NO_REPO_ID;
+    return defaultRepoId(poolId, poolById, repos) ?? NO_REPO_ID;
+  }, [poolById, repos]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = activeSavedFilterId ? filterById.get(activeSavedFilterId) ?? null : null;
   const poolLabel = useCallback((item: BoardItem) => poolLabelOf(item, poolById, (id) => id === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, t]);
@@ -1040,21 +1050,43 @@ export function useBoardController({ host, navigation, openScreen, services, par
 
   const instantStartSpace = async () => {
     if (startingSpace) return;
-    const repoId = defaultRepoFor(inboxPoolId) ?? repos[0]?.id ?? null;
-    const repo = repoId ? projects.find(project => project.id === repoId) ?? null : null;
+    const boundRepoId = inboxPoolId ? repoIdsFor(inboxPoolId)[0] ?? null : null;
+    const boundRepo = boundRepoId ? projects.find(project => project.id === boundRepoId) ?? null : null;
     const workspacesApi = (paseo as { workspaces?: { create?: (input: Record<string, unknown>) => Promise<unknown> } } | null)?.workspaces;
-    if (repo?.path && typeof workspacesApi?.create === "function") {
+    if (typeof workspacesApi?.create === "function") {
       try {
         setStartingSpace(true);
-        const created = await workspacesApi.create({
-          source: { kind: "directory", projectId: repo.id, path: repo.path },
-          ...(inboxPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: inboxPoolId } } : {}),
-        });
+        const metadata = inboxPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: inboxPoolId } : undefined;
+        let created: unknown = null;
+        if (boundRepo?.path) {
+          created = await workspacesApi.create({
+            source: { kind: "directory", projectId: boundRepo.id, path: boundRepo.path },
+            ...(metadata ? { metadata } : {}),
+          });
+        } else {
+          // Projectless start: 0-repo pool, global view without a repo scope, or host with 0 repos.
+          try {
+            created = await workspacesApi.create({
+              source: { kind: "managed_directory" },
+              ...(metadata ? { metadata } : {}),
+            });
+          } catch {
+            const fallbackRepo = repos[0] ? projects.find(project => project.id === repos[0]!.id) ?? null : null;
+            if (fallbackRepo?.path) {
+              created = await workspacesApi.create({
+                source: { kind: "directory", projectId: fallbackRepo.id, path: fallbackRepo.path },
+                ...(metadata ? { metadata } : {}),
+              });
+            }
+          }
+        }
         const workspaceId = (created as { id?: string; ref?: { workspaceId?: string } } | null)?.id
           ?? (created as { ref?: { workspaceId?: string } } | null)?.ref?.workspaceId;
-        if (workspaceId) openWorkspace(workspaceId);
-        void invalidateProjectNotesQueries(queryClient, hostId);
-        return;
+        if (workspaceId) {
+          openWorkspace(workspaceId);
+          void invalidateProjectNotesQueries(queryClient, hostId);
+          return;
+        }
       } catch {
         // Fall through to opening a quick doing-task draft when native workspace creation is unavailable.
       } finally {

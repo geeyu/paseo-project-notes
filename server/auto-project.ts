@@ -112,8 +112,18 @@ const IGNORED_DIR_NAMES = new Set([
 // i18n-ignore: placeholder workspace/chat titles filtered out during project name inference.
 const PLACEHOLDER_WORKSPACE_NAME = /^(?:新对话|new chat|未命名(?:对话|工作区)?|untitled(?:\s+workspace)?|default)(?:\s*\d+)?$/i;
 const SCRATCH_SLUG_PATTERN = /^(?:notes|design|tmp|temp|ws|worktree)-[a-f0-9]{6,}$/i;
+const MANAGED_WORKSPACE_ID_PATTERN = /^wks_[a-z0-9]{6,}$/i;
 const PASEO_WORKTREE_PATH = /[\\/]\.paseo[\\/]worktrees[\\/]/i;
+const PASEO_MANAGED_WORKSPACE_PATH = /[\\/]\.paseo[\\/]workspaces(?:[\\/]|$)/i;
 const TMP_ROOT_PATH = /^(?:\/tmp|\/var\/tmp|\/private\/tmp)(?:[\\/]|$)/i;
+
+/** True when `dirPath` points inside Paseo's managed projectless workspace directory (`~/.paseo/workspaces/...`). */
+export function isManagedWorkspacePath(dirPath: string | null | undefined): boolean {
+  if (!dirPath) return false;
+  const trimmed = dirPath.trim();
+  if (!trimmed || trimmed.startsWith("pn:")) return false;
+  return PASEO_MANAGED_WORKSPACE_PATH.test(path.resolve(trimmed));
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -128,6 +138,7 @@ function sanitizePoolName(raw: string | null | undefined): string | null {
   const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, 60).trim();
   if (!cleaned) return null;
   if (PLACEHOLDER_WORKSPACE_NAME.test(cleaned)) return null;
+  if (MANAGED_WORKSPACE_ID_PATTERN.test(cleaned) || SCRATCH_SLUG_PATTERN.test(cleaned)) return null;
   return cleaned;
 }
 
@@ -140,8 +151,9 @@ function cleanDirBasename(dirPath: string | null | undefined): string | null {
   if (resolved === path.resolve(homedir())) return null;
   if (TMP_ROOT_PATH.test(resolved)) return null;
   if (PASEO_WORKTREE_PATH.test(resolved)) return null;
+  if (PASEO_MANAGED_WORKSPACE_PATH.test(resolved)) return null;
   const base = path.basename(resolved).trim();
-  if (!base || IGNORED_DIR_NAMES.has(base.toLowerCase()) || SCRATCH_SLUG_PATTERN.test(base)) return null;
+  if (!base || IGNORED_DIR_NAMES.has(base.toLowerCase()) || SCRATCH_SLUG_PATTERN.test(base) || MANAGED_WORKSPACE_ID_PATTERN.test(base)) return null;
   return sanitizePoolName(base);
 }
 
@@ -526,7 +538,21 @@ export async function ensureSpaceProject(
       };
     }
 
-    // 1. Target pool resolution priority: explicit poolId -> explicit name -> repoId -> cwd/workspaceName match.
+    // Projectless managed workspaces (`~/.paseo/workspaces/wks_*`, no repo) stay unbound until explicitly assigned.
+    if (!hasExplicitTarget && !resolvedRepoId && isManagedWorkspacePath(resolvedCwd)) {
+      return {
+        status: "skipped",
+        poolId: previousPoolId,
+        poolName: previousPoolName,
+        previousPoolId,
+        previousPoolName,
+        createdPool: false,
+        migratedTasks: 0,
+        cardAppended: false,
+      };
+    }
+
+    // 1. Target pool resolution priority: explicit poolId -> explicit name -> repoId -> cwd match.
     let matchedPool: Pool | null = null;
     if (explicitPoolId) {
       matchedPool = pools.find(pool => pool.id === explicitPoolId) ?? null;
@@ -543,7 +569,7 @@ export async function ensureSpaceProject(
         ?? findPoolByName(pools, repoNameFromPaseo)
         ?? findPoolByName(pools, gitRootName)
         ?? findPoolByName(pools, cwdName)
-        ?? findPoolByName(pools, resolvedWorkspaceName);
+        ?? (resolvedRepoId ? findPoolByName(pools, resolvedWorkspaceName) : null);
     }
 
     // Explicit target resolves to the pool already bound to this Space.
@@ -564,13 +590,14 @@ export async function ensureSpaceProject(
     }
 
     // 2. Clean project name derivation when no existing pool matched.
+    // Never synthesize a new project pool from an ad-hoc projectless chat title (`resolvedWorkspaceName`);
+    // auto-creation requires an explicit target or a verified repository / non-managed directory name.
     const derivedName =
       matchedPool?.name
       ?? explicitName
       ?? repoNameFromPaseo
       ?? gitRootName
-      ?? cwdName
-      ?? resolvedWorkspaceName;
+      ?? cwdName;
 
     if (!matchedPool && !derivedName) {
       return {

@@ -13,7 +13,7 @@ import {
   type TaskSnapshot,
   type TaskStatus,
 } from "../shared/board";
-import { bindWorkspaceRpc, orchestrateRpc } from "../shared/launch";
+import { bindWorkspaceRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
 import type { SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -218,7 +218,7 @@ export function TaskCreateSheet({
   const defaultRepo = (poolId: string): string | null => {
     const pool = poolById.get(poolId);
     const firstBound = pool?.repoIds?.find(id => repoById.has(id));
-    return firstBound ?? validRepos[0]?.id ?? null;
+    return firstBound ?? validRepos[0]?.id ?? NO_REPO_ID;
   };
 
   const invalidateAfterMutation = (itemId: string) => {
@@ -237,14 +237,16 @@ export function TaskCreateSheet({
       poolId: initialDraft?.poolId ?? null,
       workType: initialDraft?.workType ?? "requirement",
     });
-    const draftRepo = initialDraft?.repoId && initialDraft.repoId !== INBOX_PROJECT_ID
-      ? initialDraft.repoId
-      : null;
+    const draftRepo = initialDraft?.repoId === NO_REPO_ID
+      ? NO_REPO_ID
+      : initialDraft?.repoId && initialDraft.repoId !== INBOX_PROJECT_ID
+        ? initialDraft.repoId
+        : null;
     const resolvedRepo =
       draftRepo
       ?? (initialDraft?.poolId ? defaultRepo(initialDraft.poolId) : null)
       ?? validRepos[0]?.id
-      ?? null;
+      ?? NO_REPO_ID;
     return {
       original: null,
       projectId: targetProjectId,
@@ -278,7 +280,11 @@ export function TaskCreateSheet({
     setError(null);
     try {
       const normalizedTitle = deriveTitle(fields.title, fields.body);
-      const safeRepoId = fields.repoId && fields.repoId !== INBOX_PROJECT_ID ? fields.repoId : null;
+      const safeRepoId = fields.repoId === NO_REPO_ID
+        ? NO_REPO_ID
+        : fields.repoId && fields.repoId !== INBOX_PROJECT_ID
+          ? fields.repoId
+          : null;
       if (mode === "edit" && editingItem) {
         const nextFields: Partial<NoteFields> = {
           title: normalizedTitle,
@@ -364,7 +370,11 @@ export function TaskCreateSheet({
     setError(null);
     try {
       const normalizedTitle = deriveTitle(fields.title, fields.body);
-      const safeRepoId = fields.repoId && fields.repoId !== INBOX_PROJECT_ID ? fields.repoId : null;
+      const safeRepoId = fields.repoId === NO_REPO_ID
+        ? NO_REPO_ID
+        : fields.repoId && fields.repoId !== INBOX_PROJECT_ID
+          ? fields.repoId
+          : null;
       const createFields: NoteFields = {
         ...fields,
         kind: "task",

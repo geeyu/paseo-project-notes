@@ -59,14 +59,14 @@ export interface SpaceDeps {
 /** A page an agent runs in: what `workspaces.create` needs to build a fresh Space. */
 export interface SpaceCreatePlan {
   key: string;
-  projectId: string;
-  projectPath: string;
-  projectKind: string;
+  projectId: string | null;
+  projectPath: string | null;
+  projectKind: string | null;
   poolId?: string | null;
   poolName?: string | null;
   repoName?: string | null;
   title: string;
-  isolation: SpaceConfig["isolation"];
+  isolation: SpaceEntry["isolation"];
 }
 
 export interface EnsureSpaceResult { entry: SpaceEntry; created: boolean; restored: boolean }
@@ -82,7 +82,7 @@ export class SpacesService {
   async read(): Promise<SpacesFile> { return this.store.read(); }
 
   /** Find an active Space that is still usable, restoring it when archived, or create one and bind it. */
-  async ensureSpace(paseo: Paseo, config: WorkflowConfig, plan: SpaceCreatePlan, createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceConfig["isolation"]) => Promise<{ id: string }>): Promise<EnsureSpaceResult> {
+  async ensureSpace(paseo: Paseo, config: WorkflowConfig, plan: SpaceCreatePlan, createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceEntry["isolation"]) => Promise<{ id: string }>): Promise<EnsureSpaceResult> {
     const file = await this.store.read();
     const existing = file.entries[plan.key];
     if (existing) {
@@ -102,7 +102,7 @@ export class SpacesService {
     return this.createSpace(plan, createWorkspace, existing);
   }
 
-  private async createSpace(plan: SpaceCreatePlan, createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceConfig["isolation"]) => Promise<{ id: string }>, existing: SpaceEntry | undefined): Promise<EnsureSpaceResult> {
+  private async createSpace(plan: SpaceCreatePlan, createWorkspace: (idempotencyKey: string, title: string, isolation: SpaceEntry["isolation"]) => Promise<{ id: string }>, existing: SpaceEntry | undefined): Promise<EnsureSpaceResult> {
     const idempotencyKey = existing ? `project-notes:space:${plan.key}:${existing.workspaceId}` : `project-notes:space:${plan.key}`;
     const workspace = await createWorkspace(idempotencyKey, plan.title, plan.isolation);
     const now = new Date().toISOString();
@@ -282,7 +282,7 @@ export class SpacesService {
 function taskBelongsToSpace(entry: SpaceEntry, item: { kind?: string; poolId?: string | null; projectId?: string | null; repoId?: string | null }, mode: SpaceConfig["mode"]): boolean {
   if (item.kind !== "task") return false;
   if (mode === "per-pool") return (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length));
-  if (mode === "per-repo") return (item.repoId ?? null) === entry.projectId;
+  if (mode === "per-repo") return Boolean(entry.projectId) && (item.repoId ?? null) === entry.projectId;
   return false;
 }
 

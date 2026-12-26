@@ -23,14 +23,17 @@ export const launchOptionsRpc = defineRpc({
   input: z.object({ projectId: z.string().max(512).optional() }),
   output: z.object({ projects: z.array(launchProjectSchema), project: launchProjectSchema.nullable(), providers: z.array(providerSchema), agents: z.array(agentSchema) }),
 });
+/** Explicit repoId sentinel requesting a projectless Paseo managed workspace (`kind: "managed_directory"`). */
+export const NO_REPO_ID = "__none__";
+
 export const launchInputSchema = z.object({
   launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/),
   sourceProjectId: z.string().min(1).max(512),
   itemId: z.string().uuid(),
-  projectId: z.string().min(1).max(512),
+  projectId: z.string().min(1).max(512).nullable(),
   title: z.string().trim().min(1).max(160),
   prompt: z.string().trim().min(1).max(32500),
-  isolation: z.enum(["local", "worktree"]),
+  isolation: z.enum(["local", "worktree", "managed"]),
   baseBranch: z.string().trim().max(200).optional(),
   /** The Paseo Agent 配置 it was launched as; null for provider-default launches. */
   profileId: z.string().max(512).nullable().optional(),
@@ -188,6 +191,8 @@ export const bindWorkspaceRpc = defineRpc({
     itemId: z.string().uuid(),
     sourceProjectId: z.string().min(1).max(512),
     workspaceId: z.string().min(1).max(512),
+    /** Optional active agent id from the caller (needed when server-side agents.list omits projectless Spaces). */
+    agentId: z.string().min(1).max(512).optional(),
     /** When true (default), propagates all designs currently on this Space to the bound task via links.json. */
     syncDesigns: z.boolean().optional(),
   }),
@@ -199,6 +204,8 @@ export const bindNewNoteRpc = defineRpc({
   name: "project-notes.bind-new-note",
   input: z.object({
     workspaceId: z.string().min(1).max(512),
+    /** Optional active agent id from the caller (needed when server-side agents.list omits projectless Spaces). */
+    agentId: z.string().min(1).max(512).optional(),
     title: z.string().trim().min(1).max(160),
     body: z.string().max(32000).default(""),
     workType: workTypeSchema.optional(),

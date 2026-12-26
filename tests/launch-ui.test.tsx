@@ -174,4 +174,21 @@ describe("minimal execution Agent picker", () => {
     expect(texts()).toContain("所选 Agent 不可用");
     expect(onOpenChange).not.toHaveBeenCalled();
   });
+
+  it("supports selecting projectless launch (__none__) and defaults to it when 0 repos exist", async () => {
+    await mount();
+    await press("无项目（独立工作区）");
+    await press("开始处理");
+    await advance(0);
+    expect(orchestrations().at(-1)!.input).toMatchObject({ repoId: "__none__" });
+
+    await act(async () => renderer.unmount());
+    host.handlers.set("project-notes.launch-options", async () => ({ ...options, projects: [], project: null }));
+    item = { ...item, projectId: "__inbox__", repoId: null };
+    await mount();
+    expect(texts()).toContain("无项目（独立工作区）");
+    await press("开始处理");
+    await advance(0);
+    expect(orchestrations().at(-1)!.input).toMatchObject({ repoId: "__none__" });
+  });
 });

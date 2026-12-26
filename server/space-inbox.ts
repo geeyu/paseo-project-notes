@@ -38,6 +38,8 @@ export interface SpaceInboxServiceDeps {
   links: LinkStore;
   launches: LaunchService;
   designs?: DesignStatusService;
+  /** Optional provider of active workspace IDs observed via hooks/RPCs (includes projectless Spaces omitted by plugin workspaces.list). */
+  extraWorkspaceIds?: () => Iterable<string>;
   env?: Record<string, string | undefined>;
 }
 
@@ -147,6 +149,47 @@ function latestIso(candidates: Array<string | null | undefined>, fallback: strin
     if (typeof candidate === "string" && candidate > best) best = candidate;
   }
   return best || fallback;
+}
+
+async function fetchPaseoWorkspaceById(paseo: unknown, workspaceId: string): Promise<RawWorkspace | null> {
+  if (!isRecord(paseo) || !isRecord(paseo.workspaces) || typeof paseo.workspaces.ref !== "function") return null;
+  try {
+    const ref = (paseo.workspaces.ref as (id: string) => unknown)(workspaceId);
+    if (!isRecord(ref) || typeof ref.refresh !== "function") return null;
+    const refreshed = await withTimeout(Promise.resolve((ref.refresh as () => unknown)()), 1_500);
+    const raw = isRecord(refreshed)
+      ? refreshed
+      : (typeof ref.current === "function" ? (ref.current as () => unknown)() : null);
+    if (!isRecord(raw) || raw.internal === true) return null;
+    const id = nonEmptyString(raw.id) ?? workspaceId;
+    const dir = nonEmptyString(raw.workspaceDirectory)
+      ?? nonEmptyString(raw.directory)
+      ?? (typeof ref.directory === "string" && ref.directory.trim() ? ref.directory.trim() : null);
+    return {
+      ...(raw as unknown as RawWorkspace),
+      id,
+      ...(dir ? { workspaceDirectory: dir } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPaseoAgentById(paseo: unknown, agentId: string): Promise<RawAgent | null> {
+  if (!isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.ref !== "function") return null;
+  try {
+    const ref = (paseo.agents.ref as (id: string) => unknown)(agentId);
+    if (!isRecord(ref)) return null;
+    const read = typeof ref.refresh === "function" ? ref.refresh : typeof ref.get === "function" ? ref.get : null;
+    if (!read) return null;
+    const raw = await withTimeout(Promise.resolve((read as () => unknown).call(ref)), 1_500);
+    if (!isRecord(raw)) return null;
+    const candidate = isRecord(raw.agent) ? raw.agent : raw;
+    const id = nonEmptyString(candidate.id) ?? agentId;
+    return { ...(candidate as unknown as RawAgent), id };
+  } catch {
+    return null;
+  }
 }
 
 async function listPaseoWorkspaces(paseo: unknown): Promise<RawWorkspace[]> {
@@ -389,6 +432,12 @@ export class SpaceInboxService {
     // Gather all candidate Space IDs.
     const candidateWsIds = new Set<string>();
     for (const ws of paseoWorkspaces) candidateWsIds.add(ws.id);
+    if (this.deps.extraWorkspaceIds) {
+      for (const wsId of this.deps.extraWorkspaceIds()) {
+        const clean = nonEmptyString(wsId);
+        if (clean) candidateWsIds.add(clean);
+      }
+    }
     for (const wsId of primaryAgentByWs.keys()) candidateWsIds.add(wsId);
     for (const wsId of taskIdsByWs.keys()) candidateWsIds.add(wsId);
     if (linkIdx) {
@@ -397,6 +446,33 @@ export class SpaceInboxService {
     }
     for (const record of launchRecords) {
       if (record.workspaceId && !record.archivedAt) candidateWsIds.add(record.workspaceId);
+    }
+
+    // Hydrate candidate workspaces absent from `workspaces.list()` (e.g. projectless/managed Spaces in Paseo 0.22.x plugins).
+    const missingWsIds = [...candidateWsIds].filter(id => !workspaceById.has(id)).slice(0, 30);
+    if (missingWsIds.length > 0) {
+      const wsLimit = pLimit(6);
+      await Promise.all(missingWsIds.map(id => wsLimit(async () => {
+        const fetched = await fetchPaseoWorkspaceById(paseo, id);
+        if (fetched) workspaceById.set(fetched.id, fetched);
+      })));
+    }
+
+    // Hydrate primary agent from launch records for workspaces omitted by `agents.list()` (projectless Spaces).
+    const missingAgentLaunches: Array<{ wsId: string; agentId: string }> = [];
+    for (const wsId of candidateWsIds) {
+      if (primaryAgentByWs.has(wsId)) continue;
+      const latestRecord = launchRecords.find(r => r.workspaceId === wsId && r.agentId && !r.archivedAt);
+      if (latestRecord?.agentId) missingAgentLaunches.push({ wsId, agentId: latestRecord.agentId });
+    }
+    if (missingAgentLaunches.length > 0) {
+      const agLimit = pLimit(6);
+      await Promise.all(missingAgentLaunches.slice(0, 20).map(({ wsId, agentId }) => agLimit(async () => {
+        const agent = await fetchPaseoAgentById(paseo, agentId);
+        if (agent && isInteractiveAgent(agent)) {
+          primaryAgentByWs.set(wsId, { ...agent, workspaceId: agent.workspaceId ?? wsId });
+        }
+      })));
     }
 
     // Precompute poolId per workspace: 1. workspace.metadata[POOL_ID]  2. linkIdx.projectBySpace  3. linked task poolId
@@ -413,9 +489,9 @@ export class SpaceInboxService {
       poolIdByWs.set(wsId, fromMeta ?? fromLink ?? fromTask ?? null);
     }
 
-    // Map directory-derived design keys back to workspaces.
+    // Map directory-derived design keys back to workspaces (including hydrated projectless Spaces).
     const cwdKeyToWsIds = new Map<string, string[]>();
-    for (const ws of paseoWorkspaces) {
+    for (const ws of workspaceById.values()) {
       const dir = ws.workspaceDirectory ?? ws.projectRootPath;
       if (!dir || dir.startsWith("pn:")) continue;
       const key = keyFromDirectory(dir);
@@ -517,7 +593,10 @@ export class SpaceInboxService {
     const launchRecords = launchResult.records ?? [];
     const poolById = new Map(taxonomy.pools.map(pool => [pool.id, pool]));
 
-    const ws = paseoWorkspaces.find(entry => entry.id === wsFilter) ?? null;
+    let ws = paseoWorkspaces.find(entry => entry.id === wsFilter) ?? null;
+    if (!ws) {
+      ws = await fetchPaseoWorkspaceById(paseo, wsFilter);
+    }
     const workspaceById = new Map<string, RawWorkspace>();
     if (ws) workspaceById.set(ws.id, ws);
 
@@ -539,6 +618,17 @@ export class SpaceInboxService {
     }
 
     const wsLaunches = launchRecords.filter(r => r.workspaceId === wsFilter);
+    if (!primaryAgentByWs.has(wsFilter)) {
+      const fallbackAgentId = wsLaunches.find(r => r.agentId && !r.archivedAt)?.agentId;
+      if (fallbackAgentId) {
+        const fetchedAgent = await fetchPaseoAgentById(paseo, fallbackAgentId);
+        if (fetchedAgent && isInteractiveAgent(fetchedAgent)) {
+          const normalized = { ...fetchedAgent, workspaceId: fetchedAgent.workspaceId ?? wsFilter };
+          primaryAgentByWs.set(wsFilter, normalized);
+          wsAgents.push(normalized);
+        }
+      }
+    }
     const rawWsTaskIds = new Set<string>(linkIdx?.tasksBySpace.get(wsFilter) ?? []);
     for (const record of wsLaunches) {
       if (record.itemId) rawWsTaskIds.add(record.itemId);

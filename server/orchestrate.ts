@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../shared/board";
-import type { LaunchInput, LaunchOptions, OrchestrateInput } from "../shared/launch";
+import { NO_REPO_ID, type LaunchInput, type LaunchOptions, type OrchestrateInput } from "../shared/launch";
 import { designBriefBlock } from "../shared/canvas/prompts";
 import { clipPrompt, designDocTemplate, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
@@ -25,7 +25,8 @@ export function chooseRepoId(candidates: readonly (string | null | undefined)[],
   return null;
 }
 
-/** The documented default repository order: explicit → note → pool order → fallback → first project. */
+/** The documented default repository order: explicit → note → pool order → fallback → first project.
+ *  An explicit `NO_REPO_ID` (`"__none__"`) wins immediately so projectless launches are never hijacked by a fallback repo. */
 export function resolveNoteRepoId(args: {
   explicit?: string | null;
   noteRepoId?: string | null;
@@ -33,6 +34,8 @@ export function resolveNoteRepoId(args: {
   boardProjectId?: string | null;
   firstProjectId?: string | null;
 }, valid: ReadonlySet<string>): string | null {
+  if (args.explicit === NO_REPO_ID) return NO_REPO_ID;
+  if (!args.explicit && args.noteRepoId === NO_REPO_ID) return NO_REPO_ID;
   return chooseRepoId([args.explicit, args.noteRepoId, ...(args.poolRepoIds ?? []), args.boardProjectId, args.firstProjectId], valid);
 }
 
@@ -53,7 +56,8 @@ export function orchestrationInput(
   names: OrchestrationNames = {},
 ): LaunchInput {
   const project = options.project;
-  if (!project) throw new Error(t("serverLaunch.projectMissing"));
+  const projectless = !project && (input.repoId === NO_REPO_ID || options.projects.length === 0);
+  if (!project && !projectless) throw new Error(t("serverLaunch.projectMissing"));
   const workflowId = input.workflow ?? config.workflows.default;
   const { stage } = resolveStage(config, workflowId, input.stage);
   let preset = input.profileId ? options.agents.find(value => value.id === input.profileId) : undefined;
@@ -116,10 +120,12 @@ export function orchestrationInput(
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,
     itemId: input.itemId,
-    projectId: project.id,
+    projectId: project ? project.id : null,
     title: note.title,
     prompt,
-    isolation: config.space.mode === "per-task" ? (project.kind === "git" ? "worktree" : "local") : config.space.isolation,
+    isolation: project
+      ? (config.space.mode === "per-task" ? (project.kind === "git" ? "worktree" : "local") : config.space.isolation)
+      : "managed",
     profileId: preset?.id ?? null,
     provider: provider.id,
     model: model.id,
@@ -140,7 +146,8 @@ export function orchestrationInput(
  */
 export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions): LaunchInput {
   const project = options.project;
-  if (!project) throw new Error(t("serverLaunch.projectMissing"));
+  const projectless = !project && (input.repoId === NO_REPO_ID || options.projects.length === 0);
+  if (!project && !projectless) throw new Error(t("serverLaunch.projectMissing"));
   const agents = options.agents;
   const explicit = input.profileId ? agents.find(agent => agent.id === input.profileId) : undefined;
   const preset = (explicit && options.providers.some(provider => provider.id === explicit.provider && provider.status === "ready" && provider.models.length > 0) ? explicit
@@ -156,10 +163,10 @@ export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, option
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,
     itemId: input.itemId,
-    projectId: project.id,
+    projectId: project ? project.id : null,
     title: note.title,
     prompt: (note.body.trim() || note.title).slice(0, PROMPT_LIMIT),
-    isolation: project.kind === "git" ? "worktree" : "local",
+    isolation: project ? (project.kind === "git" ? "worktree" : "local") : "managed",
     profileId: preset?.id ?? null,
     provider: provider.id,
     model: model.id,
