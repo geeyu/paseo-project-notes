@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
+import { PLUGIN_VERSION } from "../server/admin-service";
 import { PLUGIN_ID, pluginDataRoot } from "../server/store";
 
 // The registry installs exactly what is committed: a Git install runs the manifest build with production
@@ -15,6 +16,7 @@ describe("packaging", () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json");
     expect(manifest.id).toBe("paseo-project-notes");
     expect(PLUGIN_ID).toBe(manifest.id);
+    expect(PLUGIN_VERSION).toBe(pkg.version);
     expect(manifest.build).toEqual([["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]]);
     expect(Object.keys(pkg.dependencies).sort()).toEqual([
       "@hono/node-server",
@@ -57,8 +59,9 @@ describe("packaging", () => {
     const languageInputs = allInputs.filter(input => /^(server\/(locales|i18n-server)\.ts|shared\/(i18n\.ts|text\.ts|locales\/))/.test(input));
     expect(languageInputs.sort()).toEqual(["server/i18n-server.ts", "server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
-    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual([
-      "package.json",
+    const localInputs = inputs.filter(input => packageOf(input) === null).sort();
+    expect(localInputs.every(input => input.startsWith("server/") || input.startsWith("shared/"))).toBe(true);
+    expect(localInputs).toEqual([
       "server/admin-service.ts",
       "server/admin/board-ops.ts",
       "server/admin/design-ops.ts",
