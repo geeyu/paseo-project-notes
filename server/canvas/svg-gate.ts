@@ -15,20 +15,46 @@ import type * as csstree from "css-tree";
 import { parse as parseCssColor } from "culori";
 import type { DefaultTreeAdapterTypes } from "parse5";
 import { SVGPathData, SVGPathDataParser, type SVGCommand } from "svg-pathdata";
-import {
+// @ts-expect-error transformation-matrix's root .d.ts declares ambient subpaths (`transformation-matrix/applyToPoint`) that fail Paseo's plugin bundler.
+import * as rawTransformationMatrix from "transformation-matrix/build-commonjs/index.js";
+import { parseCss, type CssNode } from "./css-ast";
+
+interface Matrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+interface TransformationMatrixModule {
+  applyToPoint(matrix: Matrix, point: { x: number; y: number }): { x: number; y: number };
+  compose(...matrices: Array<Matrix | Matrix[]>): Matrix;
+  fromDefinition(definitionOrArray: unknown): Matrix[];
+  fromString(str: string): Matrix;
+  fromTransformAttribute(transformString: string): unknown[];
+  identity(): Matrix;
+  rotateDEG(angle: number, cx?: number, cy?: number): Matrix;
+  scale(sx: number, sy?: number): Matrix;
+  skew(ax: number, ay: number): Matrix;
+  translate(tx: number, ty?: number): Matrix;
+}
+
+const tmMod = ((rawTransformationMatrix as { default?: TransformationMatrixModule }).default ??
+  rawTransformationMatrix) as TransformationMatrixModule;
+const {
   applyToPoint,
   compose,
   fromDefinition,
-  fromString as fromMatrixString,
+  fromString: fromMatrixString,
   fromTransformAttribute,
-  identity as identityMatrix,
+  identity: identityMatrix,
   rotateDEG,
-  scale as scaleMatrix,
-  skew as skewMatrix,
-  translate as translateMatrix,
-  type Matrix,
-} from "transformation-matrix";
-import { parseCss, type CssNode } from "./css-ast";
+  scale: scaleMatrix,
+  skew: skewMatrix,
+  translate: translateMatrix,
+} = tmMod;
 
 export type SvgRule =
   | "svg-missing-viewbox"
