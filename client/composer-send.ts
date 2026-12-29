@@ -2,7 +2,7 @@ import { t } from "../shared/text";
 import type { PaseoApi } from "./paseo-types";
 import { deferOffer, type DeferredSendResult } from "../shared/deferred-rpc";
 import { confirmOffer } from "./deferred-state";
-import { consentFor, newMessageId, sendPlan, usableTarget, type Consent, type SendPlan } from "./send-plan";
+import { consentFor, newMessageId, sendPlan, usableTarget, type Consent, type SendPlan } from "../shared/send-plan";
 
 /**
  * One send of a prompt and what its confirmation agreed to. The plugin server sends (server/deferred-send.ts): it plans

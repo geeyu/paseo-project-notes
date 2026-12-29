@@ -1,17 +1,19 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, createReadStream } from "node:fs";
 import { access, mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
-import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import http, { type IncomingMessage } from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { getRequestListener, type HttpBindings } from "@hono/node-server";
 import getPort, { clearLockedPorts, portNumbers } from "get-port";
+import { Hono } from "hono";
 import ipaddr from "ipaddr.js";
-import { LRUCache } from "lru-cache";
 import mime from "mime";
-import sirv from "sirv";
+import { parse as parseHtml, type DefaultTreeAdapterTypes } from "parse5";
 import { z } from "zod";
 import {
   exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig,
@@ -103,10 +105,22 @@ function isInside(root: string, target: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function applyBaseHeaders(res: ServerResponse): void {
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
+function baseSecurityHeaders(extra?: Record<string, string>): Headers {
+  const headers = new Headers({
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  });
+  if (extra) {
+    for (const [name, value] of Object.entries(extra)) headers.set(name, value);
+  }
+  return headers;
+}
+
+function applySecurityHeaders(headers: Headers): void {
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
 }
 
 /** Offline share pages keep inline styles/scripts and local assets, but never load remote resources. */
@@ -197,42 +211,13 @@ async function isAllowedRequestHost(hostname: string, options: HostAllowlistOpti
   return false;
 }
 
-function sendText(res: ServerResponse, status: number, text: string, extra?: Record<string, string>): void {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  if (extra) for (const [name, value] of Object.entries(extra)) res.setHeader(name, value);
-  if (res.req?.method === "HEAD") res.end();
-  else res.end(text);
+function textResponse(status: number, text: string, method = "GET", extra?: Record<string, string>): Response {
+  const headers = baseSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8", ...extra });
+  return new Response(method === "HEAD" ? null : text, { status, headers });
 }
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
 type HubIndexRenderer = (req: IncomingMessage, validatedHost: string) => Promise<string>;
-
-const sirvCache = new LRUCache<string, ReturnType<typeof sirv>>({ max: 64 });
-
-function staticHandlerFor(rootReal: string): ReturnType<typeof sirv> {
-  let handler = sirvCache.get(rootReal);
-  if (!handler) {
-    handler = sirv(rootReal, {
-      dev: true,
-      etag: false,
-      dotfiles: false,
-      extensions: ["html"],
-      setHeaders: (res, pathname) => {
-        applyBaseHeaders(res);
-        const type = mimeType(pathname);
-        res.setHeader("Content-Type", type);
-        if (type.startsWith("text/html")) {
-          const topLevel = pathname === "/" || pathname === "/index.html";
-          const designArtboard = pathname.startsWith("/designs/") && /\.html?$/i.test(pathname);
-          res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : designArtboard ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP);
-        }
-      },
-    });
-    sirvCache.set(rootReal, handler);
-  }
-  return handler;
-}
 
 const EMBED_HEAD_SCRIPT = `<script>(function(){try{if(window.self!==window.top)document.documentElement.classList.add('kw-embed');}catch(e){document.documentElement.classList.add('kw-embed');}})();</script>`;
 const IOS26_LIQUID_GLASS_OVERRIDE = `<style id="kw-ios26-glass">:root{--t-bg-canvas:#f2f2f7;--t-r-lg:20px;}body{background:#f2f2f7!important;}.deck-hero,.deck-card,.overview-card{border-radius:20px!important;border:0.5px solid rgba(15,23,42,0.05)!important;box-shadow:0 1px 2px rgba(15,23,42,0.035),0 6px 20px -4px rgba(15,23,42,0.055)!important;}.mode-seg,.segmented{border-radius:9999px!important;padding:3px!important;background:rgba(118,118,128,0.11)!important;border:0!important;}.mode-seg button,.seg-btn{border-radius:9999px!important;}@media(max-width:899px){.mobile-bar{left:16px!important;right:16px!important;bottom:max(10px,calc(env(safe-area-inset-bottom,0px) - 6px))!important;padding:5px 8px!important;border-radius:9999px!important;background:linear-gradient(180deg,rgba(255,255,255,0.84) 0%,rgba(255,255,255,0.70) 100%)!important;-webkit-backdrop-filter:saturate(200%) blur(24px)!important;backdrop-filter:saturate(200%) blur(24px)!important;border:1px solid rgba(255,255,255,0.88)!important;box-shadow:0 10px 30px rgba(15,23,42,0.12),0 2px 8px rgba(15,23,42,0.05),inset 0 1px 0.5px rgba(255,255,255,0.95)!important;}}</style>`;
@@ -264,191 +249,261 @@ function patchEmbedShareIndexHtml(html: string): string {
   return out;
 }
 
+/**
+ * Traverses the HTML5 AST via `parse5` (ignoring comments/scripts) and inlines local sibling
+ * `<link rel="stylesheet">` files confined strictly inside `rootReal`.
+ */
 async function inlineLocalStylesheets(html: string, htmlFile: string, rootReal: string): Promise<string> {
-  const linkRe = /<link\b[^>]*>/gi;
-  const matches = [...html.matchAll(linkRe)];
-  if (matches.length === 0) return html;
+  const doc = parseHtml(html, { sourceCodeLocationInfo: true });
+  const linkNodes: Array<{ start: number; end: number; href: string }> = [];
+  const stack: DefaultTreeAdapterTypes.Node[] = [doc];
+
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if ("tagName" in node && node.tagName.toLowerCase() === "link" && "attrs" in node) {
+      let isStylesheet = false;
+      let rawHref = "";
+      for (const attr of node.attrs) {
+        const name = attr.name.toLowerCase();
+        if (name === "rel") {
+          isStylesheet = attr.value.toLowerCase().split(/\s+/).includes("stylesheet");
+        } else if (name === "href") {
+          rawHref = attr.value.trim();
+        }
+      }
+      const loc = node.sourceCodeLocation;
+      if (
+        isStylesheet &&
+        rawHref &&
+        !/^(?:https?:|\/\/|data:|\/)/i.test(rawHref) &&
+        loc &&
+        typeof loc.startOffset === "number" &&
+        typeof loc.endOffset === "number"
+      ) {
+        linkNodes.push({ start: loc.startOffset, end: loc.endOffset, href: rawHref });
+      }
+    }
+    if ("childNodes" in node && Array.isArray(node.childNodes)) {
+      for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
+        stack.push(node.childNodes[i]!);
+      }
+    }
+  }
+
+  if (linkNodes.length === 0) return html;
+  linkNodes.sort((a, b) => a.start - b.start);
+
+  const replacements: Array<{ start: number; end: number; css: string }> = [];
+  for (const link of linkNodes) {
+    const cleanHref = link.href.split(/[?#]/)[0] ?? "";
+    if (!cleanHref) continue;
+    const cssCandidate = path.resolve(path.dirname(htmlFile), cleanHref);
+    if (!isInside(rootReal, cssCandidate)) continue;
+    const cssReal = await realpath(cssCandidate).catch(() => null);
+    if (!cssReal || !isInside(rootReal, cssReal)) continue;
+    const css = await readFile(cssReal, "utf8").catch(() => null);
+    if (css === null) continue;
+    replacements.push({ start: link.start, end: link.end, css });
+  }
+
+  if (replacements.length === 0) return html;
   let out = "";
   let cursor = 0;
-  for (const m of matches) {
-    const tag = m[0];
-    const start = m.index ?? 0;
-    out += html.slice(cursor, start);
-    cursor = start + tag.length;
-    const isStylesheet = /\brel\s*=\s*["']?stylesheet\b/i.test(tag);
-    const hrefMatch = tag.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
-    const rawHref = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "").trim();
-    if (!isStylesheet || !rawHref || /^(?:https?:|\/\/|data:|\/)/i.test(rawHref)) {
-      out += tag;
-      continue;
-    }
-    const cleanHref = rawHref.split(/[?#]/)[0] ?? "";
-    const cssCandidate = path.resolve(path.dirname(htmlFile), cleanHref);
-    if (!isInside(rootReal, cssCandidate)) {
-      out += tag;
-      continue;
-    }
-    const cssReal = await realpath(cssCandidate).catch(() => null);
-    if (!cssReal || !isInside(rootReal, cssReal)) {
-      out += tag;
-      continue;
-    }
-    const css = await readFile(cssReal, "utf8").catch(() => null);
-    if (css === null) {
-      out += tag;
-      continue;
-    }
-    out += `<style>${css.replace(/<\/style/gi, "<\\/style")}</style>`;
+  for (const rep of replacements) {
+    if (rep.start < cursor) continue;
+    out += html.slice(cursor, rep.start);
+    out += `<style>${rep.css.replace(/<\/style/gi, "<\\/style")}</style>`;
+    cursor = rep.end;
   }
   out += html.slice(cursor);
   return out;
+}
+
+function extractRedirectLangQuery(rawUrl: string): string {
+  const qIdx = rawUrl.indexOf("?");
+  if (qIdx === -1) return "";
+  const params = new URLSearchParams(rawUrl.slice(qIdx + 1));
+  const langParam = params.get("lang")?.trim().toLowerCase();
+  if (!langParam) return "";
+  if (langParam === "en" || langParam.startsWith("en-")) return "?lang=en";
+  if (langParam === "zh" || langParam.startsWith("zh-")) return "?lang=zh-CN";
+  return "";
 }
 
 function createRequestHandler(
   resolveDir: DirResolver,
   renderHubIndex?: HubIndexRenderer,
   hostOptions: HostAllowlistOptions = {},
-) {
-  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    applyBaseHeaders(res);
-    const parsedHost = parseHostHeader(req.headers.host);
+): http.RequestListener {
+  const app = new Hono<{
+    Bindings: HttpBindings;
+    Variables: { validatedHost: string; rawUrl: string };
+  }>();
+
+  // Security gate: Host allowlist (anti-DNS-rebinding), GET/HEAD-only enforcement, URL length cap, and baseline headers.
+  app.use("*", async (c, next) => {
+    const method = (c.req.method ?? "GET").toUpperCase();
+    const parsedHost = parseHostHeader(c.req.header("host"));
     if (!parsedHost || !(await isAllowedRequestHost(parsedHost.hostname, hostOptions))) {
-      sendText(res, 403, "Forbidden\n");
-      return;
+      return textResponse(403, "Forbidden\n", method);
     }
-    const method = (req.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "HEAD") {
-      sendText(res, 405, "Method Not Allowed\n", { Allow: "GET, HEAD" });
-      return;
+      return textResponse(405, "Method Not Allowed\n", method, { Allow: "GET, HEAD" });
     }
-    const rawUrl = req.url ?? "/";
-    if (rawUrl.length > 8192) { sendText(res, 404, "Not Found\n"); return; }
+    const rawUrl = c.env.incoming.url ?? "/";
+    if (rawUrl.length > 8192) {
+      return textResponse(404, "Not Found\n", method);
+    }
+    c.set("validatedHost", parsedHost.hostHeader);
+    c.set("rawUrl", rawUrl);
+    await next();
+    applySecurityHeaders(c.res.headers);
+  });
+
+  app.get(HEALTH_PATH, (c) => {
+    const headers = baseSecurityHeaders({ "Content-Type": "application/json; charset=utf-8" });
+    const body = c.req.method === "HEAD" ? null : JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid });
+    return new Response(body, { status: 200, headers });
+  });
+
+  if (renderHubIndex) {
+    const serveHubIndex = async (c: {
+      env: HttpBindings;
+      req: { method: string };
+      get: (key: "validatedHost") => string;
+    }) => {
+      const html = await renderHubIndex(c.env.incoming, c.get("validatedHost"));
+      const headers = baseSecurityHeaders({
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": HTML_TOP_CSP,
+      });
+      return new Response(c.req.method === "HEAD" ? null : html, { status: 200, headers });
+    };
+
+    app.get("/favicon.ico", () => new Response(null, { status: 204, headers: baseSecurityHeaders() }));
+    app.get("/s", (c) => {
+      const location = `/s/${extractRedirectLangQuery(c.get("rawUrl"))}`;
+      return new Response(null, { status: 302, headers: baseSecurityHeaders({ Location: location }) });
+    });
+    app.get("/", serveHubIndex);
+    app.get("/index.html", serveHubIndex);
+    app.get("/s/", serveHubIndex);
+    app.get("/s/index.html", serveHubIndex);
+  }
+
+  app.get("/s/:shareId", (c) => {
+    const method = c.req.method.toUpperCase();
+    const rawUrl = c.get("rawUrl");
     const rawPath = rawUrl.split("?")[0] ?? "/";
-    const redirectLangQuery = (() => {
-      const qIdx = rawUrl.indexOf("?");
-      if (qIdx === -1) return "";
-      const params = new URLSearchParams(rawUrl.slice(qIdx + 1));
-      const langParam = params.get("lang")?.trim().toLowerCase();
-      if (!langParam) return "";
-      if (langParam === "en" || langParam.startsWith("en-")) return "?lang=en";
-      if (langParam === "zh" || langParam.startsWith("zh-")) return "?lang=zh-CN";
-      return "";
-    })();
-    if (rawPath === HEALTH_PATH) {
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      if (method === "HEAD") { res.end(); return; }
-      res.end(JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid }));
-      return;
+    const shareId = c.req.param("shareId");
+    // Match exact raw path so WHATWG URL normalization of `/s/<id>/../<other>` can never trigger a redirect.
+    if (!SHARE_ID.test(shareId) || rawPath !== `/s/${shareId}`) {
+      return textResponse(404, "Not Found\n", method);
     }
-    if (renderHubIndex) {
-      if (rawPath === "/favicon.ico") {
-        res.statusCode = 204;
-        res.end();
-        return;
-      }
-      if (rawPath === "/s") {
-        res.statusCode = 302;
-        res.setHeader("Location", `/s/${redirectLangQuery}`);
-        res.end();
-        return;
-      }
-      if (rawPath === "/" || rawPath === "/index.html" || rawPath === "/s/" || rawPath === "/s/index.html") {
-        const html = await renderHubIndex(req, parsedHost.hostHeader);
-        res.statusCode = 200;
-        res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.setHeader("Content-Security-Policy", HTML_TOP_CSP);
-        if (method === "HEAD") { res.end(); return; }
-        res.end(html);
-        return;
-      }
-    }
-    if (!rawPath.startsWith("/s/")) { sendText(res, 404, "Not Found\n"); return; }
+    const location = `/s/${shareId}/${extractRedirectLangQuery(rawUrl)}`;
+    return new Response(null, { status: 302, headers: baseSecurityHeaders({ Location: location }) });
+  });
+
+  app.get("/s/:shareId/*", async (c) => {
+    const method = c.req.method.toUpperCase();
+    const rawPath = c.get("rawUrl").split("?")[0] ?? "/";
+    if (!rawPath.startsWith("/s/")) return textResponse(404, "Not Found\n", method);
     const afterPrefix = rawPath.slice(3);
     const slash = afterPrefix.indexOf("/");
     const shareId = slash === -1 ? afterPrefix : afterPrefix.slice(0, slash);
-    if (!SHARE_ID.test(shareId)) { sendText(res, 404, "Not Found\n"); return; }
-    const restRaw = slash === -1 ? "" : afterPrefix.slice(slash);
-    if (restRaw === "") {
-      res.statusCode = 302;
-      res.setHeader("Location", `/s/${shareId}/${redirectLangQuery}`);
-      res.end();
-      return;
-    }
+    if (!SHARE_ID.test(shareId) || slash === -1) return textResponse(404, "Not Found\n", method);
+    const restRaw = afterPrefix.slice(slash);
+    if (!restRaw.startsWith("/")) return textResponse(404, "Not Found\n", method);
+
     let targetDir: string | null = null;
     try { targetDir = await resolveDir(shareId); } catch { targetDir = null; }
-    if (!targetDir) { sendText(res, 404, "Not Found\n"); return; }
+    if (!targetDir) return textResponse(404, "Not Found\n", method);
     const rootReal = await realpath(targetDir).catch(() => null);
-    if (!rootReal) { sendText(res, 404, "Not Found\n"); return; }
+    if (!rootReal) return textResponse(404, "Not Found\n", method);
 
-    if (!restRaw.startsWith("/")) { sendText(res, 404, "Not Found\n"); return; }
     const rawSegments = restRaw.slice(1).split("/");
     if (rawSegments.length > 0 && rawSegments[rawSegments.length - 1] === "") rawSegments.pop();
-    if (rawSegments.length > 64) { sendText(res, 404, "Not Found\n"); return; }
+    if (rawSegments.length > 64) return textResponse(404, "Not Found\n", method);
     const segments: string[] = [];
     for (const raw of rawSegments) {
-      if (raw === "") { sendText(res, 404, "Not Found\n"); return; }
+      if (raw === "") return textResponse(404, "Not Found\n", method);
       let decoded: string;
-      try { decoded = decodeURIComponent(raw); } catch { sendText(res, 404, "Not Found\n"); return; }
+      try { decoded = decodeURIComponent(raw); } catch { return textResponse(404, "Not Found\n", method); }
       if (!decoded || decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\") || decoded.includes("\0")) {
-        sendText(res, 404, "Not Found\n");
-        return;
+        return textResponse(404, "Not Found\n", method);
       }
       segments.push(decoded);
     }
+
     const candidate = path.resolve(rootReal, ...segments);
-    if (!isInside(rootReal, candidate)) { sendText(res, 404, "Not Found\n"); return; }
+    if (!isInside(rootReal, candidate)) return textResponse(404, "Not Found\n", method);
     const real = await realpath(candidate).catch(() => null);
-    if (!real || !isInside(rootReal, real)) { sendText(res, 404, "Not Found\n"); return; }
+    if (!real || !isInside(rootReal, real)) return textResponse(404, "Not Found\n", method);
+
     let info = await stat(real).catch(() => null);
     let file = real;
     if (info?.isDirectory()) {
       // No directory listing: a folder only serves its own index.html, confined inside rootReal.
       const index = await realpath(path.join(real, "index.html")).catch(() => null);
-      if (!index || !isInside(rootReal, index)) { sendText(res, 404, "Not Found\n"); return; }
+      if (!index || !isInside(rootReal, index)) return textResponse(404, "Not Found\n", method);
       info = await stat(index).catch(() => null);
       file = index;
     }
-    if (!info?.isFile()) { sendText(res, 404, "Not Found\n"); return; }
-    const relPath = path.relative(rootReal, file).split(path.sep).map(encodeURIComponent).join("/");
-    // Sandboxed artboard iframes (`sandbox="allow-scripts"`, opaque origin) do not send SameSite=Lax
-    // auth cookies on subresource stylesheet fetches when proxied behind a gateway like Keyway.
-    // Inline local sibling CSS files confined inside rootReal so artboards always render with full styles.
-    if (relPath === "index.html") {
+    if (!info?.isFile()) return textResponse(404, "Not Found\n", method);
+
+    const normalizedRel = path.relative(rootReal, file).split(path.sep).join("/");
+    if (normalizedRel === "index.html") {
       const rawHtml = await readFile(file, "utf8").catch(() => null);
       if (rawHtml !== null) {
         const html = patchEmbedShareIndexHtml(rawHtml);
-        res.statusCode = 200;
-        res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.setHeader("Content-Security-Policy", HTML_TOP_CSP);
-        if (method === "HEAD") { res.end(); return; }
-        res.end(html);
-        return;
+        const headers = baseSecurityHeaders({
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": HTML_TOP_CSP,
+        });
+        return new Response(method === "HEAD" ? null : html, { status: 200, headers });
       }
     }
-    if (relPath !== "index.html" && /\.html?$/i.test(file)) {
+    // Sandboxed artboard iframes (`sandbox="allow-scripts"`, opaque origin) do not send SameSite=Lax
+    // auth cookies on subresource stylesheet fetches when proxied behind a gateway like Keyway.
+    // Inline local sibling CSS files confined inside rootReal so artboards always render with full styles.
+    if (normalizedRel !== "index.html" && /\.html?$/i.test(file)) {
       const rawHtml = await readFile(file, "utf8").catch(() => null);
       if (rawHtml !== null) {
         const html = await inlineLocalStylesheets(rawHtml, file, rootReal);
-        const normalizedRel = path.relative(rootReal, file).split(path.sep).join("/");
         const isDesignArtboardHtml = normalizedRel.startsWith("designs/") && /\.html?$/i.test(normalizedRel);
-        res.statusCode = 200;
-        res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.setHeader("Content-Security-Policy", isDesignArtboardHtml ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP);
-        if (method === "HEAD") { res.end(); return; }
-        res.end(html);
-        return;
+        const headers = baseSecurityHeaders({
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": isDesignArtboardHtml ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP,
+        });
+        return new Response(method === "HEAD" ? null : html, { status: 200, headers });
       }
     }
-    const serve = staticHandlerFor(rootReal);
-    const originalUrl = req.url;
-    req.url = `/${relPath}`;
-    try {
-      serve(req, res, () => sendText(res, 404, "Not Found\n"));
-    } finally {
-      req.url = originalUrl;
+
+    const type = mimeType(file);
+    const headers = baseSecurityHeaders({
+      "Content-Type": type,
+      "Content-Length": String(info.size),
+    });
+    if (type.startsWith("text/html")) {
+      const topLevel = normalizedRel === "index.html";
+      const designArtboard = normalizedRel.startsWith("designs/") && /\.html?$/i.test(normalizedRel);
+      headers.set("Content-Security-Policy", topLevel ? HTML_TOP_CSP : designArtboard ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP);
     }
-  };
+    if (method === "HEAD") {
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response(Readable.toWeb(createReadStream(file)) as unknown as BodyInit, { status: 200, headers });
+  });
+
+  app.notFound((c) => textResponse(404, "Not Found\n", c.req.method.toUpperCase()));
+
+  return getRequestListener(app.fetch, {
+    errorHandler: (error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/host/i.test(message)) return textResponse(403, "Forbidden\n");
+      return textResponse(404, "Not Found\n");
+    },
+  });
 }
 
 function listenOn(server: http.Server, host: string, port: number): Promise<number> {
@@ -483,13 +538,6 @@ function validatePort(port: number | undefined): number {
   const value = port ?? DEFAULT_REPORT_PORT;
   if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(t("serverReport.invalidPort", { port: String(port) }));
   return value;
-}
-
-/** Whether a port can be bound on one concrete host right now, via `get-port`. */
-export async function isPortFree(host: string, port: number): Promise<boolean> {
-  clearLockedPorts();
-  const picked = await getPort({ host, port }).catch(() => -1);
-  return picked === port;
 }
 
 /** Port free on the actual bind address and loopback, via `get-port`, so the share URL is always reachable locally. */
@@ -769,40 +817,47 @@ export async function verifyReportServer(
   timeoutMs = 800,
   options: { bindHost?: string; expectedPid?: number } = {},
 ): Promise<boolean> {
-  const probe = (target: string) => new Promise<boolean>(resolve => {
-    let settled = false;
-    const finish = (value: boolean) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const req = http.get({ host: target, port, path: HEALTH_PATH, timeout: timeoutMs }, res => {
-      const chunks: Buffer[] = [];
+  const probe = async (target: string): Promise<boolean> => {
+    try {
+      const formatted = target.includes(":") && !target.startsWith("[") ? `[${target}]` : target;
+      const res = await fetch(`http://${formatted}:${port}${HEALTH_PATH}`, {
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: "error",
+      });
+      if (res.status !== 200 || !res.body) {
+        await res.body?.cancel().catch(() => undefined);
+        return false;
+      }
+      const declaredLength = Number(res.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_HEALTH_BODY_BYTES) {
+        await res.body.cancel().catch(() => undefined);
+        return false;
+      }
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
       let totalBytes = 0;
-      res.on("data", chunk => {
-        if (settled) return;
-        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-        totalBytes += buf.length;
-        if (totalBytes > MAX_HEALTH_BODY_BYTES) {
-          req.destroy();
-          finish(false);
-          return;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_HEALTH_BODY_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            return false;
+          }
+          chunks.push(value);
         }
-        chunks.push(buf);
-      });
-      res.on("end", () => {
-        if (settled) return;
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown; pid?: unknown };
-          const pidOk = options.expectedPid === undefined || parsed.pid === undefined || parsed.pid === options.expectedPid;
-          finish(res.statusCode === 200 && parsed.service === HEALTH_SERVICE && pidOk);
-        } catch { finish(false); }
-      });
-      res.on("error", () => finish(false));
-    });
-    req.on("timeout", () => { req.destroy(); finish(false); });
-    req.on("error", () => finish(false));
-  });
+      } finally {
+        reader.releaseLock();
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown; pid?: unknown };
+      const pidOk = options.expectedPid === undefined || parsed.pid === undefined || parsed.pid === options.expectedPid;
+      return parsed.service === HEALTH_SERVICE && pidOk;
+    } catch {
+      return false;
+    }
+  };
   if (host === "127.0.0.1") return probe("127.0.0.1");
   if (await probe(host)) return true;
   // Only fall back to loopback when the hub actually bound 0.0.0.0.

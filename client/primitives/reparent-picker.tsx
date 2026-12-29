@@ -7,7 +7,7 @@ import type { BoardItem } from "../../shared/board";
 import { t as translateKey } from "../../shared/i18n";
 import { buildWorkTree, collectDescendantIds, flattenWorkTree } from "../../shared/tree";
 import { isWorkItem } from "../board-selectors";
-import { Badge, SearchField, fontSize, hairline, radius, space, toneColor } from "../kit";
+import { Badge, SearchField, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
 import { StatusGlyph } from "./task-status";
 
 export type NoteItem = BoardItem;
@@ -19,6 +19,7 @@ export interface ReparentPickerProps {
   pools?: readonly { id: string; name: string; color?: string }[];
   theme: PluginTheme;
   open: boolean;
+  compact?: boolean;
   busy?: boolean;
   onClose: () => void;
   onSelectParent: (nextParentId: string | null) => void | Promise<void>;
@@ -66,6 +67,7 @@ export function ReparentPicker({
   pools,
   theme,
   open,
+  compact = false,
   busy = false,
   onClose,
   onSelectParent,
@@ -100,6 +102,8 @@ export function ReparentPicker({
     void onSelectParent(nextParentId);
   };
 
+  const rowHeight = compact ? control.compactLg : 40;
+
   return (
     <Modal
       open={open}
@@ -108,62 +112,67 @@ export function ReparentPicker({
         if (!next && !busy) onClose();
       }}
     >
-      <Modal.Content>
-        <View style={{ gap: space.sm, paddingBottom: space.sm }}>
-          <SearchField
-            theme={theme}
-            value={query}
-            onChangeText={next => { if (!busy) setQuery(next); }}
-            placeholder={translateKey("reparent.searchPlaceholder")}
-            accessibilityLabel={translateKey("reparent.searchPlaceholder")}
-            grow={false}
-          />
+      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+        <View style={{ flex: 1, minHeight: 0 }}>
+          <View style={{ flexShrink: 0, padding: space.lg, paddingBottom: space.sm, gap: space.sm }}>
+            <SearchField
+              theme={theme}
+              value={query}
+              onChangeText={next => { if (!busy) setQuery(next); }}
+              placeholder={translateKey("reparent.searchPlaceholder")}
+              accessibilityLabel={translateKey("reparent.searchPlaceholder")}
+              grow={false}
+            />
 
-          {currentParentId !== null ? (
-            <Pressable
-              testID="reparent-move-to-top"
-              accessibilityRole="button"
-              accessibilityLabel={translateKey("reparent.moveToTop")}
-              disabled={busy}
-              onPress={() => handlePick(null)}
-              style={({ pressed }) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.sm,
-                minHeight: 44,
-                paddingHorizontal: space.md,
-                borderRadius: radius.md,
-                borderWidth: hairline,
-                borderColor: toneColor(theme, "accent", "line"),
-                backgroundColor: pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
-                opacity: busy ? 0.55 : 1,
-              })}
-            >
-              <Icon name="ArrowUpToLine" size={15} color={accentMark} />
-              <Text
-                numberOfLines={1}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  color: toneColor(theme, "accent", "text"),
-                  fontSize: fontSize.small,
-                  fontWeight: "600",
+            {currentParentId !== null ? (
+              <Pressable
+                testID="reparent-move-to-top"
+                accessibilityRole="button"
+                accessibilityLabel={translateKey("reparent.moveToTop")}
+                disabled={busy}
+                onPress={() => handlePick(null)}
+                hitSlop={compact ? { top: 2, bottom: 2 } : undefined}
+                style={state => {
+                  const { pressed, hovered } = hoverable(state);
+                  return {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.sm,
+                    minHeight: rowHeight,
+                    paddingHorizontal: space.md,
+                    borderRadius: radius.md,
+                    borderWidth: hairline,
+                    borderColor: toneColor(theme, "accent", "line"),
+                    backgroundColor: pressed || hovered ? colors.surface2 : toneColor(theme, "accent", "soft"),
+                    opacity: busy ? 0.55 : 1,
+                  };
                 }}
               >
-                {translateKey("reparent.moveToTop")}
-              </Text>
-            </Pressable>
-          ) : null}
+                <Icon name="ArrowUpToLine" size={iconSize.md} color={accentMark} />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    color: toneColor(theme, "accent", "text"),
+                    fontSize: fontSize.small,
+                    fontWeight: "600",
+                  }}
+                >
+                  {translateKey("reparent.moveToTop")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
 
           <ScrollView
-            nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
-            style={{ maxHeight: 380 }}
-            contentContainerStyle={{ gap: 4, paddingBottom: space.xs }}
+            style={{ flex: 1, minHeight: 0 }}
+            contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.lg, gap: space.xs }}
           >
             {candidates.length === 0 ? (
               <View style={{ alignItems: "center", paddingVertical: space.lg, gap: space.xs }}>
-                <Icon name="GitBranch" size={18} color={colors.foregroundMuted} />
+                <Icon name="GitBranch" size={iconSize.lg} color={colors.foregroundMuted} />
                 <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
                   {translateKey("reparent.empty")}
                 </Text>
@@ -182,26 +191,30 @@ export function ReparentPicker({
                     accessibilityState={{ selected, disabled: busy }}
                     disabled={busy}
                     onPress={() => handlePick(item.id)}
-                    style={({ pressed }) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: space.sm,
-                      minHeight: 44,
-                      paddingLeft: space.md + indent,
-                      paddingRight: space.md,
-                      paddingVertical: space.xs + 2,
-                      borderRadius: radius.md,
-                      borderWidth: selected ? hairline : 0,
-                      borderColor: selected ? colors.accent : "transparent",
-                      backgroundColor: selected
-                        ? colors.surface2
-                        : pressed
-                          ? colors.surface1
-                          : "transparent",
-                      opacity: busy ? 0.55 : 1,
-                    })}
+                    hitSlop={compact ? { top: 2, bottom: 2 } : undefined}
+                    style={state => {
+                      const { pressed, hovered } = hoverable(state);
+                      return {
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: space.sm,
+                        minHeight: rowHeight,
+                        paddingLeft: space.md + indent,
+                        paddingRight: space.md,
+                        paddingVertical: space.xs + 2,
+                        borderRadius: radius.md,
+                        borderWidth: selected ? hairline : 0,
+                        borderColor: selected ? colors.accent : "transparent",
+                        backgroundColor: selected
+                          ? colors.surface2
+                          : pressed || hovered
+                            ? colors.surface1
+                            : "transparent",
+                        opacity: busy ? 0.55 : 1,
+                      };
+                    }}
                   >
-                    <StatusGlyph status={item.status} theme={theme} size={14} />
+                    <StatusGlyph status={item.status} theme={theme} size={iconSize.md} />
                     <Text
                       numberOfLines={1}
                       style={{
@@ -215,7 +228,7 @@ export function ReparentPicker({
                       {item.title}
                     </Text>
                     {poolLabel ? <Badge theme={theme} label={poolLabel} tone="neutral" /> : null}
-                    {selected ? <Icon name="Check" size={15} color={accentMark} /> : null}
+                    {selected ? <Icon name="Check" size={iconSize.md} color={accentMark} /> : null}
                   </Pressable>
                 );
               })

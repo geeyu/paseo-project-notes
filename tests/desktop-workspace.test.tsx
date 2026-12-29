@@ -507,10 +507,10 @@ describe("desktop three-column design workspace", () => {
     });
     // Simulate background version poll returning v2 and refetching get_design
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["project-notes", "canvas-design", `pn:key:${entry.key}`, entry.slug] });
+      await client.invalidateQueries({ queryKey: ["project-notes", "canvas-design", "default", `pn:key:${entry.key}`, entry.slug] });
     });
     await waitFor(() => {
-      const cached = client.getQueryData<{ version?: string; comments?: Array<{ id: string }> }>(["project-notes", "canvas-design", `pn:key:${entry.key}`, entry.slug]);
+      const cached = client.getQueryData<{ version?: string; comments?: Array<{ id: string }> }>(["project-notes", "canvas-design", "default", `pn:key:${entry.key}`, entry.slug]);
       return cached?.version === "v2" && Boolean(cached.comments?.some(c => c.id === "c-new1"));
     });
 

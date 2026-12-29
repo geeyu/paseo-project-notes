@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type TextInput as NativeTextInput, type TextStyle, type ViewStyle } from "react-native";
 import { addDefaults, currentLanguage, t } from "../shared/i18n";
 import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
 
@@ -18,11 +18,29 @@ addDefaults({ kitUi, kitTime });
 
 export const space = { xxs: 2, xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
 export const fontSize = { meta: 12, small: 13, body: 14, content: 15, title: 16, heading: 18 } as const;
+export const iconSize = { sm: 12, md: 14, lg: 16 } as const;
 export const radius = { sm: 6, md: 8, lg: 12, full: 999 } as const;
-export const control = { sm: 28, md: 32 } as const;
-export const hairline = Platform.OS === "web" ? 1 : StyleSheet.hairlineWidth;
+export const backdrop = { modal: "rgba(0, 0, 0, 0.50)" } as const;
+export const control = { sm: 28, md: 32, lg: 38, compactSm: 32, compactMd: 36, compactLg: 42 } as const;
+export const hairline = Platform?.OS === "web" ? 1 : StyleSheet.hairlineWidth;
+/** Web-safe single-line label for auto-width buttons/chips/tabs: avoids RNW's `numberOfLines` `max-width: 100%` collapse inside `<button>`. */
+export const NO_WRAP_LABEL: TextStyle = Platform?.OS === "web"
+  ? ({ whiteSpace: "nowrap", flexShrink: 0 } as unknown as TextStyle)
+  : { flexShrink: 0 };
+/** Single-line clamped label inside auto-width `<button>` pills: caps at concrete px without collapsing to `...`. */
+export function clampedPillLabel(maxWidth: number): TextStyle {
+  return Platform?.OS === "web"
+    ? ({ maxWidth, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0 } as unknown as TextStyle)
+    : { maxWidth, flexShrink: 1 };
+}
 /** Extends 28–32 px controls to a comfortable touch target without changing their look. */
 const touchSlop = { top: 8, bottom: 8, left: 6, right: 6 };
+/** Guarantees a >= 44x44px hit target around compact 32–36px visual controls without inflating their chrome. */
+function compactTouchSlop(visualHeight: number, visualWidth?: number) {
+  const vertical = Math.max(6, Math.ceil((44 - visualHeight) / 2));
+  const horizontal = visualWidth !== undefined ? Math.max(6, Math.ceil((44 - visualWidth) / 2)) : 6;
+  return { top: vertical, bottom: vertical, left: horizontal, right: horizontal };
+}
 /**
  * react-native-web ignores `accessibilityState`, so selected / pressed / expanded / busy never reach the DOM.
  * Pass the matching `aria-*` attribute next to it (React Native's types lack some of them, hence the cast).
@@ -46,9 +64,34 @@ export function contrast(a: string, b: string): number {
   return x === null || y === null ? 21 : (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 export const isDarkTheme = (theme: PluginTheme) => contrast(theme.colors.surface0, "#ffffff") > contrast(theme.colors.surface0, "#000000");
+/** Picks the higher-contrast foreground (`#ffffff` vs `#0B1210`) against a filled color swatch or badge. */
+export function contrastForeground(background: string): string {
+  return contrast("#ffffff", background) >= contrast("#0B1210", background) ? "#ffffff" : "#0B1210";
+}
 /** `#rrggbb` + alpha → `#rrggbbaa`; other formats are returned unchanged. */
 export function withAlpha(color: string, alpha: number): string {
   return /^#[0-9a-f]{6}$/i.test(color) ? `${color}${Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, "0")}` : color;
+}
+/** Unified single-layer subtle elevation for cards on web; no-op on native. */
+export function cardElevation(theme: PluginTheme, hovered = false): ViewStyle {
+  if (Platform.OS !== "web") return {};
+  const dark = isDarkTheme(theme);
+  return {
+    boxShadow: dark
+      ? (hovered ? "0 6px 18px rgba(0, 0, 0, 0.34)" : "0 1px 2px rgba(0, 0, 0, 0.22)")
+      : (hovered ? "0 6px 16px rgba(15, 23, 42, 0.08)" : "0 1px 2px rgba(15, 23, 42, 0.05)"),
+  } as ViewStyle;
+}
+/** Formats unknown thrown values into a human-readable message with an optional fallback. */
+export function errorMessage(error: unknown, fallback = ""): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  if (error && typeof error === "object" && "message" in error) {
+    const raw = (error as { message?: unknown }).message;
+    if (typeof raw === "string" && raw.trim()) return raw;
+  }
+  if (fallback) return fallback;
+  return error === null || error === undefined ? "" : String(error);
 }
 
 /**
@@ -118,12 +161,14 @@ export function toneColor(theme: PluginTheme, tone: Tone, use: "text" | "mark" |
 }
 
 type Interaction = { pressed: boolean; hovered?: boolean };
-const hoverable = (state: unknown) => state as Interaction;
+export function hoverable(state: unknown): { pressed: boolean; hovered?: boolean } {
+  return state as Interaction;
+}
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 /** `grow` fills the free space of a row from the label's own width; a basis of 0 would collapse it inside a column on native. */
-export function Button({ theme, label, icon, onPress, variant = "secondary", size = "md", disabled = false, busy = false, grow = false, tone, accessibilityLabel, testID }: {
-  theme: PluginTheme; label: string; icon?: string; onPress: () => void; variant?: ButtonVariant; size?: "sm" | "md" | "lg";
+export function Button({ theme, label, icon, onPress, variant = "secondary", size = "md", compact = false, disabled = false, busy = false, grow = false, tone, accessibilityLabel, testID }: {
+  theme: PluginTheme; label: string; icon?: string; onPress: () => void; variant?: ButtonVariant; size?: "sm" | "md" | "lg"; compact?: boolean;
   disabled?: boolean; busy?: boolean; grow?: boolean; accessibilityLabel?: string; testID?: string;
   /** Colors a secondary/ghost button (tinted ground, colored label) — e.g. 跳过评审 amber, 合并 green. */ tone?: Tone;
 }) {
@@ -132,30 +177,39 @@ export function Button({ theme, label, icon, onPress, variant = "secondary", siz
   const background = variant === "primary" ? colors.accent : tint ? toneColor(theme, tint, "soft") : variant === "secondary" ? colors.surface2 : "transparent";
   const foreground = variant === "primary" ? colors.accentForeground : tint ? toneColor(theme, tint, "text") : variant === "ghost" ? colors.foregroundMuted : colors.foreground;
   const inactive = disabled || busy;
-  const height = size === "sm" ? control.sm : size === "lg" ? 42 : control.md;
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled: inactive, busy }} {...aria({ busy: busy || undefined })} disabled={inactive} onPress={onPress} hitSlop={touchSlop}
+  const height = compact
+    ? (size === "sm" ? control.compactSm : size === "lg" ? control.compactLg : control.compactMd)
+    : (size === "sm" ? control.sm : size === "lg" ? control.lg : control.md);
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled: inactive, busy }} {...aria({ busy: busy || undefined })} disabled={inactive} onPress={onPress} hitSlop={compact ? compactTouchSlop(height) : touchSlop}
     style={state => {
       const { pressed, hovered } = hoverable(state);
       return [{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: height, paddingHorizontal: size === "sm" ? 10 : size === "lg" ? space.lg : space.md, borderRadius: radius.md, backgroundColor: background, borderWidth: tint ? hairline : 0, borderColor: tint ? toneColor(theme, tint, "line") : colors.border, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
-        hovered && !inactive && variant !== "primary" && !tint ? { backgroundColor: variant === "secondary" ? colors.surface2 : colors.surface1 } : null, grow ? { flexGrow: 1, flexShrink: 1, minWidth: 0 } : null];
+        hovered && !inactive && variant !== "primary" && !tint ? { backgroundColor: variant === "secondary" ? colors.surface2 : colors.surface1 } : null,
+        grow ? { flexGrow: 1, flexShrink: 1, minWidth: 0 } : { flexShrink: 0 }];
     }}>
-    {busy ? <ActivityIndicator size="small" color={foreground} /> : icon ? <Icon name={icon} size={size === "sm" ? 14 : 16} color={foreground} /> : null}
-    <Text numberOfLines={1} style={{ color: foreground, fontSize: size === "sm" ? fontSize.small : fontSize.body, fontWeight: size === "lg" ? "600" : variant === "primary" ? "500" : "400" }}>{label}</Text>
+    {busy ? <ActivityIndicator size="small" color={foreground} /> : icon ? <Icon name={icon} size={size === "sm" ? iconSize.md : iconSize.lg} color={foreground} /> : null}
+    {grow
+      ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: foreground, fontSize: size === "sm" ? fontSize.small : fontSize.body, fontWeight: size === "lg" ? "600" : variant === "primary" ? "500" : "400" }}>{label}</Text>
+      : <Text style={{ ...NO_WRAP_LABEL, color: foreground, fontSize: size === "sm" ? fontSize.small : fontSize.body, fontWeight: size === "lg" ? "600" : variant === "primary" ? "500" : "400" }}>{label}</Text>}
   </Pressable>;
 }
 
 /** Square icon-only button; `label` is required for screen readers and tooltips. Passing `active` makes it a toggle. */
-export function IconButton({ theme, icon, label, onPress, active, disabled = false, tone, size = "md", badge, testID }: {
-  theme: PluginTheme; icon: string; label: string; onPress: () => void; active?: boolean; disabled?: boolean; tone?: Tone; size?: "sm" | "md"; badge?: boolean; testID?: string;
+export function IconButton({ theme, icon, label, onPress, active, disabled = false, tone, size = "md", compact = false, badge, testID }: {
+  theme: PluginTheme; icon: string; label: string; onPress: () => void; active?: boolean; disabled?: boolean; tone?: Tone; size?: "sm" | "md"; compact?: boolean; badge?: boolean; testID?: string;
 }) {
-  const { colors } = theme, edge = size === "sm" ? control.sm : control.md, on = active ?? false;
+  const { colors } = theme;
+  const edge = compact
+    ? (size === "sm" ? control.compactSm : control.compactMd)
+    : (size === "sm" ? control.sm : control.md);
+  const on = active ?? false;
   const color = tone ? toneColor(theme, tone) : on ? colors.foreground : colors.foregroundMuted;
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected: on }} {...aria({ pressed: active })} disabled={disabled} onPress={onPress} hitSlop={touchSlop}
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected: on }} {...aria({ pressed: active })} disabled={disabled} onPress={onPress} hitSlop={compact ? compactTouchSlop(edge, edge) : touchSlop}
     style={state => {
       const { pressed, hovered } = hoverable(state);
-      return { width: edge, height: edge, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: on ? colors.surface2 : hovered || pressed ? colors.surface1 : "transparent", opacity: disabled ? 0.4 : pressed ? 0.8 : 1 };
+      return { width: edge, height: edge, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: on ? colors.surface2 : hovered || pressed ? colors.surface1 : "transparent", opacity: disabled ? 0.4 : pressed ? 0.8 : 1 };
     }}>
-    <Icon name={icon} size={size === "sm" ? 14 : 16} color={color} />
+    <Icon name={icon} size={size === "sm" ? iconSize.md : iconSize.lg} color={color} />
     {badge ? <View style={{ position: "absolute", top: 5, right: 5, width: 7, height: 7, borderRadius: 4, backgroundColor: toneColor(theme, "accent", "mark"), borderWidth: 1.5, borderColor: colors.surface0 }} /> : null}
   </Pressable>;
 }
@@ -174,18 +228,22 @@ export function ChipBar({ children, border = false, theme }: { children: ReactNo
 
 export type Option<Value extends string> = { value: Value; label: string; count?: number; icon?: string; tone?: Tone };
 /** 2–4 mutually exclusive views of the same content. */
-export function Segmented<Value extends string>({ theme, value, options, onChange, size = "md", accessibilityLabel }: {
-  theme: PluginTheme; value: Value; options: readonly Option<Value>[]; onChange: (value: Value) => void; size?: "sm" | "md"; accessibilityLabel?: string;
+export function Segmented<Value extends string>({ theme, value, options, onChange, size = "md", compact = false, accessibilityLabel }: {
+  theme: PluginTheme; value: Value; options: readonly Option<Value>[]; onChange: (value: Value) => void; size?: "sm" | "md"; compact?: boolean; accessibilityLabel?: string;
 }) {
   const { colors } = theme;
-  return <View accessibilityRole="tablist" accessibilityLabel={accessibilityLabel} style={{ flexDirection: "row", alignSelf: "flex-start", padding: space.xxs, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+  const tabHeight = compact
+    ? (size === "sm" ? control.compactSm : control.compactMd) - 2 * space.xxs
+    : (size === "sm" ? 24 : control.md - 2 * space.xxs);
+  const tabSlop = compact ? compactTouchSlop(tabHeight) : { top: 6, bottom: 6 };
+  return <View accessibilityRole="tablist" accessibilityLabel={accessibilityLabel} style={{ flexDirection: "row", alignSelf: "flex-start", flexShrink: 0, padding: space.xxs, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
     {options.map(option => {
       const selected = option.value === value;
-      return <Pressable key={option.value} accessibilityRole="tab" accessibilityLabel={option.label} accessibilityState={{ selected }} aria-selected={selected} onPress={() => onChange(option.value)} hitSlop={{ top: 6, bottom: 6 }}
-        style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 1, minHeight: size === "sm" ? 24 : control.md - 2 * space.xxs, paddingHorizontal: size === "sm" ? space.sm : 10, borderRadius: radius.sm, backgroundColor: selected ? colors.surface0 : hoverable(state).hovered ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
-        {option.icon ? <Icon name={option.icon} size={14} color={option.tone ? toneColor(theme, option.tone, "mark") : selected ? colors.foreground : colors.foregroundMuted} /> : null}
-        <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "500" : "400" }}>{option.label}</Text>
-        {option.count !== undefined ? <Text style={{ color: option.tone && option.count ? toneColor(theme, option.tone) : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: option.tone && option.count ? "600" : "400", fontVariant: ["tabular-nums"] }}>{option.count}</Text> : null}
+      return <Pressable key={option.value} accessibilityRole="tab" accessibilityLabel={option.label} accessibilityState={{ selected }} aria-selected={selected} onPress={() => onChange(option.value)} hitSlop={tabSlop}
+        style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 1, minHeight: tabHeight, paddingHorizontal: size === "sm" ? space.sm : 10, borderRadius: radius.sm, backgroundColor: selected ? colors.surface0 : hoverable(state).hovered ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
+        {option.icon ? <Icon name={option.icon} size={iconSize.md} color={option.tone ? toneColor(theme, option.tone, "mark") : selected ? colors.foreground : colors.foregroundMuted} /> : null}
+        <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "500" : "400" }}>{option.label}</Text>
+        {option.count !== undefined ? <Text style={{ ...NO_WRAP_LABEL, color: option.tone && option.count ? toneColor(theme, option.tone) : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: option.tone && option.count ? "600" : "400", fontVariant: ["tabular-nums"] }}>{option.count}</Text> : null}
       </Pressable>;
     })}
   </View>;
@@ -198,61 +256,66 @@ export function Tabs<Value extends string>({ theme, value, options, onChange }: 
     {options.map(option => {
       const selected = option.value === value;
       return <Pressable key={option.value} accessibilityRole="tab" accessibilityLabel={option.count === undefined ? option.label : `${option.label} ${option.count}`} accessibilityState={{ selected }} aria-selected={selected} onPress={() => onChange(option.value)}
-        style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, minHeight: 40, marginBottom: -hairline, borderBottomWidth: 2, borderBottomColor: selected ? option.tone ? toneColor(theme, option.tone, "mark") : colors.foreground : "transparent" }}>
+        style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 1, minHeight: 40, marginBottom: -hairline, borderBottomWidth: 2, borderBottomColor: selected ? option.tone ? toneColor(theme, option.tone, "mark") : colors.foreground : "transparent" }}>
         {option.icon ? <Icon name={option.icon} size={14} color={option.tone ? toneColor(theme, option.tone, "mark") : selected ? colors.foreground : colors.foregroundMuted} /> : null}
-        <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.body, fontWeight: selected ? "500" : "400" }}>{option.label}</Text>
-        {option.count !== undefined ? <Text style={{ color: option.tone && option.count ? toneColor(theme, option.tone) : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: option.tone && option.count ? "600" : "400", fontVariant: ["tabular-nums"] }}>{option.count}</Text> : null}
+        <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.body, fontWeight: selected ? "500" : "400" }}>{option.label}</Text>
+        {option.count !== undefined ? <Text style={{ ...NO_WRAP_LABEL, color: option.tone && option.count ? toneColor(theme, option.tone) : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: option.tone && option.count ? "600" : "400", fontVariant: ["tabular-nums"] }}>{option.count}</Text> : null}
       </Pressable>;
     })}
   </View>;
 }
 
 /** Filter / quick-scope pill. With `onRemove` it becomes an applied-filter token. */
-export function Chip({ theme, label, icon, count, tone, selected = false, onPress, onRemove, testID }: {
-  theme: PluginTheme; label: string; icon?: string; count?: number; tone?: Tone; selected?: boolean; onPress?: () => void; onRemove?: () => void; testID?: string;
+export function Chip({ theme, label, icon, count, tone, selected = false, compact = false, onPress, onRemove, testID }: {
+  theme: PluginTheme; label: string; icon?: string; count?: number; tone?: Tone; selected?: boolean; compact?: boolean; onPress?: () => void; onRemove?: () => void; testID?: string;
 }) {
   const { colors } = theme, color = tone ? toneColor(theme, tone, "mark") : selected ? colors.foreground : colors.foregroundMuted;
+  const pillHeight = compact ? control.compactSm : control.sm;
+  const pillSlop = compact ? compactTouchSlop(pillHeight) : { top: 6, bottom: 6 };
   const body = <>
     {tone && !icon ? <StatusDot theme={theme} tone={tone} size={7} /> : icon ? <Icon name={icon} size={13} color={color} /> : null}
-    <Text numberOfLines={1} style={{ color: selected || tone ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "500" : "400" }}>{label}</Text>
-    {count !== undefined ? <Text style={{ color: tone && tone !== "neutral" && count ? toneColor(theme, tone) : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: tone && count ? "600" : "400", fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
+    <Text style={{ ...NO_WRAP_LABEL, color: selected || tone ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "500" : "400" }}>{label}</Text>
+    {count !== undefined ? <Text style={{ ...NO_WRAP_LABEL, color: tone && tone !== "neutral" && count ? toneColor(theme, tone) : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: tone && count ? "600" : "400", fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
   </>;
-  const remove = onRemove ? <Pressable accessibilityRole="button" accessibilityLabel={t("kitUi.remove", { label })} onPress={onRemove} hitSlop={8}><Icon name="X" size={12} color={colors.foregroundMuted} /></Pressable> : null;
+  const remove = onRemove ? <Pressable accessibilityRole="button" accessibilityLabel={t("kitUi.remove", { label })} onPress={onRemove} hitSlop={compact ? 16 : 8} style={{ flexShrink: 0 }}><Icon name="X" size={iconSize.sm} color={colors.foregroundMuted} /></Pressable> : null;
   const tinted = tone && tone !== "neutral";
-  const style = (hovered = false): ViewStyle => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 1, minHeight: control.sm, paddingHorizontal: 10, borderRadius: radius.full, borderWidth: hairline,
+  const style = (hovered = false): ViewStyle => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 1, minHeight: pillHeight, paddingHorizontal: 10, borderRadius: radius.full, borderWidth: hairline,
     borderColor: selected ? tinted ? toneColor(theme, tone, "mark") : colors.foregroundMuted : tinted ? toneColor(theme, tone, "line") : colors.border,
     backgroundColor: selected ? tinted ? toneColor(theme, tone, "soft") : colors.surface2 : hovered ? colors.surface1 : "transparent" });
   const pressLabel = count === undefined ? label : `${label} ${count}`;
   if (!onPress) return <View testID={testID} style={style()}>{body}{remove}</View>;
-  if (!remove) return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={pressLabel} accessibilityState={{ selected }} {...aria({ pressed: selected })} onPress={onPress} hitSlop={{ top: 6, bottom: 6 }} style={state => [style(hoverable(state).hovered), { opacity: hoverable(state).pressed ? 0.8 : 1 }]}>{body}</Pressable>;
+  if (!remove) return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={pressLabel} accessibilityState={{ selected }} {...aria({ pressed: selected })} onPress={onPress} hitSlop={pillSlop} style={state => [style(hoverable(state).hovered), { opacity: hoverable(state).pressed ? 0.8 : 1 }]}>{body}</Pressable>;
   // Both actions: two sibling buttons inside one pill, so the web never renders a <button> inside a <button>.
   return <View testID={testID} style={[style(), { paddingHorizontal: 0, gap: 0 }]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={pressLabel} accessibilityState={{ selected }} {...aria({ pressed: selected })} onPress={onPress} hitSlop={{ top: 6, bottom: 6 }}
-      style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 1, minHeight: control.sm, paddingLeft: 10, paddingRight: space.xs, opacity: hoverable(state).pressed ? 0.8 : 1 })}>{body}</Pressable>
-    <View style={{ paddingRight: 10 }}>{remove}</View>
+    <Pressable accessibilityRole="button" accessibilityLabel={pressLabel} accessibilityState={{ selected }} {...aria({ pressed: selected })} onPress={onPress} hitSlop={pillSlop}
+      style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 1, minHeight: pillHeight, paddingLeft: 10, paddingRight: space.xs, opacity: hoverable(state).pressed ? 0.8 : 1 })}>{body}</Pressable>
+    <View style={{ paddingRight: 10, flexShrink: 0 }}>{remove}</View>
   </View>;
 }
 
 /** Small label: state, count or category, on a ground tinted with its tone (`solid` for the loudest ones). */
-export function Badge({ theme, label, tone = "neutral", icon, solid = false }: { theme: PluginTheme; label: string; tone?: Tone; icon?: string; solid?: boolean }) {
+export function Badge({ theme, label, tone = "neutral", icon, solid = false, maxWidth }: { theme: PluginTheme; label: string; tone?: Tone; icon?: string; solid?: boolean; maxWidth?: DimensionValue }) {
   const loud = solid && tone !== "neutral";
   const loudBackground = loud ? toneColor(theme, tone, "mark") : null;
-  const loudForeground = loudBackground ? (contrast("#ffffff", loudBackground) >= contrast("#0B1210", loudBackground) ? "#ffffff" : "#0B1210") : null;
+  const loudForeground = loudBackground ? contrastForeground(loudBackground) : null;
   const color = loudForeground ?? toneColor(theme, tone);
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, alignSelf: "flex-start", minHeight: 20, paddingHorizontal: space.xs + 2, borderRadius: radius.sm - 2, backgroundColor: loudBackground ?? toneColor(theme, tone, "soft") }}>
-    {icon ? <Icon name={icon} size={12} color={loud ? color : toneColor(theme, tone, "mark")} /> : null}
-    <Text numberOfLines={1} style={{ color: tone === "neutral" ? theme.colors.foregroundMuted : color, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
+  const textColor = tone === "neutral" ? theme.colors.foregroundMuted : color;
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, alignSelf: "flex-start", flexShrink: 0, minHeight: 20, paddingHorizontal: space.xs + 2, borderRadius: radius.sm - 2, backgroundColor: loudBackground ?? toneColor(theme, tone, "soft"), ...(maxWidth !== undefined ? { maxWidth } : {}) }}>
+    {icon ? <Icon name={icon} size={iconSize.sm} color={loud ? color : toneColor(theme, tone, "mark")} /> : null}
+    {maxWidth !== undefined
+      ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: textColor, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
+      : <Text style={{ ...NO_WRAP_LABEL, color: textColor, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>}
   </View>;
 }
 
 export function StatusDot({ theme, tone, size = 8 }: { theme: PluginTheme; tone: Tone; size?: number }) {
-  return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: tone === "neutral" ? theme.colors.foregroundMuted : toneColor(theme, tone, "mark"), opacity: tone === "neutral" ? 0.6 : 1 }} />;
+  return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, flexShrink: 0, borderRadius: size / 2, backgroundColor: tone === "neutral" ? theme.colors.foregroundMuted : toneColor(theme, tone, "mark"), opacity: tone === "neutral" ? 0.6 : 1 }} />;
 }
 
 /** Colored initial for a project / repository / workspace; the color is stable per name (`hueFor`). */
 export function ProjectMark({ theme, name, size = 18 }: { theme: PluginTheme; name: string; size?: number }) {
   const initial = Array.from(name.trim().replace(/^[^\p{L}\p{N}]+/u, ""))[0]?.toUpperCase() ?? "#";
-  return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, hueFor(name)) }}>
+  return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, flexShrink: 0, borderRadius: Math.round(size * 0.3), alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, hueFor(name)) }}>
     <Text style={{ color: "#ffffff", fontSize: Math.round(size * 0.6), lineHeight: size, fontWeight: "600", textAlign: "center" }}>{initial}</Text>
   </View>;
 }
@@ -267,20 +330,16 @@ export function MetaLine({ theme, parts, numberOfLines = 1, selectable = false }
 export function SectionHeader({ theme, title, count, action, open, onToggle, icon, tone }: { theme: PluginTheme; title: string; count?: number; action?: ReactNode; open?: boolean; onToggle?: () => void; icon?: string; tone?: Tone }) {
   const { colors } = theme;
   const tinted = tone && tone !== "neutral" ? toneColor(theme, tone) : null;
-  const label = <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flex: 1 }}>
+  const label = <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flex: 1, minWidth: 0 }}>
     {onToggle ? <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} /> : null}
     {icon ? <Icon name={icon} size={13} color={tone ? toneColor(theme, tone, "mark") : colors.foregroundMuted} /> : null}
-    <Text style={{ color: tinted ?? colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: tinted ? "600" : "500" }}>{title}</Text>
-    {count !== undefined ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{count}</Text> : null}
+    <Text style={{ flexShrink: 1, minWidth: 0, color: tinted ?? colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: tinted ? "600" : "500" }}>{title}</Text>
+    {count !== undefined ? <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{count}</Text> : null}
   </View>;
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.md, paddingTop: space.sm }}>
-    {onToggle ? <Pressable accessibilityRole="button" accessibilityLabel={t(open ? "kitUi.collapse" : "kitUi.expand", { title })} accessibilityState={{ expanded: open }} {...aria({ expanded: open })} onPress={onToggle} style={{ flex: 1 }}>{label}</Pressable> : label}
+    {onToggle ? <Pressable accessibilityRole="button" accessibilityLabel={t(open ? "kitUi.collapse" : "kitUi.expand", { title })} accessibilityState={{ expanded: open }} {...aria({ expanded: open })} onPress={onToggle} style={{ flex: 1, minWidth: 0 }}>{label}</Pressable> : label}
     {action}
   </View>;
-}
-
-export function Divider({ theme, inset = 0 }: { theme: PluginTheme; inset?: number }) {
-  return <View style={{ height: hairline, marginLeft: inset, backgroundColor: theme.colors.border }} />;
 }
 
 /** One-line inline message. Use for errors and states that need a decision; prefer toasts for confirmations. */
@@ -293,7 +352,7 @@ export function Banner({ theme, tone = "neutral", message, icon, action, onDismi
   const tinted = tone !== "neutral";
   return <View accessibilityRole={tone === "danger" ? "alert" : undefined} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingLeft: space.md, paddingRight: action || onDismiss ? space.xs : space.md, borderRadius: radius.md, backgroundColor: tinted ? toneColor(theme, tone, "soft") : colors.surface1, borderWidth: hairline, borderColor: tinted ? toneColor(theme, tone, "line") : colors.border }}>
     <Icon name={glyph} size={16} color={tinted ? toneColor(theme, tone, "mark") : color} />
-    <Text selectable style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19, fontWeight: tone === "danger" ? "500" : "400" }}>{message}</Text>
+    <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19, fontWeight: tone === "danger" ? "500" : "400" }}>{message}</Text>
     {action ? <Button theme={theme} label={action.label} size="sm" variant="ghost" onPress={action.onPress} /> : null}
     {onDismiss ? <IconButton theme={theme} icon="X" label={t("kitUi.dismiss")} size="sm" onPress={onDismiss} /> : null}
   </View>;
@@ -324,9 +383,9 @@ export function Skeleton({ theme, rows = 4 }: { theme: PluginTheme; rows?: numbe
 export function SyncStatus({ theme, state, label }: { theme: PluginTheme; state: "live" | "syncing" | "stale" | "error"; label?: string }) {
   const tone: Tone = state === "live" ? "success" : state === "error" ? "danger" : state === "stale" ? "warning" : "neutral";
   const spoken = label ?? t(state === "live" ? "kitUi.syncLive" : state === "syncing" ? "kitUi.syncSyncing" : state === "stale" ? "kitUi.syncStale" : "kitUi.syncError");
-  return <View accessibilityLabel={spoken} style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+  return <View accessibilityLabel={spoken} style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 2 }}>
     {state === "syncing" ? <ActivityIndicator size="small" color={theme.colors.foregroundMuted} /> : <StatusDot theme={theme} tone={tone} size={6} />}
-    {label ? <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text> : null}
+    {label ? <Text style={{ ...NO_WRAP_LABEL, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text> : null}
   </View>;
 }
 
@@ -403,13 +462,6 @@ export function TextField({ theme, label, value, onChangeText, placeholder, mult
   </View>;
 }
 
-/** Host-styled modal: a bottom sheet on phones, a dialog on desktop. */
-export function Sheet({ title, open, onClose, children, scrollable = true }: { title: string; open: boolean; onClose: () => void; children: ReactNode; scrollable?: boolean }) {
-  return <Modal title={title} open={open} onOpenChange={next => { if (!next) onClose(); }}>
-    <Modal.Content scrollable={scrollable} contentContainerStyle={{ padding: space.lg, gap: space.md }}>{children}</Modal.Content>
-  </Modal>;
-}
-
 export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string; section?: string; divider?: boolean };
 /** Overflow ("···") actions. Keep frequent actions out of here — they belong in the toolbar. */
 export function ActionMenu({ theme, title, open, onClose, actions }: { theme: PluginTheme; title: string; open: boolean; onClose: () => void; actions: readonly MenuAction[] }) {
@@ -425,9 +477,9 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
         </View> : null;
         const divider = action.divider && index > 0 ? <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} /> : null;
         return <View key={action.key}>{divider}{heading}<Pressable accessibilityRole="button" accessibilityLabel={action.label} accessibilityState={{ disabled: !!action.disabled }} disabled={action.disabled} onPress={() => { onClose(); action.onPress(); }}
-          style={state => ({ flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent", opacity: action.disabled ? 0.45 : 1 })}>
+          style={state => ({ width: "100%", flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent", opacity: action.disabled ? 0.45 : 1 })}>
           {action.icon ? <Icon name={action.icon} size={16} color={action.tone && action.tone !== "neutral" ? toneColor(theme, action.tone, "mark") : colors.foregroundMuted} /> : null}
-          <View style={{ flex: 1, gap: 2 }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text style={{ color, fontSize: fontSize.body }}>{action.label}</Text>
             {action.hint ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{action.hint}</Text> : null}
           </View>

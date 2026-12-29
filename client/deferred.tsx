@@ -8,9 +8,9 @@ import { Text, View } from "react-native";
 import { deferredBadge, isOnItsWay, type DeferredSendResult, type DeferredView } from "../shared/deferred-rpc";
 import { notesDeferred } from "../shared/composer";
 import { deferredPollInterval, visibleDeferred } from "./deferred-state";
-import { aria, Badge, Button, fontSize, hairline, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
+import { aria, Badge, Button, errorMessage, fontSize, hairline, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { Breathe, Flash, useChangeCount } from "./motion";
-import type { Consent } from "./send-plan";
+import type { Consent } from "../shared/send-plan";
 import { useForeground } from "./use-foreground";
 
 /**
@@ -74,7 +74,7 @@ const ICONS: Record<DeferredView["state"], string> = { queued: "Hourglass", held
 export function DeferredList({ theme, queue }: { theme: PluginTheme; queue: DeferredQueue }) {
   const toast = useToast();
   if (!queue.views.length) return null;
-  const run = (work: Promise<void>) => void work.catch((error: unknown) => toast.show(error instanceof Error ? error.message : String(error), { variant: "error" }));
+  const run = (work: Promise<void>) => void work.catch((error: unknown) => toast.show(errorMessage(error), { variant: "error" }));
   return <View testID="deferred-list" style={{ gap: space.xs + 2 }}>
     {queue.views.map(view => <DeferredRow key={view.messageId} theme={theme} view={view} busy={queue.acting === view.messageId}
       onCancel={() => run(queue.cancel(view.messageId))} onResume={() => run(queue.resume(view.messageId))} />)}

@@ -102,7 +102,7 @@ describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
     expect(buttons()).toEqual(expect.arrayContaining([
-      "Outline", "Board", "Inbox", "Designs", "Prompt library",
+      "Outline", "Board", "Inbox", "Designs", "Spaces", "Prompt library",
       "Top-level", "Flatten all", "List",
       "New task", "More actions", "All projects 1",
       "Requirement", "Bug", "Chore", "Important",
@@ -115,7 +115,7 @@ describe("English views", () => {
     expect(buttons()).toContain("Create");
     expect(buttons()).toContain("Create and start");
     expect(texts()).toEqual(expect.arrayContaining(["Body"]));
-    expect(renderer!.root.findAllByType(WideSheet).some(node => node.props.open && node.props.title === "New task")).toBe(true);
+    expect(renderer!.root.findAll(node => node.props.role === "dialog" && node.props["aria-label"] === "New task").length).toBeGreaterThan(0);
   });
 
   it("selects an English prompt action and copies user-written variables verbatim", async () => {

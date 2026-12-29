@@ -38,7 +38,7 @@ describe("board selectors", () => {
       kind: "task", filters: { kind: "all", poolId: null, workType: "all", priority: "all", includeTrash: false },
       compact: false, boardLayout: true, width: 900, selection: { kind: "all" }, activeFilter: null,
     });
-    expect(flags).toEqual({ boardView: true, mobileBoard: false, showPool: true, activePoolId: null });
+    expect(flags).toEqual({ boardView: true, mobileBoard: false, showPool: true, activePoolId: null, isSpacesView: false });
   });
 
   it("infers local fields only for new cards and creates flat root drafts", () => {

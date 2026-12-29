@@ -4,13 +4,13 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/board";
 import { templateVariables } from "../shared/composer";
 import { promptsReadRpc, type PromptItem } from "../shared/prompts";
 import { QUICK_LIMIT, QUICK_PILL_LIMIT, pillLabel, quickEntries, quickRef, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
-import { Badge, Banner, Button, EmptyState, IconButton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Badge, Banner, Button, EmptyState, IconButton, NO_WRAP_LABEL, cardElevation, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 
 /** Whether a prompt needs its {{variables}} filled before it can go out (the picker's own test). */
 export const isTemplate = (item: Pick<BoardItem | PromptItem, "title" | "body">) => templateVariables(item.body || item.title).length > 0;
@@ -138,7 +138,7 @@ export const quickChanges = {
 function PillPreview({ theme, label, icon = "Zap" }: { theme: PluginTheme; label: string; icon?: string }) {
   return <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1, minWidth: 0, maxWidth: 200, height: 24, paddingHorizontal: space.sm, borderRadius: radius.full, borderWidth: hairline,
     borderColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
-    <View style={{ flexShrink: 0 }}><Icon name={icon} size={12} color={toneColor(theme, "accent", "mark")} /></View>
+    <View style={{ flexShrink: 0 }}><Icon name={icon} size={iconSize.sm} color={toneColor(theme, "accent", "mark")} /></View>
     <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: fontSize.meta }}>{label}</Text>
   </View>;
 }
@@ -157,15 +157,18 @@ export function QuickStrip({ theme, entries, compact, onManage }: { theme: Plugi
   const shown = entries.filter(entry => !entry.hidden), accent = toneColor(theme, "accent", "mark"), accentText = toneColor(theme, "accent", "text");
   return <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
     <Pressable testID="quick-strip" accessibilityRole="button" accessibilityLabel={t("quick.stripLabel", { count: shown.length })} onPress={onManage}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.lg, borderWidth: hairline,
-        borderColor: theme.colors.border, backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1, opacity: pressed ? 0.85 : 1 })}>
-      <View style={{ flexShrink: 0 }}><Icon name="Zap" size={16} color={accent} /></View>
-      <Text numberOfLines={1} style={{ flexShrink: 0, color: theme.colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("quick.stripTitle")}</Text>
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return [{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? control.compactLg : 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.lg, borderWidth: hairline,
+          borderColor: hovered ? theme.colors.foregroundMuted : theme.colors.border, backgroundColor: pressed || hovered ? theme.colors.surface2 : theme.colors.surface1, opacity: pressed ? 0.85 : 1 }, cardElevation(theme, Boolean(hovered))];
+      }}>
+      <View style={{ flexShrink: 0 }}><Icon name="Zap" size={iconSize.lg} color={accent} /></View>
+      <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...NO_WRAP_LABEL, color: theme.colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("quick.stripTitle")}</Text>
       {shown.length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
         {compact ? <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("quick.stripCount", { count: shown.length })}</Text> : <PillRow theme={theme} shown={shown} />}
       </View> : <Text numberOfLines={compact ? 2 : 1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("quick.stripEmpty")}</Text>}
-      <Text style={{ flexShrink: 0, color: accentText, fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
-      <View style={{ flexShrink: 0 }}><Icon name="ChevronRight" size={14} color={accent} /></View>
+      <Text style={{ ...NO_WRAP_LABEL, color: accentText, fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
+      <View style={{ flexShrink: 0 }}><Icon name="ChevronRight" size={iconSize.md} color={accent} /></View>
     </Pressable>
   </View>;
 }
@@ -183,8 +186,8 @@ function entryNotes(entry: QuickEntry, resolved: PromptItem | BoardItem | null |
  * The list in pill order: move up or down, take off. Reads the decoupled `PromptStore` via `promptsReadRpc`
  * first (matching migrated entries by preserved UUID) and falls back to `find` for board-sourced callers.
  */
-export function QuickManager({ theme, open, onClose, entries, find, prompts: providedPrompts, busy, error, onMove, onRemove, onEdit, onEditPrompt }: {
-  theme: PluginTheme; open: boolean; onClose: () => void; entries: readonly QuickEntry[];
+export function QuickManager({ theme, hostId = "default", compact = false, open, onClose, entries, find, prompts: providedPrompts, busy, error, onMove, onRemove, onEdit, onEditPrompt }: {
+  theme: PluginTheme; hostId?: string; compact?: boolean; open: boolean; onClose: () => void; entries: readonly QuickEntry[];
   /** Legacy board copy lookup: undefined when board is not loaded, null when missing. */
   find?: (entry: QuickEntry) => BoardItem | null | undefined;
   /** Optional preloaded decoupled PromptStore items. */
@@ -196,10 +199,11 @@ export function QuickManager({ theme, open, onClose, entries, find, prompts: pro
   onEditPrompt?: (prompt: PromptItem) => void;
 }) {
   const { colors } = theme, shown = entries.filter(entry => !entry.hidden);
+  const resolvedHostId = hostId || "default";
   const [notice, setNotice] = useState<string | null>(null);
   const readPrompts = useRpc(promptsReadRpc);
   const promptStoreQuery = useQuery({
-    queryKey: ["project-notes", "quick-manager", "prompts"],
+    queryKey: ["project-notes", "quick-manager", "prompts", resolvedHostId],
     enabled: open && !providedPrompts,
     retry: false,
     staleTime: 10_000,
@@ -248,21 +252,21 @@ export function QuickManager({ theme, open, onClose, entries, find, prompts: pro
           setNotice(t("quick.editUnavailable"));
         };
         const isHidden = entry.hidden || Boolean(storePrompt?.deletedAt);
-        return <View key={quickRef(entry)} style={{ gap: space.xs, paddingVertical: space.xs + 2, paddingLeft: space.md, paddingRight: space.xs, borderRadius: radius.lg, borderWidth: hairline,
-          borderColor: isHidden ? colors.border : toneColor(theme, "accent", "line"), backgroundColor: colors.surface1, opacity: isHidden ? 0.75 : 1 }}>
+        return <View key={quickRef(entry)} style={[{ gap: space.xs, paddingVertical: space.xs + 2, paddingLeft: space.md, paddingRight: space.xs, borderRadius: radius.lg, borderWidth: hairline,
+          borderColor: isHidden ? colors.border : toneColor(theme, "accent", "line"), backgroundColor: colors.surface1, opacity: isHidden ? 0.75 : 1 }, cardElevation(theme)]}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
             <Text style={{ width: 18, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{index + 1}</Text>
-            <View style={{ flexShrink: 0 }}><Icon name={entry.template ? "Braces" : "Zap"} size={14} color={isHidden ? colors.foregroundMuted : toneColor(theme, "accent", "mark")} /></View>
+            <View style={{ flexShrink: 0 }}><Icon name={entry.template ? "Braces" : "Zap"} size={iconSize.md} color={isHidden ? colors.foregroundMuted : toneColor(theme, "accent", "mark")} /></View>
             <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }}>
               <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{title}</Text>
               {notes.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{notes.map(note => <Badge key={note.label} theme={theme} label={note.label} tone={note.tone} />)}</View> : null}
             </View>
-            <IconButton theme={theme} icon="ArrowUp" size="sm" label={t("quick.moveUp", { title })} disabled={busy || index === 0} onPress={() => onMove(entry, -1)} />
-            <IconButton theme={theme} icon="ArrowDown" size="sm" label={t("quick.moveDown", { title })} disabled={busy || index === entries.length - 1} onPress={() => onMove(entry, 1)} />
+            <IconButton theme={theme} icon="ArrowUp" size="sm" compact={compact} label={t("quick.moveUp", { title })} disabled={busy || index === 0} onPress={() => onMove(entry, -1)} />
+            <IconButton theme={theme} icon="ArrowDown" size="sm" compact={compact} label={t("quick.moveDown", { title })} disabled={busy || index === entries.length - 1} onPress={() => onMove(entry, 1)} />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingLeft: 18 + space.sm }}>
-            {(onEditPrompt || onEdit) ? <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" variant="primary" disabled={busy || isHidden} onPress={edit} /> : null}
-            <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
+            {(onEditPrompt || onEdit) ? <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" compact={compact} variant="primary" disabled={busy || isHidden} onPress={edit} /> : null}
+            <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" compact={compact} tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
           </View>
         </View>;
       })}</View> : <EmptyState theme={theme} icon="Zap" tone="accent" title={t("quick.emptyTitle")} message={t("quick.emptyMessage")} />}

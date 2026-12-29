@@ -15,8 +15,6 @@ import { watchVersions } from "../server/canvas/watcher";
 import { atomicWriteFile, atomicWriteJson, statKey } from "../server/atomic-io";
 import { searchIndexed, searchText } from "../client/search";
 import { sendPlan as sharedSendPlan } from "../shared/send-plan";
-import { sendPlan as serverSendPlan } from "../server/send-plan";
-import { sendPlan as clientSendPlan } from "../client/send-plan";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "../client/chunk-runtime";
 import { createClientChunkRpc } from "../shared/client-chunk";
 import { loadPaseoWorkspaces, parseArgs } from "../server/cli";
@@ -255,9 +253,8 @@ describe("OSS library replacements", () => {
   });
 
   describe("deduplicated modules (shared/send-plan.ts & client/chunk-runtime.ts)", () => {
-    it("re-exports one canonical sendPlan implementation across shared/server/client", () => {
-      expect(serverSendPlan).toBe(sharedSendPlan);
-      expect(clientSendPlan).toBe(sharedSendPlan);
+    it("keeps shared/send-plan.ts as the sole canonical sendPlan module (re-export shims removed)", () => {
+      expect(typeof sharedSendPlan).toBe("function");
     });
 
     it("fetches multi-part chunks, caches by hash, and evaluates factories via shared chunk-runtime", async () => {

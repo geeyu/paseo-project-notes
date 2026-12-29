@@ -190,8 +190,8 @@ describe("client chunks", () => {
     expect(desktopInputs).not.toContain("client/canvas/generated/preview-source.ts");
     expect(desktopCode).not.toContain("MobileCanvasPanel");
 
-    // Legacy monolithic design-chunk was ~538 KB; split mobile chunk stays well below 320 KB and smaller than desktop.
-    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(320_000);
+    // Legacy monolithic design-chunk was ~538 KB; split mobile chunk (including marked for report parsing) stays well below 400 KB and ~120 KB leaner than desktop.
+    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(400_000);
     expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(DESIGN_DESKTOP_CHUNK.bytes);
   });
 

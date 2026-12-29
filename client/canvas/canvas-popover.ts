@@ -19,7 +19,6 @@ export interface CanvasPopoverDeps {
   post(board: Board, message: RuntimeCommand): void;
   broadcast(message: RuntimeCommand): void;
   sendPins(): void;
-  renderSide(): void;
   refreshComments(): void;
   fail(error: unknown): void;
 }
@@ -70,7 +69,6 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
     popover = null;
     if (clearSelection) deps.broadcast({ type: "clear-selection" });
     deps.sendPins();
-    deps.renderSide();
   }
 
   function position(): void {
@@ -295,7 +293,6 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
     viewport.append(popover.node);
     render();
     deps.sendPins();
-    deps.renderSide();
   }
 
   return {

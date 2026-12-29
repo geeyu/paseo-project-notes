@@ -1,5 +1,6 @@
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { artboardKind, type Manifest } from "../../shared/canvas/design";
 import type { CheckSource, Finding } from "./check";
 import { PathError, resolveInside } from "./paths";
@@ -28,17 +29,30 @@ export interface CollectedDesignCheckSources {
   missingFiles: MissingCheckFile[];
 }
 
-/** Local stylesheet hrefs a page links via `<link rel="stylesheet">`. */
+/** Local stylesheet hrefs a page links via `<link rel="stylesheet">`, extracted via `parse5` HTML5 AST. */
 export function linkedStylesheets(html: string): string[] {
   const hrefs: string[] = [];
-  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
-    const attrs = match[1] ?? "";
-    const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-    const relValue = rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? "";
-    if (!relValue.toLowerCase().split(/\s+/).includes("stylesheet")) continue;
-    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-    const value = href?.[1] ?? href?.[2] ?? href?.[3];
-    if (value) hrefs.push(value.replace(/&amp;/g, "&"));
+  const doc = parse(html);
+  const stack: DefaultTreeAdapterTypes.Node[] = [doc];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if ("tagName" in node && node.tagName.toLowerCase() === "link" && "attrs" in node) {
+      let relValue = "";
+      let hrefValue: string | undefined;
+      for (const attr of node.attrs) {
+        const name = attr.name.toLowerCase();
+        if (name === "rel") relValue = attr.value;
+        else if (name === "href") hrefValue = attr.value;
+      }
+      if (hrefValue && relValue.toLowerCase().split(/\s+/).includes("stylesheet")) {
+        hrefs.push(hrefValue);
+      }
+    }
+    if ("childNodes" in node && Array.isArray(node.childNodes)) {
+      for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
+        stack.push(node.childNodes[i]!);
+      }
+    }
   }
   return hrefs;
 }

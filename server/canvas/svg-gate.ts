@@ -1,17 +1,34 @@
 /**
- * Deterministic zero-dependency SVG geometry quality gate for Design Canvas.
+ * Deterministic SVG geometry quality gate for Design Canvas.
  *
- * Operates directly on parse5 HTML5/SVG AST elements and css-tree stylesheets:
+ * Operates directly on parse5 HTML5/SVG AST elements, css-tree AST stylesheets,
+ * `transformation-matrix` 2D affine transforms, and `svg-pathdata` path commands:
  * - Full 6-parameter 2D affine transform stack (translate/scale/rotate/matrix/skewX/skewY)
- * - Lightweight CSS inheritance & cascade (font-size, text-anchor, dominant-baseline, etc.)
+ * - Direct css-tree AST selector & declaration extraction (zero stringify-then-regex round-trips)
  * - Heuristic <text>/<tspan> cursor line-box model (Unicode code-point ranges for CJK)
- * - Full SVG <path> tokenizer & curve sampler (M/L/H/V/C/S/Q/T/A/Z)
+ * - Standards-compliant SVG <path> parsing & curve sampling (M/L/H/V/C/S/Q/T/A/Z)
  * - 6-layer semantic <rect> classification & Liang-Barsky intersection checks
  *
  * All diagnostics are strictly English ASCII (no CJK literals) to stay i18n-audit clean.
  */
+import type * as csstree from "css-tree";
+import { parse as parseCssColor } from "culori";
 import type { DefaultTreeAdapterTypes } from "parse5";
-import { generateCss, parseCss, walkCss, type CssNode } from "./css-ast";
+import { SVGPathData, SVGPathDataParser, type SVGCommand } from "svg-pathdata";
+import {
+  applyToPoint,
+  compose,
+  fromDefinition,
+  fromString as fromMatrixString,
+  fromTransformAttribute,
+  identity as identityMatrix,
+  rotateDEG,
+  scale as scaleMatrix,
+  skew as skewMatrix,
+  translate as translateMatrix,
+  type Matrix,
+} from "transformation-matrix";
+import { parseCss, type CssNode } from "./css-ast";
 
 export type SvgRule =
   | "svg-missing-viewbox"
@@ -184,7 +201,8 @@ const SKIP_SUBTREE_TAGS = new Set([
 
 const SKIP_ANCESTOR_TAGS = new Set(["button", "a"]);
 
-const IDENTITY_MATRIX: Matrix2D = [1, 0, 0, 1, 0, 0];
+const _ID = identityMatrix();
+const IDENTITY_MATRIX: Matrix2D = [_ID.a, _ID.b, _ID.c, _ID.d, _ID.e, _ID.f];
 
 const DEFAULT_STYLE: SvgStyleState = {
   fontSize: 16,
@@ -283,24 +301,22 @@ function hasSvgAncestor(element: HtmlElement): boolean {
   return false;
 }
 
-// ---- 2D Affine Matrix math ---------------------------------------------------------------
+// ---- 2D Affine Matrix math (backed by transformation-matrix) -----------------------------
+
+function toTmMatrix(m: Matrix2D): Matrix {
+  return { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] };
+}
+
+function fromTmMatrix(m: Matrix): Matrix2D {
+  return [m.a, m.b, m.c, m.d, m.e, m.f];
+}
 
 function mulMatrix(m1: Matrix2D, m2: Matrix2D): Matrix2D {
-  return [
-    m1[0] * m2[0] + m1[2] * m2[1],
-    m1[1] * m2[0] + m1[3] * m2[1],
-    m1[0] * m2[2] + m1[2] * m2[3],
-    m1[1] * m2[2] + m1[3] * m2[3],
-    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
-    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
-  ];
+  return fromTmMatrix(compose(toTmMatrix(m1), toTmMatrix(m2)));
 }
 
 function applyPoint(m: Matrix2D, x: number, y: number): Point {
-  return {
-    x: m[0] * x + m[2] * y + m[4],
-    y: m[1] * x + m[3] * y + m[5],
-  };
+  return applyToPoint(toTmMatrix(m), { x, y });
 }
 
 function transformBox(m: Matrix2D, box: AABB): AABB {
@@ -331,54 +347,74 @@ function parseTransformNumbers(raw: string): number[] {
   return out;
 }
 
-/** Parses an SVG or CSS `transform` attribute/declaration into a 6-parameter 2D affine matrix. */
+/** Parses an SVG or CSS `transform` attribute/declaration into a 6-parameter 2D affine matrix via `transformation-matrix`. */
 export function parseTransform(raw: string | undefined): Matrix2D {
-  if (!raw || raw.trim() === "" || raw.trim().toLowerCase() === "none") return IDENTITY_MATRIX;
-  let current: Matrix2D = IDENTITY_MATRIX;
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed || trimmed.toLowerCase() === "none") return IDENTITY_MATRIX;
+
+  // Fast path: standard SVG transform attribute grammar (supports translate/scale/rotate(a,cx,cy)/skewX/skewY/matrix).
+  try {
+    const defs = fromTransformAttribute(trimmed);
+    if (defs.length > 0) {
+      const matrices = fromDefinition(defs);
+      if (matrices.length > 0) {
+        return fromTmMatrix(compose(matrices));
+      }
+    }
+  } catch {
+    // Fall through to CSS transform functions (translateX/Y, scaleX/Y, px/deg units) or malformed input recovery.
+  }
+
+  const matrices: Matrix[] = [];
   const cmdRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
-  for (let m = cmdRe.exec(raw); m !== null; m = cmdRe.exec(raw)) {
+  for (let m = cmdRe.exec(trimmed); m !== null; m = cmdRe.exec(trimmed)) {
     const name = m[1]!.toLowerCase();
     const args = parseTransformNumbers(m[2]!);
-    let next: Matrix2D | null = null;
     if (name === "translate" && args.length >= 1) {
-      next = [1, 0, 0, 1, args[0]!, args[1] ?? 0];
+      matrices.push(translateMatrix(args[0]!, args[1] ?? 0));
     } else if (name === "translatex" && args.length >= 1) {
-      next = [1, 0, 0, 1, args[0]!, 0];
+      matrices.push(translateMatrix(args[0]!, 0));
     } else if (name === "translatey" && args.length >= 1) {
-      next = [1, 0, 0, 1, 0, args[0]!];
+      matrices.push(translateMatrix(0, args[0]!));
     } else if (name === "scale" && args.length >= 1) {
-      next = [args[0]!, 0, 0, args[1] ?? args[0]!, 0, 0];
+      matrices.push(scaleMatrix(args[0]!, args[1] ?? args[0]!));
     } else if (name === "scalex" && args.length >= 1) {
-      next = [args[0]!, 0, 0, 1, 0, 0];
+      matrices.push(scaleMatrix(args[0]!, 1));
     } else if (name === "scaley" && args.length >= 1) {
-      next = [1, 0, 0, args[0]!, 0, 0];
+      matrices.push(scaleMatrix(1, args[0]!));
     } else if (name === "rotate" && args.length >= 1) {
-      const rad = (args[0]! * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      const rot: Matrix2D = [cos, sin, -sin, cos, 0, 0];
-      if (args.length >= 3) {
-        const cx = args[1]!;
-        const cy = args[2]!;
-        next = mulMatrix(mulMatrix([1, 0, 0, 1, cx, cy], rot), [1, 0, 0, 1, -cx, -cy]);
-      } else {
-        next = rot;
-      }
+      matrices.push(
+        args.length >= 3
+          ? rotateDEG(args[0]!, args[1]!, args[2]!)
+          : rotateDEG(args[0]!),
+      );
     } else if (name === "skewx" && args.length >= 1) {
-      const rad = (args[0]! * Math.PI) / 180;
-      next = [1, 0, Math.tan(rad), 1, 0, 0];
+      matrices.push(skewMatrix((args[0]! * Math.PI) / 180, 0));
     } else if (name === "skewy" && args.length >= 1) {
-      const rad = (args[0]! * Math.PI) / 180;
-      next = [1, Math.tan(rad), 0, 1, 0, 0];
+      matrices.push(skewMatrix(0, (args[0]! * Math.PI) / 180));
     } else if (name === "matrix" && args.length >= 6) {
-      next = [args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!];
+      try {
+        matrices.push(fromMatrixString(`matrix(${args.slice(0, 6).join(",")})`));
+      } catch {
+        matrices.push({ a: args[0]!, b: args[1]!, c: args[2]!, d: args[3]!, e: args[4]!, f: args[5]! });
+      }
     }
-    if (next) current = mulMatrix(current, next);
   }
-  return current;
+  return matrices.length > 0 ? fromTmMatrix(compose(matrices)) : IDENTITY_MATRIX;
 }
 
-// ---- Lightweight CSS parsing & cascade ---------------------------------------------------
+// ---- Direct css-tree AST selector & declaration extraction -------------------------------
+
+const INTERACTIVE_PSEUDO_CLASSES = new Set([
+  "hover",
+  "active",
+  "focus",
+  "focus-visible",
+  "focus-within",
+  "visited",
+  "target",
+  "checked",
+]);
 
 function resolveVar(raw: string, vars: ReadonlyMap<string, string>, depth = 0): string {
   const trimmed = raw.trim();
@@ -391,72 +427,159 @@ function resolveVar(raw: string, vars: ReadonlyMap<string, string>, depth = 0): 
   });
 }
 
-function parseSimpleSelector(raw: string): ParsedSelectorPart | null {
-  const s = raw.trim();
-  if (!s) return null;
-  // Skip selectors targeting interactive pseudo-states (:hover, :focus, etc.).
-  if (/:(?:hover|active|focus|focus-visible|focus-within|visited|target|checked)\b/i.test(s)) return null;
-  // Strip harmless structural pseudo-classes if any.
-  const cleaned = s.replace(/:[a-zA-Z-]+(?:\([^)]*\))?/g, "").trim();
-  if (!cleaned) return null;
-  if (cleaned === "*") return { classes: [], attrs: [] };
-
-  const part: ParsedSelectorPart = { classes: [], attrs: [] };
-  let rest = cleaned;
-
-  const attrRe = /\[\s*([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\s*\]/g;
-  rest = rest.replace(attrRe, (_full, name: string, q1?: string, q2?: string, q3?: string) => {
-    const val = q1 ?? q2 ?? q3?.trim();
-    part.attrs.push({ name: name.toLowerCase(), ...(val !== undefined ? { value: val } : {}) });
-    return "";
-  });
-
-  const idRe = /#([a-zA-Z0-9_-]+)/g;
-  rest = rest.replace(idRe, (_full, id: string) => {
-    part.id = id;
-    return "";
-  });
-
-  const classRe = /\.([a-zA-Z0-9_-]+)/g;
-  rest = rest.replace(classRe, (_full, cls: string) => {
-    part.classes.push(cls);
-    return "";
-  });
-
-  const tag = rest.trim().toLowerCase();
-  if (tag && /^[a-z][a-z0-9-]*$/.test(tag)) part.tag = tag;
-  else if (tag && tag !== "*") return null;
-
-  return part;
+/** Extracts a normalized CSS value string directly from a `css-tree` AST `Value` or `Raw` node. */
+function extractCssValueText(node: CssNode): string {
+  switch (node.type) {
+    case "Raw":
+      return node.value;
+    case "Value": {
+      let out = "";
+      node.children.forEach((child) => {
+        out += extractCssValueText(child);
+      });
+      return out;
+    }
+    case "Dimension":
+      return `${node.value}${node.unit}`;
+    case "Percentage":
+      return `${node.value}%`;
+    case "Number":
+      return node.value;
+    case "Hash":
+      return `#${node.value}`;
+    case "Identifier":
+      return node.name;
+    case "String":
+      return JSON.stringify(node.value);
+    case "Url":
+      return `url(${node.value})`;
+    case "Operator":
+      return node.value;
+    case "WhiteSpace":
+      return " ";
+    case "Function": {
+      let args = "";
+      node.children.forEach((child) => {
+        args += extractCssValueText(child);
+      });
+      return `${node.name}(${args})`;
+    }
+    case "Parentheses": {
+      let inner = "";
+      node.children.forEach((child) => {
+        inner += extractCssValueText(child);
+      });
+      return `(${inner})`;
+    }
+    case "Brackets": {
+      let inner = "";
+      node.children.forEach((child) => {
+        inner += extractCssValueText(child);
+      });
+      return `[${inner}]`;
+    }
+    default:
+      return "";
+  }
 }
 
-function parseSelectorList(prelude: string, declarations: Map<string, string>, orderBase: number): ParsedSelectorChain[] {
+/** Checks directly from a `css-tree` `SelectorList` AST whether a rule targets `:root`, `[data-theme]`, or `svg`. */
+function isVarHostSelectorList(prelude: csstree.SelectorList): boolean {
+  let found = false;
+  prelude.children.forEach((sel) => {
+    if (found || sel.type !== "Selector") return;
+    sel.children.forEach((part) => {
+      if (found) return;
+      if (part.type === "PseudoClassSelector" && part.name.toLowerCase() === "root") {
+        found = true;
+      } else if (part.type === "AttributeSelector" && part.name.name.toLowerCase().startsWith("data-theme")) {
+        found = true;
+      } else if (part.type === "TypeSelector" && part.name.toLowerCase() === "svg") {
+        found = true;
+      }
+    });
+  });
+  return found;
+}
+
+/** Converts a `css-tree` `SelectorList` AST directly into matcher chains without re-serializing or regexes. */
+function parseSelectorListAst(
+  prelude: csstree.SelectorList,
+  declarations: Map<string, string>,
+  orderBase: number,
+): ParsedSelectorChain[] {
   const chains: ParsedSelectorChain[] = [];
-  const rawSelectors = prelude.split(",");
-  for (let idx = 0; idx < rawSelectors.length; idx += 1) {
-    const raw = rawSelectors[idx]!.trim();
-    if (!raw || raw.includes("+") || raw.includes("~")) continue;
-    // Split on combinators `>` and whitespace while preserving combinator kind.
-    const tokens = raw.replace(/\s*>\s*/g, " > ").split(/\s+/).filter(Boolean);
+  let idx = 0;
+
+  prelude.children.forEach((selNode) => {
+    const selIndex = idx;
+    idx += 1;
+    if (selNode.type !== "Selector") return;
+
     const parts: ParsedSelectorPart[] = [];
     const combinators: Array<" " | ">"> = [];
+    let currentPart: ParsedSelectorPart | null = null;
     let pendingComb: " " | ">" | null = null;
     let valid = true;
-    for (const token of tokens) {
-      if (token === ">") {
-        pendingComb = ">";
-        continue;
+
+    const ensurePart = (): ParsedSelectorPart => {
+      if (!currentPart) {
+        currentPart = { classes: [], attrs: [] };
+        if (parts.length > 0) combinators.push(pendingComb ?? " ");
+        pendingComb = null;
+        parts.push(currentPart);
       }
-      const parsed = parseSimpleSelector(token);
-      if (!parsed) {
+      return currentPart;
+    };
+
+    selNode.children.forEach((child) => {
+      if (!valid) return;
+      if (child.type === "Combinator") {
+        const comb = child.name.trim();
+        if (comb === "+" || comb === "~") {
+          valid = false;
+          return;
+        }
+        currentPart = null;
+        pendingComb = comb === ">" ? ">" : " ";
+      } else if (child.type === "WhiteSpace") {
+        if (currentPart) {
+          currentPart = null;
+          pendingComb ??= " ";
+        }
+      } else if (child.type === "TypeSelector") {
+        const part = ensurePart();
+        const tag = child.name.trim().toLowerCase();
+        if (tag && tag !== "*") {
+          // Strip optional XML namespace prefix (e.g. `svg|text`).
+          const pipe = tag.lastIndexOf("|");
+          const localTag = pipe >= 0 ? tag.slice(pipe + 1) : tag;
+          if (localTag && localTag !== "*") part.tag = localTag;
+        }
+      } else if (child.type === "IdSelector") {
+        ensurePart().id = child.name;
+      } else if (child.type === "ClassSelector") {
+        ensurePart().classes.push(child.name);
+      } else if (child.type === "AttributeSelector") {
+        const attrName = child.name.name.toLowerCase();
+        let attrVal: string | undefined;
+        if (child.value) {
+          attrVal = child.value.type === "String" ? child.value.value : child.value.name;
+        }
+        ensurePart().attrs.push({ name: attrName, ...(attrVal !== undefined ? { value: attrVal } : {}) });
+      } else if (child.type === "PseudoClassSelector") {
+        if (INTERACTIVE_PSEUDO_CLASSES.has(child.name.toLowerCase())) {
+          valid = false;
+        }
+      } else if (child.type === "PseudoElementSelector") {
+        // Ignore harmless structural pseudo-elements.
+      } else {
         valid = false;
-        break;
       }
-      if (parts.length > 0) combinators.push(pendingComb ?? " ");
-      pendingComb = null;
-      parts.push(parsed);
-    }
-    if (!valid || parts.length === 0) continue;
+    });
+
+    if (!valid || parts.length === 0) return;
+
     let specificity = 0;
     for (const part of parts) {
       if (part.id) specificity += 10_000;
@@ -467,10 +590,11 @@ function parseSelectorList(prelude: string, declarations: Map<string, string>, o
       parts,
       combinators,
       specificity,
-      order: orderBase + idx * 0.001,
+      order: orderBase + selIndex * 0.001,
       declarations,
     });
-  }
+  });
+
   return chains;
 }
 
@@ -487,27 +611,39 @@ function extractCssRules(
 
   for (const ast of cssAsts) {
     if (ast.type !== "StyleSheet") continue;
-    for (const node of ast.children) {
+    ast.children.forEach((node) => {
       // Skip @media / @keyframes so narrow-screen or motion overrides do not distort base SVG geometry.
-      if (node.type !== "Rule" || !node.prelude) continue;
-      const prelude = generateCss(node.prelude);
+      if (node.type !== "Rule" || !node.prelude) return;
+      let selectorList: csstree.SelectorList | null = null;
+      if (node.prelude.type === "SelectorList") {
+        selectorList = node.prelude;
+      } else if (node.prelude.type === "Raw") {
+        try {
+          const reparsed = parseCss(node.prelude.value, { context: "selectorList" });
+          if (reparsed.type === "SelectorList") selectorList = reparsed;
+        } catch {
+          return;
+        }
+      }
+      if (!selectorList) return;
+
       const decls = new Map<string, string>();
-      const isVarHost = /:root|\[data-theme|\bsvg\b/i.test(prelude);
-      for (const child of node.block.children) {
-        if (child.type !== "Declaration") continue;
+      const isVarHost = isVarHostSelectorList(selectorList);
+      node.block.children.forEach((child) => {
+        if (child.type !== "Declaration") return;
         const prop = child.property.toLowerCase();
-        const val = generateCss(child.value).trim();
+        const val = extractCssValueText(child.value).trim();
         if (prop.startsWith("--") && isVarHost) {
           vars.set(child.property, val);
-          continue;
+          return;
         }
         if (SVG_RELEVANT_PROPS.has(prop)) decls.set(prop, val);
-      }
+      });
       if (decls.size > 0) {
         order += 1;
-        rules.push(...parseSelectorList(prelude, decls, order));
+        rules.push(...parseSelectorListAst(selectorList, decls, order));
       }
-    }
+    });
   }
   return { rules, vars };
 }
@@ -567,13 +703,20 @@ function matchesChain(chain: ParsedSelectorChain, stack: readonly AncestorFrame[
 
 function parseInlineStyle(styleRaw: string | undefined): Map<string, string> {
   const out = new Map<string, string>();
-  if (!styleRaw) return out;
-  for (const chunk of styleRaw.split(";")) {
-    const colon = chunk.indexOf(":");
-    if (colon <= 0) continue;
-    const prop = chunk.slice(0, colon).trim().toLowerCase();
-    const val = chunk.slice(colon + 1).replace(/!important\s*$/i, "").trim();
-    if (prop && val && SVG_RELEVANT_PROPS.has(prop)) out.set(prop, val);
+  if (!styleRaw || !styleRaw.trim()) return out;
+  try {
+    const ast = parseCss(styleRaw, { context: "declarationList" });
+    if (ast.type === "DeclarationList") {
+      ast.children.forEach((child) => {
+        if (child.type !== "Declaration") return;
+        const prop = child.property.toLowerCase();
+        if (!SVG_RELEVANT_PROPS.has(prop)) return;
+        const val = extractCssValueText(child.value).trim();
+        if (val) out.set(prop, val);
+      });
+    }
+  } catch {
+    // Ignore malformed inline style attributes without throwing.
   }
   return out;
 }
@@ -657,30 +800,14 @@ function parseFirstLength(raw: string | undefined, refFontSize: number, viewBoxS
 
 function parseColorAlpha(raw: string | undefined): number {
   if (!raw) return 1;
-  const s = raw.trim().toLowerCase();
-  if (!s || s === "none" || s === "transparent") return 0;
-  if (s.startsWith("url(")) return 1;
-  const hex4 = /^#[0-9a-f]{4}$/.exec(s);
-  if (hex4) return parseInt(s[4]! + s[4]!, 16) / 255;
-  const hex8 = /^#[0-9a-f]{8}$/.exec(s);
-  if (hex8) return parseInt(s.slice(7, 9), 16) / 255;
-  const func = /^(?:rgba?|hsla?)\(([^)]+)\)$/.exec(s);
-  if (func) {
-    const inner = func[1]!.trim();
-    const slash = inner.split("/");
-    if (slash.length === 2) {
-      const rawA = slash[1]!.trim();
-      const val = rawA.endsWith("%") ? parseFloat(rawA) / 100 : parseFloat(rawA);
-      return Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 1;
-    }
-    const commaParts = inner.split(",");
-    if (commaParts.length === 4) {
-      const rawA = commaParts[3]!.trim();
-      const val = rawA.endsWith("%") ? parseFloat(rawA) / 100 : parseFloat(rawA);
-      return Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 1;
-    }
-  }
-  return 1;
+  const s = raw.trim();
+  const lower = s.toLowerCase();
+  if (!lower || lower === "none" || lower === "transparent") return 0;
+  if (lower.startsWith("url(")) return 1;
+  const parsed = parseCssColor(s);
+  if (!parsed) return 1;
+  if (parsed.alpha === undefined) return 1;
+  return Number.isFinite(parsed.alpha) ? Math.max(0, Math.min(1, parsed.alpha)) : 1;
 }
 
 function parseFontWeight(raw: string | undefined, inherited: number): number {
@@ -1046,7 +1173,7 @@ function collectTextLines(
   return out;
 }
 
-// ---- SVG Path tokenizer & curve sampler (M/L/H/V/C/S/Q/T/A/Z) ----------------------------
+// ---- SVG Path parser & curve sampler (backed by svg-pathdata) ----------------------------
 
 interface SampledSubpath {
   points: Point[];
@@ -1079,128 +1206,31 @@ function sampleQuad(p0: Point, p1: Point, p2: Point, steps = 8): Point[] {
   return pts;
 }
 
-/** W3C SVG 1.1 Appendix F.6.5 endpoint-to-center elliptical arc sampling. */
-function sampleArc(
-  p0: Point,
-  rxIn: number,
-  ryIn: number,
-  phiDeg: number,
-  largeArc: number,
-  sweep: number,
-  p1: Point,
-  steps = 10,
-): Point[] {
-  if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-6) return [p1];
-  let rx = Math.abs(rxIn);
-  let ry = Math.abs(ryIn);
-  if (rx < 1e-6 || ry < 1e-6) return [p1];
-
-  const phi = (phiDeg * Math.PI) / 180;
-  const cosPhi = Math.cos(phi);
-  const sinPhi = Math.sin(phi);
-  const dx2 = (p0.x - p1.x) / 2;
-  const dy2 = (p0.y - p1.y) / 2;
-  const x1p = cosPhi * dx2 + sinPhi * dy2;
-  const y1p = -sinPhi * dx2 + cosPhi * dy2;
-
-  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
-  if (lambda > 1) {
-    const scale = Math.sqrt(lambda);
-    rx *= scale;
-    ry *= scale;
-  }
-
-  const rx2 = rx * rx;
-  const ry2 = ry * ry;
-  const x1p2 = x1p * x1p;
-  const y1p2 = y1p * y1p;
-  const num = Math.max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
-  const den = rx2 * y1p2 + ry2 * x1p2;
-  const factor = (largeArc === sweep ? -1 : 1) * Math.sqrt(den > 1e-12 ? num / den : 0);
-  const cxp = (factor * rx * y1p) / ry;
-  const cyp = (-factor * ry * x1p) / rx;
-
-  const cx = cosPhi * cxp - sinPhi * cyp + (p0.x + p1.x) / 2;
-  const cy = sinPhi * cxp + cosPhi * cyp + (p0.y + p1.y) / 2;
-
-  const vecAngle = (ux: number, uy: number, vx: number, vy: number): number => {
-    const dot = ux * vx + uy * vy;
-    const mag = Math.hypot(ux, uy) * Math.hypot(vx, vy);
-    const cos = Math.max(-1, Math.min(1, mag > 1e-12 ? dot / mag : 1));
-    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
-    return sign * Math.acos(cos);
-  };
-
-  const ux = (x1p - cxp) / rx;
-  const uy = (y1p - cyp) / ry;
-  const vx = (-x1p - cxp) / rx;
-  const vy = (-y1p - cyp) / ry;
-  const theta1 = vecAngle(1, 0, ux, uy);
-  let dTheta = vecAngle(ux, uy, vx, vy);
-  if (sweep === 0 && dTheta > 0) dTheta -= 2 * Math.PI;
-  if (sweep === 1 && dTheta < 0) dTheta += 2 * Math.PI;
-
-  const pts: Point[] = [];
-  for (let i = 1; i <= steps; i += 1) {
-    const angle = theta1 + (dTheta * i) / steps;
-    const ca = Math.cos(angle);
-    const sa = Math.sin(angle);
-    pts.push({
-      x: cx + cosPhi * rx * ca - sinPhi * ry * sa,
-      y: cy + sinPhi * rx * ca + cosPhi * ry * sa,
-    });
-  }
-  return pts;
-}
-
-/** Parses and samples all subpaths of an SVG `<path d="...">` attribute. */
+/** Parses and samples all subpaths of an SVG `<path d="...">` attribute via `svg-pathdata` (never throws). */
 export function sampleSvgPath(d: string): SampledSubpath[] {
-  const len = d.length;
-  let pos = 0;
+  if (!d || !d.trim()) return [];
 
-  const skipSep = () => {
-    while (pos < len) {
-      const ch = d.charCodeAt(pos);
-      if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 44) pos += 1;
-      else break;
-    }
-  };
+  const parsed: SVGCommand[] = [];
+  try {
+    const parser = new SVGPathDataParser();
+    parser.parse(d, parsed);
+    parser.finish(parsed);
+  } catch {
+    // Tolerate malformed or truncated `d` strings without throwing; sample any valid prefix commands.
+  }
+  if (parsed.length === 0) return [];
 
-  const peekIsNumber = (): boolean => {
-    skipSep();
-    if (pos >= len) return false;
-    const ch = d[pos]!;
-    return (ch >= "0" && ch <= "9") || ch === "+" || ch === "-" || ch === ".";
-  };
-
-  const readNumber = (): number | null => {
-    skipSep();
-    const slice = d.slice(pos);
-    const m = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(slice);
-    if (!m) return null;
-    pos += m[0].length;
-    const n = Number(m[0]);
-    return Number.isFinite(n) ? n : null;
-  };
-
-  const readFlag = (): number | null => {
-    skipSep();
-    if (pos >= len) return null;
-    const ch = d[pos]!;
-    if (ch === "0" || ch === "1") {
-      pos += 1;
-      return ch === "1" ? 1 : 0;
-    }
-    return null;
-  };
+  let commands: SVGCommand[];
+  try {
+    commands = new SVGPathData(parsed).toAbs().normalizeST().aToC().commands;
+  } catch {
+    return [];
+  }
 
   const subpaths: SampledSubpath[] = [];
   let currentSub: SampledSubpath | null = null;
   let cur: Point = { x: 0, y: 0 };
   let start: Point = { x: 0, y: 0 };
-  let lastCmd = "";
-  let lastCubicCtrl: Point | null = null;
-  let lastQuadCtrl: Point | null = null;
 
   const ensureSubpath = () => {
     if (!currentSub) {
@@ -1209,161 +1239,58 @@ export function sampleSvgPath(d: string): SampledSubpath[] {
     }
   };
 
-  while (pos < len) {
-    skipSep();
-    if (pos >= len) break;
-    const ch = d[pos]!;
-    if (!/[a-zA-Z]/.test(ch)) {
-      pos += 1;
-      continue;
-    }
-    let cmd = ch;
-    pos += 1;
-
-    if (cmd === "Z" || cmd === "z") {
-      if (currentSub) {
-        currentSub.closed = true;
-        if (Math.hypot(start.x - cur.x, start.y - cur.y) > 1e-4) {
-          currentSub.points.push({ ...start });
-        }
-        cur = { ...start };
-      }
-      lastCmd = cmd;
-      lastCubicCtrl = null;
-      lastQuadCtrl = null;
-      continue;
-    }
-
-    let firstIteration = true;
-    while (firstIteration || peekIsNumber()) {
-      firstIteration = false;
-      const isRel = cmd >= "a" && cmd <= "z";
-      const upper = cmd.toUpperCase();
-
-      if (upper === "M") {
-        const x = readNumber();
-        const y = readNumber();
-        if (x === null || y === null) break;
-        cur = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
+  for (const cmd of commands) {
+    switch (cmd.type) {
+      case SVGPathData.MOVE_TO: {
+        cur = { x: cmd.x, y: cmd.y };
         start = { ...cur };
         currentSub = { points: [{ ...cur }], closed: false };
         subpaths.push(currentSub);
-        lastCmd = cmd;
-        lastCubicCtrl = null;
-        lastQuadCtrl = null;
-        // Subsequent coordinate pairs after M/m are implicit L/l.
-        cmd = isRel ? "l" : "L";
-      } else if (upper === "L") {
-        const x = readNumber();
-        const y = readNumber();
-        if (x === null || y === null) break;
+        break;
+      }
+      case SVGPathData.LINE_TO: {
         ensureSubpath();
-        cur = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
+        cur = { x: cmd.x, y: cmd.y };
         currentSub!.points.push({ ...cur });
-        lastCmd = cmd;
-        lastCubicCtrl = null;
-        lastQuadCtrl = null;
-      } else if (upper === "H") {
-        const x = readNumber();
-        if (x === null) break;
+        break;
+      }
+      case SVGPathData.HORIZ_LINE_TO: {
         ensureSubpath();
-        cur = { x: isRel ? cur.x + x : x, y: cur.y };
+        cur = { x: cmd.x, y: cur.y };
         currentSub!.points.push({ ...cur });
-        lastCmd = cmd;
-        lastCubicCtrl = null;
-        lastQuadCtrl = null;
-      } else if (upper === "V") {
-        const y = readNumber();
-        if (y === null) break;
+        break;
+      }
+      case SVGPathData.VERT_LINE_TO: {
         ensureSubpath();
-        cur = { x: cur.x, y: isRel ? cur.y + y : y };
+        cur = { x: cur.x, y: cmd.y };
         currentSub!.points.push({ ...cur });
-        lastCmd = cmd;
-        lastCubicCtrl = null;
-        lastQuadCtrl = null;
-      } else if (upper === "C") {
-        const x1 = readNumber();
-        const y1 = readNumber();
-        const x2 = readNumber();
-        const y2 = readNumber();
-        const x = readNumber();
-        const y = readNumber();
-        if (x1 === null || y1 === null || x2 === null || y2 === null || x === null || y === null) break;
+        break;
+      }
+      case SVGPathData.CURVE_TO: {
         ensureSubpath();
-        const p1 = isRel ? { x: cur.x + x1, y: cur.y + y1 } : { x: x1, y: y1 };
-        const p2 = isRel ? { x: cur.x + x2, y: cur.y + y2 } : { x: x2, y: y2 };
-        const p3 = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
+        const p1 = { x: cmd.x1, y: cmd.y1 };
+        const p2 = { x: cmd.x2, y: cmd.y2 };
+        const p3 = { x: cmd.x, y: cmd.y };
         currentSub!.points.push(...sampleCubic(cur, p1, p2, p3));
         cur = p3;
-        lastCubicCtrl = p2;
-        lastQuadCtrl = null;
-        lastCmd = cmd;
-      } else if (upper === "S") {
-        const x2 = readNumber();
-        const y2 = readNumber();
-        const x = readNumber();
-        const y = readNumber();
-        if (x2 === null || y2 === null || x === null || y === null) break;
+        break;
+      }
+      case SVGPathData.QUAD_TO: {
         ensureSubpath();
-        const prevUpper = lastCmd.toUpperCase();
-        const p1: Point =
-          (prevUpper === "C" || prevUpper === "S") && lastCubicCtrl
-            ? { x: 2 * cur.x - lastCubicCtrl.x, y: 2 * cur.y - lastCubicCtrl.y }
-            : { ...cur };
-        const p2 = isRel ? { x: cur.x + x2, y: cur.y + y2 } : { x: x2, y: y2 };
-        const p3 = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
-        currentSub!.points.push(...sampleCubic(cur, p1, p2, p3));
-        cur = p3;
-        lastCubicCtrl = p2;
-        lastQuadCtrl = null;
-        lastCmd = cmd;
-      } else if (upper === "Q") {
-        const x1 = readNumber();
-        const y1 = readNumber();
-        const x = readNumber();
-        const y = readNumber();
-        if (x1 === null || y1 === null || x === null || y === null) break;
-        ensureSubpath();
-        const p1 = isRel ? { x: cur.x + x1, y: cur.y + y1 } : { x: x1, y: y1 };
-        const p2 = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
+        const p1 = { x: cmd.x1, y: cmd.y1 };
+        const p2 = { x: cmd.x, y: cmd.y };
         currentSub!.points.push(...sampleQuad(cur, p1, p2));
         cur = p2;
-        lastQuadCtrl = p1;
-        lastCubicCtrl = null;
-        lastCmd = cmd;
-      } else if (upper === "T") {
-        const x = readNumber();
-        const y = readNumber();
-        if (x === null || y === null) break;
-        ensureSubpath();
-        const prevUpper = lastCmd.toUpperCase();
-        const p1: Point =
-          (prevUpper === "Q" || prevUpper === "T") && lastQuadCtrl
-            ? { x: 2 * cur.x - lastQuadCtrl.x, y: 2 * cur.y - lastQuadCtrl.y }
-            : { ...cur };
-        const p2 = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
-        currentSub!.points.push(...sampleQuad(cur, p1, p2));
-        cur = p2;
-        lastQuadCtrl = p1;
-        lastCubicCtrl = null;
-        lastCmd = cmd;
-      } else if (upper === "A") {
-        const rx = readNumber();
-        const ry = readNumber();
-        const rot = readNumber();
-        const largeArc = readFlag();
-        const sweep = readFlag();
-        const x = readNumber();
-        const y = readNumber();
-        if (rx === null || ry === null || rot === null || largeArc === null || sweep === null || x === null || y === null) break;
-        ensureSubpath();
-        const end = isRel ? { x: cur.x + x, y: cur.y + y } : { x, y };
-        currentSub!.points.push(...sampleArc(cur, rx, ry, rot, largeArc, sweep, end));
-        cur = end;
-        lastCubicCtrl = null;
-        lastQuadCtrl = null;
-        lastCmd = cmd;
-      } else {
+        break;
+      }
+      case SVGPathData.CLOSE_PATH: {
+        if (currentSub) {
+          currentSub.closed = true;
+          if (Math.hypot(start.x - cur.x, start.y - cur.y) > 1e-4) {
+            currentSub.points.push({ ...start });
+          }
+          cur = { ...start };
+        }
         break;
       }
     }
@@ -2196,17 +2123,4 @@ export function auditSvgElements(
     }
   }
   return findings;
-}
-
-/** Utility export for tests inspecting parsed CSS rules inside SVG stylesheets. */
-export function collectSvgCssAsts(cssAsts: readonly CssNode[]): CssNode[] {
-  const out: CssNode[] = [];
-  for (const ast of cssAsts) {
-    let hasRule = false;
-    walkCss(ast, (node) => {
-      if (node.type === "Rule") hasRule = true;
-    });
-    if (hasRule) out.push(ast);
-  }
-  return out;
 }

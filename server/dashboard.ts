@@ -1,5 +1,6 @@
 import { t } from "../shared/text";
 import { createHash } from "node:crypto";
+import { LRUCache } from "lru-cache";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { getInboxDescription, INBOX_PROJECT_ID, type BoardProject, type DashboardUpdate, type UnavailableBoard } from "../shared/board";
 import { isRawInternalId } from "../shared/display-labels";
@@ -97,21 +98,23 @@ export interface DashboardServiceOptions {
  */
 export class DashboardService {
   /** Recent revisions → per-board tokens, so a delta can be computed against any of them. */
-  private history = new Map<string, Map<string, string>>();
-  private readonly historyLimit: number;
+  private readonly history: LRUCache<string, Map<string, string>>;
   private readonly excludePrompts: boolean;
   constructor(
     private readonly store: BoardStore,
     private readonly projects: ProjectDirectory,
     historyLimitOrOptions: number | DashboardServiceOptions = 64,
   ) {
-    if (typeof historyLimitOrOptions === "number") {
-      this.historyLimit = historyLimitOrOptions;
-      this.excludePrompts = false;
-    } else {
-      this.historyLimit = historyLimitOrOptions.historyLimit ?? 64;
-      this.excludePrompts = Boolean(historyLimitOrOptions.excludePrompts);
-    }
+    const historyLimit = Math.max(
+      1,
+      typeof historyLimitOrOptions === "number"
+        ? historyLimitOrOptions
+        : (historyLimitOrOptions.historyLimit ?? 64),
+    );
+    this.excludePrompts = typeof historyLimitOrOptions === "number"
+      ? false
+      : Boolean(historyLimitOrOptions.excludePrompts);
+    this.history = new LRUCache<string, Map<string, string>>({ max: historyLimit });
   }
   async read(paseo: Paseo, known?: string, refreshProjectIds: readonly string[] = []): Promise<DashboardUpdate> {
     const [listed, { entries: rawEntries, unavailable: skipped }] = await Promise.all([this.projects.list(paseo), this.store.readEntries()]);
@@ -143,8 +146,7 @@ export class DashboardService {
       ...skipped.map((board, index) => [`${UNAVAILABLE_KEY}${board.file}`, `${board.reason}:${unavailable[index]!.projectId ?? ""}`] as const),
     ]);
     const revision = hash([...tokens].map(([key, token]) => `${key}\u0000${token}`).join("\n")).slice(0, 24);
-    this.history.delete(revision); this.history.set(revision, tokens);
-    for (const oldest of this.history.keys()) { if (this.history.size <= this.historyLimit) break; this.history.delete(oldest); }
+    this.history.set(revision, tokens);
     const refresh = new Set(refreshProjectIds);
     if (known === revision && !refresh.size) return { unchanged: true, revision };
     const base = known ? this.history.get(known) : undefined;

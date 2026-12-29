@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import { deferOffer, isOnItsWay, type DeferredView } from "../shared/deferred-rpc";
 import type { ComposerNote } from "../shared/composer";
-import { contentKey, newMessageId, type Consent } from "./send-plan";
+import { contentKey, newMessageId, type Consent } from "../shared/send-plan";
 
 /**
  * 「等这一轮结束再发」 and sending now, on the client. The server's ledger (server/deferred-send.ts, kit) owns every

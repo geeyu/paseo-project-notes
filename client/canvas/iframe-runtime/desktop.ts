@@ -2,13 +2,14 @@ import { PROTOCOL_MARK } from "../../../shared/canvas/runtime-constants";
 import { COMMENT_CURSOR } from "../cursors";
 import {
   buildSelectionChain,
-  clipText,
   createHandshake,
   createMotionStateController,
   cssPath,
   extractElementText,
   extractRegionText,
   handleInteractClick,
+  hideProtoRibbon,
+  neutralizeVh,
   parseLinkTarget,
   postRuntime,
   resolveCommentTarget,
@@ -40,13 +41,6 @@ interface BasePos {
   kind: "position" | "translate";
   x: number;
   y: number;
-}
-
-interface ScanCache {
-  at: number;
-  direct: Record<string, Array<{ target: string | Element; prop: string }>>;
-  derived: Record<string, string[]>;
-  uses: Record<string, { elements: Element[]; props: string[][] }>;
 }
 
 const handshake = createHandshake(["link-titles", "motion", "dc-state"]);
@@ -93,19 +87,8 @@ let drag: {
 let suppressClick = false;
 let pickTimer = 0;
 let editing: { span: HTMLSpanElement; before: string; target: TextTargetData } | null = null;
-let layersOn = false;
-let layersAt = 0;
-let lastLayers = "";
-let lastSelection = "";
-let layerHover: Element | null = null;
 let frameQueued = false;
 let lastHeight = -1;
-let tweakNames: string[] = [];
-let tweakShown: string | null = null;
-let tweakLayer: HTMLElement | null = null;
-let veil: HTMLCanvasElement | null = null;
-let scanCache: ScanCache | null = null;
-let lastTweakHover = "";
 let titles: Record<string, string> = Object.create(null);
 let hintEl: Element | null = null;
 let hintDest: LinkDestination | null = null;
@@ -181,207 +164,11 @@ let touched: Node[] = [];
 
 const COLORS: Record<string, string> = { pending: "#d97757", sent: "#3b82f6", resolved: "#16a34a" };
 const PX = /^-?\d+(?:\.\d+)?px$/;
-const VAR_REF = /var\(\s*(--[A-Za-z0-9_-]+)/g;
-const PSEUDO_ELEMENT = /::?(?:before|after|first-line|first-letter|marker|placeholder|selection|backdrop|file-selector-button)\b/g;
-const DYNAMIC = /:(?:hover|focus|focus-visible|focus-within|active|visited|target)\b/g;
-const PROPERTY_STYLES = [
-  "display", "color", "background-color", "font-family", "font-size", "font-weight",
-  "line-height", "padding", "margin", "border-radius", "opacity",
-];
 
 let nativeScrollPrepared = false;
 
-const SHELL_CLASS_RE = /\b(?:page|shell|app|wrapper|container|canvas|frame|layout|root|stage|deck|slide)\b/i;
-const EXPLICIT_RIBBON_CLASS_RE = /\b(?:proto-ribbon|canvas-nav|artboard-nav|deck-nav|prototype-nav|page-tabs|slide-nav|doc-nav)\b/i;
-// i18n-ignore
-const EXPLICIT_RIBBON_ARIA_RE = /画布导航|原型导航|页面切换|页签导航|artboard\s*nav|page\s*switcher/i;
-const EXPLICIT_RIBBON_ID_RE = /^(?:ribbon|proto-ribbon|canvas-nav|top-nav)$/i;
-// i18n-ignore
-const REPLAY_MOTION_TEXT_RE = /^(?:重播动效|重播动画|重新播放|replay\s*(?:motion|animation)?)$/i;
-
-function isSubstantiveChild(el: Element): boolean {
-  const tag = el.tagName;
-  return tag !== "SCRIPT" && tag !== "STYLE" && tag !== "LINK" && tag !== "META" && tag !== "NOSCRIPT" && !isOurs(el);
-}
-
-function isProtoLinkItem(el: Element): boolean {
-  if (el.hasAttribute("data-dc-link")) return true;
-  if (el.tagName === "A") {
-    const href = (el.getAttribute("href") || "").trim();
-    if (href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && /\.html?(?:[?#].*)?$/i.test(href)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function hasSequentialNumberedTabs(items: Element[], requireMajority: boolean): boolean {
-  const nums = new Set<number>();
-  let matched = 0;
-  for (let i = 0; i < items.length; i += 1) {
-    const text = (items[i]!.textContent || "").replace(/\s+/g, " ").trim();
-    const m = /^0?([1-9])(?:[\s.、·:\-\u2013\u2014]|$)/.exec(text); // i18n-ignore
-    if (!m) continue;
-    const n = Number(m[1]);
-    if (n >= 1 && n <= 9) {
-      matched += 1;
-      nums.add(n);
-    }
-  }
-  if (matched < 3 || nums.size < 3) return false;
-  if (requireMajority && matched / items.length < 0.65) return false;
-  let consecutive = 0;
-  for (let n = 1; n <= 8; n += 1) {
-    if (nums.has(n) && nums.has(n + 1)) consecutive += 1;
-  }
-  return consecutive >= 2;
-}
-
-function isProtoRibbonElement(el: Element): boolean {
-  if (!isSubstantiveChild(el)) return false;
-  const tag = el.tagName;
-  const role = (el.getAttribute("role") || "").toLowerCase();
-  const cls = typeof (el as HTMLElement).className === "string" ? (el as HTMLElement).className : "";
-  const aria = el.getAttribute("aria-label") || "";
-  const dcId = el.getAttribute("data-dc-id") || "";
-  const explicit = EXPLICIT_RIBBON_CLASS_RE.test(cls) || EXPLICIT_RIBBON_ARIA_RE.test(aria) || EXPLICIT_RIBBON_ID_RE.test(dcId);
-  const navLike = tag === "NAV" || tag === "HEADER" || role === "tablist" || explicit;
-  if (!navLike) return false;
-  if (!explicit && el.querySelector("input,select,textarea")) return false;
-  const rect = el.getBoundingClientRect();
-  if (!explicit && rect.height > 200) return false;
-
-  // Always include every <button> (including business controls inside <header>) so product headers
-  // with action buttons are never misclassified as multi-page prototype ribbons.
-  const items = Array.from(el.querySelectorAll('a, button, [role="tab"]')).filter((node) => !isOurs(node));
-  if (items.length < 2) return false;
-
-  let linkHits = 0;
-  for (let i = 0; i < items.length; i += 1) {
-    if (isProtoLinkItem(items[i]!)) linkHits += 1;
-  }
-  if (linkHits >= 2 && linkHits / items.length >= 0.65) return true;
-  if (hasSequentialNumberedTabs(items, tag === "HEADER" && !explicit)) return true;
-  return false;
-}
-
-function hideProtoNode(el: Element): boolean {
-  if (isOurs(el) || el.hasAttribute("data-dc-keep") || el.hasAttribute("data-dc-proto-hidden")) return false;
-  const htmlEl = el as HTMLElement;
-  const prev = htmlEl.style.getPropertyValue("display");
-  const prevPrio = htmlEl.style.getPropertyPriority("display");
-  htmlEl.setAttribute("data-dc-proto-hidden", "1");
-  htmlEl.setAttribute("data-dc-proto-prev-display", prevPrio ? `${prev}|${prevPrio}` : prev);
-  htmlEl.style.setProperty("display", "none", "important");
-  touched.push(el);
-  return true;
-}
-
-function restoreProtoHiddenNodes(): boolean {
-  const hidden = document.querySelectorAll("[data-dc-proto-hidden]");
-  if (hidden.length === 0) return false;
-  for (let i = 0; i < hidden.length; i += 1) {
-    const htmlEl = hidden[i] as HTMLElement;
-    const saved = htmlEl.getAttribute("data-dc-proto-prev-display") || "";
-    htmlEl.removeAttribute("data-dc-proto-hidden");
-    htmlEl.removeAttribute("data-dc-proto-prev-display");
-    if (saved) {
-      const [val, prio] = saved.split("|");
-      htmlEl.style.setProperty("display", val || "", prio || "");
-    } else {
-      htmlEl.style.removeProperty("display");
-    }
-    touched.push(htmlEl);
-  }
-  return true;
-}
-
-function isSingleShellContainer(el: Element, siblingCount: number): boolean {
-  const tag = el.tagName;
-  if (tag !== "DIV" && tag !== "MAIN" && tag !== "SECTION" && tag !== "ARTICLE") return false;
-  if (siblingCount === 1) return true;
-  const cls = typeof (el as HTMLElement).className === "string" ? (el as HTMLElement).className : "";
-  return tag === "MAIN" || SHELL_CLASS_RE.test(cls);
-}
-
-function cleanTopHeaderRedundantControls(header: Element): boolean {
-  let changed = false;
-  const buttons = header.querySelectorAll("button");
-  for (let i = 0; i < buttons.length; i += 1) {
-    const btn = buttons[i]!;
-    if (isOurs(btn) || btn.hasAttribute("data-dc-keep") || btn.hasAttribute("data-dc-proto-hidden")) continue;
-    if (btn.closest("form")) continue;
-    const text = (btn.textContent || "").replace(/\s+/g, " ").trim();
-    const aria = (btn.getAttribute("aria-label") || "").trim();
-    const title = (btn.getAttribute("title") || "").trim();
-    const hasVisualChild = Boolean(btn.querySelector("svg,img,picture,canvas,i,span[class*='icon']"));
-    // 1. Empty pure-color-block button with no text, no aria-label, no title, and no icon.
-    if (!text && !aria && !title && !hasVisualChild && !btn.hasAttribute("data-dc-link")) {
-      if (hideProtoNode(btn)) changed = true;
-      continue;
-    }
-    // 2. Isolated "Replay motion" utility button in top header/nav.
-    if (text && REPLAY_MOTION_TEXT_RE.test(text) && !btn.hasAttribute("data-dc-link")) {
-      if (hideProtoNode(btn)) changed = true;
-    }
-  }
-  return changed;
-}
-
 function applyProtoNavVisibility(): boolean {
-  if (!document.body) return false;
-  if (!hideProtoNav) {
-    return restoreProtoHiddenNodes();
-  }
-  let changed = false;
-  const visited = new Set<Element>();
-
-  const scanContainer = (container: Element, depth: number): void => {
-    const children = Array.from(container.children).filter(isSubstantiveChild);
-    const limit = Math.min(children.length, 3);
-    for (let i = 0; i < limit; i += 1) {
-      const el = children[i]!;
-      if (visited.has(el)) continue;
-      visited.add(el);
-      if (isProtoRibbonElement(el)) {
-        if (hideProtoNode(el)) changed = true;
-        continue;
-      }
-      if (el.tagName === "HEADER" || el.tagName === "NAV") {
-        // Check nested switcher bars inside a header before checking stray controls.
-        const nestedNavs = el.querySelectorAll('nav, [role="tablist"]');
-        for (let j = 0; j < nestedNavs.length; j += 1) {
-          const sub = nestedNavs[j]!;
-          if (isProtoRibbonElement(sub) && hideProtoNode(sub)) changed = true;
-        }
-        if (cleanTopHeaderRedundantControls(el)) changed = true;
-      }
-      if (depth < 3 && isSingleShellContainer(el, children.length)) {
-        scanContainer(el, depth + 1);
-      }
-    }
-  };
-
-  scanContainer(document.body, 0);
-  return changed;
-}
-
-function neutralizeRuleList(rules: CSSRuleList | null | undefined): void {
-  if (!rules) return;
-  for (let i = 0; i < rules.length; i += 1) {
-    const rule = rules[i];
-    if (!rule) continue;
-    if ("style" in rule && (rule as CSSStyleRule).style) {
-      const style = (rule as CSSStyleRule).style;
-      const mh = style.getPropertyValue("min-height");
-      if (mh && /\d(?:d|s|l)?vh\b/i.test(mh)) style.setProperty("min-height", "0px", style.getPropertyPriority("min-height"));
-      const h = style.getPropertyValue("height");
-      if (h && /^100(?:\.0+)?(?:d|s|l)?vh$/i.test(h.trim())) style.setProperty("height", "auto", style.getPropertyPriority("height"));
-    }
-    if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) {
-      neutralizeRuleList((rule as CSSGroupingRule).cssRules);
-    }
-  }
+  return hideProtoRibbon(isOurs, { hide: hideProtoNav, touched });
 }
 
 /**
@@ -389,27 +176,9 @@ function neutralizeRuleList(rules: CSSRuleList | null | undefined): void {
  * an infinite auto-height feedback loop, and applies proto-nav cleanup when `hideProtoNav` is enabled.
  */
 function prepareNativeScrollLayout(): void {
-  const b = document.body;
-  if (!b) return;
-  if (hideProtoNav) {
-    applyProtoNavVisibility();
-  }
-  if (!document.getElementById("__dc_native_vh_fix")) {
-    const st = document.createElement("style");
-    st.id = "__dc_native_vh_fix";
-    st.textContent = "html,body{height:auto!important;min-height:0!important;}";
-    (document.head || document.documentElement).appendChild(st);
-  }
-  const sheets = document.styleSheets || [];
-  for (let i = 0; i < sheets.length; i += 1) {
-    try { neutralizeRuleList(sheets[i]?.cssRules); } catch { /* cross-origin sheet */ }
-  }
-  const styled = document.querySelectorAll<HTMLElement>('[style*="vh"]');
-  for (let i = 0; i < styled.length; i += 1) {
-    const s = styled[i]!.style;
-    if (s.minHeight && /\d(?:d|s|l)?vh\b/i.test(s.minHeight)) s.minHeight = "0px";
-    if (s.height && /^100(?:\.0+)?(?:d|s|l)?vh$/i.test(s.height.trim())) s.height = "auto";
-  }
+  if (!document.body) return;
+  if (hideProtoNav) applyProtoNavVisibility();
+  neutralizeVh();
   nativeScrollPrepared = true;
 }
 
@@ -771,222 +540,6 @@ function findPinElement(pin: PinData): Element | null {
   return el;
 }
 
-// ---- Tweak scanning & highlight ----
-
-function declarations(text: string): Array<{ prop: string; value: string }> {
-  const out: Array<{ prop: string; value: string }> = [];
-  let depth = 0, quote = "", cur = "";
-  const push = () => {
-    const i = cur.indexOf(":");
-    if (i > 0) out.push({ prop: cur.slice(0, i).trim().toLowerCase(), value: cur.slice(i + 1) });
-    cur = "";
-  };
-  for (let k = 0; k < text.length; k++) {
-    const ch = text[k]!;
-    if (quote) { if (ch === quote) quote = ""; }
-    else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === "(") depth++;
-    else if (ch === ")") depth = Math.max(0, depth - 1);
-    else if (ch === ";" && depth === 0) { push(); continue; }
-    cur += ch;
-  }
-  push();
-  return out;
-}
-
-function scan(): ScanCache {
-  if (scanCache && Date.now() - scanCache.at < 800) return scanCache;
-  const direct: ScanCache["direct"] = {};
-  const derived: ScanCache["derived"] = {};
-  const note = (targetRef: string | Element, text: string | null) => {
-    for (const d of declarations(text || "")) {
-      VAR_REF.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = VAR_REF.exec(d.value))) {
-        const ref = m[1]!;
-        if (d.prop.startsWith("--")) (derived[d.prop] ??= []).push(ref);
-        else (direct[ref] ??= []).push({ target: targetRef, prop: d.prop });
-      }
-    }
-  };
-  const walk = (rules: CSSRuleList) => {
-    for (let i = 0; i < rules.length; i++) {
-      const rule = rules[i] as CSSStyleRule & { cssRules?: CSSRuleList };
-      if (rule.selectorText !== undefined && rule.style) note(rule.selectorText, rule.style.cssText);
-      if (rule.cssRules) walk(rule.cssRules);
-    }
-  };
-  for (let i = 0; i < document.styleSheets.length; i++) {
-    try { walk(document.styleSheets[i]!.cssRules); } catch { /* cross-origin sheet */ }
-  }
-  const styled = document.querySelectorAll("[style]");
-  for (let j = 0; j < styled.length; j++) {
-    const el = styled[j]!;
-    if (!isOurs(el)) note(el, el.getAttribute("style"));
-  }
-  scanCache = { at: Date.now(), direct, derived, uses: {} };
-  return scanCache;
-}
-
-function elementsFor(targetRef: string | Element): Element[] {
-  if (typeof targetRef !== "string") return [targetRef];
-  const parts = targetRef
-    .split(",")
-    .map((part) => part.replace(PSEUDO_ELEMENT, "").replace(DYNAMIC, "").trim())
-    .filter((part) => part && !/[>+~]$/.test(part));
-  if (!parts.length) return [];
-  try { return Array.from(document.querySelectorAll(parts.join(","))); } catch { return []; }
-}
-
-function usesOf(name: string): { elements: Element[]; props: string[][] } {
-  const s = scan();
-  if (s.uses[name]) return s.uses[name]!;
-  const names = [name];
-  const seen: Record<string, boolean> = { [name]: true };
-  for (let i = 0; i < names.length; i++) {
-    const cur = names[i]!;
-    for (const prop of Object.keys(s.derived)) {
-      if (!seen[prop] && s.derived[prop]!.includes(cur)) {
-        seen[prop] = true;
-        names.push(prop);
-      }
-    }
-  }
-  const found: Element[] = [], props: string[][] = [];
-  for (const n of names) {
-    for (const use of s.direct[n] || []) {
-      for (const el of elementsFor(use.target)) {
-        if (isOurs(el) || !(el === document.documentElement || (document.body && document.body.contains(el)))) continue;
-        const at = found.indexOf(el);
-        if (at < 0) { found.push(el); props.push([use.prop]); }
-        else if (!props[at]!.includes(use.prop)) props[at]!.push(use.prop);
-      }
-    }
-  }
-  s.uses[name] = { elements: found, props };
-  return s.uses[name]!;
-}
-
-function reportTweakUses(): void {
-  if (!tweakNames.length) return;
-  scanCache = null;
-  const counts: Record<string, number> = {};
-  for (const name of tweakNames) counts[name] = usesOf(name).elements.length;
-  postRuntime({ type: "tweak-uses", counts });
-}
-
-function tweaksAt(el: Element): string[] {
-  const out: string[] = [];
-  for (const name of tweakNames) {
-    const found = usesOf(name).elements;
-    for (let x: Element | null = el; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
-      if (found.includes(x)) { out.push(name); break; }
-    }
-  }
-  return out;
-}
-
-function hoverTweaks(el: EventTarget | null): void {
-  const names = el instanceof Element && tweakNames.length ? tweaksAt(el) : [];
-  const key = names.join(" ");
-  if (key === lastTweakHover) return;
-  lastTweakHover = key;
-  postRuntime({ type: "tweak-hover", names });
-}
-
-function measure(el: Element): { r: DOMRect; radius: number; hidden: boolean } {
-  const cs = getComputedStyle(el);
-  const hidden = cs.display === "none";
-  const htmlEl = el as HTMLElement;
-  let saved: { attr: string | null; display: [string, string]; visibility: [string, string] } | null = null;
-  if (hidden) {
-    saved = {
-      attr: el.getAttribute("style"),
-      display: [htmlEl.style.getPropertyValue("display"), htmlEl.style.getPropertyPriority("display")],
-      visibility: [htmlEl.style.getPropertyValue("visibility"), htmlEl.style.getPropertyPriority("visibility")],
-    };
-    touched.push(el);
-    htmlEl.style.setProperty("display", "block", "important");
-    htmlEl.style.setProperty("visibility", "hidden", "important");
-  }
-  const r = el.getBoundingClientRect();
-  const radius = cs.borderTopLeftRadius || "0";
-  const px = /%$/.test(radius) ? (parseFloat(radius) / 100) * r.width : parseFloat(radius) || 0;
-  if (saved) {
-    if (saved.attr === null) el.removeAttribute("style");
-    else {
-      if (saved.display[0]) htmlEl.style.setProperty("display", saved.display[0], saved.display[1]);
-      else htmlEl.style.removeProperty("display");
-      if (saved.visibility[0]) htmlEl.style.setProperty("visibility", saved.visibility[0], saved.visibility[1]);
-      else htmlEl.style.removeProperty("visibility");
-    }
-  }
-  return { r, radius: px, hidden };
-}
-
-function opaque(color: string | null | undefined): boolean {
-  return Boolean(color && color !== "transparent" && !/rgba\([^)]*,\s*0\)$/.test(color));
-}
-
-function pageBackground(): string {
-  for (const el of [document.body, document.documentElement]) {
-    const c = el && getComputedStyle(el).backgroundColor;
-    if (opaque(c)) return c!;
-  }
-  const ink = document.body ? getComputedStyle(document.body).color : "";
-  const rgb = (ink.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number);
-  const light = rgb.length === 3 && 0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]! > 150;
-  return light ? "#121212" : "#ffffff";
-}
-
-function drawTweak(): void {
-  if (!tweakLayer || !veil) return;
-  while (tweakLayer.firstChild) tweakLayer.removeChild(tweakLayer.firstChild);
-  const ctx = veil.getContext("2d");
-  if (!tweakShown || !ctx) { veil.style.display = "none"; return; }
-  const use = usesOf(tweakShown);
-  const w = document.documentElement.clientWidth || window.innerWidth, h = window.innerHeight;
-  if (veil.width !== w || veil.height !== h) { veil.width = w; veil.height = h; }
-  veil.style.display = "block";
-  ctx.clearRect(0, 0, w, h);
-  ctx.globalCompositeOperation = "source-over";
-  ctx.globalAlpha = 0.74;
-  ctx.fillStyle = pageBackground();
-  ctx.fillRect(0, 0, w, h);
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "destination-out";
-  const pad = 3 * scale;
-  let tagged = false;
-  use.elements.forEach((el, i) => {
-    const m = measure(el);
-    if (m.r.width === 0 && m.r.height === 0) return;
-    if (!m.hidden) {
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(m.r.left - pad, m.r.top - pad, m.r.width + pad * 2, m.r.height + pad * 2, m.radius + pad);
-      else ctx.rect(m.r.left - pad, m.r.top - pad, m.r.width + pad * 2, m.r.height + pad * 2);
-      ctx.fill();
-    }
-    const box = document.createElement("div");
-    box.className = `tw${m.hidden ? " hidden" : ""}`;
-    box.style.left = `${m.r.left + window.scrollX - pad}px`;
-    box.style.top = `${m.r.top + window.scrollY - pad}px`;
-    box.style.width = `${m.r.width + pad * 2}px`;
-    box.style.height = `${m.r.height + pad * 2}px`;
-    box.style.borderRadius = `${m.radius + pad}px`;
-    box.style.borderWidth = `${1.5 * scale}px`;
-    if (!tagged) {
-      tagged = true;
-      const tag = document.createElement("span");
-      tag.className = "tag";
-      const props = use.props[i]!;
-      tag.textContent = (props.length > 2 ? `${props.slice(0, 2).join(" · ")} +${props.length - 2}` : props.join(" · ")) + (m.hidden ? " (hidden)" : "");
-      tag.style.transform = `scale(${scale})`;
-      box.appendChild(tag);
-    }
-    tweakLayer!.appendChild(box);
-  });
-}
-
 function ensureLayer(): void {
   if (layer || !document.documentElement) return;
   host = document.createElement("design-canvas-overlay");
@@ -1009,11 +562,6 @@ function ensureLayer(): void {
     "color:#fff;font:600 12px/24px system-ui,sans-serif;text-align:center;pointer-events:auto;cursor:pointer;",
     "box-shadow:0 1px 3px rgba(0,0,0,.35);border:1.5px solid #fff;box-sizing:border-box;user-select:none}",
     ".pin.resolved{opacity:.55}",
-    ".veil{position:fixed;left:0;top:0;pointer-events:none;display:none}",
-    ".tw{position:absolute;box-sizing:border-box;border:1.5px solid #0d99ff;background:rgba(13,153,255,.06);pointer-events:none}",
-    ".tw.hidden{border-style:dashed;background:transparent}",
-    ".tw .tag{position:absolute;left:0;bottom:100%;margin-bottom:2px;padding:0 5px;height:17px;border-radius:4px 4px 4px 0;background:#0d99ff;",
-    "color:#fff;font:600 10.5px/17px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;transform-origin:0 100%}",
     ".hint{position:absolute;pointer-events:none;display:none;box-sizing:border-box;z-index:1;",
     "border:2px solid #0d99ff;background:rgba(13,153,255,.10);border-radius:3px}",
     ".hint-tag{position:absolute;pointer-events:none;display:none;max-width:320px;overflow:hidden;text-overflow:ellipsis;",
@@ -1042,11 +590,6 @@ function ensureLayer(): void {
   selBox.className = "box sel";
   for (let h = 0; h < 4; h++) selBox.appendChild(document.createElement("i"));
   layer = document.createElement("div");
-  veil = document.createElement("canvas");
-  veil.className = "veil";
-  tweakLayer = document.createElement("div");
-  root.appendChild(veil);
-  root.appendChild(tweakLayer);
   root.appendChild(grid);
   root.appendChild(selBox);
   root.appendChild(hoverBox);
@@ -1073,7 +616,7 @@ function place(box: HTMLElement | null, rect: RectBox | null, border: number): v
 function render(): void {
   frameQueued = false;
   ensureLayer();
-  if (!layer || !grid || !hoverBox || !pinHoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag || !veil) return;
+  if (!layer || !grid || !hoverBox || !pinHoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag) return;
   place(pinHoverBox, null, 1.5);
   const preview = mode === "preview";
   const interact = isInteractActive();
@@ -1081,9 +624,8 @@ function render(): void {
   const commenting = isCommentActive();
   grid.style.display = guides && !preview ? "block" : "none";
   const hovering = (commenting || (mode === "move" && !interact)) && hovered && hovered.isConnected && hovered !== selected && !drag && !marquee?.active && !editing;
-  const pointed = layerHover && layerHover.isConnected && layerHover !== selected ? layerHover : null;
-  hoverBox.className = `box hover${(mode === "move" && !commenting) || pointed ? " move" : ""}`;
-  place(hoverBox, pointed ? pageRect(pointed) : hovering ? pageRect(hovered!) : null, 1.5);
+  hoverBox.className = `box hover${mode === "move" && !commenting ? " move" : ""}`;
+  place(hoverBox, hovering ? pageRect(hovered!) : null, 1.5);
   const selectedPin = !picked && !pickedRegion && selectedId
     ? pins.find((pin) => pin.id === selectedId) ?? null
     : null;
@@ -1131,8 +673,6 @@ function render(): void {
   } else {
     hintTag.style.display = "none";
   }
-  if (preview) veil.style.display = "none";
-  else drawTweak();
   while (layer.firstChild) layer.removeChild(layer.firstChild);
   const maxX = document.documentElement.clientWidth || window.innerWidth;
   if (!preview || showPinsInPreview || tempAnnotate) {
@@ -1168,64 +708,6 @@ function render(): void {
     }
   }
   reportSize();
-  reportLayers();
-  reportSelection();
-}
-
-function named(id: unknown): Element | null {
-  if (typeof id !== "string" || !id) return null;
-  const el = document.querySelector(`[data-dc-id="${CSS.escape(id)}"]`);
-  return el && el !== document.documentElement && el !== document.body ? el : null;
-}
-
-function layerNodes(): Array<{ id: string; tag: string; parent: number }> {
-  const all = document.querySelectorAll("[data-dc-id]");
-  const nodes: Array<{ id: string; tag: string; parent: number }> = [];
-  const index = new Map<Element, number>();
-  for (let i = 0; i < all.length && nodes.length < 2000; i++) {
-    const el = all[i]!;
-    if (el === document.documentElement || el === document.body || isOurs(el)) continue;
-    let parent = -1;
-    for (let up = el.parentElement; up; up = up.parentElement) {
-      const idx = index.get(up);
-      if (idx !== undefined) { parent = idx; break; }
-    }
-    index.set(el, nodes.length);
-    nodes.push({ id: (el.getAttribute("data-dc-id") || "").slice(0, 120), tag: el.tagName.toLowerCase().slice(0, 40), parent });
-  }
-  return nodes;
-}
-
-function reportLayers(): void {
-  if (!layersOn || Date.now() - layersAt < 400) return;
-  layersAt = Date.now();
-  const nodes = layerNodes();
-  const key = JSON.stringify(nodes);
-  if (key === lastLayers) return;
-  lastLayers = key;
-  postRuntime({ type: "layers", nodes });
-}
-
-function reportSelection(): void {
-  if (!layersOn) return;
-  const el = (mode === "move" || mode === "comment") && !editing && selected && selected.isConnected ? selected : null;
-  let node: Record<string, unknown> | null = null;
-  if (el) {
-    const cs = getComputedStyle(el);
-    const styles: Record<string, string> = {};
-    for (const name of PROPERTY_STYLES) styles[name] = String(cs.getPropertyValue(name) || "").slice(0, 200);
-    node = {
-      id: (el.getAttribute("data-dc-id") || "").slice(0, 120),
-      tag: el.tagName.toLowerCase().slice(0, 40),
-      text: clipText((el as HTMLElement).innerText || el.textContent, 120),
-      rect: pageRect(el),
-      styles,
-    };
-  }
-  const key = JSON.stringify(node);
-  if (key === lastSelection) return;
-  lastSelection = key;
-  postRuntime({ type: "selection", node });
 }
 
 function showToolCursor(): void {
@@ -1300,12 +782,6 @@ window.addEventListener("message", (event) => {
     if (textNode && typeof data.text === "string") textNode.data = data.text;
   } else if (data.type === "tweaks") {
     applyTweaks(data.vars as Record<string, unknown>);
-  } else if (data.type === "tweak-scan") {
-    tweakNames = Array.isArray(data.names) ? data.names.filter((n): n is string => typeof n === "string" && /^--[A-Za-z0-9_-]{1,60}$/.test(n)) : [];
-    if (!tweakNames.length) { tweakShown = null; hoverTweaks(null); }
-    reportTweakUses();
-  } else if (data.type === "tweak-show") {
-    tweakShown = typeof data.name === "string" && /^--[A-Za-z0-9_-]{1,60}$/.test(data.name) ? data.name : null;
   } else if (data.type === "pins") {
     pins = Array.isArray(data.pins) ? (data.pins as PinData[]) : [];
     selectedId = typeof data.selectedId === "string" ? data.selectedId : null;
@@ -1352,20 +828,7 @@ window.addEventListener("message", (event) => {
       reportSize();
     }
     showToolCursor();
-  } else if (data.type === "layers") {
-    layersOn = Boolean(data.on);
-    layersAt = 0;
-    lastLayers = "";
-    lastSelection = "";
-    if (!layersOn) layerHover = null;
-  } else if (data.type === "select") {
-    endEdit(true);
-    selected = mode === "move" || mode === "comment" ? named(data.id) : null;
-    hovered = null;
-  } else if (data.type === "point") {
-    layerHover = named(data.id);
   } else if (data.type === "clear-hover") {
-    hoverTweaks(null);
     if (!hovered) return;
     hovered = null;
   } else if (data.type === "interact-hold") {
@@ -1401,7 +864,6 @@ window.addEventListener("message", (event) => {
 });
 
 document.addEventListener("mousemove", (event) => {
-  if (tweakNames.length && mode !== "hand" && !isOurs(event.target)) hoverTweaks(event.target);
   const modHeld = Boolean(event.metaKey || event.ctrlKey);
   if (modHeld) {
     if (!localInteractHeld) setLocalInteract(true);
@@ -1425,7 +887,6 @@ document.addEventListener("mousemove", (event) => {
 }, true);
 
 document.addEventListener("mouseout", (event) => {
-  if (!event.relatedTarget) hoverTweaks(null);
   if (!event.relatedTarget && hovered) { hovered = null; schedule(); }
   if (!event.relatedTarget && hintEl) { hintEl = null; hintDest = null; schedule(); }
 });
@@ -1814,7 +1275,6 @@ function start(): void {
       const ours = touched;
       touched = [];
       if (records.every((r) => r.type === "attributes" && r.attributeName === "style" && ours.includes(r.target))) return;
-      scanCache = null;
       triggerMutation();
     }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   }
@@ -1823,7 +1283,6 @@ function start(): void {
       lastHeight = -1;
       reportSize();
     }
-    reportTweakUses();
     schedule();
   });
   try { document.fonts?.ready?.then(() => schedule(), () => {}); } catch { /* ignore */ }

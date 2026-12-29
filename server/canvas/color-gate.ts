@@ -1,11 +1,26 @@
 /**
- * Zero-dependency perceptual contrast & UI token gate for Design Canvas.
- * Implements WCAG 2.1 contrast, APCA-W3 (0.0.98G-4g) perceptual Lc, and OKLCH Lightness ΔL
- * without external heavy packages so `paseo-project-notes` stays bundle-safe and lightweight.
+ * Perceptual contrast & UI token gate for Design Canvas.
+ * Powered by `culori` (full CSS Color 4 parsing, WCAG 2.1 luminance/contrast, OKLCH lightness)
+ * and `apca-w3` (official APCA-W3 0.0.98G-4g perceptual Lc).
  */
 
+import {
+  clampRgb,
+  converter,
+  parse as parseCssColor,
+  wcagContrast as culoriWcagContrast,
+  wcagLuminance as culoriWcagLuminance,
+  type Rgb,
+} from "culori";
+// @ts-expect-error apca-w3 ships without TypeScript declarations.
+import { APCAcontrast as rawApcaContrast, sRGBtoY as rawSrgbToY } from "apca-w3";
 import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "./generated-presets";
 export { UI_TOKEN_PRESET_CSS, type UiTokenTheme };
+
+const toRgb = converter("rgb");
+const toOklch = converter("oklch");
+const sRGBtoY = rawSrgbToY as (rgb: readonly [number, number, number]) => number;
+const APCAcontrast = rawApcaContrast as (txtY: number, bgY: number, places?: number) => number | string;
 
 export interface RgbColor {
   r: number;
@@ -29,95 +44,63 @@ export interface ColorGateFinding {
   hint?: string;
 }
 
-const NAMED_OPAQUE_COLORS: Record<string, RgbColor> = {
-  white: { r: 255, g: 255, b: 255 },
-  black: { r: 0, g: 0, b: 0 },
-};
-
-/** Parses opaque CSS hex / rgb() / rgba(..., 1) / basic named colors. Returns null for translucent or unsupported values. */
-export function parseOpaqueRgb(raw: string): RgbColor | null {
-  const s = raw.trim().toLowerCase();
-  if (!s || s === "transparent" || s === "currentcolor" || s === "inherit" || s === "initial" || s === "unset") {
-    return null;
-  }
-  const named = NAMED_OPAQUE_COLORS[s];
-  if (named) return named;
-
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(s);
-  if (hex) {
-    const h = hex[1]!;
-    if (h.length === 3 || h.length === 4) {
-      if (h.length === 4 && h[3] !== "f") return null;
-      return {
-        r: parseInt(h[0]! + h[0]!, 16),
-        g: parseInt(h[1]! + h[1]!, 16),
-        b: parseInt(h[2]! + h[2]!, 16),
-      };
-    }
-    if (h.length === 8 && h.slice(6, 8) !== "ff") return null;
-    return {
-      r: parseInt(h.slice(0, 2), 16),
-      g: parseInt(h.slice(2, 4), 16),
-      b: parseInt(h.slice(4, 6), 16),
-    };
-  }
-
-  const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
-  if (rgbMatch) {
-    if (rgbMatch[4] !== undefined) {
-      const rawAlpha = rgbMatch[4];
-      const alpha = rawAlpha.endsWith("%") ? parseFloat(rawAlpha) / 100 : parseFloat(rawAlpha);
-      if (!Number.isFinite(alpha) || alpha < 0.99) return null;
-    }
-    const r = Math.min(255, Math.max(0, Number(rgbMatch[1])));
-    const g = Math.min(255, Math.max(0, Number(rgbMatch[2])));
-    const b = Math.min(255, Math.max(0, Number(rgbMatch[3])));
-    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
-    return { r, g, b };
-  }
-
-  return null;
+function toCuloriRgb(rgb: RgbColor): Rgb {
+  return {
+    mode: "rgb",
+    r: rgb.r / 255,
+    g: rgb.g / 255,
+    b: rgb.b / 255,
+  };
 }
 
-function srgbToLinear(channel255: number): number {
-  const c = channel255 / 255;
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+/**
+ * Parses opaque CSS Color 4 strings (hex, rgb/rgba, hsl/hsla, hwb, lab/lch, oklab/oklch, all 148 CSS named colors).
+ * Returns null for translucent (alpha < 0.99), symbolic (`transparent`, `currentColor`, `var(...)`), or invalid values.
+ */
+export function parseOpaqueRgb(raw: string): RgbColor | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  const parsed = parseCssColor(s);
+  if (!parsed) return null;
+
+  if (parsed.alpha !== undefined && (!Number.isFinite(parsed.alpha) || parsed.alpha < 0.99)) {
+    return null;
+  }
+
+  const converted = toRgb(parsed);
+  if (!converted || !Number.isFinite(converted.r) || !Number.isFinite(converted.g) || !Number.isFinite(converted.b)) {
+    return null;
+  }
+
+  const clamped = clampRgb(converted);
+  return {
+    r: Math.round(clamped.r * 255),
+    g: Math.round(clamped.g * 255),
+    b: Math.round(clamped.b * 255),
+  };
 }
 
 export function wcagLuminance(rgb: RgbColor): number {
-  return 0.2126 * srgbToLinear(rgb.r) + 0.7152 * srgbToLinear(rgb.g) + 0.0722 * srgbToLinear(rgb.b);
+  return culoriWcagLuminance(toCuloriRgb(rgb));
 }
 
 export function wcagContrast(fg: RgbColor, bg: RgbColor): number {
-  const l1 = wcagLuminance(fg);
-  const l2 = wcagLuminance(bg);
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  return culoriWcagContrast(toCuloriRgb(fg), toCuloriRgb(bg));
 }
 
 /** APCA-W3 0.0.98G-4g absolute perceptual lightness contrast |Lc| (0..~108). */
 export function apcaContrast(fg: RgbColor, bg: RgbColor): number {
-  let yt = 0.2126729 * Math.pow(fg.r / 255, 2.4) + 0.7151522 * Math.pow(fg.g / 255, 2.4) + 0.072175 * Math.pow(fg.b / 255, 2.4);
-  let yb = 0.2126729 * Math.pow(bg.r / 255, 2.4) + 0.7151522 * Math.pow(bg.g / 255, 2.4) + 0.072175 * Math.pow(bg.b / 255, 2.4);
-  if (yt < 0.022) yt += Math.pow(0.022 - yt, 1.414);
-  if (yb < 0.022) yb += Math.pow(0.022 - yb, 1.414);
-  if (Math.abs(yb - yt) < 0.0005) return 0;
-  if (yb > yt) {
-    const sapc = (Math.pow(yb, 0.56) - Math.pow(yt, 0.57)) * 1.14;
-    return sapc < 0.1 ? 0 : Math.abs((sapc - 0.027) * 100);
-  }
-  const sapc = (Math.pow(yb, 0.65) - Math.pow(yt, 0.62)) * 1.14;
-  return sapc > -0.1 ? 0 : Math.abs((sapc + 0.027) * 100);
+  const yt = sRGBtoY([fg.r, fg.g, fg.b]);
+  const yb = sRGBtoY([bg.r, bg.g, bg.b]);
+  const lc = Number(APCAcontrast(yt, yb));
+  return Number.isFinite(lc) ? Math.abs(lc) : 0;
 }
 
-/** Björn Ottosson OKLab / OKLCH perceptual lightness L in [0, 1]. */
+/** OKLab / OKLCH perceptual lightness L in [0, 1] via `culori`. */
 export function oklchLightness(rgb: RgbColor): number {
-  const r = srgbToLinear(rgb.r);
-  const g = srgbToLinear(rgb.g);
-  const b = srgbToLinear(rgb.b);
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const oklch = toOklch(toCuloriRgb(rgb));
+  return Number.isFinite(oklch.l) ? oklch.l : 0;
 }
 
 export function resolveCssVarValue(raw: string, vars: ReadonlyMap<string, CssVarEntry>, depth = 0): string {
@@ -247,4 +230,3 @@ export function auditRuleContrast(
   }
   return null;
 }
-

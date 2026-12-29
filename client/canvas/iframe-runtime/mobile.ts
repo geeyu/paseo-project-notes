@@ -7,6 +7,7 @@ import {
   cssPath,
   extractElementText,
   handleInteractClick,
+  hideProtoRibbon as hideSharedProtoRibbon,
   parseLinkTarget,
   postRuntime,
   resolveCommentTarget,
@@ -427,48 +428,9 @@ function isOurs(el: Node | null): boolean {
   return el === hoverBox || el === pickBox || el.hasAttribute("data-dc-annotate");
 }
 
-function isProtoRibbonElement(el: Element): boolean {
-  const tag = el.tagName;
-  if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || isOurs(el)) return false;
-  const cls = typeof (el as HTMLElement).className === "string" ? (el as HTMLElement).className : "";
-  const aria = el.getAttribute("aria-label") || "";
-  const dcId = el.getAttribute("data-dc-id") || "";
-  const explicit =
-    /\b(?:proto-ribbon|canvas-nav|artboard-nav|deck-nav|prototype-nav)\b/i.test(cls) ||
-    /画布导航|原型导航|页面切换|artboard\s*nav/i.test(aria) || // i18n-ignore
-    /^(?:ribbon|proto-ribbon|canvas-nav)$/i.test(dcId);
-  if (tag !== "NAV" && !explicit) return false;
-  if (el.querySelector("h1,input,select,textarea")) return false;
-  const links = el.querySelectorAll("a");
-  if (links.length < 2) return false;
-  let hit = 0;
-  for (let i = 0; i < links.length; i += 1) {
-    const a = links[i]!;
-    const href = (a.getAttribute("href") || "").trim();
-    if (
-      a.hasAttribute("data-dc-link") ||
-      (href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && /\.html?(?:[?#].*)?$/i.test(href))
-    ) {
-      hit += 1;
-    }
-  }
-  return hit >= 2 && hit / links.length >= 0.75;
-}
-
 /** Hides redundant top-level multi-page prototype ribbons so the mobile chrome never doubles navigation. */
 function hideProtoRibbon(): void {
-  const b = document.body;
-  if (!b) return;
-  let inspected = 0;
-  for (let i = 0; i < b.children.length && inspected < 4; i += 1) {
-    const el = b.children[i];
-    if (!el || el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "LINK" || isOurs(el)) continue;
-    inspected += 1;
-    if (isProtoRibbonElement(el)) {
-      (el as HTMLElement).style.setProperty("display", "none", "important");
-      return;
-    }
-  }
+  hideSharedProtoRibbon(isOurs);
 }
 
 function outlineBox(name: string): HTMLElement | null {

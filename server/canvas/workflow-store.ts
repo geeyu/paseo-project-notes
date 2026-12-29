@@ -31,7 +31,6 @@ import {
   formatZodError,
   isMissing,
   readManifest,
-  serialize,
   writeFileAtomic,
 } from "./store-core";
 
@@ -80,14 +79,14 @@ export function updateWorkflow<T>(
   env?: Record<string, string | undefined>,
 ): Promise<T> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     const { file, result } = change({ file: current });
     const parsed = designWorkflowFileSchema.parse(file);
     if (JSON.stringify(parsed) !== JSON.stringify(current)) await writeWorkflowFile(dir, parsed);
     return result;
-  }));
+  });
 }
 
 function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undefined): string[] | undefined {
@@ -183,7 +182,7 @@ export function approveDesign(
   env?: Record<string, string | undefined>,
 ): Promise<ApproveDesignResult> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
     await ensureDesignExists(dir, slug);
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest || read.manifest.artboards.length === 0) {
@@ -271,7 +270,7 @@ export function approveDesign(
     };
     await writeWorkflowFile(dir, next);
     return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
-  }));
+  });
 }
 
 export function startRevision(
@@ -324,7 +323,7 @@ export function discardRevision(
   env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
@@ -345,7 +344,7 @@ export function discardRevision(
     };
     await writeWorkflowFile(dir, next);
     return next;
-  }));
+  });
 }
 
 export interface ResolveDecisionInput {

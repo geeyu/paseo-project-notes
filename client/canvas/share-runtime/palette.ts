@@ -1,3 +1,5 @@
+import { createPaletteSearcher, type PaletteSearcher } from "../palette-search";
+
 export type ShareTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "dc-share-theme";
@@ -44,31 +46,16 @@ export function resolveShareTheme(raw: string | null | undefined): ShareTheme {
   return String(raw ?? "").trim().toLowerCase() === "dark" ? "dark" : "light";
 }
 
+const paletteSearcherCache = new WeakMap<readonly PaletteItem[], PaletteSearcher<PaletteItem>>();
+
 export function filterPaletteItems<T extends PaletteItem>(items: readonly T[], query: string): T[] {
-  const cleaned = query.trim().toLowerCase();
-  if (!cleaned) return [...items];
-  const tokens = cleaned.split(/\s+/).filter(Boolean);
-  const scored: Array<{ item: T; score: number; index: number }> = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i]!;
-    const title = item.title.toLowerCase();
-    const haystack = `${title} ${(item.subtitle ?? "").toLowerCase()} ${(item.badge ?? "").toLowerCase()} ${(item.keywords ?? "").toLowerCase()}`;
-    let matched = true;
-    for (const token of tokens) {
-      if (!haystack.includes(token)) {
-        matched = false;
-        break;
-      }
-    }
-    if (!matched) continue;
-    let score = 0;
-    if (title.startsWith(cleaned)) score = 3;
-    else if (title.includes(cleaned)) score = 2;
-    else score = 1;
-    scored.push({ item, score, index: i });
+  if (!query.trim()) return [...items];
+  let searcher = paletteSearcherCache.get(items) as PaletteSearcher<T> | undefined;
+  if (!searcher) {
+    searcher = createPaletteSearcher(items);
+    paletteSearcherCache.set(items, searcher as unknown as PaletteSearcher<PaletteItem>);
   }
-  scored.sort((a, b) => b.score - a.score || a.index - b.index);
-  return scored.map((entry) => entry.item);
+  return searcher.search(query);
 }
 
 export function bindNavFilter(input: HTMLInputElement | null, navRoot: HTMLElement | null): void {

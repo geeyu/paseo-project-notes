@@ -129,7 +129,6 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 
 const { SpaceCockpitPanel } = await import("../client/space-cockpit");
-const { PagePeekPanel } = await import("../client/page-peek");
 const { contributeNativeHooks } = await import("../client/paseo-native-hooks");
 
 const theme: PluginTheme = {
@@ -482,7 +481,7 @@ afterEach(async () => {
   }
 });
 
-describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
+describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
   function setupCockpitRpc(overrides?: {
     inbox?: SpaceInboxSnapshot;
     reconcileResult?: Record<string, unknown>;
@@ -523,7 +522,7 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
     return inbox;
   }
 
-  function renderCockpit(extra?: { openDesignDialog?: ReturnType<typeof vi.fn>; openLatestDesignDialog?: ReturnType<typeof vi.fn>; openPagePeek?: ReturnType<typeof vi.fn> }) {
+  function renderCockpit(extra?: { openDesignDialog?: ReturnType<typeof vi.fn>; openLatestDesignDialog?: ReturnType<typeof vi.fn>; openTaskDialog?: ReturnType<typeof vi.fn> }) {
     const openScreen = vi.fn();
     const setTitle = vi.fn();
     const openAgent = vi.fn();
@@ -532,7 +531,7 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
       directory: { ready: () => true, get: () => undefined, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined },
       openDesignDialog: extra?.openDesignDialog ?? vi.fn(() => true),
       openLatestDesignDialog: extra?.openLatestDesignDialog ?? vi.fn(() => true),
-      openPagePeek: extra?.openPagePeek ?? vi.fn(() => true),
+      openTaskDialog: extra?.openTaskDialog ?? vi.fn(() => true),
     };
     const tree = track(mountWithQuery(createElement(SpaceCockpitPanel, {
       theme,
@@ -688,49 +687,33 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
     expect(bodyText).toContain("需要完成树形任务、侧栏预览与时间线确认卡。");
   });
 
-  it("switches to Global tab with dismissible NeedsYouStrip, drills into any Space with 100% isomorphic detail, and toggles embedded AgentChat", async () => {
+  it("stays focused on Current Space, opens Global Workbench via header button, and opens centered TaskDialog on task click", async () => {
     setupCockpitRpc();
-    const { tree } = renderCockpit();
+    const openTaskDialog = vi.fn(() => true);
+    const { tree, openScreen } = renderCockpit({ openTaskDialog });
     await flush();
 
-    await pressByTestId(tree.root, "cockpit-tab-global");
+    // Header shows Current Space title + needs-you badge + direct jump to fullscreen Global Workbench.
+    const shown = collectText(tree.root);
+    expect(shown).toContain("当前窗口");
+    expect(shown).toContain("全局工作台");
+    expect(tree.root.findAll(node => node.props.testID === "cockpit-needs-you-badge")).toHaveLength(1);
+    expect(tree.root.findAll(node => node.props.testID === "cockpit-tab-global")).toHaveLength(0);
+
+    await pressByTestId(tree.root, "cockpit-open-global-workbench");
+    expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { view: "spaces" } });
+
+    // Expand the root task card and click "打开任务" -> opens centered TaskDialog (never page-peek).
+    const rootRowBtn = tree.root.findAll(
+      node => node.props.accessibilityLabel === "顶层需求：重构工作区闭环" && typeof node.props.onPress === "function",
+    ).at(-1)!;
+    await act(async () => {
+      rootRowBtn.props.onPress();
+    });
     await flush();
-
-    // NeedsYouStrip renders and dismissing calls spaceDismissNeedsYouRpc.
-    expect(tree.root.findAll(node => node.props.testID === "needs-you-strip")).toHaveLength(1);
-    expect(collectText(tree.root)).toContain("系统架构图 · 待拍板");
-    expect(collectText(tree.root)).toContain("当前工作窗口");
-    expect(collectText(tree.root)).toContain("增长实验窗口");
-
-    await pressByTestId(tree.root, "needs-you-dismiss-ny-design-1");
-    await flush();
-    expect(harness.rpcCalls.some(
-      call => call.name === "project-notes.space.dismiss-needs-you"
-        && JSON.stringify(call.input).includes(`note-${ID_ROOT}/arch-v1`),
-    )).toBe(true);
-
-    // Drill into ws-other -> renders 100% isomorphic SpaceDetailView (project picker, task tree, AI organize) + Back header + AgentChat toggle.
-    await pressByTestId(tree.root, "cockpit-global-space-ws-other");
-    await flush();
-
-    const detailText = collectText(tree.root);
-    expect(detailText).toContain("返回全局");
-    expect(detailText).toContain("增长实验窗口");
-    expect(detailText).toContain("增长中台");
-    expect(detailText).toContain("增长实验：AB 漏斗埋点");
-    expect(detailText).toContain("已完成曝光与点击埋点对齐");
-    expect(tree.root.findAll(node => (node.type as unknown) === "Pressable" && node.props.testID === "cockpit-ai-organize")).toHaveLength(1);
-    expect(tree.root.findAll(node => node.props.testID === "embedded-agent-chat-agent-other")).toHaveLength(0);
-
-    // Expand embedded live <AgentChat />.
-    await pressByLabel(tree.root, "展开实时对话");
-    const chatNode = tree.root.findByProps({ testID: "embedded-agent-chat-agent-other" });
-    expect(chatNode.props.agentId).toBe("agent-other");
-    expect(chatNode.props.hostId).toBe("host-1");
-
-    // Collapse <AgentChat />.
-    await pressByLabel(tree.root, "收起对话");
-    expect(tree.root.findAll(node => node.props.testID === "embedded-agent-chat-agent-other")).toHaveLength(0);
+    await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
+    expect(openTaskDialog).toHaveBeenCalledWith(ID_ROOT, "agent-current");
+    expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
   });
 
   it("shows an honest warning instead of faking success when AI Organize returns aiStatus: unavailable", async () => {
@@ -880,7 +863,7 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
     expect(openDesignDialog).not.toHaveBeenCalled();
   });
 
-  it("reflows drill-down header cleanly and keeps >=44px touch targets in compact (390px) mode", async () => {
+  it("keeps compact (390px) controls visually crisp (<= 36px) while preserving >= 44px touch targets via hitSlop", async () => {
     setupCockpitRpc();
     const tree = track(mountWithQuery(createElement(SpaceCockpitPanel, {
       theme,
@@ -896,336 +879,57 @@ describe("SpaceCockpitPanel (isomorphic 2-tab cockpit)", () => {
     } as never)));
     await flush();
 
-    // Status cycler meets >= 44px touch target in compact mode.
     const statusBtn = tree.root.findByProps({ testID: `cockpit-task-status-${ID_ROOT}` });
-    expect(statusBtn.props.style.minHeight).toBeGreaterThanOrEqual(44);
-    expect(statusBtn.props.style.minWidth).toBeGreaterThanOrEqual(44);
-
-    // Drill into ws-other from Global tab -> header stacks cleanly into 2 rows (flexDirection: "column").
-    await pressByTestId(tree.root, "cockpit-tab-global");
-    await flush();
-    await pressByTestId(tree.root, "cockpit-global-space-ws-other");
-    await flush();
-
-    const drillHeader = tree.root.findByProps({ testID: "cockpit-drilldown-header" });
-    expect(drillHeader.props.style.flexDirection).toBe("column");
+    const style = typeof statusBtn.props.style === "function" ? statusBtn.props.style({ pressed: false }) : statusBtn.props.style;
+    const visualH = Number(style?.height ?? style?.minHeight ?? 28);
+    const visualW = Number(style?.width ?? style?.minWidth ?? 28);
+    const slop = statusBtn.props.hitSlop ?? 0;
+    const top = typeof slop === "number" ? slop : Number(slop.top ?? 0);
+    const bottom = typeof slop === "number" ? slop : Number(slop.bottom ?? 0);
+    const left = typeof slop === "number" ? slop : Number(slop.left ?? 0);
+    const right = typeof slop === "number" ? slop : Number(slop.right ?? 0);
+    expect(visualH).toBeLessThanOrEqual(36);
+    expect(visualH + top + bottom).toBeGreaterThanOrEqual(44);
+    expect(visualW + left + right).toBeGreaterThanOrEqual(44);
   });
 });
 
-describe("PagePeekPanel (single-slot Side Peek)", () => {
-  it("renders ancestor breadcrumbs, Pinned Properties, AI Telemetry card, subtask tree with Rollup, and Backlinks", async () => {
-    const tasks = makeSampleTasks();
-    const boardItems = toBoardItems(tasks);
-    const inbox = makeSampleInbox(tasks);
-    harness.rpcHandler = async (contract, input) => {
-      if (contract.name === "project-notes.dashboard") {
-        return {
-          unchanged: false,
-          projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false }],
-          boards: [{ projectId: "__inbox__", revision: 10, items: boardItems }],
-        };
-      }
-      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
-      if (contract.name === "project-notes.space.inbox") return inbox;
-      if (contract.name === "project-notes.design-status") {
-        return {
-          [ID_ROOT]: {
-            key: `note-${ID_ROOT}`,
-            slug: "arch-v1",
-            title: "系统架构图",
-            lifecycleState: "in_review",
-            openDecisions: 1,
-            needsDevSync: false,
-            activeBaseline: null,
-            workingVersion: "v1.0",
-          },
-        };
-      }
-      if (contract.name === "project-notes.write") {
-        const req = input as { projectId: string; operation: { id: string } };
-        return { board: { projectId: req.projectId, revision: 11, items: boardItems }, itemId: req.operation.id, replayed: false };
-      }
-      throw new Error(`unexpected RPC in PagePeek test: ${contract.name}`);
+describe("paseo-native-hooks toggleSpaceCockpit P0 fix", () => {
+  it("closes an already-open project-notes panel even when the workspace has active blockers", () => {
+    const close = vi.fn();
+    const open = vi.fn();
+    let headerButton: { button: { behavior: { kind: string; onPress?: () => void } } } | null = null;
+    const directory = {
+      ready: () => true,
+      get: () => undefined,
+      list: () => [{ id: "agent-1", workspaceId: "ws-blocked", status: "running", pending: [{ id: "perm-1" }], attention: "permission" }],
+      subscribe: () => () => undefined,
+      version: () => 1,
+      dispose: () => undefined,
     };
-
-    const setTitle = vi.fn();
-    const openScreen = vi.fn();
-    const openAgent = vi.fn();
-    const openDesignDialog = vi.fn(() => true);
-
-    // 1. Inspect ID_ROOT: renders AI Telemetry card, Subtasks tree, and Backlinks (Designs + Spaces).
-    const rootTree = track(mountWithQuery(createElement(PagePeekPanel, {
-      theme,
-      host: { id: "host-1", label: "Paseo" },
-      layout: { compact: false, platform: "web" },
-      workspaceId: "ws-current",
-      params: { entityType: "task", entityId: ID_ROOT, projectId: "__inbox__" },
-      revision: 1,
-      tab: { setTitle },
-      navigation: { openAgent, openWorkspace: vi.fn() },
-      openScreen,
-      services: { openDesignDialog },
-    } as never)));
-    await flush();
-
-    expect(setTitle).toHaveBeenCalledWith("顶层需求：重构工作区闭环");
-    const rootText = collectText(rootTree.root);
-    // Pinned properties: pool, workType, priority, status pills.
-    expect(rootText).toContain("核心平台");
-    expect(rootText).toContain("需求");
-    expect(rootText).toContain("高优先级");
-    expect(rootText).toContain("进行中");
-    // AI Telemetry card: autoSummary, snapshot goal, branch, headCommit, completed, verified, nextSteps, pitfalls, authorityRefs.
-    expect(rootText).toContain("AI 实时遥测");
-    expect(rootText).toContain("已完成核心树形模型与设计稿双向关联，正在补齐侧栏与单测");
-    expect(rootText).toContain("打通 Space Cockpit 与 Page Peek 端到端闭环");
-    expect(rootText).toContain("feat/cockpit-v2");
-    expect(rootText).toContain("abc1234");
-    expect(rootText).toContain("完成 buildWorkTree 与 Rollup 统计");
-    expect(rootText).toContain("核心树结构单测全部通过");
-    expect(rootText).toContain("补齐 PagePeek 遥测卡单测");
-    expect(rootText).toContain("禁止启动期多发 prompts.read");
-    expect(rootText).toContain("client/space-cockpit.tsx");
-    // Subtasks tree & Rollup progress (3 descendants, 1 done -> 1/3 · 33%).
-    expect(rootText).toContain("子任务树");
-    expect(rootText).toContain("1/3 · 33%");
-    expect(rootText).toContain("子任务：重构底栏胶囊");
-    expect(rootText).toContain("孙任务：消除启动冗余 RPC");
-    // Backlinks: linked designs and linked Spaces.
-    expect(rootText).toContain("关联实体");
-    expect(rootText).toContain("关联设计稿");
-    expect(rootText).toContain("系统架构图");
-    expect(rootText).toContain("关联会话窗口");
-    expect(rootText).toContain("当前工作窗口");
-
-    // Clicking headCommit opens paseo/commit-diff beside; clicking local file opens paseo/file beside.
-    await pressByLabel(rootTree.root, "查看提交 abc1234 变更");
-    expect(harness.wsLayoutOpen).toHaveBeenCalledWith(
-      { panelId: "paseo/commit-diff", params: { sha: "abc1234567890" } },
-      { placement: { type: "beside" } },
-    );
-    await pressByLabel(rootTree.root, "打开文件 client/space-cockpit.tsx");
-    expect(harness.wsLayoutOpen).toHaveBeenCalledWith(
-      { panelId: "paseo/file", params: { path: "client/space-cockpit.tsx" } },
-      { placement: { type: "beside" } },
-    );
-    // Clicking linked design opens design dialog.
-    await pressByLabel(rootTree.root, "系统架构图");
-    expect(openDesignDialog).toHaveBeenCalledWith(ID_ROOT);
-
-    // 2. Inspect ID_GRANDCHILD: renders full ancestor breadcrumb chain (核心平台 / 顶层需求 / 子任务 / 孙任务) and retargets in place on click.
-    harness.wsLayoutOpen.mockClear();
-    const deepTree = track(mountWithQuery(createElement(PagePeekPanel, {
-      theme,
-      host: { id: "host-1", label: "Paseo" },
-      layout: { compact: false, platform: "web" },
-      workspaceId: "ws-current",
-      params: { entityType: "task", entityId: ID_GRANDCHILD, projectId: "__inbox__" },
-      revision: 2,
-      tab: { setTitle },
-      navigation: { openAgent, openWorkspace: vi.fn() },
-      openScreen,
-      services: { openDesignDialog },
-    } as never)));
-    await flush();
-
-    const deepText = collectText(deepTree.root);
-    expect(deepText).toContain("核心平台");
-    expect(deepText).toContain("顶层需求：重构工作区闭环");
-    expect(deepText).toContain("子任务：重构底栏胶囊");
-    expect(deepText).toContain("孙任务：消除启动冗余 RPC");
-
-    // Clicking ancestor breadcrumb retargets page-peek in the focused slot.
-    await pressByLabel(deepTree.root, "顶层需求：重构工作区闭环", 0);
-    expect(harness.wsLayoutOpen).toHaveBeenCalledWith(
-      { panelId: "page-peek", params: { entityType: "task", entityId: ID_ROOT, projectId: "__inbox__" } },
-      { placement: { type: "focused" }, intent: "reveal" },
-    );
-  });
-
-  it("filters __inbox__ out of repos, renders only one parent banner, inherits parent projectId, and binds parent Space (never host Space) when creating subtasks", async () => {
-    const createdSubtaskId = "00000000-0000-4000-8000-000000000088";
-    const orphanTaskId = "00000000-0000-4000-8000-000000000077";
-    const otherTask: SpaceInboxTask = {
-      projectId: "proj-growth",
-      itemId: ID_OTHER_TASK,
-      parentId: null,
-      title: "增长实验：AB 漏斗埋点",
-      body: "补充漏斗关键节点上报。",
-      status: "doing",
-      workType: "requirement",
-      priority: "normal",
-      pinned: false,
-      poolId: "pool-growth",
-      repoId: null,
-      revision: 1,
-      autoSummary: "已完成曝光与点击埋点对齐",
-      snapshot: null,
-      lastActor: "reconciler",
-      hasUndo: false,
-      designRefs: [],
-      createdAt: "2026-12-24T00:00:00.000Z",
-      updatedAt: "2026-12-25T09:30:00.000Z",
-    };
-    const orphanTask: SpaceInboxTask = {
-      ...otherTask,
-      projectId: "proj-orphan",
-      itemId: orphanTaskId,
-      title: "未绑窗口的独立任务",
-    };
-    const inbox = makeSampleInbox();
-    inbox.spaces[1]!.linkedTasks = [otherTask];
-    const boardItems = toBoardItems([...makeSampleTasks(), otherTask, orphanTask]);
-
-    harness.rpcHandler = async (contract, input) => {
-      if (contract.name === "project-notes.dashboard") {
-        return {
-          unchanged: false,
-          projects: [
-            { id: "__inbox__", name: "收集箱", path: "", retired: false },
-            { id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false },
-          ],
-          boards: [{ projectId: "__inbox__", revision: 10, items: boardItems }],
-        };
-      }
-      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
-      if (contract.name === "project-notes.space.inbox") return inbox;
-      if (contract.name === "project-notes.design-status") return {};
-      if (contract.name === "project-notes.launch-options") return { projects: [], project: null, providers: [], agents: [] };
-      if (contract.name === "project-notes.write") {
-        const req = input as { projectId: string };
-        return { board: { projectId: req.projectId, revision: 15, items: boardItems }, itemId: createdSubtaskId, replayed: false };
-      }
-      if (contract.name === "project-notes.bind-workspace") {
-        const req = input as { workspaceId: string };
-        return { launchId: "launch-sub-1", itemId: createdSubtaskId, stage: "started", workspaceId: req.workspaceId, agentId: null, error: null, at: "2026-12-25T10:30:00.000Z" };
-      }
-      throw new Error(`unexpected RPC in PagePeek subtask test: ${contract.name}`);
-    };
-
-    // Case A: Host Space is ws-current, peeking task linked to ws-other in projectId="proj-growth".
-    const otherTree = track(mountWithQuery(createElement(PagePeekPanel, {
-      theme,
-      host: { id: "host-1", label: "Paseo" },
-      layout: { compact: false, platform: "web" },
-      workspaceId: "ws-current",
-      params: { entityType: "task", entityId: ID_OTHER_TASK, projectId: "proj-growth" },
-      revision: 1,
-      tab: { setTitle: vi.fn() },
-      navigation: { openAgent: vi.fn(), openWorkspace: vi.fn() },
+    const client = {
+      paseo: {},
+      rpc: vi.fn(async () => ({})),
       openScreen: vi.fn(),
-    } as never)));
-    await flush();
-
-    await pressByLabel(otherTree.root, "子任务");
-    await flush();
-
-    const modal = otherTree.root.findByType("Modal" as never);
-    // Deduplicated parent banner: Sheet top banner present, no duplicate editor-parent-banner inside EditorForm.
-    expect(collectText(modal)).toContain("上级任务：增长实验：AB 漏斗埋点");
-    expect(modal.findAll(node => node.props.testID === "editor-parent-banner")).toHaveLength(0);
-
-    // Repo list excludes __inbox__.
-    await pressByLabel(modal, "选择代码仓库");
-    const repoText = collectText(modal);
-    expect(repoText).toContain("paseo-project-notes");
-    expect(repoText).not.toContain("收集箱");
-
-    const titleInput = modal.findAllByType("TextInput" as never)[0]!;
-    await act(async () => {
-      titleInput.props.onChangeText("跨窗子任务 A");
-    });
-    await pressByLabel(modal, "创建");
-    await flush();
-
-    const writeCall = harness.rpcCalls.find(call => call.name === "project-notes.write");
-    expect(writeCall?.input).toMatchObject({
-      projectId: "proj-growth",
-      operation: {
-        type: "create",
-        fields: {
-          title: "跨窗子任务 A",
-          parentId: ID_OTHER_TASK,
-          repoId: "__none__",
-        },
-      },
-    });
-    const bindCall = harness.rpcCalls.find(call => call.name === "project-notes.bind-workspace");
-    expect(bindCall?.input).toEqual({
-      itemId: createdSubtaskId,
-      sourceProjectId: "proj-growth",
-      workspaceId: "ws-other",
-      agentId: "agent-other",
-    });
-
-    // Case B: Host Space is ws-current, peeking task NOT linked to any Space -> must NOT call bindWorkspace at all!
-    harness.rpcCalls.length = 0;
-    const orphanTree = track(mountWithQuery(createElement(PagePeekPanel, {
-      theme,
-      host: { id: "host-1", label: "Paseo" },
-      layout: { compact: false, platform: "web" },
-      workspaceId: "ws-current",
-      params: { entityType: "task", entityId: orphanTaskId, projectId: "proj-orphan" },
-      revision: 2,
-      tab: { setTitle: vi.fn() },
-      navigation: { openAgent: vi.fn(), openWorkspace: vi.fn() },
-      openScreen: vi.fn(),
-    } as never)));
-    await flush();
-
-    await pressByLabel(orphanTree.root, "子任务");
-    await flush();
-    const orphanModal = orphanTree.root.findByType("Modal" as never);
-    const orphanTitleInput = orphanModal.findAllByType("TextInput" as never)[0]!;
-    await act(async () => {
-      orphanTitleInput.props.onChangeText("无归属窗口的子任务");
-    });
-    await pressByLabel(orphanModal, "创建");
-    await flush();
-
-    expect(harness.rpcCalls.find(call => call.name === "project-notes.write")?.input).toMatchObject({
-      projectId: "proj-orphan",
-      operation: {
-        type: "create",
-        fields: { title: "无归属窗口的子任务", parentId: orphanTaskId },
-      },
-    });
-    expect(harness.rpcCalls.filter(call => call.name === "project-notes.bind-workspace")).toHaveLength(0);
-  });
-
-  it("targets exact design via openScreen in entityType=design mode without falling back to host latest design", async () => {
-    harness.rpcHandler = async contract => {
-      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [] };
-      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
-      if (contract.name === "project-notes.space.inbox") return makeSampleInbox();
-      throw new Error(`unexpected RPC: ${contract.name}`);
+      workspaceLayout: vi.fn(() => ({
+        get: () => ({ tabs: [{ id: "tab-cockpit", panelId: "project-notes" }] }),
+        open,
+        close,
+      })),
+      addHeaderButton: vi.fn((entry: typeof headerButton) => {
+        headerButton = entry;
+        return { update: vi.fn(), remove: vi.fn() };
+      }),
     };
-    const openScreen = vi.fn();
-    const openLatestDesignDialog = vi.fn(() => true);
-    const tree = track(mountWithQuery(createElement(PagePeekPanel, {
-      theme,
-      host: { id: "host-1", label: "Paseo" },
-      layout: { compact: false, platform: "web" },
-      workspaceId: "ws-current",
-      params: { entityType: "design", entityId: "dsn-11111111/legacy-v1", slug: "legacy-v1" },
-      revision: 1,
-      tab: { setTitle: vi.fn() },
-      navigation: { openAgent: vi.fn(), openWorkspace: vi.fn() },
-      openScreen,
-      services: { openLatestDesignDialog },
-    } as never)));
-    await flush();
-
-    await pressByLabel(tree.root, "打开画布");
-    expect(openScreen).toHaveBeenCalledWith({
-      screenId: "notes",
-      params: {
-        view: "design",
-        design: "dsn-11111111/legacy-v1",
-        slug: "legacy-v1",
-      },
+    const stop = contributeNativeHooks(client as unknown as PluginClientContext, {
+      services: { directory } as never,
     });
-    expect(openLatestDesignDialog).not.toHaveBeenCalled();
+    expect(headerButton).not.toBeNull();
+    // Even if blockers exist, pressing the hub button when project-notes is already open MUST close it.
+    headerButton!.button.behavior.onPress?.();
+    expect(close).toHaveBeenCalledWith("tab-cockpit");
+    expect(open).not.toHaveBeenCalled();
+    stop();
   });
 });
 

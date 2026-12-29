@@ -9,7 +9,6 @@ import { getClientChunk } from "./shared/ui-chunk";
 import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
-import { pagePeekParamsSchema, type PagePeekParams } from "./shared/space-checklist";
 import { contributePromptPills } from "./client/composer-pills";
 import { contributeNativeHooks } from "./client/paseo-native-hooks";
 import { notesAttachmentSource } from "./shared/composer-boot";
@@ -17,7 +16,15 @@ import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { ChatNoteFooter, disposeDialogQueryClient } from "./client/chat-footer";
 import { ProjectTreeSidebarView } from "./client/sidebar-view";
-import { hasSpaceDialogHost, openDesignDialog as openBootDesignDialog, openLatestDesignDialog as openBootLatestDesignDialog } from "./client/design-popover";
+import {
+  closeDesignDialog,
+  hasSpaceDialogHost,
+  openDesignDialog as openBootDesignDialog,
+  openLatestDesignDialog as openBootLatestDesignDialog,
+  openTaskDialog as openBootTaskDialog,
+} from "./client/design-popover";
+import { disposeDesignCanvasViewSlots } from "./client/design-canvas-view";
+import { disposeCanvasChunkCache } from "./client/canvas/load-canvas-chunk";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
@@ -27,11 +34,8 @@ import type { AgentDirectory } from "./client/agent-directory";
 import type { NotesServices } from "./client/board-controller";
 
 type ResidentServices = NotesServices & {
-  openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
-  getCockpitTabHint?: (workspaceId: string) => { tab: "space" | "global"; seq: number; at?: number } | null;
-  consumeCockpitTabHint?: (workspaceId: string) => { tab: "space" | "global"; seq: number; at?: number } | null;
-  subscribeCockpitTab?: (listener: () => void) => () => void;
 };
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
@@ -82,51 +86,10 @@ export default function contribute(client: PluginClientContext) {
     text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
 
-  // Lightweight cross-chunk tab routing bridge for `services.openCockpit(workspaceId, tab)`.
-  const COCKPIT_HINT_TTL_MS = 15_000;
-  let cockpitHintSeq = 0;
-  const cockpitHints = new Map<string, { tab: "space" | "global"; seq: number; at: number }>();
-  const cockpitListeners = new Set<() => void>();
-
-  const readFreshCockpitHint = (workspaceId: string, consume: boolean): { tab: "space" | "global"; seq: number; at: number } | null => {
-    const entry = cockpitHints.get(workspaceId);
-    if (!entry) return null;
-    if (Date.now() - entry.at > COCKPIT_HINT_TTL_MS) {
-      cockpitHints.delete(workspaceId);
-      return null;
-    }
-    if (consume) cockpitHints.delete(workspaceId);
-    return entry;
-  };
-
-  const openPagePeek = (workspaceId: string, params: PagePeekParams): boolean => {
-    if (!workspaceId || typeof client.workspaceLayout !== "function") return false;
-    try {
-      const layout = client.workspaceLayout(workspaceId);
-      const state = typeof layout.get === "function" ? layout.get() : null;
-      const hasSidePane = (state?.panes?.length ?? 0) >= 2 || Boolean(
-        state?.tabs?.some(
-          tab =>
-            tab.panelId === "page-peek"
-            || tab.panelId.endsWith("/page-peek")
-            || tab.panelId === "project-notes"
-            || tab.panelId.endsWith("/project-notes"),
-        ),
-      );
-      layout.open(
-        { panelId: "page-peek", params },
-        { placement: { type: hasSidePane ? "focused" : "beside" }, intent: "reveal" },
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   const openCockpit = (workspaceId: string, tab?: "space" | "global"): void => {
-    if (workspaceId && tab) {
-      cockpitHints.set(workspaceId, { tab, seq: ++cockpitHintSeq, at: Date.now() });
-      for (const listener of [...cockpitListeners]) listener();
+    if (tab === "global") {
+      client.openScreen({ screenId: "notes", params: { view: "spaces" } });
+      return;
     }
     try {
       if (workspaceId && typeof client.workspaceLayout === "function") {
@@ -143,23 +106,21 @@ export default function contribute(client: PluginClientContext) {
     directory: createAgentDirectory(client.paseo),
     quick: createQuickStore(client),
     openDesignDialog: (itemId: string, agentId?: string) => {
-      if (!hasSpaceDialogHost()) return false;
+      if (!hasSpaceDialogHost({ kind: "design", agentId })) return false;
       openBootDesignDialog(itemId, agentId);
       return true;
     },
     openLatestDesignDialog: (workspaceId: string, agentId?: string, itemId?: string) => {
-      if (!hasSpaceDialogHost()) return false;
+      if (!hasSpaceDialogHost({ kind: "latest-design", workspaceId, agentId })) return false;
       openBootLatestDesignDialog(workspaceId, agentId, itemId);
       return true;
     },
-    openPagePeek,
-    openCockpit,
-    getCockpitTabHint: (workspaceId: string) => readFreshCockpitHint(workspaceId, false),
-    consumeCockpitTabHint: (workspaceId: string) => readFreshCockpitHint(workspaceId, true),
-    subscribeCockpitTab: (listener: () => void) => {
-      cockpitListeners.add(listener);
-      return () => { cockpitListeners.delete(listener); };
+    openTaskDialog: (itemId: string, agentId?: string) => {
+      if (!hasSpaceDialogHost({ kind: "task", agentId })) return false;
+      openBootTaskDialog(itemId, agentId);
+      return true;
     },
+    openCockpit,
   };
 
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
@@ -169,7 +130,6 @@ export default function contribute(client: PluginClientContext) {
   const NotesSurface = withServices(lazy("notes"));
   const PromptScreen = lazyPrompt("prompts");
   const NotesWorkspacePanel = withServices(lazy("project-notes"));
-  const PagePeekWorkspacePanel = withServices(lazy("page-peek"));
 
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
@@ -192,7 +152,7 @@ export default function contribute(client: PluginClientContext) {
       id: "project-tree",
       title: t("boot.sidebarTreeTitle"),
       description: t("boot.sidebarTreeDescription"),
-      Component: props => <ProjectTreeSidebarView {...props} client={client} directory={services.directory} />,
+      Component: props => <ProjectTreeSidebarView {...props} client={client} directory={services.directory} services={services} />,
     })));
   }
 
@@ -201,32 +161,21 @@ export default function contribute(client: PluginClientContext) {
     Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} services={services} />,
   }));
 
-  // Right-split Space Cockpit workspace panel.
+  // Right-split Current Space panel.
   own(client.addWorkspacePanel({
     id: "project-notes",
     title: t("boot.name"),
-    icon: "NotebookPen",
+    icon: "ListChecks",
     minWidth: 360,
     locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"],
     Component: NotesWorkspacePanel,
-  }));
-
-  // Paseo 0.22 native single-slot Side Peek workspace panel (omits `identity` for in-place tab reuse).
-  safeOwn("page-peek-panel", () => client.addWorkspacePanel({
-    id: "page-peek",
-    title: t("boot.pagePeekTitle"),
-    icon: "FileText",
-    minWidth: 360,
-    locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"],
-    params: pagePeekParamsSchema,
-    Component: PagePeekWorkspacePanel,
   }));
 
   // Paseo 0.22 native actions: exposed in Settings → Shortcuts and bound directly to Command Center items.
   own(i18n.localized(() => [
     client.addAction({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", run({ openScreen }) { openScreen({ screenId: "notes" }); } }),
     client.addCommandCenterItem({ id: "open-notes", action: "open-notes", keywords: ["notes", "tasks", "prompts", "ideas", t("boot.keywordBrand"), t("boot.keywordNotes")] }),
-    client.addAction({ id: "open-project-notes", title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", run({ workspaceLayout }) { workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } }); } }),
+    client.addAction({ id: "open-project-notes", title: t("boot.openProjects"), icon: "ListChecks", context: "workspace", run({ workspaceLayout }) { workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } }); } }),
     client.addCommandCenterItem({ id: "open-project-notes", action: "open-project-notes", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")] }),
     client.addAction({ id: "open-prompts", title: t("boot.promptsTitle"), icon: "Terminal", context: "agent", run({ agent, openScreen }) { openScreen({ screenId: "prompts", params: { agentId: agent.id } }); } }),
     client.addCommandCenterItem({ id: "open-prompts", action: "open-prompts", keywords: ["prompt", "prompts", t("boot.promptsTitle")] }),
@@ -247,8 +196,6 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     if (stopped) return;
     stopped = true;
-    cockpitHints.clear();
-    cockpitListeners.clear();
     const failures: unknown[] = [];
     for (const remove of [
       pills.stop,
@@ -257,6 +204,9 @@ export default function contribute(client: PluginClientContext) {
       () => (lazy as { dispose?: () => void }).dispose?.(),
       () => (lazyPrompt as { dispose?: () => void }).dispose?.(),
       () => quickChunk.dispose?.(),
+      () => closeDesignDialog?.(),
+      () => disposeDesignCanvasViewSlots?.(),
+      () => disposeCanvasChunkCache?.(),
       () => clearCachedChunkTexts(),
       () => resetPromptCache(),
       () => disposeDialogQueryClient(),

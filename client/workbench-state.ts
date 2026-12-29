@@ -1,12 +1,12 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import type { BoardItem } from "../shared/schema";
+import type { BoardItem, NoteKind } from "../shared/schema";
 import { readPref, writePref } from "./prefs";
 
-export type WorkbenchView = "tree" | "board" | "inbox" | "designs";
+export type WorkbenchView = "tree" | "board" | "inbox" | "designs" | "spaces";
 export type WorkbenchBoardLayout = "kanban" | "list";
 export type WorkbenchWorkType = NonNullable<BoardItem["workType"]>;
 
-/** Single source of truth for per-host workbench state, persisted safely across view switches and reloads. */
+/** Single source of truth for per-host workbench state: persistent view/filters plus ephemeral session state. */
 export interface WorkbenchState {
   view: WorkbenchView;
   poolId: string | null;
@@ -20,7 +20,15 @@ export interface WorkbenchState {
   treeCollapsedIds: string[];
   treeCollapsedGroupIds: string[];
   filterBarOpen: boolean;
+  /** Session-only search query (never persisted to storage). */
+  search: string;
+  /** Session-only trash visibility toggle (never persisted to storage). */
+  includeTrash: boolean;
+  /** Session-only note kind filter (never persisted to storage). */
+  kind: NoteKind | "all";
 }
+
+type PersistedWorkbenchState = Omit<WorkbenchState, "search" | "includeTrash" | "kind">;
 
 export const WORKBENCH_STORAGE_PREFIX = "paseo-project-notes.workbench.v2.";
 export const MAX_COLLAPSED_NODE_IDS = 200;
@@ -39,6 +47,9 @@ export const DEFAULT_WORKBENCH_STATE: Readonly<WorkbenchState> = {
   treeCollapsedIds: [],
   treeCollapsedGroupIds: [],
   filterBarOpen: true,
+  search: "",
+  includeTrash: false,
+  kind: "all",
 };
 
 export function defaultWorkbenchState(): WorkbenchState {
@@ -53,7 +64,7 @@ export function workbenchStorageKey(hostId: string): string {
   return `${WORKBENCH_STORAGE_PREFIX}${hostId || "default"}`;
 }
 
-/** Maps URL/screen params (including legacy `"task"`, `"idea"`, `"design"`) to one of the 4 workbench views. */
+/** Maps URL/screen params (including legacy `"task"`, `"idea"`, `"design"`, `"global"`, `"cockpit"`) to one of the 5 workbench views. */
 export function normalizeWorkbenchView(raw?: string | null): WorkbenchView | null {
   switch (raw) {
     case "tree":
@@ -67,6 +78,10 @@ export function normalizeWorkbenchView(raw?: string | null): WorkbenchView | nul
     case "design":
     case "designs":
       return "designs";
+    case "spaces":
+    case "global":
+    case "cockpit":
+      return "spaces";
     default:
       return null;
   }
@@ -83,10 +98,10 @@ function capUniqueIds(ids: readonly unknown[], limit: number): string[] {
   return out.length > limit ? out.slice(out.length - limit) : out;
 }
 
-function sanitizeWorkbenchState(raw: unknown): Partial<WorkbenchState> {
+function sanitizeWorkbenchState(raw: unknown): Partial<PersistedWorkbenchState> {
   if (typeof raw !== "object" || raw === null) return {};
   const record = raw as Record<string, unknown>;
-  const next: Partial<WorkbenchState> = {};
+  const next: Partial<PersistedWorkbenchState> = {};
   const view = typeof record.view === "string" ? normalizeWorkbenchView(record.view) : null;
   if (view) next.view = view;
   if (record.poolId === null || typeof record.poolId === "string") next.poolId = record.poolId;
@@ -106,8 +121,8 @@ function sanitizeWorkbenchState(raw: unknown): Partial<WorkbenchState> {
 }
 
 /** One-time read migration from legacy v1 keys (`project-notes.workbench.<hostId>`, `project-notes.view.<hostId>`). */
-function readLegacyFallback(hostId: string): Partial<WorkbenchState> {
-  const out: Partial<WorkbenchState> = {};
+function readLegacyFallback(hostId: string): Partial<PersistedWorkbenchState> {
+  const out: Partial<PersistedWorkbenchState> = {};
   try {
     const rawView = readPref(`project-notes.view.${hostId}`).value;
     if (rawView) {
@@ -141,9 +156,26 @@ function readPersistedWorkbench(hostId: string): WorkbenchState {
   return { ...base, ...readLegacyFallback(hostId) };
 }
 
+function toPersistedSnapshot(state: WorkbenchState): PersistedWorkbenchState {
+  return {
+    view: state.view,
+    poolId: state.poolId,
+    needsOnly: state.needsOnly,
+    workType: state.workType,
+    priority: state.priority,
+    boardLayout: state.boardLayout,
+    boardFlatMode: state.boardFlatMode,
+    treeIncludeInbox: state.treeIncludeInbox,
+    treeGroupByPool: state.treeGroupByPool,
+    treeCollapsedIds: state.treeCollapsedIds,
+    treeCollapsedGroupIds: state.treeCollapsedGroupIds,
+    filterBarOpen: state.filterBarOpen,
+  };
+}
+
 function persistWorkbench(hostId: string, state: WorkbenchState): void {
   try {
-    writePref(workbenchStorageKey(hostId), JSON.stringify(state));
+    writePref(workbenchStorageKey(hostId), JSON.stringify(toPersistedSnapshot(state)));
   } catch {
     /* storage unavailable: in-memory copy remains authoritative for this session */
   }
@@ -156,7 +188,7 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
-function sameWorkbenchState(a: WorkbenchState, b: WorkbenchState): boolean {
+function samePersistedState(a: WorkbenchState, b: WorkbenchState): boolean {
   return a.view === b.view
     && a.poolId === b.poolId
     && a.needsOnly === b.needsOnly
@@ -171,6 +203,13 @@ function sameWorkbenchState(a: WorkbenchState, b: WorkbenchState): boolean {
     && sameStringArray(a.treeCollapsedGroupIds, b.treeCollapsedGroupIds);
 }
 
+function sameWorkbenchState(a: WorkbenchState, b: WorkbenchState): boolean {
+  return samePersistedState(a, b)
+    && a.search === b.search
+    && a.includeTrash === b.includeTrash
+    && a.kind === b.kind;
+}
+
 export interface WorkbenchStateStore {
   readonly hostId: string;
   readonly lastPersistedRaw: () => string | null;
@@ -178,6 +217,7 @@ export interface WorkbenchStateStore {
   subscribe(listener: () => void): () => void;
   patch(partial: Partial<WorkbenchState>): void;
   switchView(view: WorkbenchView): void;
+  setSearch(value: string): void;
   resetFilters(): void;
   toggleCollapsedNode(id: string): void;
   setCollapsedNodes(ids: readonly string[]): void;
@@ -206,9 +246,12 @@ export function createWorkbenchStore(hostId: string, initial?: Partial<Workbench
       treeCollapsedGroupIds: capUniqueIds(next.treeCollapsedGroupIds, MAX_COLLAPSED_GROUP_IDS),
     };
     if (sameWorkbenchState(state, normalized)) return;
+    const persistedChanged = !samePersistedState(state, normalized);
     state = normalized;
-    persistWorkbench(key, state);
-    lastRaw = readPref(workbenchStorageKey(key)).value;
+    if (persistedChanged) {
+      persistWorkbench(key, state);
+      lastRaw = readPref(workbenchStorageKey(key)).value;
+    }
     for (const listener of listeners) listener();
   };
 
@@ -227,8 +270,11 @@ export function createWorkbenchStore(hostId: string, initial?: Partial<Workbench
       // Strictly preserves poolId, needsOnly, workType, priority, layout, and tree collapsed state.
       commit({ ...state, view });
     },
+    setSearch(value) {
+      commit({ ...state, search: value });
+    },
     resetFilters() {
-      commit({ ...state, poolId: null, needsOnly: false, workType: null, priority: null });
+      commit({ ...state, poolId: null, needsOnly: false, workType: null, priority: null, includeTrash: false, kind: "all" });
     },
     toggleCollapsedNode(id) {
       if (!id) return;
@@ -296,6 +342,7 @@ export function useWorkbenchState(hostId: string) {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const patch = useCallback((partial: Partial<WorkbenchState>) => store.patch(partial), [store]);
   const switchView = useCallback((view: WorkbenchView) => store.switchView(view), [store]);
+  const setSearch = useCallback((value: string) => store.setSearch(value), [store]);
   const resetFilters = useCallback(() => store.resetFilters(), [store]);
   const toggleCollapsedNode = useCallback((id: string) => store.toggleCollapsedNode(id), [store]);
   const setCollapsedNodes = useCallback((ids: readonly string[]) => store.setCollapsedNodes(ids), [store]);
@@ -306,10 +353,11 @@ export function useWorkbenchState(hostId: string) {
     store,
     patch,
     switchView,
+    setSearch,
     resetFilters,
     toggleCollapsedNode,
     setCollapsedNodes,
     toggleCollapsedGroup,
     setCollapsedGroups,
-  }), [state, store, patch, switchView, resetFilters, toggleCollapsedNode, setCollapsedNodes, toggleCollapsedGroup, setCollapsedGroups]);
+  }), [state, store, patch, switchView, setSearch, resetFilters, toggleCollapsedNode, setCollapsedNodes, toggleCollapsedGroup, setCollapsedGroups]);
 }

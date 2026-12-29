@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import type { Command } from "commander";
 import { z } from "zod";
 import { AdminService, getAdminSchemaManifest } from "./admin-service";
 import { runMcpStdio } from "./mcp-stdio";
@@ -16,6 +17,207 @@ import { UI_TOKEN_THEMES, uiTokenThemeSchema } from "../shared/admin-contract";
 import { statusSchema, workTypeSchema } from "../shared/schema";
 import { poolColorSchema } from "../shared/taxonomy-schema";
 import { t } from "../shared/text";
+
+export interface CliOptionSpec {
+  readonly values?: readonly string[];
+  readonly multiValues?: readonly string[];
+  readonly flags?: readonly string[];
+}
+
+export interface CliSubcommandSpec extends CliOptionSpec {
+  readonly name: string;
+  readonly aliases?: readonly string[];
+  readonly subcommands?: readonly CliSubcommandSpec[];
+  readonly defaultSubcommand?: string;
+}
+
+export const ADMIN_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
+  {
+    name: "setup",
+    flags: ["install-skill"],
+  },
+  {
+    name: "overview",
+    values: ["scope", "workspace"],
+  },
+  {
+    name: "migrate",
+    flags: ["dry-run", "apply"],
+  },
+  {
+    name: "reconcile",
+    values: ["workspace"],
+    flags: ["all", "dry-run", "apply"],
+  },
+  {
+    name: "meta",
+    subcommands: [
+      { name: "schema" },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "mcp",
+    values: ["workspace"],
+  },
+  {
+    name: "project",
+    defaultSubcommand: "ls",
+    subcommands: [
+      { name: "ls", aliases: ["list"], values: ["query", "workspace"] },
+      { name: "show", values: ["id", "project", "pool", "workspace"] },
+      { name: "create", values: ["name", "title", "color", "repos", "workspace"] },
+      { name: "update", values: ["id", "name", "title", "color", "repos", "workspace"] },
+      { name: "delete", values: ["id", "workspace"] },
+      { name: "ensure-space", values: ["workspace", "pool", "project", "name", "title", "color", "repos", "confidence", "reason"] },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "task",
+    defaultSubcommand: "ls",
+    subcommands: [
+      {
+        name: "ls",
+        aliases: ["list"],
+        values: ["pool", "project", "status", "work-type", "workspace", "query", "limit"],
+        flags: ["all", "include-done", "trash"],
+      },
+      { name: "show", values: ["id", "workspace"], flags: ["history"] },
+      {
+        name: "create",
+        aliases: ["add"],
+        values: [
+          "title", "body", "body-file", "parent", "pool", "project", "repo",
+          "status", "work-type", "priority", "due", "tags", "auto-summary",
+          "link-design", "request-id", "workspace",
+        ],
+        flags: ["high", "pinned", "no-bind-space"],
+      },
+      {
+        name: "update",
+        values: [
+          "id", "title", "body", "body-file", "parent", "pool", "project", "repo",
+          "status", "work-type", "auto-summary", "due", "tags", "request-id", "workspace",
+        ],
+        flags: ["no-parent", "high", "normal", "pinned", "no-pinned", "no-due", "force"],
+      },
+      { name: "status", values: ["id", "status", "auto-summary", "request-id", "workspace"], flags: ["force"] },
+      { name: "done", values: ["id", "auto-summary", "request-id", "workspace"], flags: ["force"] },
+      {
+        name: "reparent",
+        values: ["id", "parent", "target-sibling", "request-id", "workspace"],
+        flags: ["no-parent", "promote", "demote"],
+      },
+      { name: "delete", values: ["id", "request-id", "workspace"] },
+      { name: "restore", values: ["id", "request-id", "workspace"] },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "idea",
+    defaultSubcommand: "ls",
+    subcommands: [
+      { name: "ls", aliases: ["list"], values: ["pool", "project", "query", "limit", "workspace"], flags: ["trash"] },
+      { name: "show", values: ["id", "workspace"] },
+      {
+        name: "add",
+        aliases: ["create"],
+        values: ["title", "body", "body-file", "pool", "project", "tags", "request-id", "workspace"],
+        flags: ["high", "pinned"],
+      },
+      { name: "archive", values: ["id", "workspace"] },
+      { name: "to-task", values: ["id", "pool", "project", "work-type", "workspace"], flags: ["keep-idea"] },
+      {
+        name: "to-design",
+        values: ["id", "archetype", "slug", "pool", "project", "workspace"],
+        flags: ["no-bind-space", "keep-idea"],
+      },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "prompt",
+    defaultSubcommand: "ls",
+    subcommands: [
+      { name: "ls", aliases: ["list"], values: ["query", "workspace"] },
+      { name: "show", values: ["id", "workspace"] },
+      {
+        name: "create",
+        aliases: ["add"],
+        values: ["title", "body", "body-file", "tags", "request-id", "workspace"],
+        flags: ["pinned"],
+      },
+      {
+        name: "update",
+        values: ["id", "title", "body", "body-file", "tags", "workspace"],
+        flags: ["pinned", "no-pinned"],
+      },
+      { name: "render", values: ["id", "workspace"], multiValues: ["var"] },
+      { name: "delete", values: ["id", "workspace"] },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "design",
+    defaultSubcommand: "ls",
+    subcommands: [
+      {
+        name: "ls",
+        aliases: ["list"],
+        values: ["pool", "project", "lifecycle", "archetype", "task", "workspace", "query", "limit"],
+        flags: ["unlinked", "all", "include-archived"],
+      },
+      { name: "show", values: ["design", "slug", "workspace"] },
+      {
+        name: "create",
+        values: ["slug", "title", "archetype", "theme", "body", "body-file", "pool", "project", "task", "workspace"],
+        flags: ["no-bind-space"],
+      },
+      { name: "check", values: ["design", "slug", "workspace"] },
+      { name: "submit-review", values: ["design", "slug", "reason", "commit", "branch", "task", "summary", "workspace"], flags: ["force"] },
+      { name: "start-revision", values: ["design", "slug", "reason", "commit", "branch", "task", "summary", "workspace"], flags: ["force"] },
+      { name: "implementing", values: ["design", "slug", "reason", "commit", "branch", "task", "summary", "workspace"], flags: ["force"] },
+      { name: "delivered", values: ["design", "slug", "reason", "commit", "branch", "task", "summary", "workspace"], flags: ["force"] },
+      { name: "archive", values: ["design", "slug", "reason", "commit", "branch", "task", "summary", "workspace"], flags: ["force"] },
+      { name: "unarchive", values: ["design", "slug", "reason", "commit", "branch", "task", "summary", "workspace"], flags: ["force"] },
+      { name: "rename", values: ["design", "title", "workspace"] },
+      { name: "share", values: ["design", "slug", "id", "title", "host", "port", "workspace"], flags: ["local"] },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "space",
+    defaultSubcommand: "ls",
+    subcommands: [
+      { name: "ls", aliases: ["list"], values: ["workspace"], flags: ["all", "include-archived"] },
+      { name: "show", values: ["workspace"] },
+      { name: "sync-designs", values: ["workspace", "task", "role"] },
+      { name: "help" },
+    ],
+  },
+  {
+    name: "link",
+    defaultSubcommand: "ls",
+    subcommands: [
+      { name: "ls", aliases: ["list"], values: ["relation", "from-type", "from", "to-type", "to", "workspace"] },
+      { name: "add", values: ["relation", "from-type", "from", "to-type", "to", "role", "workspace"] },
+      { name: "rm", aliases: ["remove", "unlink"], values: ["relation", "from-type", "from", "to-type", "to", "workspace"] },
+      { name: "help" },
+    ],
+  },
+];
+
+/** Registers every admin command and its scoped subcommand options onto a root Commander `Command`. */
+export function registerAdminCommands(
+  program: Command,
+  attach: (parent: Command, spec: CliSubcommandSpec, handler: (args: ParsedArgs) => Promise<void> | void) => void,
+  onAdminAction: (args: ParsedArgs) => Promise<void> | void,
+): void {
+  for (const spec of ADMIN_COMMAND_SPECS) {
+    attach(program, spec, onAdminAction);
+  }
+}
 
 export const ADMIN_COMMANDS = new Set([
   "overview",
@@ -83,24 +285,6 @@ export const ADMIN_FLAG_OPTIONS = [
 ] as const;
 
 const THEME_LIST = UI_TOKEN_THEMES.join("|");
-
-export const ADMIN_USAGE = `Management API CLI commands (v0.22+, all support --json):
-  notes setup [--install-skill] [--json]
-  notes overview [--scope context|all] [--workspace <id>] [--json]
-  notes project <ls|show|create|update|delete|ensure-space> [<projectId>] [--name <n>] [--color <c>] [--repos id1,id2] [--json]
-  notes task <ls|show|create|update|status|done|reparent|delete|restore> [--project <poolId>] [--parent <id>] [--work-type requirement|bug|chore] [--repo <id>] [--link-design <ref>] [--force] [--json]
-  notes idea <ls|show|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
-  notes prompt <ls|show|create|update|render|delete> [--var k=v] [--tags t1,t2] [--json]
-  notes design <ls|show|create|check|submit-review|start-revision|implementing|delivered|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme ${THEME_LIST}] [--project <poolId>] [--task <id>] [--workspace <id>] [--force] [--local] [--json]
-  notes space <ls|show|sync-designs> [<workspaceId>] [<taskId>] [--json]
-  notes link <ls|add|rm> [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--role primary|reference] [--json]
-  notes report <publish|list|stop|serve> [options]
-  notes migrate [--dry-run|--apply] [--json]
-  notes reconcile [--all|--workspace <id>] [--dry-run|--apply] [--json]
-  notes meta schema [--json]
-  notes mcp
-
-Run \`notes <command> --help\` for detailed usage of a specific command.`;
 
 const SUBCOMMAND_HELP: Record<string, string> = {
   setup: `Usage: notes setup [--install-skill] [--json]

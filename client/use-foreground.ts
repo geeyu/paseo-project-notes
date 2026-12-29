@@ -12,7 +12,15 @@ function readAppState(): typeof ReactNative.AppState | undefined {
 // One AppState subscription shared by every poller and animation of the plugin, instead of one per hook.
 let current = isForeground(readAppState()?.currentState);
 const listeners = new Set<() => void>();
-let subscription: { remove: () => void } | undefined;
+let subscription: { remove?: () => void } | undefined;
+
+function getSnapshot(): boolean {
+  if (!subscription) {
+    current = isForeground(readAppState()?.currentState);
+  }
+  return current;
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (!subscription) {
@@ -22,14 +30,16 @@ function subscribe(listener: () => void): () => void {
       subscription = appState.addEventListener("change", state => {
         const next = isForeground(state);
         if (next !== current) { current = next; for (const notify of listeners) notify(); }
-      });
+      }) ?? {};
     }
   }
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) { subscription?.remove(); subscription = undefined; }
+    if (!listeners.size) { subscription?.remove?.(); subscription = undefined; }
   };
 }
+
+/** True while the app is in the foreground. On web, React Native Web maps page visibility onto AppState. */
 export function useForeground(): boolean {
-  return useSyncExternalStore(subscribe, () => current, () => current);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { toneColor } from "../kit";
 import { FONT } from "./desktop-report";
+import { createPaletteSearcher } from "./palette-search";
 import type { WorkflowTranslate } from "./use-design-workflow";
 
 export interface CommandPaletteItem {
@@ -24,33 +25,9 @@ export interface DesktopCommandPaletteProps {
   onClose(): void;
 }
 
-function fuzzyScore(query: string, candidate: string): number {
-  const q = query.trim().toLowerCase();
-  if (!q) return 1;
-  const target = candidate.toLowerCase();
-  if (target === q) return 1000;
-  if (target.startsWith(q)) return 800;
-  const idx = target.indexOf(q);
-  if (idx >= 0) return 600 - Math.min(idx, 200);
-  // Token match (every space-separated token appears somewhere)
-  const tokens = q.split(/\s+/).filter(Boolean);
-  if (tokens.length > 1 && tokens.every((tok) => target.includes(tok))) {
-    return 450;
-  }
-  // Ordered subsequence match
-  let qi = 0;
-  let gapPenalty = 0;
-  for (let ti = 0; ti < target.length && qi < q.length; ti += 1) {
-    if (target[ti] === q[qi]) qi += 1;
-    else if (qi > 0) gapPenalty += 1;
-  }
-  if (qi === q.length) return Math.max(10, 260 - gapPenalty);
-  return 0;
-}
-
 /**
- * Global Cmd/Ctrl+K command palette: fuzzy-searches artboards, attached reports, decisions,
- * comments, workspace modes, and quick actions with ArrowUp/ArrowDown + Enter keyboard control.
+ * Global Cmd/Ctrl+K command palette: Fuse.js-powered search over artboards, attached reports,
+ * decisions, comments, workspace modes, and quick actions with ArrowUp/ArrowDown + Enter control.
  */
 export function DesktopCommandPalette({ theme, t, items, onClose }: DesktopCommandPaletteProps) {
   const { colors } = theme;
@@ -64,22 +41,8 @@ export function DesktopCommandPalette({ theme, t, items, onClose }: DesktopComma
   const inputRef = useRef<TextInput | null>(null);
   const executedRef = useRef(false);
 
-  const filtered = useMemo(() => {
-    const trimmed = query.trim();
-    if (!trimmed) return items;
-    const scored: Array<{ item: CommandPaletteItem; score: number }> = [];
-    for (const item of items) {
-      const titleScore = fuzzyScore(trimmed, item.title) * 2;
-      const metaScore = fuzzyScore(
-        trimmed,
-        [item.subtitle ?? "", item.badge ?? "", item.keywords ?? ""].join(" "),
-      );
-      const best = Math.max(titleScore, metaScore);
-      if (best > 0) scored.push({ item, score: best });
-    }
-    scored.sort((a, b) => b.score - a.score);
-    return scored.map((entry) => entry.item);
-  }, [items, query]);
+  const searcher = useMemo(() => createPaletteSearcher(items), [items]);
+  const filtered = useMemo(() => searcher.search(query), [searcher, query]);
 
   const visible = useMemo(() => filtered.slice(0, 60), [filtered]);
 
@@ -152,7 +115,7 @@ export function DesktopCommandPalette({ theme, t, items, onClose }: DesktopComma
             width: 560,
             maxWidth: "92%",
             maxHeight: "74%",
-            borderRadius: 14,
+            borderRadius: 12,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface1,
@@ -205,13 +168,13 @@ export function DesktopCommandPalette({ theme, t, items, onClose }: DesktopComma
             style={{
               paddingHorizontal: 6,
               paddingVertical: 2,
-              borderRadius: 5,
+              borderRadius: 6,
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
             }}
           >
-            <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>ESC</Text>
+            <Text style={{ color: muted, fontSize: 12, fontWeight: "600" }}>ESC</Text>
           </View>
         </View>
 
@@ -267,11 +230,11 @@ export function DesktopCommandPalette({ theme, t, items, onClose }: DesktopComma
                       style={{
                         paddingHorizontal: 6,
                         paddingVertical: 2,
-                        borderRadius: 5,
+                        borderRadius: 6,
                         backgroundColor: colors.surface2,
                       }}
                     >
-                      <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{item.badge}</Text>
+                      <Text style={{ color: muted, fontSize: 12, fontWeight: "600" }}>{item.badge}</Text>
                     </View>
                   ) : null}
                 </Pressable>

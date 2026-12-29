@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import packageJson from "../package.json";
 import {
   buildAdminSchemaPayload,
   type AdminDesignCheckInput,
@@ -42,7 +43,10 @@ import type { WorkspaceStateBus } from "./state-bus";
 import { BoardStore, defaultStorageRoot, PLUGIN_ID, pluginDataRoot } from "./store";
 import { TaxonomyStore } from "./taxonomy";
 
-export const PLUGIN_VERSION = "0.24.0";
+export const PLUGIN_VERSION =
+  typeof packageJson?.version === "string" && packageJson.version.trim().length > 0
+    ? packageJson.version.trim()
+    : "0.0.0";
 
 /**
  * Full agent-facing descriptions for the 12 core tools, shared identically by Paseo's in-session

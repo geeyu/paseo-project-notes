@@ -425,32 +425,13 @@ describe("workflow store state machine", () => {
 });
 
 describe("agent narrow tools", () => {
-  it("exposes the new tools and never exposes approve", () => {
+  it("exposes the narrow design tools and never exposes approve or duplicate design_create", () => {
     const tools = createDesignTools(() => 1_700_000_000_000);
     const names = tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["design_create", "design_add_decision", "design_record_change", "design_submit_review", "design_add_report"]));
+    expect(names).toEqual(expect.arrayContaining(["design_add_decision", "design_record_change", "design_submit_review", "design_add_report"]));
     expect(names.some((name) => /approve/i.test(name))).toBe(false);
-
-    const create = tools.find((tool) => tool.name === "design_create")!;
-    expect(create.description).toContain("find ~");
-    expect(create.description).toContain("note-<itemId>");
-    expect(create.description).toContain("Light / quick");
-    expect(create.description).toContain("Full feature / complex system");
-    expect(create.description).toContain("design_submit_review");
-    expect(create.input.safeParse({
-      slug: "checkout", title: "结算页", kind: "prototype",
-      stages: [{ id: "screens", title: "04 页面", kind: "ui", order: 0 }],
-      artboards: [{ id: "home", title: "首页", file: "home.html", width: 390, stageId: "screens" }],
-    }).success).toBe(false);
-    const parsed = create.input.parse({
-      slug: "checkout",
-      title: "结算页",
-      kind: "prototype",
-      overview: { goal: "缩短结算路径" },
-      stages: [{ id: "screens", title: "04 页面", kind: "screens", order: 0 }],
-      artboards: [{ id: "home", title: "首页", file: "home.html", width: 390, stageId: "screens", layout: "flow", viewport: "mobile" }],
-    });
-    expect(parsed).toMatchObject({ overview: { goal: "缩短结算路径" }, stages: [{ id: "screens" }] });
+    expect(names).not.toContain("design_create");
+    expect(names).not.toContain("design_check");
   });
 
   it("records decisions, changes, review submission and reports within permissions", async () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { paseoHome } from "./store";
 
@@ -34,14 +35,18 @@ export interface DaemonWorkspaceSnapshot {
 
 interface WorkspaceCacheEntry {
   value: DaemonWorkspaceSnapshot | null;
-  expiresAt: number;
 }
 
-const workspaceCache = new Map<string, WorkspaceCacheEntry>();
+const workspaceCache = new LRUCache<string, WorkspaceCacheEntry>({
+  max: WORKSPACE_CACHE_MAX_ENTRIES,
+  ttl: WORKSPACE_CACHE_TTL_MS,
+});
 const inFlightWorkspaceFetches = new Map<string, Promise<DaemonWorkspaceSnapshot | null>>();
 let cacheGeneration = 0;
 let globalClearGeneration = 0;
-const keyInvalidationGeneration = new Map<string, number>();
+const keyInvalidationGeneration = new LRUCache<string, number>({
+  max: INVALIDATION_GEN_MAX_ENTRIES,
+});
 
 /** Clears the in-memory daemon workspace TTL cache and singleflight table (primarily for unit tests). */
 export function clearDaemonWorkspaceCache(): void {
@@ -63,44 +68,24 @@ export function invalidateDaemonWorkspaceCache(workspaceId?: string): void {
     return;
   }
   cacheGeneration += 1;
-  keyInvalidationGeneration.delete(id);
   keyInvalidationGeneration.set(id, cacheGeneration);
-  while (keyInvalidationGeneration.size > INVALIDATION_GEN_MAX_ENTRIES) {
-    const oldest = keyInvalidationGeneration.keys().next().value;
-    if (oldest === undefined) break;
-    keyInvalidationGeneration.delete(oldest);
-  }
   workspaceCache.delete(id);
   inFlightWorkspaceFetches.delete(id);
 }
 
 function canWriteCache(workspaceId: string, batchGen: number): boolean {
   if (globalClearGeneration > batchGen) return false;
-  const keyGen = keyInvalidationGeneration.get(workspaceId) ?? 0;
+  const keyGen = keyInvalidationGeneration.peek(workspaceId) ?? 0;
   return keyGen <= batchGen;
 }
 
 function getCachedWorkspace(workspaceId: string): DaemonWorkspaceSnapshot | null | undefined {
   const entry = workspaceCache.get(workspaceId);
-  if (!entry) return undefined;
-  if (Date.now() >= entry.expiresAt) {
-    workspaceCache.delete(workspaceId);
-    return undefined;
-  }
-  // Refresh LRU recency.
-  workspaceCache.delete(workspaceId);
-  workspaceCache.set(workspaceId, entry);
-  return entry.value;
+  return entry ? entry.value : undefined;
 }
 
 function setCachedWorkspace(workspaceId: string, value: DaemonWorkspaceSnapshot | null): void {
-  workspaceCache.delete(workspaceId);
-  workspaceCache.set(workspaceId, { value, expiresAt: Date.now() + WORKSPACE_CACHE_TTL_MS });
-  while (workspaceCache.size > WORKSPACE_CACHE_MAX_ENTRIES) {
-    const oldest = workspaceCache.keys().next().value;
-    if (oldest === undefined) break;
-    workspaceCache.delete(oldest);
-  }
+  workspaceCache.set(workspaceId, { value });
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

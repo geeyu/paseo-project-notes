@@ -1,7 +1,7 @@
+import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
-import type { PaseoAgentListResult } from "@getpaseo/client";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { withTimeout } from "./timeout";
+import { paseoHostGateway, type PaseoHostGateway } from "./paseo-host-gateway";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -25,23 +25,26 @@ export class ActiveAgentDirectory {
   private pending: Promise<Set<string> | null> | null = null;
   private generation = 0;
   private unsubscribe: (() => void) | null = null;
-  private readonly probed = new Map<string, { at: number; active: boolean }>();
+  private readonly probed: LRUCache<string, boolean>;
   private readonly probePending = new Map<string, Promise<boolean>>();
+  private readonly gateway: PaseoHostGateway;
 
-  constructor(private readonly options: { ttlMs?: number; now?: () => number } = {}) {}
+  constructor(private readonly options: { ttlMs?: number; now?: () => number; gateway?: PaseoHostGateway } = {}) {
+    const ttl = options.ttlMs ?? 15_000;
+    this.gateway = options.gateway ?? paseoHostGateway;
+    this.probed = new LRUCache<string, boolean>({
+      max: MAX_PROBED_CACHE,
+      ...(ttl > 0 ? { ttl, ttlResolution: 0 } : {}),
+      ...(options.now ? { perf: { now: options.now } } : {}),
+    });
+  }
 
-  private rememberProbe(id: string, active: boolean, at: number): void {
-    this.probed.delete(id);
-    this.probed.set(id, { at, active });
-    if (this.probed.size > MAX_PROBED_CACHE) {
-      const oldest = this.probed.keys().next().value;
-      if (oldest !== undefined) this.probed.delete(oldest);
-    }
+  private rememberProbe(id: string, active: boolean): void {
+    this.probed.set(id, active);
   }
 
   private watch(paseo: Paseo): void {
     if (this.unsubscribe) return;
-    const now = this.options.now ?? Date.now;
     try {
       this.unsubscribe = paseo.agents.subscribe((update) => {
         if (!this.value) {
@@ -51,7 +54,7 @@ export class ActiveAgentDirectory {
         if (update.kind === "remove") {
           this.value.ids.delete(update.agentId);
           this.last?.delete(update.agentId);
-          this.rememberProbe(update.agentId, false, now());
+          this.rememberProbe(update.agentId, false);
           return;
         }
         const agent = update.agent;
@@ -62,11 +65,11 @@ export class ActiveAgentDirectory {
         if (agent.archivedAt) {
           this.value.ids.delete(agent.id);
           this.last?.delete(agent.id);
-          this.rememberProbe(agent.id, false, now());
+          this.rememberProbe(agent.id, false);
         } else {
           this.value.ids.add(agent.id);
           this.last?.add(agent.id);
-          this.rememberProbe(agent.id, true, now());
+          this.rememberProbe(agent.id, true);
         }
       });
     } catch {
@@ -101,43 +104,17 @@ export class ActiveAgentDirectory {
   private probeOne(paseo: Paseo, id: string): Promise<boolean> {
     const existing = this.probePending.get(id);
     if (existing) return existing;
-    const now = this.options.now ?? Date.now;
     const generation = this.generation;
     const task = (async (): Promise<boolean> => {
-      try {
-        const agents = (paseo as unknown as {
-          agents?: {
-            ref?: (agentId: string) => {
-              refresh?: () => Promise<unknown> | unknown;
-              get?: () => Promise<unknown> | unknown;
-            } | null | undefined;
-          };
-        })?.agents;
-        if (!agents || typeof agents.ref !== "function") return false;
-        const handle = agents.ref(id);
-        if (!handle || typeof handle !== "object") return false;
-        const read = typeof handle.refresh === "function"
-          ? handle.refresh
-          : typeof handle.get === "function"
-            ? handle.get
-            : null;
-        if (!read) return false;
-        const raw = await withTimeout(Promise.resolve(read.call(handle)), PROBE_TIMEOUT_MS);
-        // Only cache explicit active/archived agent descriptors; never negatively cache transient null/timeouts.
-        if (raw && typeof raw === "object") {
-          const rec = raw as Record<string, unknown>;
-          const agent = (rec.agent && typeof rec.agent === "object" ? rec.agent : rec) as { archivedAt?: string | null };
-          const active = !agent.archivedAt;
-          if (generation === this.generation) {
-            this.rememberProbe(id, active, now());
-          }
-          return active;
+      const probed = await this.gateway.probeAgentActive(paseo, id, { timeoutMs: PROBE_TIMEOUT_MS });
+      // Only cache explicit active/archived agent descriptors; never negatively cache transient null/timeouts.
+      if (probed !== null) {
+        if (generation === this.generation) {
+          this.rememberProbe(id, probed);
         }
-        return false;
-      } catch {
-        // Transient timeout or transport error: do NOT poison the 15s probe cache with `active: false`.
-        return false;
+        return probed;
       }
+      return false;
     })();
     this.probePending.set(id, task);
     void task.finally(() => {
@@ -150,7 +127,6 @@ export class ActiveAgentDirectory {
     const base = await this.listListed(paseo);
     if (!base || !candidateIds) return base;
 
-    const now = this.options.now ?? Date.now;
     const ttlMs = this.options.ttlMs ?? 15_000;
     const toProbe: string[] = [];
     const seen = new Set<string>();
@@ -159,9 +135,9 @@ export class ActiveAgentDirectory {
       const id = typeof rawId === "string" ? rawId.trim() : "";
       if (!id || seen.has(id) || base.has(id)) continue;
       seen.add(id);
-      const cached = this.probed.get(id);
-      if (cached && now() - cached.at < ttlMs) {
-        if (cached.active) base.add(id);
+      const cached = ttlMs > 0 ? this.probed.get(id) : undefined;
+      if (cached !== undefined) {
+        if (cached) base.add(id);
         continue;
       }
       if (toProbe.length < MAX_CANDIDATE_PROBES) {
@@ -190,36 +166,29 @@ export class ActiveAgentDirectory {
     if (this.pending) return this.pending;
     const now = this.options.now ?? Date.now;
     const generation = this.generation;
-    const task = (async (): Promise<Set<string> | null> => {
-      try {
+    const task = this.gateway
+      .listAgents(paseo, {
+        includeArchived: false,
+        paginate: true,
+        maxPages: 50,
+        pageLimit: 200,
+        timeoutMs: PAGE_TIMEOUT_MS,
+      })
+      .then((listed): Set<string> | null => {
+        if (!listed.ok) {
+          return this.last ? new Set(this.last) : null;
+        }
         const ids = new Set<string>();
-        let cursor: string | null = null;
-        const seenCursors = new Set<string>();
-        for (let page = 0; page < 50; page += 1) {
-          const result: PaseoAgentListResult = await withTimeout(
-            paseo.agents.list({
-              filter: { includeArchived: false },
-              page: { limit: 200, ...(cursor ? { cursor } : {}) },
-            }),
-            PAGE_TIMEOUT_MS,
-          );
-          for (const entry of result.entries) {
-            if (!entry.agent.archivedAt) ids.add(entry.agent.id);
-          }
-          const next = result.pageInfo?.nextCursor ?? null;
-          if (!next || result.pageInfo?.hasMore === false || seenCursors.has(next)) break;
-          seenCursors.add(next);
-          cursor = next;
+        for (const agent of listed.agents) {
+          if (!agent.archivedAt) ids.add(agent.id);
         }
         if (generation === this.generation) {
           this.last = new Set(ids);
           this.value = { at: now(), ids: new Set(ids) };
         }
         return ids;
-      } catch {
-        return this.last ? new Set(this.last) : null;
-      }
-    })();
+      })
+      .catch(() => (this.last ? new Set(this.last) : null));
     this.pending = task;
     void task.finally(() => {
       if (this.pending === task) this.pending = null;

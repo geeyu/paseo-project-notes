@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { Comment, DesignWorkflowFile } from "../../shared/canvas/design";
 import type { DesignView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
@@ -10,6 +10,8 @@ import { toneColor } from "../kit";
 import { DesktopDecisionCard } from "./desktop-overview";
 import { FONT } from "./desktop-report";
 import { copyLinkToClipboard, formatAnchorChip, formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
+
+const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as object) : {};
 
 export type DesktopDrawerTab = "comments" | "decisions" | "gate" | "baselines" | "tweaks";
 export type DesktopCommentFilter = "pending" | "resolved" | "current" | "all";
@@ -227,10 +229,11 @@ export function DesktopDrawer({
     count > 0 ? (
       <View
         style={{
+          flexShrink: 0,
           minWidth: 20,
           height: 18,
           paddingHorizontal: 6,
-          borderRadius: 9,
+          borderRadius: 999,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor:
@@ -243,6 +246,8 @@ export function DesktopDrawer({
       >
         <Text
           style={{
+            ...WEB_NOWRAP_TEXT,
+            flexShrink: 0,
             color:
               tone === "danger"
                 ? toneColor(theme, "danger", "text")
@@ -264,13 +269,14 @@ export function DesktopDrawer({
       <View
         style={{
           flexDirection: "row",
-          alignItems: "center",
+          alignItems: "flex-start",
           gap: 4,
           padding: 8,
           borderBottomWidth: 1,
           borderBottomColor: colors.border,
         }}
       >
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
         {drawerTabs.map((tab) => {
           const label =
             tab === "comments"
@@ -313,21 +319,20 @@ export function DesktopDrawer({
                 flexGrow: 1,
                 flexShrink: 0,
                 flexBasis: "auto" as never,
-                paddingHorizontal: 6,
+                paddingHorizontal: 8,
                 minHeight: 30,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 4,
-                borderRadius: 7,
+                borderRadius: 6,
                 backgroundColor: active ? colors.surface2 : "transparent",
                 borderWidth: 1,
                 borderColor: active ? colors.border : "transparent",
               }}
             >
               <Text
-                numberOfLines={1}
-                style={{ color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}
+                style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}
               >
                 {label}
               </Text>
@@ -335,20 +340,21 @@ export function DesktopDrawer({
             </Pressable>
           );
         })}
+        </View>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("desktopDrawerClose")}
           onPress={onClose}
-          style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}
+          style={{ flexShrink: 0, width: 28, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
         >
-          <Text style={{ color: muted, fontSize: FONT.title }}>×</Text>
+          <Icon name="X" size={15} color={muted} />
         </Pressable>
       </View>
 
       <View style={{ flex: 1, minHeight: 0, padding: 12, gap: 8, ...webScrollY }}>
         {drawerTab === "comments" ? (
           <>
-            <View style={{ flexDirection: "row", gap: 4, padding: 3, borderRadius: 8, backgroundColor: colors.surface0 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 3, borderRadius: 8, backgroundColor: colors.surface0 }}>
               {(
                 [
                   { key: "pending" as const, label: t("desktopCommentsFilterPending"), count: openComments.length },
@@ -364,8 +370,10 @@ export function DesktopDrawer({
                   accessibilityState={{ selected: commentFilter === filter.key }}
                   onPress={() => onSelectCommentFilter(filter.key)}
                   style={{
-                    flex: 1,
+                    flexGrow: 1,
+                    flexShrink: 0,
                     minHeight: 28,
+                    paddingHorizontal: 8,
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "center",
@@ -375,8 +383,9 @@ export function DesktopDrawer({
                   }}
                 >
                   <Text
-                    numberOfLines={1}
                     style={{
+                      ...WEB_NOWRAP_TEXT,
+                      flexShrink: 0,
                       color: commentFilter === filter.key ? colors.foreground : muted,
                       fontSize: FONT.meta,
                       fontWeight: commentFilter === filter.key ? "600" : "400",
@@ -385,7 +394,7 @@ export function DesktopDrawer({
                     {filter.label}
                   </Text>
                   {filter.count > 0 ? (
-                    <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{filter.count}</Text>
+                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{filter.count}</Text>
                   ) : null}
                 </Pressable>
               ))}
@@ -400,7 +409,7 @@ export function DesktopDrawer({
                   gap: 6,
                   minHeight: 30,
                   paddingHorizontal: 8,
-                  borderRadius: 7,
+                  borderRadius: 8,
                   borderWidth: 1,
                   borderColor: colors.border,
                   backgroundColor: colors.surface0,
@@ -428,7 +437,7 @@ export function DesktopDrawer({
                     accessibilityRole="button"
                     accessibilityLabel={t("cancel")}
                     onPress={() => setCommentQuery("")}
-                    style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
+                    style={{ flexShrink: 0, width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
                   >
                     <Icon name="X" size={12} color={muted} />
                   </Pressable>
@@ -441,12 +450,13 @@ export function DesktopDrawer({
                   accessibilityLabel={t("drawerCopySummary")}
                   onPress={() => void copySummary()}
                   style={({ pressed }) => ({
+                    flexShrink: 0,
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 4,
                     minHeight: 30,
                     paddingHorizontal: 8,
-                    borderRadius: 7,
+                    borderRadius: 8,
                     borderWidth: 1,
                     borderColor: summaryCopied ? toneColor(theme, "success", "line") : colors.border,
                     backgroundColor: summaryCopied
@@ -459,6 +469,8 @@ export function DesktopDrawer({
                   <Icon name={summaryCopied ? "Check" : "Copy"} size={13} color={summaryCopied ? success : muted} />
                   <Text
                     style={{
+                      ...WEB_NOWRAP_TEXT,
+                      flexShrink: 0,
                       color: summaryCopied ? success : colors.foreground,
                       fontSize: FONT.meta,
                       fontWeight: "600",
@@ -499,14 +511,16 @@ export function DesktopDrawer({
                       style={{ gap: 4 }}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
                           {`#${comment.number ?? "?"}`}
                         </Text>
-                        <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: FONT.meta }}>
+                        <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: accentText, fontSize: FONT.meta }}>
                           {artboard?.title ?? comment.anchor.artboardId}
                         </Text>
                         <Text
                           style={{
+                            ...WEB_NOWRAP_TEXT,
+                            flexShrink: 0,
                             color: comment.status === "resolved" ? success : comment.status === "sent" ? accentText : warning,
                             fontSize: FONT.meta,
                           }}
@@ -520,17 +534,17 @@ export function DesktopDrawer({
                           maxWidth: "100%",
                           paddingHorizontal: 6,
                           paddingVertical: 2,
-                          borderRadius: 5,
+                          borderRadius: 6,
                           backgroundColor: colors.surface1,
                           borderWidth: 1,
                           borderColor: colors.border,
                         }}
                       >
-                        <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>
+                        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: muted, fontSize: FONT.meta }}>
                           {anchorLabel}
                         </Text>
                       </View>
-                      <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{comment.body}</Text>
+                      <Text style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{comment.body}</Text>
                     </Pressable>
                     {comment.resolution ? (
                       <View
@@ -545,16 +559,16 @@ export function DesktopDrawer({
                         }}
                       >
                         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                          <Text style={{ color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+                          <Text style={{ flexShrink: 1, minWidth: 0, color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>
                             {t("desktopCommentResolutionLabel")}
                           </Text>
                           {resolvedTime ? (
-                            <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
+                            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
                               {resolvedTime}
                             </Text>
                           ) : null}
                         </View>
-                        <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>
+                        <Text style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>
                           {comment.resolution}
                         </Text>
                       </View>
@@ -563,13 +577,14 @@ export function DesktopDrawer({
                         {t("desktopCommentResolvedAt", { time: resolvedTime })}
                       </Text>
                     ) : null}
-                    <View style={{ flexDirection: "row", gap: 6 }}>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                       {!isReadOnly ? (
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
                           onPress={() => onMutateComment(comment.id, comment.status === "resolved" ? "reopen" : "resolve")}
                           style={{
+                            flexShrink: 0,
                             minHeight: 26,
                             paddingHorizontal: 8,
                             justifyContent: "center",
@@ -578,7 +593,7 @@ export function DesktopDrawer({
                             borderColor: colors.border,
                           }}
                         >
-                          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
                             {comment.status === "resolved" ? t("reopen") : t("resolve")}
                           </Text>
                         </Pressable>
@@ -589,6 +604,7 @@ export function DesktopDrawer({
                           accessibilityLabel={t("delete")}
                           onPress={() => onMutateComment(comment.id, "delete")}
                           style={{
+                            flexShrink: 0,
                             minHeight: 26,
                             paddingHorizontal: 8,
                             justifyContent: "center",
@@ -597,7 +613,7 @@ export function DesktopDrawer({
                             borderColor: colors.border,
                           }}
                         >
-                          <Text style={{ color: danger, fontSize: FONT.meta, fontWeight: "600" }}>{t("delete")}</Text>
+                          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: danger, fontSize: FONT.meta, fontWeight: "600" }}>{t("delete")}</Text>
                         </Pressable>
                       ) : null}
                     </View>
@@ -639,7 +655,7 @@ export function DesktopDrawer({
               <View
                 style={{
                   padding: 14,
-                  borderRadius: 10,
+                  borderRadius: 12,
                   borderWidth: 1,
                   borderColor: colors.border,
                   backgroundColor: colors.surface0,
@@ -652,7 +668,7 @@ export function DesktopDrawer({
                 style={{
                   padding: 14,
                   gap: 10,
-                  borderRadius: 10,
+                  borderRadius: 12,
                   borderWidth: 1,
                   borderColor: colors.border,
                   backgroundColor: colors.surface0,
@@ -667,6 +683,7 @@ export function DesktopDrawer({
                   disabled={!view?.manifest || actionBusy !== null}
                   onPress={onRunGate}
                   style={{
+                    flexShrink: 0,
                     minHeight: 32,
                     alignItems: "center",
                     justifyContent: "center",
@@ -675,7 +692,7 @@ export function DesktopDrawer({
                     opacity: !view?.manifest || actionBusy !== null ? 0.5 : 1,
                   }}
                 >
-                  <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
+                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
                     {t("desktopGateShort")}
                   </Text>
                 </Pressable>
@@ -686,7 +703,7 @@ export function DesktopDrawer({
                   style={{
                     padding: 10,
                     gap: 8,
-                    borderRadius: 10,
+                    borderRadius: 12,
                     borderWidth: 1,
                     borderColor: gateResult.passed ? toneColor(theme, "success", "line") : toneColor(theme, "danger", "line"),
                     backgroundColor: colors.surface0,
@@ -695,17 +712,18 @@ export function DesktopDrawer({
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     <View
                       style={{
+                        flexShrink: 0,
                         paddingHorizontal: 8,
                         paddingVertical: 2,
                         borderRadius: 999,
                         backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
                       }}
                     >
-                      <Text style={{ color: gateResult.passed ? success : danger, fontSize: FONT.meta, fontWeight: "700" }}>
+                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: gateResult.passed ? success : danger, fontSize: FONT.meta, fontWeight: "700" }}>
                         {gateResult.passed ? t("gatePassed") : t("gateFailed")}
                       </Text>
                     </View>
-                    <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                    <Text style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
                       {t("gateCounts", { errors: gateResult.errors, warnings: gateResult.warnings })}
                     </Text>
                   </View>
@@ -721,6 +739,7 @@ export function DesktopDrawer({
                       disabled={actionBusy !== null}
                       onPress={onRunGate}
                       style={{
+                        flexShrink: 0,
                         minHeight: 26,
                         paddingHorizontal: 9,
                         justifyContent: "center",
@@ -731,7 +750,7 @@ export function DesktopDrawer({
                         opacity: actionBusy ? 0.5 : 1,
                       }}
                     >
-                      <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateRerun")}</Text>
+                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateRerun")}</Text>
                     </Pressable>
                     {!isReadOnly ? (
                       <Pressable
@@ -740,6 +759,7 @@ export function DesktopDrawer({
                         disabled={actionBusy !== null}
                         onPress={onAttachGateReport}
                         style={{
+                          flexShrink: 0,
                           minHeight: 26,
                           paddingHorizontal: 9,
                           justifyContent: "center",
@@ -750,7 +770,7 @@ export function DesktopDrawer({
                           opacity: actionBusy ? 0.5 : 1,
                         }}
                       >
-                        <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateAttachReport")}</Text>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateAttachReport")}</Text>
                       </Pressable>
                     ) : null}
                     {gateResult.reportId ? (
@@ -759,6 +779,7 @@ export function DesktopDrawer({
                         accessibilityLabel={t("gateViewReport")}
                         onPress={() => onOpenGateReport(gateResult.reportId!)}
                         style={{
+                          flexShrink: 0,
                           minHeight: 26,
                           paddingHorizontal: 9,
                           justifyContent: "center",
@@ -768,7 +789,7 @@ export function DesktopDrawer({
                           backgroundColor: colors.surface1,
                         }}
                       >
-                        <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateViewReport")}</Text>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateViewReport")}</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -782,6 +803,7 @@ export function DesktopDrawer({
                       accessibilityState={{ selected: gateCategoryFilter === null }}
                       onPress={() => setGateCategoryFilter(null)}
                       style={{
+                        flexShrink: 0,
                         minHeight: 24,
                         paddingHorizontal: 8,
                         justifyContent: "center",
@@ -791,7 +813,7 @@ export function DesktopDrawer({
                         backgroundColor: gateCategoryFilter === null ? colors.surface2 : colors.surface0,
                       }}
                     >
-                      <Text style={{ color: gateCategoryFilter === null ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: gateCategoryFilter === null ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
                         {`${t("desktopCommentsFilterAll")} (${gateResult.issues.length})`}
                       </Text>
                     </Pressable>
@@ -805,6 +827,7 @@ export function DesktopDrawer({
                           accessibilityState={{ selected: on }}
                           onPress={() => setGateCategoryFilter(on ? null : cat)}
                           style={{
+                            flexShrink: 0,
                             minHeight: 24,
                             paddingHorizontal: 8,
                             justifyContent: "center",
@@ -814,7 +837,7 @@ export function DesktopDrawer({
                             backgroundColor: on ? colors.surface2 : colors.surface0,
                           }}
                         >
-                          <Text style={{ color: on ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: on ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
                             {`${cat} (${count})`}
                           </Text>
                         </Pressable>
@@ -837,18 +860,18 @@ export function DesktopDrawer({
                             style={{
                               paddingHorizontal: 5,
                               paddingVertical: 1,
-                              borderRadius: 4,
+                              borderRadius: 6,
                               backgroundColor: issue.severity === "error" ? toneColor(theme, "danger", "soft") : toneColor(theme, "warning", "soft"),
                             }}
                           >
-                            <Text style={{ color: issue.severity === "error" ? danger : warning, fontSize: 11, fontWeight: "700" }}>
+                            <Text style={{ color: issue.severity === "error" ? danger : warning, fontSize: 12, fontWeight: "700" }}>
                               {issue.severity === "error" ? "ERR" : "WARN"}
                             </Text>
                           </View>
                           {issue.category ? (
-                            <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{issue.category}</Text>
+                            <Text style={{ color: muted, fontSize: 12, fontWeight: "600" }}>{issue.category}</Text>
                           ) : null}
-                          <Text style={{ color: muted, fontSize: 11, fontFamily: "monospace" as never }}>{issue.code}</Text>
+                          <Text style={{ color: muted, fontSize: 12, fontFamily: "monospace" as never }}>{issue.code}</Text>
                           {issue.artboardId ? (
                             <Text numberOfLines={1} style={{ marginLeft: "auto" as never, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
                               {board?.title ?? issue.artboardId}
@@ -857,7 +880,7 @@ export function DesktopDrawer({
                         </View>
                         <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{issue.message}</Text>
                         {issue.hint ? (
-                          <Text style={{ color: muted, fontSize: 11.5, lineHeight: 16 }}>{issue.hint}</Text>
+                          <Text style={{ color: muted, fontSize: 12, lineHeight: 17 }}>{issue.hint}</Text>
                         ) : null}
                       </>
                     );
@@ -913,6 +936,7 @@ export function DesktopDrawer({
                 const changed = prune([tweak], tweakDraft)[tweak.id] !== undefined;
                 const rowStyle = { padding: 8, gap: 6, borderRadius: 8, backgroundColor: colors.surface0 } as const;
                 const boxStyle = {
+                  flexShrink: 0,
                   minHeight: 30,
                   paddingHorizontal: 8,
                   justifyContent: "center",
@@ -924,10 +948,10 @@ export function DesktopDrawer({
                 return (
                   <View key={tweak.id} style={rowStyle}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+                      <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
                         {tweak.label}
                       </Text>
-                      <Text style={{ color: changed ? accentText : muted, fontSize: FONT.meta }}>
+                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: changed ? accentText : muted, fontSize: FONT.meta }}>
                         {formatValue(tweak, value)}
                       </Text>
                     </View>
@@ -1022,6 +1046,8 @@ export function DesktopDrawer({
                             >
                               <Text
                                 style={{
+                                  ...WEB_NOWRAP_TEXT,
+                                  flexShrink: 0,
                                   color: on ? accentText : colors.foreground,
                                   fontSize: FONT.meta,
                                   fontWeight: on ? "600" : "400",
@@ -1045,15 +1071,16 @@ export function DesktopDrawer({
                   disabled={actionBusy !== null}
                   onPress={onResetTweaks}
                   style={{
+                    flexShrink: 0,
                     minHeight: 30,
                     alignItems: "center",
                     justifyContent: "center",
-                    borderRadius: 7,
+                    borderRadius: 8,
                     borderWidth: 1,
                     borderColor: colors.border,
                   }}
                 >
-                  <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("resetTweaks")}</Text>
+                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("resetTweaks")}</Text>
                 </Pressable>
               ) : null}
             </>
@@ -1082,22 +1109,23 @@ export function DesktopDrawer({
                         backgroundColor: colors.surface0,
                       }}
                     >
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
                           {baseline.version}
                         </Text>
                         {baseline.version === activeBaseline ? (
-                          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
                             {t("historyCurrent")}
                           </Text>
                         ) : null}
-                        <View style={{ flex: 1 }} />
+                        <View style={{ flex: 1, minWidth: 4 }} />
                         {onCompareBaseline ? (
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t("compareSelectBaseline", { version: baseline.version })}
                             onPress={() => onCompareBaseline(baseline.version)}
                             style={{
+                              flexShrink: 0,
                               paddingHorizontal: 7,
                               minHeight: 24,
                               justifyContent: "center",
@@ -1106,7 +1134,7 @@ export function DesktopDrawer({
                               borderColor: colors.border,
                             }}
                           >
-                            <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
                               {t("compareSelectBaseline", { version: baseline.version })}
                             </Text>
                           </Pressable>
@@ -1116,6 +1144,7 @@ export function DesktopDrawer({
                           accessibilityLabel={t("desktopViewBaseline")}
                           onPress={() => onViewBaseline(baseline.version)}
                           style={{
+                            flexShrink: 0,
                             paddingHorizontal: 7,
                             minHeight: 24,
                             justifyContent: "center",
@@ -1124,7 +1153,7 @@ export function DesktopDrawer({
                             borderColor: colors.border,
                           }}
                         >
-                          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
                             {t("desktopViewBaseline")}
                           </Text>
                         </Pressable>
@@ -1159,7 +1188,7 @@ export function DesktopDrawer({
                     <View
                       style={{
                         padding: 8,
-                        borderRadius: 7,
+                        borderRadius: 8,
                         backgroundColor: colors.surface0,
                         borderWidth: 1,
                         borderColor: colors.border,
@@ -1191,7 +1220,7 @@ export function DesktopDrawer({
                           backgroundColor: colors.surface0,
                         }}
                       >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={title}
@@ -1201,19 +1230,20 @@ export function DesktopDrawer({
                             style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 5 }}
                           >
                             {hasBody ? <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={muted} /> : null}
-                            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+                            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
                               {title}
                             </Text>
                             {round.comments.length > 0 ? (
                               <View
                                 style={{
+                                  flexShrink: 0,
                                   paddingHorizontal: 6,
                                   paddingVertical: 1,
-                                  borderRadius: 9,
+                                  borderRadius: 999,
                                   backgroundColor: toneColor(theme, "success", "soft"),
                                 }}
                               >
-                                <Text style={{ color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+                                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>
                                   {t("desktopHistoryRoundCount", { count: round.comments.length })}
                                 </Text>
                               </View>
@@ -1225,6 +1255,7 @@ export function DesktopDrawer({
                               accessibilityLabel={`${title} · ${t("desktopHistoryViewSnapshot")}`}
                               onPress={() => onViewRevisionSnapshot(snap.id)}
                               style={{
+                                flexShrink: 0,
                                 paddingHorizontal: 7,
                                 minHeight: 24,
                                 justifyContent: "center",
@@ -1234,7 +1265,7 @@ export function DesktopDrawer({
                                 backgroundColor: viewing ? toneColor(theme, "accent", "soft") : colors.surface1,
                               }}
                             >
-                              <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
                                 {viewing ? t("desktopHistoryViewingSnapshot") : t("desktopHistoryViewSnapshot")}
                               </Text>
                             </Pressable>
@@ -1269,9 +1300,14 @@ export function DesktopDrawer({
                                     {comment.body}
                                   </Text>
                                   {comment.resolution ? (
-                                    <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>
-                                      {`✓ ${comment.resolution}`}
-                                    </Text>
+                                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 4 }}>
+                                      <View style={{ paddingTop: 2 }}>
+                                        <Icon name="Check" size={12} color={success} />
+                                      </View>
+                                      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>
+                                        {comment.resolution}
+                                      </Text>
+                                    </View>
                                   ) : null}
                                 </Pressable>
                               );
@@ -1306,7 +1342,9 @@ export function DesktopDrawer({
             disabled={actionBusy !== null}
             onPress={onSendPendingComments}
             style={{
+              flexShrink: 0,
               minHeight: 34,
+              paddingHorizontal: 10,
               alignItems: "center",
               justifyContent: "center",
               borderRadius: 8,
@@ -1314,7 +1352,7 @@ export function DesktopDrawer({
               opacity: actionBusy ? 0.5 : 1,
             }}
           >
-            <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
+            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
               {t("desktopSendPending", { count: pendingComments.length })}
             </Text>
           </Pressable>

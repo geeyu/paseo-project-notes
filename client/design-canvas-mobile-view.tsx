@@ -5,6 +5,7 @@ import { publishDesign } from "../shared/canvas/rpc";
 import { MobileCanvasPanel } from "./canvas/mobile";
 import { useCanvasTranslate } from "./canvas/translations";
 import type { CallRpc } from "./canvas/types";
+import { invalidateDesignReportsForHost, resolveCanvasHostId } from "./canvas/use-design-session";
 import {
   canvasWorkspaceId,
   useDesignCanvasHostRpc,
@@ -29,6 +30,7 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
 function DesignCanvasMobileBody({
   theme,
   entry,
+  hostId,
   currentAgentId,
   openAgent,
   onClose,
@@ -38,12 +40,14 @@ function DesignCanvasMobileBody({
   onSwitchDesign,
   onRenameDesign,
 }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+  const resolvedHostId = resolveCanvasHostId(hostId);
   const workspaceId = canvasWorkspaceId(entry);
   const translate = useCanvasTranslate();
   const effectiveAgentId = currentAgentId ?? entry.agentId ?? null;
   const paseo = usePaseo();
   const queryClient = useQueryClient();
   const latest = useRef({
+    hostId: resolvedHostId,
     callRpc,
     paseo,
     translate,
@@ -56,6 +60,7 @@ function DesignCanvasMobileBody({
     openAgent,
   });
   latest.current = {
+    hostId: resolvedHostId,
     callRpc,
     paseo,
     translate,
@@ -72,14 +77,15 @@ function DesignCanvasMobileBody({
 
   const mobileRpc: CallRpc = useMemo(() => (async (contract, input) => {
     const result = await latest.current.callRpc(contract, input);
-    if (contract.name === publishDesign.name) void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+    if (contract.name === publishDesign.name) void invalidateDesignReportsForHost(queryClient, resolvedHostId);
     return result;
-  }) as CallRpc, [queryClient]);
+  }) as CallRpc, [queryClient, resolvedHostId]);
 
   const readOnly = entry.live !== true || entry.archived === true;
   return (
     <MobileCanvasPanel
-      key={`${workspaceId}:${entry.slug}`}
+      key={`${resolvedHostId}:${workspaceId}:${entry.slug}`}
+      hostId={resolvedHostId}
       theme={theme}
       workspaceId={workspaceId}
       initialSlug={entry.slug}

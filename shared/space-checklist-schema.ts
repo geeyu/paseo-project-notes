@@ -190,12 +190,3 @@ export const projectActionTimelineSchema = z.object({
   at: z.string(),
 });
 export type ProjectActionTimelineData = z.infer<typeof projectActionTimelineSchema>;
-
-/** Params schema for the Paseo native single-slot Side Peek workspace panel (`page-peek`). Rejects `{}` so it stays hidden from manual tab launchers. */
-export const pagePeekParamsSchema = z.object({
-  entityType: z.enum(["task", "design"]),
-  entityId: z.string().min(1).max(260),
-  projectId: z.string().max(512).optional(),
-  slug: z.string().max(120).optional(),
-});
-export type PagePeekParams = z.infer<typeof pagePeekParamsSchema>;

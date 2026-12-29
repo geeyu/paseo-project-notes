@@ -19,6 +19,7 @@ addDefaults({ kitLazy });
 export interface DesignCanvasViewProps {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
+  hostId?: string;
   currentAgentId?: string | null;
   compact?: boolean;
   onClose?(): void;
@@ -63,6 +64,20 @@ const slots: Record<DesignChunkVariant, DesignChunkSlot> = {
   mobile: { loaded: null, pending: null, textHash: null },
 };
 
+let slotGeneration = 0;
+
+/** Clears cached desktop/mobile design-view chunk components and pending promises (called on plugin unload). */
+export function disposeDesignCanvasViewSlots(): void {
+  slotGeneration += 1;
+  for (const variant of ["desktop", "mobile"] as const) {
+    const slot = slots[variant];
+    if (slot.textHash) deleteCachedChunkText(slot.textHash);
+    slot.loaded = null;
+    slot.pending = null;
+    slot.textHash = null;
+  }
+}
+
 function mismatch(manifest: ClientChunkManifest): Error {
   return new Error(t("kitLazy.mismatch", { label: manifest.name }));
 }
@@ -73,18 +88,23 @@ function loadDesignView(variant: DesignChunkVariant, callRpc: CallRpc): Promise<
   if (slot.pending) return slot.pending;
   const manifest = manifestFor(variant);
   const fail = () => mismatch(manifest);
+  const generation = slotGeneration;
   slot.pending = fetchChunkText(callRpc, getClientChunk, manifest, fail)
     .then((fetched) => {
-      slot.textHash = fetched.hash;
+      if (generation === slotGeneration) slot.textHash = fetched.hash;
       const chunk = evalChunkFactory(fetched.code, manifest, fail, (name) => `Design chunk dependency unavailable: ${name}`);
       const surfaces = chunk.createSurfaces(undefined, { text: currentTextSource() }) as { DesignCanvasView?: unknown } | null | undefined;
       if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw fail();
-      slot.loaded = surfaces.DesignCanvasView as DesignViewComponent;
-      return slot.loaded;
+      const loadedView = surfaces.DesignCanvasView as DesignViewComponent;
+      if (generation === slotGeneration) slot.loaded = loadedView;
+      return loadedView;
     })
     .catch((error) => {
-      if (slot.textHash) deleteCachedChunkText(slot.textHash);
-      slot.pending = null;
+      if (generation === slotGeneration) {
+        if (slot.textHash) deleteCachedChunkText(slot.textHash);
+        slot.textHash = null;
+        slot.pending = null;
+      }
       throw error;
     });
   return slot.pending;

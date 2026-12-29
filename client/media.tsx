@@ -9,43 +9,51 @@ import { radius, space } from "./kit";
 
 export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
 
-/** Content-addressed refs never change, so one fetch per ref is enough for the life of the screen. */
+/** Reads media refs in bounded chunks (`MEDIA_REFS_PER_REQUEST`) so notes with >24 images never fail RPC validation. */
+async function readMediaImagesBatched(
+  read: (input: { refs: string[] }) => Promise<{ images: MediaImage[] }>,
+  refs: readonly string[],
+): Promise<MediaImage[]> {
+  const received: MediaImage[] = [];
+  for (let index = 0; index < refs.length; index += MEDIA_REFS_PER_REQUEST) {
+    received.push(...(await read({ refs: refs.slice(index, index + MEDIA_REFS_PER_REQUEST) })).images);
+  }
+  return received;
+}
+
+/** Content-addressed refs never change, so one batched fetch per ref set is enough for the life of the screen. */
 export function useMediaImages(refs: readonly string[], hostId: string): Map<string, MediaImage> {
   const read = useRpc(readMediaRpc);
-  const list = useMemo(() => [...new Set(refs)], [refs]);
+  const key = [...new Set(refs)].join(",");
+  const list = useMemo(() => (key ? key.split(",") : []), [key]);
   const query = useQuery({
     queryKey: ["project-notes", "media", hostId, list],
-    queryFn: () => read({ refs: list }),
+    queryFn: () => readMediaImagesBatched(read, list),
     enabled: list.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 3 * 60 * 1000,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  return useMemo(() => new Map((query.data?.images ?? []).map(image => [image.ref, image])), [query.data]);
+  return useMemo(() => new Map((query.data ?? []).map(image => [image.ref, image])), [query.data]);
 }
 
 /**
- * Same fetch as `useMediaImages`, without React Query: the editor renders inside a plain tree in tests and in the
+ * Same batched fetch as `useMediaImages`, without React Query: the editor renders inside a plain tree in tests and in the
  * host's sheet, where a query client is not guaranteed. Content-addressed refs never change, so one load is enough.
  */
 export function useMediaImagesDirect(refs: readonly string[], _hostId: string): { images: Map<string, MediaImage>; loaded: boolean } {
   const read = useRpc(readMediaRpc);
   const [state, setState] = useState<{ images: Map<string, MediaImage>; loaded: boolean }>(() => ({ images: new Map(), loaded: false }));
-  const list = useMemo(() => [...new Set(refs)], [refs]);
-  const key = list.join(",");
+  const key = [...new Set(refs)].join(",");
+  const list = useMemo(() => (key ? key.split(",") : []), [key]);
   useEffect(() => {
     if (!list.length) { setState({ images: new Map(), loaded: true }); return; }
     let cancelled = false;
     setState(previous => ({ images: previous.images, loaded: false }));
-    void (async () => {
-      // One request carries at most MEDIA_REFS_PER_REQUEST refs, so a body with many pictures stays readable.
-      const received: MediaImage[] = [];
-      for (let index = 0; index < list.length; index += MEDIA_REFS_PER_REQUEST) {
-        received.push(...(await read({ refs: list.slice(index, index + MEDIA_REFS_PER_REQUEST) })).images);
-      }
-      if (!cancelled) setState({ images: new Map(received.map(image => [image.ref, image])), loaded: true });
-    })().catch(() => { if (!cancelled) setState({ images: new Map(), loaded: true }); });
+    void readMediaImagesBatched(read, list)
+      .then(received => { if (!cancelled) setState({ images: new Map(received.map(image => [image.ref, image])), loaded: true }); })
+      .catch(() => { if (!cancelled) setState({ images: new Map(), loaded: true }); });
     return () => { cancelled = true; };
   }, [key]);
   return state;

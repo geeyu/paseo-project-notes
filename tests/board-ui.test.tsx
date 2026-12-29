@@ -810,7 +810,7 @@ describe("desktop primary actions", () => {
     await press(root, "更多操作");
     const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
     const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(menuLabels).toEqual(["项目管理", "项目舱", "分享管理", "回收站", "使用引导"]);
+    expect(menuLabels).toEqual(["项目管理", "分享管理", "回收站", "使用引导"]);
     expect(texts(menuNode).join("\n")).not.toContain("视图类型");
     expect(texts(menuNode).join("\n")).not.toContain("归档");
   });
@@ -1201,25 +1201,19 @@ describe("Notion multi-view workbench", () => {
     expect(texts(root)).toContain("随手记一条新灵感");
   });
 
-  it("opens docked Side Peek on wide desktop (>= 960px) without covering the board, and keeps compact fullscreen + chips on phones", async () => {
+  it("opens unified centered modal on desktop (no side-peek-panel) and compact fullscreen + chips on phones", async () => {
     const root = await mount(false);
     await layoutRootTo(root, 1200);
 
     await press(root, "上线检查");
     await advance(0);
-    // Wide desktop renders right-docked Side Peek while the board stays live beside it and WideSheet stays closed.
-    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(1);
-    expect(root.findAllByType(WideSheet).some(node => node.props.open)).toBe(false);
+    // Desktop opens unified centered OverlayModalShell instead of a right-docked Side Peek panel.
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "side-peek-panel")).toHaveLength(0);
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "task-detail-modal")).toHaveLength(1);
     expect(root.find(node => is(node, "View") && node.props.testID === `note-status-${itemId}`)).toBeDefined();
-
-    // Expand to WideSheet and dock back to Side Peek.
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "side-peek-expand").props.onPress());
-    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(0);
-    expect(root.findAllByType(WideSheet).some(node => node.props.open)).toBe(true);
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "side-peek-dock").props.onPress());
-    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(1);
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "side-peek-close").props.onPress());
-    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(0);
+    await press(root, "关闭");
+    await advance(0);
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "task-detail-modal")).toHaveLength(0);
     await act(async () => renderer.unmount());
 
     // Compact phone layout keeps project + quick filter chips intact and opens fullscreen compact-detail instead of Side Peek.
@@ -1233,7 +1227,7 @@ describe("Notion multi-view workbench", () => {
     await press(phone, "待办");
     await press(phone, "上线检查");
     await advance(0);
-    expect(phone.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(0);
-    expect(phone.findAll(node => node.props.testID === "compact-detail")).toHaveLength(1);
+    expect(phone.findAll(node => is(node, "View") && node.props.testID === "side-peek-panel")).toHaveLength(0);
+    expect(phone.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")).toHaveLength(1);
   });
 });

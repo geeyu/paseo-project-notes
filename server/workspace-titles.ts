@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import { sanitizeDisplayTitle } from "../shared/display-labels";
 import { atomicWriteJson } from "./atomic-io";
 import { withFileLock } from "./file-lock";
@@ -252,7 +253,14 @@ export class WorkspaceTitleCache {
 }
 
 const DEFAULT_CACHE_LIMIT = 32;
-const defaultCachesByRoot = new Map<string, WorkspaceTitleCache>();
+const defaultCachesByRoot = new LRUCache<string, WorkspaceTitleCache>({
+  max: DEFAULT_CACHE_LIMIT,
+  dispose: (evicted, _key, reason) => {
+    if (reason === "evict") {
+      void evicted.flush().catch(() => undefined).finally(() => evicted.dispose());
+    }
+  },
+});
 
 /**
  * Returns a shared `WorkspaceTitleCache` keyed by resolved `pluginDataRoot(env)`.
@@ -261,22 +269,9 @@ const defaultCachesByRoot = new Map<string, WorkspaceTitleCache>();
 export function getDefaultWorkspaceTitleCache(env?: Record<string, string | undefined>): WorkspaceTitleCache {
   const root = path.resolve(pluginDataRoot(env));
   const existing = defaultCachesByRoot.get(root);
-  if (existing && !existing.isDisposed()) {
-    defaultCachesByRoot.delete(root);
-    defaultCachesByRoot.set(root, existing);
-    return existing;
-  }
+  if (existing && !existing.isDisposed()) return existing;
   if (existing) defaultCachesByRoot.delete(root);
   const created = new WorkspaceTitleCache({ root });
   defaultCachesByRoot.set(root, created);
-  while (defaultCachesByRoot.size > DEFAULT_CACHE_LIMIT) {
-    const oldest = defaultCachesByRoot.keys().next().value;
-    if (oldest === undefined) break;
-    const evicted = defaultCachesByRoot.get(oldest);
-    defaultCachesByRoot.delete(oldest);
-    if (evicted) {
-      void evicted.flush().catch(() => undefined).finally(() => evicted.dispose());
-    }
-  }
   return created;
 }

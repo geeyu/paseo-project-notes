@@ -1,6 +1,6 @@
 import type { Anchor, Comment, CommentStatus, MoveStyle, TextTarget } from "../../shared/canvas/design";
 import type { ArtboardView, DesignSummary, DesignView, PublishedReport } from "../../shared/canvas/rpc";
-import type { LayerNode, Picked } from "../../shared/canvas/runtime-protocol";
+import type { Picked } from "../../shared/canvas/runtime-protocol";
 import type { TweakValues } from "../../shared/canvas/tweaks";
 import { icon, type IconName } from "./icons";
 import type { Placed } from "./layout";
@@ -8,7 +8,6 @@ import type { PluginFontSizes, ThemeColors } from "./styles";
 
 export type Translate = (key: string, values?: Record<string, string>) => string;
 export type AgentStatus = "initializing" | "idle" | "running" | "error" | "closed" | null;
-export type FeedKind = "list" | "design";
 
 export interface DesignList {
   initialized: boolean;
@@ -88,9 +87,8 @@ export interface Board {
   selfVersion: string | null;
   writing: Promise<void>;
   editing: boolean;
-  tweakCounts: Record<string, number> | null;
-  layers: LayerNode[] | null;
-  badge: HTMLSpanElement | null;
+  tweakCounts?: Record<string, number> | null;
+  badge?: HTMLSpanElement | null;
 }
 
 export type UndoEntry =
@@ -112,15 +110,6 @@ export type Popover =
 export interface CanvasDomHelpers {
   el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K];
   button(label: string, iconName: IconName | null, onClick: () => void, className?: string): HTMLButtonElement;
-  deliverActionButton(
-    label: string,
-    iconName: IconName | null,
-    onClick: () => void,
-    className: string,
-    testid: string,
-    busy?: string,
-  ): HTMLButtonElement;
-  panelLink(label: string, iconName: IconName, url: string, testid: string): HTMLAnchorElement;
 }
 
 export function createCanvasDom(doc: Document): CanvasDomHelpers {
@@ -150,51 +139,7 @@ export function createCanvasDom(doc: Document): CanvasDomHelpers {
     return node;
   }
 
-  function deliverActionButton(
-    label: string,
-    iconName: IconName | null,
-    onClick: () => void,
-    className: string,
-    testid: string,
-    busy?: string,
-  ): HTMLButtonElement {
-    const node = el("button", className);
-    node.type = "button";
-    node.dataset.testid = testid;
-    if (busy !== undefined) {
-      node.disabled = true;
-      node.setAttribute("aria-busy", "true");
-      node.append(el("span", "dc-spinner"), doc.createTextNode(busy));
-    } else {
-      if (iconName) node.insertAdjacentHTML("beforeend", icon(iconName));
-      node.append(doc.createTextNode(label));
-    }
-    node.addEventListener("click", (event) => {
-      event.stopPropagation();
-      onClick();
-    });
-    return node;
-  }
-
-  function panelLink(label: string, iconName: IconName, url: string, testid: string): HTMLAnchorElement {
-    const link = el("a", "dc-deliver-pill-link");
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.dataset.testid = testid;
-    const mark = el("span", "dc-deliver-pill-icon");
-    mark.innerHTML = icon(iconName);
-    link.append(mark, doc.createTextNode(label));
-    return link;
-  }
-
-  return { el, button, deliverActionButton, panelLink };
-}
-
-export function colorHex(value: string): string | null {
-  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(value);
-  if (short) return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toLowerCase();
-  return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+  return { el, button };
 }
 
 export function buildShortcutsModal(

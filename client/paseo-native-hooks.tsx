@@ -9,7 +9,7 @@ import type {
 } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { onTextChange } from "../shared/i18n";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import {
@@ -26,7 +26,6 @@ import {
   spaceInboxRpc,
   spaceResolveProjectActionRpc,
   turnDigestTimelineSchema,
-  type PagePeekParams,
   type ProjectActionTimelineData,
   type TurnDigestTimelineData,
 } from "../shared/space-checklist";
@@ -35,12 +34,12 @@ import { t } from "../shared/text";
 import type { NotesServices } from "./board-controller";
 import { showComposerNotice } from "./composer-notice";
 import { useI18n } from "./i18n-client";
-import { fontSize, toneColor } from "./kit";
-import { openSpaceCockpit as openCockpitBridge } from "./primitives/host-bridge";
+import { Badge, Banner, Button, NO_WRAP_LABEL, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
+import { openSpaceCockpit as openCockpitBridge, openTaskPeek } from "./primitives/host-bridge";
 import { statusLabel } from "./primitives/task-status";
 
 type ExtendedHookServices = NotesServices & {
-  openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
 };
 
@@ -112,16 +111,15 @@ function openSpaceCockpit(
   );
 }
 
+/**
+ * Unconditionally closes the right-split `project-notes` panel when it is already open
+ * (even while blockers exist), otherwise opens the Current Space panel.
+ */
 function toggleSpaceCockpit(
   client: PluginClientContext,
   services: ExtendedHookServices,
   workspaceId: string,
-  hasBlockers: boolean,
 ): void {
-  if (hasBlockers) {
-    openSpaceCockpit(client, services, workspaceId, "global");
-    return;
-  }
   if (workspaceId && typeof client.workspaceLayout === "function") {
     try {
       const layout = client.workspaceLayout(workspaceId);
@@ -138,10 +136,6 @@ function toggleSpaceCockpit(
     }
   }
   openSpaceCockpit(client, services, workspaceId, "space");
-}
-
-function hairlineWidth(): number {
-  return Platform?.OS === "web" ? 1 : 0.5;
 }
 
 function stripDesignPrefix(pill: string): string {
@@ -178,7 +172,7 @@ export interface NativeHooksDeps {
 
 /**
  * Registers Paseo-native hooks in the resident boot bundle with minimalist chat chrome:
- * 1. Single top-right workspace header toggle (`project-notes-hub`): opens Global on blockers, toggles Space otherwise
+ * 1. Single top-right workspace header toggle (`project-notes-hub`, unified `"ListChecks"` icon): toggles Current Space panel cleanly
  * 2. Sidebar workspace row badge (`space-status`): strictly <= 1 badge with priority `needs > doing > activeTasks`
  * 3. New workspace project pool selector (`space-project-pool`)
  * 4. Timeline renderers: `turn-digest` (1-line summary when 0 transitions, 1-click undo card otherwise) & `project-action`
@@ -278,10 +272,10 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
               button: {
                 title: nextTitle,
                 label: nextLabel,
-                icon: "Layers",
+                icon: "ListChecks",
                 behavior: {
                   kind: "action",
-                  onPress: () => toggleSpaceCockpit(client, services, workspaceId, currentNeedsCount() > 0),
+                  onPress: () => toggleSpaceCockpit(client, services, workspaceId),
                 },
               },
             });
@@ -373,14 +367,14 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
 
       if (taskStats.doing > 0) {
         return createElement(BadgeComp, {
-          icon: "Layers",
+          icon: "ListChecks",
           label: t("boot.rowBadgeDoing", { count: taskStats.doing }),
           tone: "info",
         });
       }
       if (taskStats.active > 0) {
         return createElement(BadgeComp, {
-          icon: "Layers",
+          icon: "ListChecks",
           label: t("boot.rowBadgeTasks", { count: taskStats.active }),
           tone: "muted",
         });
@@ -393,7 +387,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         client.addWorkspaceRowBadgeItem({
           id: "space-status",
           title: t("boot.headerHubTitle"),
-          icon: "Layers",
+          icon: "ListChecks",
           Component: SpaceStatusBadges,
         }),
       ),
@@ -438,7 +432,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
 
       return createElement(HostSelect, {
         title: t("boot.newWorkspaceProjectLabel"),
-        icon: "FolderKanban",
+        icon: "Folder",
         value: currentValue,
         options,
         onValueChange: ({ value }) =>
@@ -473,10 +467,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         };
       }, []);
 
-      const baseFont = theme.fontSize?.base ?? 14;
-      const metaFont = fontSize?.meta ?? 12;
-      const minTouch = layout.compact ? 44 : 28;
-
       const handleUndoTask = async (projectId: string, itemId: string) => {
         const key = `task:${projectId}:${itemId}`;
         if (busyKey) return;
@@ -509,9 +499,12 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         }
       };
 
-      const handleOpenHub = () => {
-        const wsId = directory.get(agentId)?.workspaceId ?? null;
-        openSpaceCockpit(client, services, wsId, "global");
+      const handleOpenGlobalWorkbench = () => {
+        client.openScreen({ screenId: "notes", params: { view: "spaces" } });
+      };
+
+      const handleOpenTask = (itemId: string, projectId: string) => {
+        openTaskPeek({ services, openScreen: client.openScreen }, itemId, { agentId, projectId });
       };
 
       // Collapse transition-less turn digests into a sleek 1-line summary bar.
@@ -523,43 +516,34 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             style={{
               flexDirection: "row",
               alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 8,
-              borderWidth: hairlineWidth(),
+              gap: space.xs + 2,
+              paddingHorizontal: space.sm + 2,
+              paddingVertical: space.xs + 2,
+              borderRadius: radius.md,
+              borderWidth: hairline,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
             }}
           >
             {typeof HostIcon === "function"
-              ? createElement(HostIcon, { name: "Sparkles", size: 13, color: toneColor(theme as PluginTheme, "accent", "mark") })
+              ? createElement(HostIcon, { name: "Sparkles", size: iconSize.md, color: colors.foregroundMuted })
               : null}
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>
               {data.summary}
             </Text>
             {data.headCommit ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontVariant: ["tabular-nums"] }}>
+              <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
                 {data.headCommit.slice(0, 7)}
               </Text>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("boot.digestOpenHub")}
-              onPress={handleOpenHub}
-              hitSlop={6}
-              style={({ pressed }) => ({
-                minHeight: layout.compact ? 44 : 24,
-                paddingHorizontal: 8,
-                justifyContent: "center",
-                borderRadius: 6,
-                backgroundColor: pressed ? colors.surface2 : "transparent",
-              })}
-            >
-              <Text style={{ color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: metaFont, fontWeight: "500" }}>
-                {t("boot.digestOpenHub")}
-              </Text>
-            </Pressable>
+            <Button
+              theme={theme as PluginTheme}
+              size="sm"
+              variant="ghost"
+              compact={layout.compact}
+              label={t("boot.digestOpenHub")}
+              onPress={handleOpenGlobalWorkbench}
+            />
           </View>
         );
       }
@@ -567,48 +551,37 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       return (
         <View
           style={{
-            padding: 12,
-            gap: 8,
-            borderRadius: 10,
-            borderWidth: hairlineWidth(),
+            padding: space.md,
+            gap: space.sm,
+            borderRadius: radius.lg,
+            borderWidth: hairline,
             borderColor: colors.border,
             backgroundColor: colors.surface1,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
             {typeof HostIcon === "function"
-              ? createElement(HostIcon, { name: "Sparkles", size: 14, color: toneColor(theme as PluginTheme, "accent", "mark") })
+              ? createElement(HostIcon, { name: "Sparkles", size: iconSize.md, color: colors.foregroundMuted })
               : null}
-            <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: metaFont + 1, fontWeight: "600" }}>
+            <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
               {t("boot.digestTitle")}
             </Text>
             {data.headCommit ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontVariant: ["tabular-nums"] }}>
+              <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
                 {data.headCommit.slice(0, 7)}
               </Text>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("boot.digestOpenHub")}
-              onPress={handleOpenHub}
-              hitSlop={6}
-              style={({ pressed }) => ({
-                minHeight: minTouch,
-                paddingHorizontal: 8,
-                justifyContent: "center",
-                borderRadius: 6,
-                backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                borderWidth: hairlineWidth(),
-                borderColor: colors.border,
-              })}
-            >
-              <Text style={{ color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: metaFont, fontWeight: "500" }}>
-                {t("boot.digestOpenHub")}
-              </Text>
-            </Pressable>
+            <Button
+              theme={theme as PluginTheme}
+              size="sm"
+              variant="ghost"
+              compact={layout.compact}
+              label={t("boot.digestOpenHub")}
+              onPress={handleOpenGlobalWorkbench}
+            />
           </View>
 
-          <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: baseFont, lineHeight: 20 }}>
+          <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, lineHeight: 20 }}>
             {data.summary}
           </Text>
 
@@ -621,41 +594,40 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
-                  gap: 8,
-                  paddingHorizontal: 8,
-                  paddingVertical: 6,
-                  borderRadius: 6,
+                  gap: space.sm,
+                  paddingHorizontal: space.sm,
+                  paddingVertical: space.xs + 2,
+                  borderRadius: radius.sm,
                   backgroundColor: colors.surface0,
-                  borderWidth: hairlineWidth(),
+                  borderWidth: hairline,
                   borderColor: colors.border,
                 }}
               >
-                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: metaFont + 1 }}>
-                  {`${tr.title} · ${statusLabel(tr.from)} → ${statusLabel(tr.to)}`}
-                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={tr.title}
+                  onPress={() => handleOpenTask(tr.itemId, tr.projectId)}
+                  hitSlop={6}
+                  style={({ pressed }) => ({ flex: 1, minWidth: 0, opacity: pressed ? 0.7 : 1 })}
+                >
+                  <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
+                    {`${tr.title} · ${statusLabel(tr.from)} → ${statusLabel(tr.to)}`}
+                  </Text>
+                </Pressable>
                 {undone ? (
-                  <Text style={{ color: colors.foregroundMuted, fontSize: metaFont }}>{t("boot.digestUndone")}</Text>
+                  <Badge theme={theme as PluginTheme} tone="neutral" label={t("boot.digestUndone")} />
                 ) : tr.undoable ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("boot.digestUndo")}
+                  <Button
+                    theme={theme as PluginTheme}
+                    size="sm"
+                    variant="secondary"
+                    tone="warning"
+                    compact={layout.compact}
                     disabled={busyKey !== null}
+                    busy={busyKey === key}
+                    label={t("boot.digestUndo")}
                     onPress={() => void handleUndoTask(tr.projectId, tr.itemId)}
-                    hitSlop={6}
-                    style={({ pressed }) => ({
-                      minHeight: minTouch,
-                      paddingHorizontal: 8,
-                      justifyContent: "center",
-                      borderRadius: 6,
-                      backgroundColor: pressed ? colors.surface2 : colors.surface1,
-                      borderWidth: hairlineWidth(),
-                      borderColor: colors.border,
-                    })}
-                  >
-                    <Text style={{ color: toneColor(theme as PluginTheme, "warning", "text"), fontSize: metaFont, fontWeight: "500" }}>
-                      {t("boot.digestUndo")}
-                    </Text>
-                  </Pressable>
+                  />
                 ) : null}
               </View>
             );
@@ -670,41 +642,32 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
-                  gap: 8,
-                  paddingHorizontal: 8,
-                  paddingVertical: 6,
-                  borderRadius: 6,
+                  gap: space.sm,
+                  paddingHorizontal: space.sm,
+                  paddingVertical: space.xs + 2,
+                  borderRadius: radius.sm,
                   backgroundColor: colors.surface0,
-                  borderWidth: hairlineWidth(),
+                  borderWidth: hairline,
                   borderColor: colors.border,
                 }}
               >
-                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: metaFont + 1 }}>
+                <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
                   {`${sanitizeDesignLabel({ title: tr.title, slug: tr.slug }, t("boot.designLabel"))} · ${designLifecycleLabel(tr.from)} → ${designLifecycleLabel(tr.to)}`}
                 </Text>
                 {undone ? (
-                  <Text style={{ color: colors.foregroundMuted, fontSize: metaFont }}>{t("boot.digestUndone")}</Text>
+                  <Badge theme={theme as PluginTheme} tone="neutral" label={t("boot.digestUndone")} />
                 ) : tr.undoable ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("boot.digestUndo")}
+                  <Button
+                    theme={theme as PluginTheme}
+                    size="sm"
+                    variant="secondary"
+                    tone="warning"
+                    compact={layout.compact}
                     disabled={busyKey !== null}
+                    busy={busyKey === key}
+                    label={t("boot.digestUndo")}
                     onPress={() => void handleUndoDesign(tr.workspaceId, tr.slug)}
-                    hitSlop={6}
-                    style={({ pressed }) => ({
-                      minHeight: minTouch,
-                      paddingHorizontal: 8,
-                      justifyContent: "center",
-                      borderRadius: 6,
-                      backgroundColor: pressed ? colors.surface2 : colors.surface1,
-                      borderWidth: hairlineWidth(),
-                      borderColor: colors.border,
-                    })}
-                  >
-                    <Text style={{ color: toneColor(theme as PluginTheme, "warning", "text"), fontSize: metaFont, fontWeight: "500" }}>
-                      {t("boot.digestUndo")}
-                    </Text>
-                  </Pressable>
+                  />
                 ) : null}
               </View>
             );
@@ -718,9 +681,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       const { colors } = theme;
       const HostIcon = safeUiExport("Icon") as ComponentType<paseoUi.IconProps> | undefined;
       const data = item.data;
-      const baseFont = theme.fontSize?.base ?? 14;
-      const metaFont = fontSize?.meta ?? 12;
-      const minTouch = layout.compact ? 44 : 30;
+      const rowHeight = layout.compact ? control.compactMd : control.md;
 
       const [busy, setBusy] = useState(false);
       const [pickerOpen, setPickerOpen] = useState(false);
@@ -802,7 +763,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           }
         } catch (err) {
           if (mountedRef.current) {
-            setActionError(err instanceof Error ? err.message : t("board.operationFailed"));
+            setActionError(errorMessage(err, t("board.operationFailed")));
           }
         } finally {
           if (mountedRef.current) setBusy(false);
@@ -815,19 +776,19 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             style={{
               flexDirection: "row",
               alignItems: "center",
-              gap: 8,
-              paddingHorizontal: 12,
-              paddingVertical: 9,
-              borderRadius: 10,
-              borderWidth: hairlineWidth(),
+              gap: space.sm,
+              paddingHorizontal: space.md,
+              paddingVertical: space.sm,
+              borderRadius: radius.lg,
+              borderWidth: hairline,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
             }}
           >
             {typeof HostIcon === "function"
-              ? createElement(HostIcon, { name: "CheckCircle2", size: 14, color: toneColor(theme as PluginTheme, "success", "mark") })
+              ? createElement(HostIcon, { name: "CheckCircle2", size: iconSize.md, color: toneColor(theme as PluginTheme, "success", "mark") })
               : null}
-            <Text numberOfLines={2} style={{ flex: 1, color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+            <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>
               {resolvedLabel}
             </Text>
           </View>
@@ -840,163 +801,98 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       return (
         <View
           style={{
-            padding: 12,
-            gap: 8,
-            borderRadius: 10,
-            borderWidth: hairlineWidth(),
+            padding: space.md,
+            gap: space.sm,
+            borderRadius: radius.lg,
+            borderWidth: hairline,
             borderColor: toneColor(theme as PluginTheme, badgeTone, "line"),
             backgroundColor: colors.surface1,
           }}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
             {typeof HostIcon === "function"
-              ? createElement(HostIcon, { name: "FolderKanban", size: 14, color: toneColor(theme as PluginTheme, badgeTone, "mark") })
+              ? createElement(HostIcon, { name: "Folder", size: iconSize.md, color: toneColor(theme as PluginTheme, badgeTone, "mark") })
               : null}
-            <View
-              style={{
-                paddingHorizontal: 6,
-                paddingVertical: 1,
-                borderRadius: 5,
-                backgroundColor: toneColor(theme as PluginTheme, badgeTone, "soft"),
-              }}
-            >
-              <Text style={{ color: toneColor(theme as PluginTheme, badgeTone, "text"), fontSize: metaFont, fontWeight: "600" }}>
-                {isApplied ? t("boot.projectActionBadgeApplied") : t("boot.projectActionBadgeProposal")}
-              </Text>
-            </View>
-            <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: baseFont, fontWeight: "600" }}>
+            <Badge
+              theme={theme as PluginTheme}
+              tone={badgeTone}
+              label={isApplied ? t("boot.projectActionBadgeApplied") : t("boot.projectActionBadgeProposal")}
+            />
+            <Text numberOfLines={2} style={{ flexGrow: 1, flexShrink: 1, minWidth: 120, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
               {data.title}
             </Text>
           </View>
 
           {data.reason?.trim() ? (
-            <Text style={{ color: colors.foregroundMuted, fontSize: metaFont + 1, lineHeight: 18 }}>
+            <Text style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>
               {data.reason.trim()}
             </Text>
           ) : null}
 
           {isApplied && data.migratedTasks > 0 ? (
-            <Text style={{ color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: metaFont }}>
+            <Text style={{ flexShrink: 1, minWidth: 0, color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: fontSize.meta }}>
               {t("boot.projectActionMigrated", { count: data.migratedTasks })}
             </Text>
           ) : null}
 
           {actionError ? (
-            <Text style={{ color: toneColor(theme as PluginTheme, "danger", "text"), fontSize: metaFont }}>
-              {actionError}
-            </Text>
+            <Banner theme={theme as PluginTheme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} />
           ) : null}
 
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
             {isApplied ? (
               <>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("boot.projectActionUndo")}
+                <Button
+                  theme={theme as PluginTheme}
+                  size="sm"
+                  variant="secondary"
+                  tone="warning"
+                  compact={layout.compact}
                   disabled={busy}
+                  busy={busy}
+                  label={t("boot.projectActionUndo")}
                   onPress={() => void runAction("undo")}
-                  hitSlop={6}
-                  style={({ pressed }) => ({
-                    minHeight: minTouch,
-                    paddingHorizontal: 10,
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    borderWidth: hairlineWidth(),
-                    borderColor: toneColor(theme as PluginTheme, "warning", "line"),
-                    backgroundColor: pressed ? colors.surface2 : toneColor(theme as PluginTheme, "warning", "soft"),
-                    opacity: busy ? 0.55 : 1,
-                  })}
-                >
-                  <Text style={{ color: toneColor(theme as PluginTheme, "warning", "text"), fontSize: metaFont + 1, fontWeight: "600" }}>
-                    {t("boot.projectActionUndo")}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("boot.projectActionSwitch")}
+                />
+                <Button
+                  theme={theme as PluginTheme}
+                  size="sm"
+                  variant="secondary"
+                  compact={layout.compact}
                   disabled={busy}
+                  label={t("boot.projectActionSwitch")}
                   onPress={togglePicker}
-                  hitSlop={6}
-                  style={({ pressed }) => ({
-                    minHeight: minTouch,
-                    paddingHorizontal: 10,
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    borderWidth: hairlineWidth(),
-                    borderColor: colors.border,
-                    backgroundColor: pressed || pickerOpen ? colors.surface2 : colors.surface0,
-                    opacity: busy ? 0.55 : 1,
-                  })}
-                >
-                  <Text style={{ color: colors.foreground, fontSize: metaFont + 1, fontWeight: "500" }}>
-                    {t("boot.projectActionSwitch")}
-                  </Text>
-                </Pressable>
+                />
               </>
             ) : (
               <>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("boot.projectActionConfirm")}
+                <Button
+                  theme={theme as PluginTheme}
+                  size="sm"
+                  variant="primary"
+                  compact={layout.compact}
                   disabled={busy}
+                  busy={busy}
+                  label={t("boot.projectActionConfirm")}
                   onPress={() => void runAction("confirm")}
-                  hitSlop={6}
-                  style={({ pressed }) => ({
-                    minHeight: minTouch,
-                    paddingHorizontal: 12,
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    backgroundColor: colors.accent,
-                    opacity: busy ? 0.55 : pressed ? 0.8 : 1,
-                  })}
-                >
-                  <Text style={{ color: colors.accentForeground, fontSize: metaFont + 1, fontWeight: "600" }}>
-                    {t("boot.projectActionConfirm")}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("boot.projectActionChooseExisting")}
+                />
+                <Button
+                  theme={theme as PluginTheme}
+                  size="sm"
+                  variant="secondary"
+                  compact={layout.compact}
                   disabled={busy}
+                  label={t("boot.projectActionChooseExisting")}
                   onPress={togglePicker}
-                  hitSlop={6}
-                  style={({ pressed }) => ({
-                    minHeight: minTouch,
-                    paddingHorizontal: 10,
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    borderWidth: hairlineWidth(),
-                    borderColor: colors.border,
-                    backgroundColor: pressed || pickerOpen ? colors.surface2 : colors.surface0,
-                    opacity: busy ? 0.55 : 1,
-                  })}
-                >
-                  <Text style={{ color: colors.foreground, fontSize: metaFont + 1, fontWeight: "500" }}>
-                    {t("boot.projectActionChooseExisting")}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("boot.projectActionDismiss")}
+                />
+                <Button
+                  theme={theme as PluginTheme}
+                  size="sm"
+                  variant="ghost"
+                  compact={layout.compact}
                   disabled={busy}
+                  label={t("boot.projectActionDismiss")}
                   onPress={() => void runAction("dismiss")}
-                  hitSlop={6}
-                  style={({ pressed }) => ({
-                    minHeight: minTouch,
-                    paddingHorizontal: 10,
-                    justifyContent: "center",
-                    borderRadius: 6,
-                    backgroundColor: pressed ? colors.surface2 : "transparent",
-                    opacity: busy ? 0.55 : 1,
-                  })}
-                >
-                  <Text style={{ color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
-                    {t("boot.projectActionDismiss")}
-                  </Text>
-                </Pressable>
+                />
               </>
             )}
           </View>
@@ -1004,16 +900,16 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           {pickerOpen ? (
             <View
               style={{
-                marginTop: 2,
-                padding: 8,
-                gap: 4,
-                borderRadius: 8,
-                borderWidth: hairlineWidth(),
+                marginTop: space.xxs,
+                padding: space.sm,
+                gap: space.xs,
+                borderRadius: radius.md,
+                borderWidth: hairline,
                 borderColor: colors.border,
                 backgroundColor: colors.surface0,
               }}
             >
-              <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontWeight: "600", marginBottom: 2 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", marginBottom: space.xxs }}>
                 {t("boot.projectActionPickPrompt")}
               </Text>
               {loadingPools ? (
@@ -1027,15 +923,21 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                       accessibilityLabel={pool.name}
                       disabled={busy}
                       onPress={() => void runAction("switch", { targetPoolId: pool.id, targetPoolName: pool.name })}
-                      style={({ pressed }) => ({
-                        minHeight: minTouch,
-                        paddingHorizontal: 8,
-                        justifyContent: "center",
-                        borderRadius: 6,
-                        backgroundColor: pressed ? colors.surface2 : "transparent",
-                      })}
+                      hitSlop={layout.compact ? { top: 4, bottom: 4 } : undefined}
+                      style={state => {
+                        const { pressed, hovered } = hoverable(state);
+                        return {
+                          width: "100%",
+                          alignSelf: "stretch",
+                          minHeight: rowHeight,
+                          paddingHorizontal: space.sm,
+                          justifyContent: "center",
+                          borderRadius: radius.sm,
+                          backgroundColor: pressed || hovered ? colors.surface2 : "transparent",
+                        };
+                      }}
                     >
-                      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: metaFont + 1 }}>
+                      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, textAlign: "left" }}>
                         {pool.name}
                       </Text>
                     </Pressable>
@@ -1045,15 +947,21 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                     accessibilityLabel={t("boot.projectActionUnassigned")}
                     disabled={busy}
                     onPress={() => void runAction("switch", { targetPoolId: null })}
-                    style={({ pressed }) => ({
-                      minHeight: minTouch,
-                      paddingHorizontal: 8,
-                      justifyContent: "center",
-                      borderRadius: 6,
-                      backgroundColor: pressed ? colors.surface2 : "transparent",
-                    })}
+                    hitSlop={layout.compact ? { top: 4, bottom: 4 } : undefined}
+                    style={state => {
+                      const { pressed, hovered } = hoverable(state);
+                      return {
+                        width: "100%",
+                        alignSelf: "stretch",
+                        minHeight: rowHeight,
+                        paddingHorizontal: space.sm,
+                        justifyContent: "center",
+                        borderRadius: radius.sm,
+                        backgroundColor: pressed || hovered ? colors.surface2 : "transparent",
+                      };
+                    }}
                   >
-                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, textAlign: "left" }}>
                       {t("boot.projectActionUnassigned")}
                     </Text>
                   </Pressable>
@@ -1139,7 +1047,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           client.addAction({
             id: "toggle-space-cockpit",
             title: t("boot.headerHubTitle"),
-            icon: "Layers",
+            icon: "ListChecks",
             context: "workspace",
             run({ workspaceLayout }) {
               try {
@@ -1160,7 +1068,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           client.addAction({
             id: "toggle-project-sidebar",
             title: t("boot.sidebarTreeToggle"),
-            icon: "FolderTree",
+            icon: "Folder",
             context: "global",
             run() {
               if (typeof client.sidebarView?.toggle === "function") {

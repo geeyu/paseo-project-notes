@@ -1,12 +1,14 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import type { RunDesignGateOutput } from "../../shared/canvas/rpc";
 import type { RevisionRound } from "../../shared/canvas/view";
 import { toneColor } from "../kit";
 import { FONT } from "./desktop-report";
 import { formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
+
+const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as object) : {};
 
 export interface DesktopMoreItem {
   key: string;
@@ -137,10 +139,11 @@ export function DesktopTopbar({
     openCommentsCount > 0 ? (
       <View
         style={{
+          flexShrink: 0,
           minWidth: 20,
           height: 18,
           paddingHorizontal: 6,
-          borderRadius: 9,
+          borderRadius: 999,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor: toneColor(theme, "warning", "soft"),
@@ -148,6 +151,8 @@ export function DesktopTopbar({
       >
         <Text
           style={{
+            ...WEB_NOWRAP_TEXT,
+            flexShrink: 0,
             color: toneColor(theme, "warning", "text"),
             fontSize: FONT.meta,
             fontWeight: "600",
@@ -185,12 +190,12 @@ export function DesktopTopbar({
           backgroundColor: colors.surface1,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 160 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 96, overflow: "hidden" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 120 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
             <Icon name="Palette" size={16} color={accentMark} />
             <Text
               numberOfLines={1}
-              style={{ flexShrink: 1, minWidth: 72, maxWidth: 220, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}
+              style={{ flexShrink: 1, minWidth: 0, maxWidth: 220, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}
             >
               {title}
             </Text>
@@ -201,13 +206,13 @@ export function DesktopTopbar({
                 flexShrink: 0,
                 paddingHorizontal: 7,
                 paddingVertical: 2,
-                borderRadius: 9,
+                borderRadius: 999,
                 backgroundColor: toneColor(theme, statusTone, "soft"),
                 borderWidth: 1,
                 borderColor: toneColor(theme, statusTone, "line"),
               }}
             >
-              <Text numberOfLines={1} style={{ color: toneColor(theme, statusTone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: toneColor(theme, statusTone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>
                 {statusLabel}
               </Text>
             </View>
@@ -219,11 +224,12 @@ export function DesktopTopbar({
                 accessibilityLabel={t("desktopBaselinePicker")}
                 onPress={onToggleBaselineMenu}
                 style={{
+                  flexShrink: 0,
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 3,
                   minHeight: 30,
-                  maxWidth: 148,
+                  maxWidth: 180,
                   paddingHorizontal: 7,
                   borderRadius: 8,
                   borderWidth: 1,
@@ -233,11 +239,11 @@ export function DesktopTopbar({
               >
                 <Text
                   numberOfLines={1}
-                  style={{ flexShrink: 1, color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}
+                  style={{ flexShrink: 1, minWidth: 0, color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}
                 >
                   {compactBaselineLabel}
                 </Text>
-                <Text style={{ color: muted, fontSize: FONT.meta }}>▾</Text>
+                <Icon name="ChevronDown" size={13} color={muted} />
               </Pressable>
               {baselineMenuOpen ? (
                 <View
@@ -249,7 +255,7 @@ export function DesktopTopbar({
                     minWidth: 288,
                     padding: 6,
                     gap: 2,
-                    borderRadius: 10,
+                    borderRadius: 12,
                     borderWidth: 1,
                     borderColor: colors.border,
                     backgroundColor: colors.surface1,
@@ -296,6 +302,7 @@ export function DesktopTopbar({
                         onPress={() => onSelectBaseline(baseline.version)}
                         style={{
                           flex: 1,
+                          minWidth: 0,
                           paddingHorizontal: 10,
                           minHeight: 32,
                           justifyContent: "center",
@@ -304,6 +311,8 @@ export function DesktopTopbar({
                         <Text
                           numberOfLines={1}
                           style={{
+                            flexShrink: 1,
+                            minWidth: 0,
                             color: colors.foreground,
                             fontSize: FONT.small,
                             fontWeight: baselineVersion === baseline.version ? "600" : "400",
@@ -317,17 +326,18 @@ export function DesktopTopbar({
                         accessibilityLabel={t("compareSelectBaseline", { version: baseline.version })}
                         onPress={() => onCompareBaseline(baseline.version)}
                         style={({ pressed }) => ({
+                          flexShrink: 0,
                           minHeight: 24,
                           paddingHorizontal: 7,
                           marginRight: 4,
                           justifyContent: "center",
-                          borderRadius: 5,
+                          borderRadius: 6,
                           borderWidth: 1,
                           borderColor: accentLine,
                           backgroundColor: pressed ? colors.surface2 : accentSoft,
                         })}
                       >
-                        <Text style={{ color: accentText, fontSize: 11, fontWeight: "600" }}>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: 12, fontWeight: "600" }}>
                           {t("compareSelectBaseline", { version: baseline.version })}
                         </Text>
                       </Pressable>
@@ -390,7 +400,7 @@ export function DesktopTopbar({
             alignItems: "center",
             gap: 2,
             padding: 2,
-            borderRadius: 9,
+            borderRadius: 8,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface0,
@@ -417,6 +427,7 @@ export function DesktopTopbar({
                   onSelectMode(seg.key);
                 }}
                 style={({ pressed }) => ({
+                  flexShrink: 0,
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 4,
@@ -429,8 +440,9 @@ export function DesktopTopbar({
               >
                 <Icon name={seg.icon} size={13} color={active ? accentMark : muted} />
                 <Text
-                  numberOfLines={1}
                   style={{
+                    ...WEB_NOWRAP_TEXT,
+                    flexShrink: 0,
                     color: active ? accentText : colors.foreground,
                     fontSize: FONT.meta,
                     fontWeight: active ? "600" : "500",
@@ -445,6 +457,7 @@ export function DesktopTopbar({
             <View
               testID="topbar-mode-compare-pill"
               style={{
+                flexShrink: 0,
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 4,
@@ -455,7 +468,7 @@ export function DesktopTopbar({
               }}
             >
               <Icon name="GitCompare" size={13} color={accentMark} />
-              <Text numberOfLines={1} style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
                 {t("modeCompareShort")}
               </Text>
             </View>
@@ -465,7 +478,7 @@ export function DesktopTopbar({
         <View style={{ flex: 1, minWidth: 4 }} />
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
-        {actionBusy ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
+        {actionBusy ? <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
         <Pressable
           testID="topbar-command-palette-trigger"
           accessibilityRole="button"
@@ -475,6 +488,7 @@ export function DesktopTopbar({
             onOpenCommandPalette();
           }}
           style={({ pressed }) => ({
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
             gap: 3,
@@ -487,7 +501,7 @@ export function DesktopTopbar({
           })}
         >
           <Icon name="Search" size={13} color={muted} />
-          <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>⌘K</Text>
+          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: 12, fontWeight: "600" }}>⌘K</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -495,6 +509,7 @@ export function DesktopTopbar({
           disabled={!hasManifest || actionBusy !== null}
           onPress={onToggleGate}
           style={{
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
             gap: 4,
@@ -512,31 +527,38 @@ export function DesktopTopbar({
           }}
         >
           <Icon name="ShieldCheck" size={14} color={gateResult ? (gateResult.passed ? success : danger) : colors.foregroundMuted} />
-          <Text numberOfLines={1} style={{ color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
             {t("desktopGateShort")}
           </Text>
           {gateResult ? (
             <View
               style={{
+                flexShrink: 0,
                 minWidth: 18,
                 height: 18,
                 paddingHorizontal: 5,
-                borderRadius: 9,
+                borderRadius: 999,
                 alignItems: "center",
                 justifyContent: "center",
                 backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
               }}
             >
-              <Text
-                style={{
-                  color: gateResult.passed ? success : danger,
-                  fontSize: FONT.meta,
-                  fontWeight: "700",
-                  fontVariant: ["tabular-nums"],
-                }}
-              >
-                {gateResult.passed ? (gateResult.warnings > 0 ? String(gateResult.warnings) : "✓") : String(gateResult.errors)}
-              </Text>
+              {gateResult.passed && gateResult.warnings === 0 ? (
+                <Icon name="Check" size={12} color={success} />
+              ) : (
+                <Text
+                  style={{
+                    ...WEB_NOWRAP_TEXT,
+                    flexShrink: 0,
+                    color: gateResult.passed ? success : danger,
+                    fontSize: FONT.meta,
+                    fontWeight: "700",
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {gateResult.passed ? String(gateResult.warnings) : String(gateResult.errors)}
+                </Text>
+              )}
             </View>
           ) : null}
         </Pressable>
@@ -545,6 +567,7 @@ export function DesktopTopbar({
           accessibilityLabel={t("desktopDrawerToggle")}
           onPress={onToggleDrawer}
           style={{
+            flexShrink: 0,
             flexDirection: "row",
             alignItems: "center",
             gap: 4,
@@ -556,7 +579,7 @@ export function DesktopTopbar({
             backgroundColor: drawerOpen ? colors.surface2 : colors.surface1,
           }}
         >
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
             {t("desktopDrawerToggle")}
           </Text>
           {countBadge}
@@ -570,6 +593,7 @@ export function DesktopTopbar({
             primary.onPress();
           }}
           style={{
+            flexShrink: 0,
             minHeight: 30,
             justifyContent: "center",
             paddingHorizontal: 10,
@@ -578,7 +602,7 @@ export function DesktopTopbar({
             opacity: primary.disabled || !workflow ? 0.5 : 1,
           }}
         >
-          <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
+          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -586,6 +610,7 @@ export function DesktopTopbar({
           disabled={!hasManifest || actionBusy !== null}
           onPress={onShare}
           style={({ pressed }) => ({
+            flexShrink: 0,
             minHeight: 30,
             minWidth: 30,
             alignItems: "center",
@@ -601,12 +626,13 @@ export function DesktopTopbar({
           <Icon name="Share2" size={14} color={accentText} />
         </Pressable>
         {moreItems.length > 0 ? (
-          <View style={{ position: "relative" as never, zIndex: moreOpen ? 60 : 1 }}>
+          <View style={{ position: "relative" as never, flexShrink: 0, zIndex: moreOpen ? 60 : 1 }}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("more")}
               onPress={onToggleMore}
               style={{
+                flexShrink: 0,
                 minHeight: 30,
                 minWidth: 30,
                 alignItems: "center",
@@ -629,7 +655,7 @@ export function DesktopTopbar({
                   minWidth: 192,
                   padding: 6,
                   gap: 2,
-                  borderRadius: 10,
+                  borderRadius: 12,
                   borderWidth: 1,
                   borderColor: colors.border,
                   backgroundColor: colors.surface1,
@@ -653,13 +679,13 @@ export function DesktopTopbar({
                       gap: 8,
                       paddingHorizontal: 10,
                       minHeight: 34,
-                      borderRadius: 7,
+                      borderRadius: 6,
                       backgroundColor: pressed ? colors.surface2 : "transparent",
                       opacity: item.disabled ? 0.5 : 1,
                     })}
                   >
                     <Icon name={item.icon} size={14} color={item.danger ? danger : muted} />
-                    <Text style={{ color: item.danger ? danger : colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>
+                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: item.danger ? danger : colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>
                       {item.label}
                     </Text>
                   </Pressable>
@@ -677,6 +703,7 @@ export function DesktopTopbar({
                 accessibilityLabel={fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen")}
                 onPress={onToggleFullscreen}
                 style={({ pressed }) => ({
+                  flexShrink: 0,
                   width: 30,
                   height: 30,
                   alignItems: "center",
@@ -694,6 +721,7 @@ export function DesktopTopbar({
                 accessibilityLabel={t("close")}
                 onPress={onClose}
                 style={({ pressed }) => ({
+                  flexShrink: 0,
                   width: 30,
                   height: 30,
                   alignItems: "center",
@@ -724,7 +752,7 @@ export function DesktopTopbar({
             backgroundColor: colors.surface1,
           }}
         >
-          <Text selectable style={{ flex: 1, minWidth: 180, color: actionError ? danger : colors.foreground, fontSize: FONT.meta }}>
+          <Text selectable style={{ flex: 1, flexShrink: 1, minWidth: 180, color: actionError ? danger : colors.foreground, fontSize: FONT.meta }}>
             {actionError ?? notice}
           </Text>
           {!actionError && publishedUrl ? (
@@ -734,6 +762,7 @@ export function DesktopTopbar({
                 accessibilityLabel={t("copyReportLink")}
                 onPress={() => onCopyUrl(publishedUrl, false)}
                 style={{
+                  flexShrink: 0,
                   minHeight: 24,
                   justifyContent: "center",
                   paddingHorizontal: 8,
@@ -743,7 +772,7 @@ export function DesktopTopbar({
                   backgroundColor: colors.surface0,
                 }}
               >
-                <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("copyReportLink")}</Text>
+                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("copyReportLink")}</Text>
               </Pressable>
               {publishedDemoUrl ? (
                 <Pressable
@@ -751,6 +780,7 @@ export function DesktopTopbar({
                   accessibilityLabel={t("demoCopyLink")}
                   onPress={() => onCopyUrl(publishedDemoUrl, true)}
                   style={{
+                    flexShrink: 0,
                     minHeight: 24,
                     justifyContent: "center",
                     paddingHorizontal: 8,
@@ -760,7 +790,7 @@ export function DesktopTopbar({
                     backgroundColor: toneColor(theme, "accent", "soft"),
                   }}
                 >
-                  <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("demoCopyLink")}</Text>
+                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("demoCopyLink")}</Text>
                 </Pressable>
               ) : null}
               <Pressable
@@ -768,6 +798,7 @@ export function DesktopTopbar({
                 accessibilityLabel={t("openReportLink")}
                 onPress={() => onOpenShareUrl(publishedUrl)}
                 style={{
+                  flexShrink: 0,
                   minHeight: 24,
                   justifyContent: "center",
                   paddingHorizontal: 8,
@@ -777,12 +808,17 @@ export function DesktopTopbar({
                   backgroundColor: colors.surface0,
                 }}
               >
-                <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("openReportLink")}</Text>
+                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("openReportLink")}</Text>
               </Pressable>
             </>
           ) : null}
-          <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onDismissNotice}>
-            <Text style={{ color: muted, fontSize: FONT.meta }}>×</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("close")}
+            onPress={onDismissNotice}
+            style={{ flexShrink: 0, width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
+          >
+            <Icon name="X" size={14} color={muted} />
           </Pressable>
         </View>
       ) : null}
@@ -858,18 +894,18 @@ export function DesktopConfirmCard({
         {actionError ? <Text style={{ color: danger, fontSize: FONT.meta }}>{actionError}</Text> : null}
         <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: 8 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("cancel")} disabled={actionBusy !== null} onPress={onCancel}
-            style={{ paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("cancel")}</Text>
+            style={{ flexShrink: 0, paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foregroundMuted, fontSize: FONT.small }}>{t("cancel")}</Text>
           </Pressable>
           {confirm === "approve" && blockingDecisions.length > 0 ? (
             <Pressable accessibilityRole="button" accessibilityLabel={t("goResolveDecisions")} disabled={actionBusy !== null} onPress={onResolveDecisions}
-              style={{ paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
-              <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>{t("goResolveDecisions")}</Text>
+              style={{ flexShrink: 0, paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>{t("goResolveDecisions")}</Text>
             </Pressable>
           ) : null}
           <Pressable accessibilityRole="button" accessibilityLabel={primaryLabel} disabled={actionBusy !== null} onPress={onConfirm}
-            style={{ paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, backgroundColor: confirm === "discard" ? danger : colors.accent, opacity: actionBusy ? 0.5 : 1 }}>
-            <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primaryLabel}</Text>
+            style={{ flexShrink: 0, paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, backgroundColor: confirm === "discard" ? danger : colors.accent, opacity: actionBusy ? 0.5 : 1 }}>
+            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primaryLabel}</Text>
           </Pressable>
         </View>
       </View>

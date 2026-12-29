@@ -9,7 +9,7 @@ import type { NeedsYouItem } from "../shared/space-checklist";
 import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
-import { Button, IconButton, ProjectMark, StatusDot, Tabs, control, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
+import { Button, IconButton, NO_WRAP_LABEL, ProjectMark, StatusDot, Tabs, cardElevation, clampedPillLabel, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
@@ -59,10 +59,8 @@ export const itemKey = (item: Pick<BoardItem, "projectId" | "id">) => `${item.pr
 
 export { readableBody } from "./readable-body";
 
-type Interaction = { pressed: boolean; hovered?: boolean };
 /** Compiled, not inline: react-native-web only polyfills box-none / none for StyleSheet styles. */
 export const touch = StyleSheet.create({ through: { pointerEvents: "box-none" }, ignore: { pointerEvents: "none" } });
-const hover = (state: unknown) => state as Interaction;
 
 /** Row and card callbacks receive the item; the object must be referentially stable so memoized rows skip re-rendering. */
 export interface NoteActions {
@@ -83,8 +81,8 @@ export const WORK_TYPE_LABELS = { get requirement() { return t("workType.require
 /** 需求 / 缺陷 / 杂项: what the work is, not where it lives. */
 export function WorkTypeBadge({ theme, type }: { theme: PluginTheme; type: (typeof WORK_TYPES)[number] }) {
   const tone = WORK_TYPE_TONES[type];
-  return <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, borderWidth: hairline, borderColor: toneColor(theme, tone, "line"), backgroundColor: toneColor(theme, tone, "soft") }}>
-    <Text style={{ color: toneColor(theme, tone, "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{WORK_TYPE_LABELS[type]}</Text>
+  return <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.sm, borderWidth: hairline, borderColor: toneColor(theme, tone, "line"), backgroundColor: toneColor(theme, tone, "soft") }}>
+    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, tone, "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{WORK_TYPE_LABELS[type]}</Text>
   </View>;
 }
 
@@ -93,19 +91,40 @@ export function PickerButton({ theme, icon, leading, label, onPress, disabled = 
   theme: PluginTheme; icon?: string; leading?: ReactNode; label: string; onPress: () => void; disabled?: boolean; accessibilityLabel?: string; trailingIcon?: string; block?: boolean; maxWidth?: DimensionValue; placeholder?: boolean; expanded?: boolean;
 }) {
   const { colors } = theme;
+  const color = placeholder ? colors.foregroundMuted : colors.foreground;
+  const hasNumericCap = !block && typeof maxWidth === "number";
+  const hasDynamicCap = !block && maxWidth !== undefined && typeof maxWidth !== "number";
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} aria-disabled={disabled} aria-expanded={expanded} disabled={disabled} onPress={onPress} hitSlop={{ top: 8, bottom: 8 }}
-    style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: block ? 36 : control.md, paddingHorizontal: space.md - 2, borderRadius: radius.md, backgroundColor: colors.surface2, flexShrink: 1, minWidth: 0, ...(maxWidth !== undefined ? { maxWidth } : {}), ...(block ? { alignSelf: "stretch", borderWidth: 1, borderColor: colors.border } : {}), opacity: disabled ? 0.6 : hover(state).pressed ? 0.8 : 1 })}>
-    {leading ?? (icon ? <Icon name={icon} size={16} color={colors.foregroundMuted} /> : null)}
-    <Text numberOfLines={1} style={{ flexShrink: 1, ...(block ? { flex: 1 } : {}), color: placeholder ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body }}>{label}</Text>
-    <Icon name={trailingIcon} size={14} color={colors.foregroundMuted} />
+    style={state => ({
+      flexDirection: "row", alignItems: "center", gap: space.xs + 2,
+      minHeight: block ? control.compactMd : control.md, paddingHorizontal: space.md - 2,
+      borderRadius: radius.md, backgroundColor: colors.surface2,
+      ...(block
+        ? { width: "100%", alignSelf: "stretch", flexShrink: 1, minWidth: 0, borderWidth: hairline, borderColor: colors.border }
+        : { flexShrink: 0 }),
+      ...(maxWidth !== undefined ? { maxWidth } : {}),
+      opacity: disabled ? 0.6 : hoverable(state).pressed ? 0.8 : 1,
+    })}>
+    {leading ?? (icon ? <Icon name={icon} size={iconSize.lg} color={colors.foregroundMuted} /> : null)}
+    {block ? (
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color, fontSize: fontSize.body }}>{label}</Text>
+    ) : hasNumericCap ? (
+      <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(Math.max(48, (maxWidth as number) - 48)), color, fontSize: fontSize.body }}>{label}</Text>
+    ) : hasDynamicCap ? (
+      <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(220), color, fontSize: fontSize.body }}>{label}</Text>
+    ) : (
+      <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.body }}>{label}</Text>
+    )}
+    <Icon name={trailingIcon} size={iconSize.md} color={colors.foregroundMuted} />
   </Pressable>;
 }
 
 /** The compact form of the primary "新建" button: same accent fill, icon only. */
-export function PrimaryIconButton({ theme, icon, label, onPress, disabled = false }: { theme: PluginTheme; icon: string; label: string; onPress: () => void; disabled?: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} aria-disabled={disabled} disabled={disabled} onPress={onPress} hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-    style={state => ({ width: control.md, height: control.md, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: theme.colors.accent, opacity: disabled ? 0.45 : hover(state).pressed ? 0.8 : 1 })}>
-    <Icon name={icon} size={16} color={theme.colors.accentForeground} />
+export function PrimaryIconButton({ theme, icon, label, onPress, disabled = false, compact = false }: { theme: PluginTheme; icon: string; label: string; onPress: () => void; disabled?: boolean; compact?: boolean }) {
+  const edge = compact ? control.compactMd : control.md;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} aria-disabled={disabled} disabled={disabled} onPress={onPress} hitSlop={compact ? { top: 6, bottom: 6, left: 6, right: 6 } : { top: 8, bottom: 8, left: 6, right: 6 }}
+    style={state => ({ width: edge, height: edge, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: theme.colors.accent, opacity: disabled ? 0.45 : hoverable(state).pressed ? 0.8 : 1 })}>
+    <Icon name={icon} size={iconSize.lg} color={theme.colors.accentForeground} />
   </Pressable>;
 }
 
@@ -126,16 +145,16 @@ export function RollupPill({ theme, rollup, showPercent = false, compact = false
     ? t("treeView.subtaskProgress", { done: rollup.doneDescendants, total: rollup.totalDescendants, pct: rollup.progressPct })
     : t("treeView.subtaskCount", { done: rollup.doneDescendants, total: rollup.totalDescendants });
   return <View testID="rollup-pill" style={{
-    flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start",
+    flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start", flexShrink: 0,
     minHeight: 20, paddingHorizontal: 7, borderRadius: radius.full,
     borderWidth: hairline,
     borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"),
     backgroundColor: tone === "neutral" ? colors.surface2 : toneColor(theme, tone, "soft"),
   }}>
-    <Icon name="CornerDownRight" size={11} color={barColor} />
-    <Text numberOfLines={1} style={{ color: textColor, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{label}</Text>
-    {!compact || showPercent ? <View style={{ width: 32, height: 4, borderRadius: 2, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.12), overflow: "hidden" }}>
-      <View style={{ width: `${Math.max(0, Math.min(100, rollup.progressPct))}%`, height: "100%", borderRadius: 2, backgroundColor: barColor }} />
+    <Icon name="CornerDownRight" size={iconSize.sm} color={barColor} />
+    <Text style={{ ...NO_WRAP_LABEL, color: textColor, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{label}</Text>
+    {!compact || showPercent ? <View style={{ width: 32, height: 4, flexShrink: 0, borderRadius: radius.full, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.12), overflow: "hidden" }}>
+      <View style={{ width: `${Math.max(0, Math.min(100, rollup.progressPct))}%`, height: "100%", borderRadius: radius.full, backgroundColor: barColor }} />
     </View> : null}
   </View>;
 }
@@ -150,10 +169,10 @@ type ScopeProject = Pick<BoardProject, "id" | "name" | "path" | "retired">;
  * a grey tile for removed projects and a stack for 全部项目.
  */
 export function ScopeMark({ theme, project, size = 18 }: { theme: PluginTheme; project: ScopeProject; size?: number }) {
-  if (project.id === ALL_PROJECT_ID) return <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}><Icon name="Layers" size={Math.min(16, size)} color={theme.colors.foregroundMuted} /></View>;
+  if (project.id === ALL_PROJECT_ID) return <View style={{ width: size, height: size, flexShrink: 0, alignItems: "center", justifyContent: "center" }}><Icon name="Layers" size={Math.min(16, size)} color={theme.colors.foregroundMuted} /></View>;
   const inbox = project.id === INBOX_PROJECT_ID;
   if (!inbox && !project.retired) return <ProjectMark theme={theme} name={project.name} size={size} />;
-  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, inbox ? "cyan" : "gray") }}>
+  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, flexShrink: 0, borderRadius: Math.round(size * 0.3), alignItems: "center", justifyContent: "center", backgroundColor: hue(theme, inbox ? "cyan" : "gray") }}>
     <Icon name={inbox ? "Inbox" : "FolderX"} size={Math.round(size * 0.68)} color="#ffffff" />
   </View>;
 }
@@ -170,20 +189,20 @@ const metaText = (theme: PluginTheme) => ({ color: theme.colors.foregroundMuted,
 
 export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: BoardItem; project?: ScopeProject | null }) {
   const trashed = item.deletedAt !== null, high = item.priority === "high" && !trashed, text = metaText(theme);
-  const dot = <Text style={text}>{t("ui.metaSeparator")}</Text>;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, minWidth: 0 }}>
+  const dot = <Text style={{ ...text, ...NO_WRAP_LABEL }}>{t("ui.metaSeparator")}</Text>;
+  return <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: space.xs + 1, rowGap: 2, minWidth: 0 }}>
     {item.pinned && !trashed ? <Icon name="Pin" size={12} color={hue(theme, MARK_HUES.pinned)} /> : null}
-    {high ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+    {high ? <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 3 }}>
       <Icon name="Flag" size={12} color={hue(theme, MARK_HUES.high)} />
-      <Text style={[text, { color: hue(theme, MARK_HUES.high, "text"), fontWeight: "500" }]}>{t("ui.priority")}</Text>
+      <Text style={{ ...text, ...NO_WRAP_LABEL, color: hue(theme, MARK_HUES.high, "text"), fontWeight: "500" }}>{t("ui.priority")}</Text>
     </View> : null}
     {high ? dot : null}
-    {project ? <>
+    {project ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 1, minWidth: 0 }}>
       <ScopeMark theme={theme} project={project} size={14} />
-      <Text numberOfLines={1} style={[text, { flexShrink: 1 }]}>{project.name}</Text>
+      <Text numberOfLines={1} style={{ ...text, flexShrink: 1, minWidth: 0 }}>{project.name}</Text>
       {dot}
-    </> : null}
-    <Text numberOfLines={1} style={[text, { flexShrink: 0 }]}>{trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) })
+    </View> : null}
+    <Text style={{ ...text, ...NO_WRAP_LABEL }}>{trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) })
       : item.kind === "task" && item.status === "done" ? t("ui.completedAt", { time: relativeTime(item.completedAt ?? item.updatedAt) })
       : relativeTime(item.updatedAt)}</Text>
   </View>;
@@ -198,7 +217,7 @@ function PressableFrame({ theme, label, onPress, selected = false, selectedColor
 }) {
   return <View style={[{ borderRadius: radius.lg, overflow: "hidden" }, style]}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} aria-selected={selected} onPress={onPress}
-      style={state => ({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: selected ? selectedColor ?? theme.colors.surface2 : hover(state).hovered || hover(state).pressed ? hovered : base })} />
+      style={state => ({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: selected ? selectedColor ?? theme.colors.surface2 : hoverable(state).hovered || hoverable(state).pressed ? hovered : base })} />
     <View style={[touch.through, { flexDirection: "row", alignItems: "flex-start", gap: 10 }]}>{children}</View>
   </View>;
 }
@@ -215,15 +234,15 @@ function NoteText({ theme, item, project, previewLines, parentTitle }: { theme: 
         {t("treeView.parentBreadcrumb", { title: parentTitle })}
       </Text>
     </View> : null}
-    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs + 2 }}>
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs + 2, minWidth: 0 }}>
       {item.kind === "task" ? <WorkTypeBadge theme={theme} type={workTypeOf(item)} /> : null}
-      <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
+      <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
     </View>
-    {autoSummary ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+    {autoSummary ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
       <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
-      <Text testID={`note-auto-summary-${item.id}`} numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{autoSummary}</Text>
+      <Text testID={`note-auto-summary-${item.id}`} numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{autoSummary}</Text>
     </View> : null}
-    {preview && previewLines > 0 ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
+    {preview && previewLines > 0 ? <Text numberOfLines={previewLines} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
   </View>;
 }
@@ -234,18 +253,18 @@ export function AutoFlowUndoPill({ theme, item, busy, compact = false, onUndo }:
 }) {
   const { colors } = theme;
   return <View testID={`note-auto-flow-${item.id}`}
-    style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: compact ? 26 : 22, paddingLeft: 7, paddingRight: onUndo ? 2 : 7,
+    style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", flexShrink: 0, minHeight: compact ? 26 : 22, paddingLeft: 7, paddingRight: onUndo ? 2 : 7,
       borderRadius: radius.full, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
     <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
-    <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.autoFlowBadge")}</Text>
+    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.autoFlowBadge")}</Text>
     {onUndo ? <Pressable testID={`note-undo-auto-${item.id}`} accessibilityRole="button"
       accessibilityLabel={`${t("cockpit.undoAutoFlow")}: ${item.title}`} disabled={busy}
       onPress={event => { event?.stopPropagation?.(); onUndo(item); }}
       hitSlop={compact ? { top: 10, bottom: 10, left: 6, right: 8 } : { top: 6, bottom: 6, left: 4, right: 6 }}
-      style={state => ({ flexDirection: "row", alignItems: "center", gap: 3, minHeight: compact ? 22 : 18, paddingHorizontal: compact ? 8 : 6, borderRadius: radius.full,
-        backgroundColor: hover(state).pressed ? colors.surface2 : colors.surface0, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), opacity: busy ? 0.5 : 1 })}>
-      <Icon name="RotateCcw" size={11} color={toneColor(theme, "accent", "text")} />
-      <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.undoAutoFlow")}</Text>
+      style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 3, minHeight: compact ? 22 : 18, paddingHorizontal: compact ? 8 : 6, borderRadius: radius.full,
+        backgroundColor: hoverable(state).pressed ? colors.surface2 : colors.surface0, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), opacity: busy ? 0.5 : 1 })}>
+      <Icon name="RotateCcw" size={iconSize.sm} color={toneColor(theme, "accent", "text")} />
+      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.undoAutoFlow")}</Text>
     </Pressable> : null}
   </View>;
 }
@@ -255,8 +274,8 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
   const color = selected ? toneColor(theme, "info", "mark") : theme.colors.border;
   return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected }} accessibilityLabel={t("ui.selectTitle", { title: item.title })} onPress={onPress}
     style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}>
-    <View style={{ width: 18, height: 18, borderRadius: 5, borderWidth: 1.5, borderColor: color, backgroundColor: selected ? color : "transparent", alignItems: "center", justifyContent: "center" }}>
-      {selected ? <Icon name="Check" size={12} color={theme.colors.surface0} /> : null}
+    <View style={{ width: 18, height: 18, borderRadius: radius.sm, borderWidth: 1.5, borderColor: color, backgroundColor: selected ? color : "transparent", alignItems: "center", justifyContent: "center" }}>
+      {selected ? <Icon name="Check" size={iconSize.sm} color={theme.colors.surface0} /> : null}
     </View>
   </Pressable>;
 }
@@ -278,19 +297,13 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
     : hovered
       ? withAlpha(colors.foreground, dark ? 0.2 : 0.16)
       : dark ? withAlpha(colors.foreground, 0.08) : withAlpha(colors.border, 0.95);
-  const webShadow: ViewStyle = Platform.OS === "web"
-    ? ({
-        boxShadow: dark
-          ? (hovered ? "0 6px 18px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24)" : "0 1px 2px rgba(0, 0, 0, 0.22)")
-          : (hovered ? "0 6px 16px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05)" : "0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03)"),
-      } as ViewStyle)
-    : {};
+  const webShadow = cardElevation(theme, hovered);
   const quick = !trashed && !selectable && (hovered || onMore) ? <View style={{ position: "absolute", top: 6, right: 6, flexDirection: "row", alignItems: "center", gap: 2, borderRadius: radius.sm, backgroundColor: cardSurface, borderWidth: hovered ? hairline : 0, borderColor: colors.border }}>
-    {hovered ? <IconButton theme={theme} icon="Flag" size="sm" label={item.priority === "high" ? t("ui.clearPriority", { title: item.title }) : t("ui.markPriority", { title: item.title })}
+    {hovered ? <IconButton theme={theme} icon="Flag" size="sm" compact={compact} label={item.priority === "high" ? t("ui.clearPriority", { title: item.title }) : t("ui.markPriority", { title: item.title })}
       active={item.priority === "high"} onPress={() => toggle({ priority: item.priority === "high" ? "normal" : "high" })} /> : null}
-    {hovered ? <IconButton theme={theme} icon="Pin" size="sm" label={item.pinned ? t("ui.unpin", { title: item.title }) : t("ui.pinTitle", { title: item.title })}
+    {hovered ? <IconButton theme={theme} icon="Pin" size="sm" compact={compact} label={item.pinned ? t("ui.unpin", { title: item.title }) : t("ui.pinTitle", { title: item.title })}
       active={item.pinned} onPress={() => toggle({ pinned: !item.pinned })} /> : null}
-    {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
+    {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
   </View> : null;
   return <View {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}>
     <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={cardSurface} hovered={cardHoverSurface} style={[{ borderWidth: hairline, borderColor: cardBorder }, webShadow]}>
@@ -304,7 +317,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
           <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
           {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={undoAuto} /> : null}
           {compact && !selectable && item.kind === "task" && item.status !== "done" && !hasLaunch
-            ? <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" variant="secondary" busy={busy} onPress={() => actions.start(item)} /> : null}
+            ? <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" compact={compact} variant="secondary" busy={busy} onPress={() => actions.start(item)} /> : null}
         </View> : null}
       </View>
       {quick}
@@ -321,10 +334,10 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
   const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
   const showAutoUndo = !trashed && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
   const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} /> : <KindIcon theme={theme} kind={item.kind} />;
-  const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
+  const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" compact={compact} tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
     : <View style={{ flexDirection: "row", alignItems: "center", marginVertical: -space.xs, marginRight: -space.xs }}>
-      {task ? null : <IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} />}
-      {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
+      {task ? null : <IconButton theme={theme} icon="Copy" size="sm" compact={compact} label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} />}
+      {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
     </View>;
   return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ paddingVertical: 10, paddingHorizontal: space.md, borderWidth: hairline, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
@@ -349,11 +362,11 @@ export function GroupHeader({ theme, title, count, leading, color, open, onToggl
   const label = <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flex: 1, minWidth: 0 }}>
     {onToggle ? <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} /> : null}
     {leading}
-    <Text numberOfLines={1} style={{ flexShrink: 1, color: color ?? colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: color ? "600" : "500" }}>{title}</Text>
-    {count !== undefined ? <Text style={{ color: color ?? colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{count}</Text> : null}
+    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: color ?? colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: color ? "600" : "500" }}>{title}</Text>
+    {count !== undefined ? <Text style={{ ...NO_WRAP_LABEL, color: color ?? colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{count}</Text> : null}
   </View>;
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.md, paddingTop: space.sm }}>
-    {onToggle ? <Pressable accessibilityRole="button" accessibilityLabel={open ? t("ui.collapseTitle", { title }) : t("ui.expandTitle", { title })} aria-expanded={open} onPress={onToggle} style={{ flex: 1 }}>{label}</Pressable> : label}
+    {onToggle ? <Pressable accessibilityRole="button" accessibilityLabel={open ? t("ui.collapseTitle", { title }) : t("ui.expandTitle", { title })} aria-expanded={open} onPress={onToggle} style={{ flex: 1, minWidth: 0 }}>{label}</Pressable> : label}
   </View>;
 }
 
@@ -445,10 +458,10 @@ export function PagePill({ theme, stage, status, queuedPosition }: { theme: Plug
   const label = pagePillLabel(state, status, queuedPosition);
   const text = stage ? `${stage}${t("ui.metaSeparator")}${label}` : label;
   return <View testID="page-pill" accessible accessibilityLabel={text}
-    style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, alignSelf: "flex-start", minHeight: 20, paddingHorizontal: space.xs + 3, borderRadius: radius.full,
+    style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, alignSelf: "flex-start", flexShrink: 0, maxWidth: "100%", minHeight: 20, paddingHorizontal: space.xs + 3, borderRadius: radius.full,
       borderWidth: hairline, borderColor: tinted ? toneColor(theme, tone, "line") : theme.colors.border, backgroundColor: tinted ? toneColor(theme, tone, "soft") : theme.colors.surface2 }}>
     {state === "running" ? <StatusDot theme={theme} tone="info" size={6} /> : null}
-    <Text numberOfLines={1} style={{ color: tinted ? toneColor(theme, tone, "text") : theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, fontWeight: tinted ? "600" : "400" }}>{text}</Text>
+    <Text style={{ ...NO_WRAP_LABEL, color: tinted ? toneColor(theme, tone, "text") : theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, fontWeight: tinted ? "600" : "400" }}>{text}</Text>
   </View>;
 }
 
@@ -510,26 +523,28 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss
     const displayTitle = isDesignBlocker
       ? sanitizeDesignLabel({ title: entry.title, slug: entry.designSlug, key: entry.designKey }, t("boot.designLabel"))
       : sanitizeDisplayTitle(entry.title) ?? sanitizeDisplayTitle(entry.subtitle) ?? t("boot.unnamedAgent");
+    const pillHeight = compact ? control.compactSm : control.sm;
+    const titleCap = compact ? 180 : 280;
     return <View key={entry.id} style={{
       flexDirection: "row", alignItems: "center",
-      minHeight: compact ? 34 : 28, borderRadius: radius.full,
+      minHeight: pillHeight, borderRadius: radius.full,
       borderWidth: hairline, borderColor: toneColor(theme, meta.tone, "line"),
-      backgroundColor: colors.surface0, maxWidth: compact ? 300 : 320, flexShrink: 0, overflow: "hidden",
+      backgroundColor: colors.surface0, maxWidth: compact ? 280 : 380, flexShrink: 0, overflow: "hidden",
     }}>
       <Pressable testID={`needs-you-item-${entry.id}`} accessibilityRole="button"
         accessibilityLabel={`${displayTitle} - ${t("cockpit.needsYouJump")}`}
         hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
         onPress={() => onJump(entry)}
         style={state => ({
-          flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0,
-          minHeight: compact ? 34 : 28, paddingVertical: 4, paddingLeft: compact ? 10 : 9, paddingRight: canDismiss ? 6 : (compact ? 10 : 9),
-          backgroundColor: hover(state).pressed ? colors.surface2 : "transparent",
+          flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0,
+          minHeight: pillHeight, paddingVertical: 4, paddingLeft: compact ? 10 : 9, paddingRight: canDismiss ? 6 : (compact ? 10 : 9),
+          backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
         })}>
-        <Icon name={meta.icon} size={13} color={toneColor(theme, meta.tone, "mark")} />
-        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16, fontWeight: "500" }}>{displayTitle}</Text>
+        <Icon name={meta.icon} size={iconSize.sm} color={toneColor(theme, meta.tone, "mark")} />
+        <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(titleCap), color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16, fontWeight: "500" }}>{displayTitle}</Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
-          <Text style={{ color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
-          <Icon name="ArrowUpRight" size={12} color={toneColor(theme, meta.tone, "mark")} />
+          <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
+          <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, meta.tone, "mark")} />
         </View>
       </Pressable>
       {canDismiss ? <Pressable testID={`needs-you-dismiss-${entry.id}`} accessibilityRole="button"
@@ -537,40 +552,47 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss
         hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
         onPress={() => onDismiss?.(entry)}
         style={state => ({
-          minHeight: compact ? 34 : 28, paddingHorizontal: 7, alignItems: "center", justifyContent: "center",
+          flexShrink: 0, minHeight: pillHeight, paddingHorizontal: 7, alignItems: "center", justifyContent: "center",
           borderLeftWidth: hairline, borderLeftColor: toneColor(theme, meta.tone, "line"),
-          backgroundColor: hover(state).pressed ? colors.surface2 : "transparent",
+          backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
         })}>
-        <Icon name="X" size={12} color={colors.foregroundMuted} />
+        <Icon name="X" size={iconSize.sm} color={colors.foregroundMuted} />
       </Pressable> : null}
     </View>;
   };
   const header = <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
-    <Icon name="AlertTriangle" size={13} color={toneColor(theme, "warning", "mark")} />
-    <Text numberOfLines={1} style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+    <Icon name="AlertTriangle" size={iconSize.sm} color={toneColor(theme, "warning", "mark")} />
+    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
       {t("cockpit.needsYouTitle", { count: items.length })}
     </Text>
     {onClearAll && dismissibleCount >= 2 ? <Pressable testID="needs-you-clear-all" accessibilityRole="button"
       accessibilityLabel={t("cockpit.needsYouClearAll")}
-      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+      hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
       onPress={onClearAll}
       style={state => ({
-        minHeight: compact ? 28 : 22, paddingHorizontal: 8, borderRadius: radius.full, justifyContent: "center",
+        flexShrink: 0, minHeight: compact ? control.sm : 22, paddingHorizontal: 8, borderRadius: radius.full, justifyContent: "center",
         borderWidth: hairline, borderColor: toneColor(theme, "warning", "line"),
-        backgroundColor: hover(state).pressed ? colors.surface2 : colors.surface0,
+        backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface0,
       })}>
-      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
         {t("cockpit.needsYouClearAll")}
       </Text>
     </Pressable> : null}
   </View>;
 
   return <View testID="needs-you-strip" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-      style={{ flexGrow: 0, flexShrink: 0 }}
-      contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: compact ? space.xs + 2 : space.sm, paddingHorizontal: space.md, paddingVertical: compact ? space.xs : 5 }}>
-      {header}
-      {items.map(renderChip)}
-    </ScrollView>
+    {compact ? (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        style={{ flexGrow: 0, flexShrink: 0 }}
+        contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs }}>
+        {header}
+        {items.map(renderChip)}
+      </ScrollView>
+    ) : (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: 6 }}>
+        {header}
+        {items.map(renderChip)}
+      </View>
+    )}
   </View>;
 }

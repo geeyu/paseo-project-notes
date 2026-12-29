@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { DesignSummary, DesignView } from "../../shared/canvas/rpc";
-import { getDesign, getDesignVersion, listDesigns } from "../../shared/canvas/rpc";
+import { listDesigns } from "../../shared/canvas/rpc";
 import { isStarterPlaceholderDesign, needsDevSyncOf } from "../../shared/canvas/view";
 import type { MobileCanvasMode } from "./mobile-overview";
 import { describeError, type CallRpc } from "./types";
-
-const VERSION_POLL_INTERVAL_MS = 4000;
+import { useDesignSession } from "./use-design-session";
 
 export interface UseMobileDesignOptions {
+  hostId?: string;
   callRpc: CallRpc;
   workspaceId: string;
   initialSlug: string | null;
@@ -27,6 +27,7 @@ export interface UseMobileDesignOptions {
 
 /** Design list, current design, historical snapshot preview, version polling and mode landings for the phone canvas. */
 export function useMobileDesign({
+  hostId,
   callRpc,
   workspaceId,
   initialSlug,
@@ -41,11 +42,6 @@ export function useMobileDesign({
   const [tabState, setTabState] = useState<{ slug: string | null }>({ slug: initialSlug });
   const [designs, setDesigns] = useState<DesignSummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [view, setView] = useState<{ slug: string; view: DesignView } | null>(null);
-  const [designError, setDesignError] = useState<string | null>(null);
-  const [baselineView, setBaselineView] = useState<{ slug: string; version: string; view: DesignView } | null>(null);
-  const [baselineLoading, setBaselineLoading] = useState(false);
-  const [baselineError, setBaselineError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [mode, setMode] = useState<MobileCanvasMode | null>(null);
 
@@ -54,11 +50,6 @@ export function useMobileDesign({
     if (initialSlug) setTabState({ slug: initialSlug });
   }, [initialSlug]);
 
-  // What is on screen, for the cheap version check a refresh or poll starts with.
-  const loaded = useRef(view);
-  loaded.current = view;
-  const request = useRef(0);
-  const baselineRequest = useRef(0);
   const activeSlugRef = useRef<string | null>(initialSlug);
   const landedSlug = useRef<string | null>(null);
   const onRemoteUpdateRef = useRef(onRemoteUpdate);
@@ -78,27 +69,6 @@ export function useMobileDesign({
     }
   }, [callRpc, workspaceId]);
 
-  const loadDesign = useCallback(
-    async (slug: string, options?: { force?: boolean }) => {
-      const token = ++request.current;
-      setDesignError(null);
-      try {
-        const current = loaded.current;
-        if (!options?.force && current?.slug === slug) {
-          const { version } = await callRpc(getDesignVersion, { workspaceId, slug });
-          if (token !== request.current || activeSlugRef.current !== slug) return;
-          if (version === current.view.version) return;
-        }
-        const next = await callRpc(getDesign, { workspaceId, slug });
-        if (token !== request.current || activeSlugRef.current !== slug) return;
-        setView({ slug, view: next });
-      } catch (failure) {
-        if (token === request.current && activeSlugRef.current === slug) setDesignError(describeError(failure));
-      }
-    },
-    [callRpc, workspaceId],
-  );
-
   useEffect(() => {
     void loadDesigns();
   }, [loadDesigns]);
@@ -116,87 +86,68 @@ export function useMobileDesign({
     if (activeSlug !== tabState.slug) setTabState({ slug: activeSlug });
   }, [activeSlug, tabState.slug]);
 
-  useEffect(() => {
-    if (!activeSlug) {
-      request.current++;
-      setView(null);
-      setDesignError(null);
-      return;
-    }
-    void loadDesign(activeSlug);
-  }, [activeSlug, loadDesign]);
-
-  // Historical baseline / revision snapshot read-only preview loader.
-  useEffect(() => {
-    const token = ++baselineRequest.current;
-    if (!activeSlug || !baselineVersion) {
-      setBaselineView(null);
-      setBaselineLoading(false);
-      setBaselineError(null);
-      return;
-    }
-    setBaselineLoading(true);
-    setBaselineError(null);
-    void (async () => {
-      try {
-        const snapshot = await callRpc(getDesign, { workspaceId, slug: activeSlug, baselineVersion });
-        if (token !== baselineRequest.current || activeSlugRef.current !== activeSlug) return;
-        setBaselineView({ slug: activeSlug, version: baselineVersion, view: snapshot });
-      } catch (failure) {
-        if (token !== baselineRequest.current || activeSlugRef.current !== activeSlug) return;
-        const message = describeError(failure);
-        setBaselineError(message);
-        onBaselineErrorRef.current?.(message);
-      } finally {
-        if (token === baselineRequest.current) setBaselineLoading(false);
-      }
-    })();
-  }, [activeSlug, baselineVersion, callRpc, workspaceId]);
-
-  // Lightweight 4s version poll for live (non-read-only, non-historical) designs.
   const isSnapshotReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
+  const session = useDesignSession({
+    hostId,
+    workspaceId,
+    slug: activeSlug,
+    callRpc,
+    enabled: Boolean(activeSlug),
+    version: baselineVersion,
+    poll: !isSnapshotReadOnly && !baselineVersion && !disablePolling,
+    onRemoteUpdate: () => onRemoteUpdateRef.current?.(),
+  });
+
+  const liveView = session.view;
+  const view = useMemo(
+    () => (activeSlug && liveView ? { slug: activeSlug, view: liveView } : null),
+    [activeSlug, liveView],
+  );
+  const designError = session.isError ? describeError(session.error) : null;
+  const baselineLoading = session.isVersionPending;
+  const baselineError = session.isVersionError ? describeError(session.versionError) : null;
+
+  const lastBaselineErrorRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!activeSlug || isSnapshotReadOnly || baselineVersion || disablePolling) return;
-    if (!getDesignVersion) return;
-    let cancelled = false;
-    let inFlight = false;
-    const slug = activeSlug;
-    const timer = setInterval(() => {
-      if (cancelled || inFlight || activeSlugRef.current !== slug) return;
-      const existing = loaded.current;
-      if (!existing || existing.slug !== slug) return;
-      inFlight = true;
-      void (async () => {
-        try {
-          const versionRes = await callRpc(getDesignVersion, { workspaceId, slug });
-          if (cancelled || activeSlugRef.current !== slug) return;
-          const remoteVersion = versionRes?.version;
-          if (!remoteVersion || remoteVersion === loaded.current?.view.version) return;
-          const token = ++request.current;
-          const next = await callRpc(getDesign, { workspaceId, slug });
-          if (cancelled || token !== request.current || activeSlugRef.current !== slug) return;
-          setView({ slug, view: next });
-          onRemoteUpdateRef.current?.();
-        } catch {
-          // Silent background poll: transient errors or unmocked handlers never disrupt reading.
-        } finally {
-          inFlight = false;
-        }
-      })();
-    }, VERSION_POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [activeSlug, baselineVersion, callRpc, disablePolling, isSnapshotReadOnly, workspaceId]);
+    if (!activeSlug || !baselineVersion || !baselineError) {
+      lastBaselineErrorRef.current = null;
+      return;
+    }
+    const token = `${activeSlug}:${baselineVersion}:${baselineError}`;
+    if (lastBaselineErrorRef.current === token) return;
+    lastBaselineErrorRef.current = token;
+    onBaselineErrorRef.current?.(baselineError);
+  }, [activeSlug, baselineVersion, baselineError]);
+
+  const setView = useCallback<Dispatch<SetStateAction<{ slug: string; view: DesignView } | null>>>(
+    (nextOrUpdater) => {
+      const slug = activeSlugRef.current;
+      if (typeof nextOrUpdater === "function") {
+        session.setLiveData((previous) => {
+          const currentEntry = slug && previous ? { slug, view: previous } : null;
+          const next = nextOrUpdater(currentEntry);
+          return next ? next.view : null;
+        }, slug ?? undefined);
+      } else if (nextOrUpdater) {
+        session.setLiveData(() => nextOrUpdater.view, nextOrUpdater.slug);
+      } else if (slug) {
+        session.setLiveData(() => null, slug);
+      }
+    },
+    [session.setLiveData],
+  );
+
+  const loadDesign = useCallback(
+    async (slug: string, options?: { force?: boolean }) => {
+      await session.refreshLive({ slug, force: options?.force });
+    },
+    [session.refreshLive],
+  );
 
   // A different design starts fresh: mode and landing reset before the landing effect runs.
   useEffect(() => {
     landedSlug.current = null;
     setMode(null);
-    setBaselineView(null);
-    setBaselineError(null);
-    setBaselineLoading(false);
   }, [activeSlug]);
 
   async function refresh() {
@@ -213,12 +164,7 @@ export function useMobileDesign({
     }
   }
 
-  const liveView = view && view.slug === activeSlug ? view.view : null;
-  const activeBaselineSnapshot =
-    baselineVersion && baselineView && baselineView.slug === activeSlug && baselineView.version === baselineVersion
-      ? baselineView.view
-      : null;
-  const current = activeBaselineSnapshot ?? liveView;
+  const current = session.displayedView;
   const artboards = useMemo(() => (current?.manifest ? current.artboards : []), [current?.manifest, current?.artboards]);
   const stages = current?.stages ?? [];
   const reports = current?.reports ?? [];

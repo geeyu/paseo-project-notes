@@ -5,10 +5,10 @@ import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
-import { INBOX_PROJECT_ID, newFields, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
+import { INBOX_PROJECT_ID, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, resolvePoolDisplayName } from "../shared/display-labels";
-import { Banner, Button, Chip, IconButton, Segmented, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, Chip, IconButton, Segmented, Spacer, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
 import { uploadMediaPathRpc } from "../shared/board";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
@@ -19,7 +19,8 @@ import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
-import { AgentPickerList, agentDisplayName } from "./agent-picker";
+import { agentDisplayName, agentMetaLine } from "./agent-picker";
+import { queryKeys } from "./queries/keys";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
 export function editorFor(item: BoardItem): Editor {
@@ -90,7 +91,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const update = (patch: Partial<NoteFields>) => setFields(previous => ({ ...previous, ...patch }));
   const creating = editor.original === null;
   const agentOptions = useQuery({
-    queryKey: ["project-notes", "launch-options", "editor", currentLanguage()],
+    queryKey: queryKeys.launchOptions(hostId || "default", currentLanguage(), "editor"),
     queryFn: () => loadLaunchOptions({}),
     enabled: creating && fields.kind === "task",
     retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
@@ -166,7 +167,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   async function attach() {
     if (pasting || busy) return;
     let paths: string[] = [];
-    try { paths = await pickFiles(); } catch (failure) { setPasteNotice(failure instanceof Error ? failure.message : String(failure)); return; }
+    try { paths = await pickFiles(); } catch (failure) { setPasteNotice(errorMessage(failure)); return; }
     if (!paths.length) return;
     setPasteNotice(null);
     setPasting(true);
@@ -177,7 +178,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         else lines.push(fileLinkMarkdown(basename(file), file));
       }
       insertLines(lines);
-    } catch (failure) { setPasteNotice(failure instanceof Error ? failure.message : String(failure)); }
+    } catch (failure) { setPasteNotice(errorMessage(failure)); }
     finally { if (mounted.current) setPasting(false); }
   }
   async function enhance() {
@@ -193,7 +194,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
       }
       update({ body: structurePrompt(draft.fields.title, draft.fields.body, environment) });
       setEnhanceNotice(environment.notices.join(" ") || t("editor.templateReady"));
-    } catch (error) { if (mounted.current) setEnhanceNotice(error instanceof Error ? error.message : t("editor.templateFailed")); }
+    } catch (error) { if (mounted.current) setEnhanceNotice(errorMessage(error, t("editor.templateFailed"))); }
     finally { if (mounted.current) setEnhancing(false); }
   }
   const { colors } = theme;
@@ -233,17 +234,17 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
           : pastedImages.loaded ? <View style={{ height: 72, alignItems: "center", justifyContent: "center" }}><Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.imageMissing")}</Text></View>
             : <View style={{ height: 72 }} />}
       </View>
-      <IconButton theme={theme} icon="Trash2" size="sm" label={t("editor.imageRemove")} onPress={() => { if (!busy) removeImage(ref); }} />
+      <IconButton theme={theme} icon="Trash2" size="sm" compact={compact} label={t("editor.imageRemove")} onPress={() => { if (!busy) removeImage(ref); }} />
     </View>)}
   </View> : null;
   const canSave = !busy && !enhancing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const startLabel = customStartLabel ?? t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
   const resolvedSubmitLabel = submitLabel ?? t(creating ? "editor.create" : "editor.save");
-  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
-  const save = <Button theme={theme} label={resolvedSubmitLabel} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
+  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact={compact} busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
+  const save = <Button theme={theme} label={resolvedSubmitLabel} variant={start ? "secondary" : "primary"} compact={compact} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
-  const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" onPress={() => onCopyDraft(latest.current.fields)} /> : null;
-  const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
+  const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" compact={compact} onPress={() => onCopyDraft(latest.current.fields)} /> : null;
+  const cancel = <Button theme={theme} label={t("editor.cancel")} compact={compact} disabled={busy} onPress={onCancel} />;
   const banners = changedElsewhere || error ? <View style={{ gap: space.sm }}>
     {changedElsewhere ? <Banner theme={theme} tone="warning" message={t("editor.changedElsewhere")} action={{ label: t("editor.loadLatest"), onPress: onLoadLatest }} /> : null}
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
@@ -252,29 +253,30 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const bodyField = <FormField theme={theme} compact={compact} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 96 : 140} maxHeight={compact ? 300 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     below={imageStrip}
     footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
-    corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
+    corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" compact={compact} label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
+  const rowMinHeight = compact ? control.compactLg : control.md;
+  const accentMark = toneColor(theme, "accent", "mark");
+  const accentSoft = toneColor(theme, "accent", "soft");
   return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
-      {resolvedParentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
-        <Icon name="CornerDownRight" size={14} color={toneColor(theme, "accent", "mark")} />
+      {resolvedParentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: accentSoft }}>
+        <Icon name="CornerDownRight" size={iconSize.md} color={accentMark} />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("editor.parentTaskLabel")}</Text>
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{resolvedParentLabel}</Text>
-        <IconButton theme={theme} icon="X" size="sm" label={t("reparent.moveToTop")} disabled={busy} onPress={() => update({ parentId: null })} />
+        <IconButton theme={theme} icon="X" size="sm" compact={compact} label={t("reparent.moveToTop")} disabled={busy} onPress={() => update({ parentId: null })} />
       </View> : null}
       {creating && fields.kind === "task" ? <View style={{ gap: space.xs }}>
-        <View style={{ flexDirection: "row", padding: 3, gap: space.xxs, alignSelf: "stretch", borderRadius: radius.md, backgroundColor: colors.surface2 }}>
-          {([
-            { key: "direct", label: t("editor.launchModeDirect"), active: !designFirst },
-            { key: "design", label: t("editor.launchModeDesign"), active: designFirst },
-          ] as const).map(option => <Pressable key={option.key} accessibilityRole="tab" accessibilityState={{ selected: option.active }} aria-selected={option.active}
-            testID={option.key === "design" ? "editor-design-first" : undefined}
-            onPress={() => { if (!busy) setDesignFirst(option.key === "design"); }}
-            style={({ pressed }) => ({ flex: 1, minHeight: compact ? 44 : 34, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
-              backgroundColor: option.active ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: option.active ? hairline : 0, borderColor: colors.border })}>
-            <Text numberOfLines={1} style={{ color: option.active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: option.active ? "600" : "400" }}>{option.label}</Text>
-          </Pressable>)}
-        </View>
+        <Segmented
+          theme={theme}
+          compact={compact}
+          value={designFirst ? "design" : "direct"}
+          options={[
+            { value: "direct", label: t("editor.launchModeDirect") },
+            { value: "design", label: t("editor.launchModeDesign") },
+          ] as const}
+          onChange={value => { if (!busy) setDesignFirst(value === "design"); }}
+        />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
       </View> : null}
       <FormField theme={theme} compact={compact} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
@@ -282,26 +284,32 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
       {fields.kind === "task" ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Icon name="FolderTree" size={15} color={colors.foregroundMuted} />
+            <Icon name="FolderTree" size={iconSize.md} color={colors.foregroundMuted} />
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.filing")}</Text>
             <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
               {poolLabel}
             </Text>
-            {canChangeFiling ? <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
+            {canChangeFiling ? <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
           </View>
           {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
           {filingOpen && canChangeFiling ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
             {pools.length > 0 || resolvedPoolId !== null ? <Pressable key="__unassigned__" testID="editor-filing-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
               onPress={() => { setExplicitUnassigned(true); onFiling?.(null); update({ poolId: null }); setFilingOpen(false); }}
-              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: compact ? 44 : 32, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: resolvedPoolId === null ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent" })}>
-              <Icon name="Inbox" size={14} color={colors.foregroundMuted} />
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return { flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: rowMinHeight, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: resolvedPoolId === null ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
+              }}>
+              <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{t("boot.moveToUnassigned")}</Text>
             </Pressable> : null}
             {pools.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} onPress={() => { setExplicitUnassigned(false); onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
-              style={{ justifyContent: "center", minHeight: compact ? 44 : 32, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === resolvedPoolId ? toneColor(theme, "accent", "soft") : "transparent" }}>
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return { justifyContent: "center", minHeight: rowMinHeight, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === resolvedPoolId ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
+              }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{value.name}</Text>
             </Pressable>)}
-            {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" variant="ghost" onPress={onManage} /> : null}
+            {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={onManage} /> : null}
           </View> : null}
         </View>
         <View style={{ height: hairline, backgroundColor: colors.border }} />
@@ -319,11 +327,11 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
             return <>
               <Pressable accessibilityRole="button" accessibilityLabel={t("editor.repoPickerLabel")} aria-expanded={repoOpen} disabled={busy || allRepoChoices.length <= 1}
                 onPress={() => { if (!busy && allRepoChoices.length > 1) setRepoOpen(value => !value); }}
-                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 30 }}>
-                <Icon name={isProjectless ? "Box" : "FolderGit2"} size={15} color={colors.foregroundMuted} />
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? control.compactLg : 30 }}>
+                <Icon name={isProjectless ? "Box" : "FolderGit2"} size={iconSize.md} color={colors.foregroundMuted} />
                 <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.repo")}</Text>
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{current.name}</Text>
-                {allRepoChoices.length > 1 ? <Icon name={repoOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} /> : null}
+                {allRepoChoices.length > 1 ? <Icon name={repoOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} /> : null}
               </Pressable>
               {repoOpen && allRepoChoices.length > 1 ? <View style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.xs }}>
                 {allRepoChoices.map(repo => {
@@ -331,8 +339,11 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
                   const noneChoice = repo.id === NO_REPO_ID;
                   return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
                     onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
-                    <Icon name={selected ? "Check" : noneChoice ? "Box" : "FolderGit2"} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+                    style={state => {
+                      const { pressed, hovered } = hoverable(state);
+                      return { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowMinHeight, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
+                    }}>
+                    <Icon name={selected ? "Check" : noneChoice ? "Box" : "FolderGit2"} size={iconSize.md} color={selected ? accentMark : colors.foregroundMuted} />
                     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
                   </Pressable>;
                 })}
@@ -345,13 +356,13 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
           <View style={{ height: hairline, backgroundColor: colors.border }} />
           <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <Icon name="GitBranch" size={15} color={colors.foregroundMuted} />
+              <Icon name="GitBranch" size={iconSize.md} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.parentTaskLabel")}</Text>
               <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: resolvedParentLabel ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: resolvedParentLabel ? "500" : "400" }}>
                 {resolvedParentLabel ?? t("reparent.topLevel")}
               </Text>
               {allItems !== undefined ? (
-                <Button theme={theme} testID="editor-parent-picker-trigger" label={t("editor.changeFiling")} icon="GitBranch" size="sm" variant="ghost" disabled={busy} onPress={() => setParentPickerOpen(true)} />
+                <Button theme={theme} testID="editor-parent-picker-trigger" label={t("editor.changeFiling")} icon="GitBranch" size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => setParentPickerOpen(true)} />
               ) : null}
             </View>
           </View>
@@ -361,24 +372,79 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
           <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
             <Pressable accessibilityRole="button" accessibilityLabel={t("editor.execAgent")} aria-expanded={agentOpen} disabled={busy}
               onPress={() => { if (!busy) setAgentOpen(value => !value); }}
-              style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? 44 : 30 }}>
-              <Icon name="Bot" size={15} color={colors.foregroundMuted} />
+              style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? control.compactLg : 30 }}>
+              <Icon name="Bot" size={iconSize.md} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.execAgent")}</Text>
               <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
                 {selectedAgent ? agentDisplayName(selectedAgent) : t("editor.agentDefault")}
               </Text>
-              <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+              <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
             </Pressable>
-            {agentOpen ? <AgentPickerList theme={theme} agents={agents} selectedId={profileId ?? null}
-              onSelect={id => { if (!busy) { setProfileId(id ?? undefined); setAgentOpen(false); } }}
-              loading={agentOptions.isPending} error={agentOptions.isError ? (agentOptions.error instanceof Error ? agentOptions.error.message : t("launchUi.requestFailed")) : null}
-              onRetry={() => void agentOptions.refetch()} disabled={busy} maxHeight={300} /> : null}
+            {/* Rendered inline without a nested vertical ScrollView so the parent form scrolls smoothly. */}
+            {agentOpen ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, overflow: "hidden" }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("launchUi.agentDefault")}
+                accessibilityState={{ selected: profileId === undefined, disabled: busy }}
+                {...aria({ selected: profileId === undefined })}
+                disabled={busy}
+                onPress={() => { if (!busy) { setProfileId(undefined); setAgentOpen(false); } }}
+                style={state => {
+                  const { pressed, hovered } = hoverable(state);
+                  return { paddingHorizontal: space.md, paddingVertical: 10, gap: 3, backgroundColor: profileId === undefined ? accentSoft : pressed || hovered ? colors.surface1 : "transparent", opacity: busy ? 0.6 : 1 };
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                  <Icon name="Bot" size={iconSize.md} color={profileId === undefined ? accentMark : colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("launchUi.agentDefault")}</Text>
+                  {profileId === undefined ? <Icon name="Check" size={iconSize.lg} color={accentMark} /> : null}
+                </View>
+                <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("agentPicker.defaultHint")}</Text>
+              </Pressable>
+              {agents.map(agent => {
+                const selected = profileId === agent.id;
+                const name = agentDisplayName(agent);
+                const meta = agentMetaLine(agent);
+                const notes = agent.notes?.trim();
+                return <View key={agent.id}>
+                  <View style={{ height: hairline, backgroundColor: colors.border }} />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={name}
+                    accessibilityState={{ selected, disabled: busy }}
+                    {...aria({ selected })}
+                    disabled={busy}
+                    onPress={() => { if (!busy) { setProfileId(agent.id); setAgentOpen(false); } }}
+                    style={state => {
+                      const { pressed, hovered } = hoverable(state);
+                      return { paddingHorizontal: space.md, paddingVertical: 10, gap: 3, backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface1 : "transparent", opacity: busy ? 0.6 : 1 };
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                      <Icon name="Bot" size={iconSize.md} color={selected ? accentMark : colors.foregroundMuted} />
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{name}</Text>
+                      {selected ? <Icon name="Check" size={iconSize.lg} color={accentMark} /> : null}
+                    </View>
+                    {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
+                    {notes ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17, opacity: 0.82 }}>{notes}</Text> : null}
+                  </Pressable>
+                </View>;
+              })}
+              {agentOptions.isPending ? <View accessibilityRole="progressbar" accessibilityLabel={t("launchUi.loading")} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.md, borderTopWidth: agents.length ? hairline : 0, borderTopColor: colors.border }}>
+                <ActivityIndicator size="small" color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.loading")}</Text>
+              </View> : null}
+              {agentOptions.isError ? <View style={{ gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.md, borderTopWidth: agents.length ? hairline : 0, borderTopColor: colors.border }}>
+                <Text style={{ color: toneColor(theme, "danger", "text"), fontSize: fontSize.meta }}>{errorMessage(agentOptions.error, t("launchUi.requestFailed"))}</Text>
+                <Button theme={theme} label={t("launchUi.reload")} icon="RefreshCw" size="sm" compact={compact} onPress={() => void agentOptions.refetch()} />
+              </View> : null}
+            </View> : null}
           </View>
         </> : null}
       </View> : null}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
-          {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
+          {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" compact={compact} busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
         </View>
         {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}
 
@@ -386,7 +452,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg }}>
         {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
-          <Segmented theme={theme} size="sm" value={fields.workType ?? "requirement"} accessibilityLabel={t("editor.workType")}
+          <Segmented theme={theme} size="sm" compact={compact} value={fields.workType ?? "requirement"} accessibilityLabel={t("editor.workType")}
             options={WORK_TYPES.map(value => ({ value, label: WORK_TYPE_LABELS[value], tone: WORK_TYPE_TONES[value] }))}
             onChange={workType => { if (!busy) update({ workType }); }} />
         </View> : null}
@@ -396,9 +462,9 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         </View> : null}
         <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.marks")}</FieldLabel>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 }}>
-            <Chip theme={theme} icon="Flag" label={t("editor.priority")} selected={fields.priority === "high"} tone={fields.priority === "high" ? MARK_HUES.high : undefined} onPress={() => { if (!busy) update({ priority: fields.priority === "high" ? "normal" : "high" }); }} />
-            <Chip theme={theme} icon="Pin" label={t("editor.pin")} selected={fields.pinned} tone={fields.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) update({ pinned: !fields.pinned }); }} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: control.md }}>
+            <Chip theme={theme} icon="Flag" label={t("editor.priority")} compact={compact} selected={fields.priority === "high"} tone={fields.priority === "high" ? MARK_HUES.high : undefined} onPress={() => { if (!busy) update({ priority: fields.priority === "high" ? "normal" : "high" }); }} />
+            <Chip theme={theme} icon="Pin" label={t("editor.pin")} compact={compact} selected={fields.pinned} tone={fields.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) update({ pinned: !fields.pinned }); }} />
           </View>
         </View>
       </View>
@@ -407,9 +473,9 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     {compact ? <View style={[bar, { borderTopWidth: hairline, paddingHorizontal: space.lg, paddingVertical: space.sm }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         {creating && fields.kind === "task" ? <>
-          <Button theme={theme} label={resolvedSubmitLabel} variant="secondary" grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
-          {onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null}
-        </> : <Button theme={theme} label={resolvedSubmitLabel} variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
+          <Button theme={theme} label={resolvedSubmitLabel} variant="secondary" compact grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
+          {onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null}
+        </> : <Button theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
       </View>
     </View> : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}
@@ -423,6 +489,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         pools={pools}
         theme={theme}
         open={parentPickerOpen}
+        compact={compact}
         busy={busy}
         onClose={() => setParentPickerOpen(false)}
         onSelectParent={nextParentId => {

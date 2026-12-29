@@ -2,12 +2,19 @@ import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
-import type { CanvasApi, CanvasHandle } from "./canvas/canvas";
+import type { AgentStatus, CanvasApi, CanvasHandle } from "./canvas/canvas";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
 import { pickZip } from "./canvas/files";
 import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
 import { useCanvasTranslate } from "./canvas/translations";
 import type { CallRpc } from "./canvas/types";
+import {
+  invalidateDesignLibraryForHost,
+  invalidateDesignReportsForHost,
+  resolveCanvasHostId,
+  updateDesignCommentsCache,
+} from "./canvas/use-design-session";
+import { queryKeys } from "./queries/keys";
 import { newDesignPrompt } from "../shared/canvas/prompts";
 import {
   addComment,
@@ -56,9 +63,24 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   return <DesignCanvasDesktopBody {...props} callRpc={callRpc} />;
 }
 
+function DesktopAgentStatusObserver({
+  agentId,
+  onStatus,
+}: {
+  agentId: string;
+  onStatus(status: AgentStatus): void;
+}) {
+  const status = (useAgent(agentId, agent => ({ status: agent.status }))?.status ?? null) as AgentStatus;
+  useEffect(() => {
+    onStatus(status);
+  }, [onStatus, status]);
+  return null;
+}
+
 function DesignCanvasDesktopBody({
   theme,
   entry,
+  hostId,
   currentAgentId,
   openAgent,
   onConnectionError,
@@ -72,15 +94,20 @@ function DesignCanvasDesktopBody({
   fullscreen,
   onToggleFullscreen,
 }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+  const resolvedHostId = resolveCanvasHostId(hostId);
   const workspaceId = canvasWorkspaceId(entry);
   const translate = useCanvasTranslate();
-  const effectiveAgentId = currentAgentId ?? entry.agentId ?? null;
+  const effectiveAgentId = (currentAgentId ?? entry.agentId ?? null)?.trim() || null;
   const paseo = usePaseo();
-  const agentStatus = useAgent(effectiveAgentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
+  const [agentStatus, setAgentStatus] = useState<AgentStatus>(null);
+  useEffect(() => {
+    if (!effectiveAgentId) setAgentStatus(null);
+  }, [effectiveAgentId]);
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
   const latest = useRef({
+    hostId: resolvedHostId,
     onEscape,
     callRpc,
     paseo,
@@ -95,6 +122,7 @@ function DesignCanvasDesktopBody({
     onConnectionError,
   });
   latest.current = {
+    hostId: resolvedHostId,
     onEscape,
     callRpc,
     paseo,
@@ -117,51 +145,52 @@ function DesignCanvasDesktopBody({
     getDesignVersion: async (slug) => (await latest.current.callRpc(getDesignVersion, { workspaceId, slug })).version,
     addComment: async (slug, body, anchor) => {
       const { comment } = await latest.current.callRpc(addComment, { workspaceId, slug, body, anchor });
-      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
-        previous ? { ...previous, comments: [...previous.comments, comment] } : previous,
-      );
+      updateDesignCommentsCache(queryClient, resolvedHostId, workspaceId, slug, comments => [...comments, comment]);
       return comment;
     },
     updateComment: async (slug, id, patch) => {
       const { comment } = await latest.current.callRpc(updateComment, { workspaceId, slug, id, ...patch });
-      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
-        previous ? { ...previous, comments: previous.comments.map(item => (item.id === comment.id ? comment : item)) } : previous,
+      updateDesignCommentsCache(queryClient, resolvedHostId, workspaceId, slug, comments =>
+        comments.map(item => (item.id === comment.id ? comment : item)),
       );
       return comment;
     },
     deleteComment: async (slug, id) => {
       await latest.current.callRpc(deleteComment, { workspaceId, slug, id });
-      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
-        previous ? { ...previous, comments: previous.comments.filter(item => item.id !== id) } : previous,
+      updateDesignCommentsCache(queryClient, resolvedHostId, workspaceId, slug, comments =>
+        comments.filter(item => item.id !== id),
       );
     },
     markSent: async (slug, ids) => {
       await latest.current.callRpc(markCommentsSent, { workspaceId, slug, ids });
       const sentSet = new Set(ids);
-      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
-        previous ? { ...previous, comments: previous.comments.map(item => (sentSet.has(item.id) ? { ...item, status: "sent" as const } : item)) } : previous,
+      updateDesignCommentsCache(queryClient, resolvedHostId, workspaceId, slug, comments =>
+        comments.map(item => (sentSet.has(item.id) ? { ...item, status: "sent" as const } : item)),
       );
     },
     moveElement: (slug, artboardId, dcId, style, expected) => latest.current.callRpc(moveElement, { workspaceId, slug, artboardId, dcId, style, expected }),
     editText: (slug, artboardId, target, before, after, expected) => latest.current.callRpc(editText, { workspaceId, slug, artboardId, target, before, after, expected }),
     saveTweaks: (slug, values) => latest.current.callRpc(saveTweaks, { workspaceId, slug, values }),
     moveArtboard: async (slug, artboardId, position) => { await latest.current.callRpc(moveArtboard, { workspaceId, slug, artboardId, position }); },
-    renameDesign: async (slug, title) => { await latest.current.callRpc(renameDesign, { workspaceId, slug, title }); },
+    renameDesign: async (slug, title) => {
+      await latest.current.callRpc(renameDesign, { workspaceId, slug, title });
+      void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+    },
     deleteDesign: async (slug) => {
       const result = await latest.current.callRpc(deleteDesign, { workspaceId, slug });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+      void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
       return result.trashedTo;
     },
     exportDesign: (slug) => latest.current.callRpc(exportDesign, { workspaceId, slug }),
     importDesign: async (base64) => {
       const result = await latest.current.callRpc(importDesign, { workspaceId, base64 });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+      void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
       return result;
     },
     pickZip,
     publishDesign: async (slug, title) => {
       const result = await latest.current.callRpc(publishDesign, { workspaceId, slug, ...(title ? { title } : {}) });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      void invalidateDesignReportsForHost(queryClient, resolvedHostId);
       return result;
     },
     handoffDesign: async (slug, reportUrl) => (await latest.current.callRpc(handoffDesign, { workspaceId, slug, ...(reportUrl ? { reportUrl } : {}) })).prompt,
@@ -176,7 +205,7 @@ function DesignCanvasDesktopBody({
       await sendAgentQueued(current, agentId, newDesignPrompt(brief, ""));
     },
     startImplementation,
-  }), [workspaceId, queryClient, startImplementation]);
+  }), [resolvedHostId, workspaceId, queryClient, startImplementation]);
 
   const canvasLang = currentLanguage();
   const [canvasActive, setCanvasActive] = useState(false);
@@ -194,7 +223,7 @@ function DesignCanvasDesktopBody({
     setCanvasChunkState({ state: "loading" });
     loadCanvasChunk(latest.current.callRpc).then(module => {
       if (!live) return;
-      const initialDesign = queryClient.getQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, entry.slug]) ?? null;
+      const initialDesign = queryClient.getQueryData<DesignView>(queryKeys.canvasDesign(resolvedHostId, workspaceId, entry.slug)) ?? null;
       handle = module.mountCanvas({
         host,
         t: (key, values) => latest.current.translate(key, values),
@@ -222,38 +251,42 @@ function DesignCanvasDesktopBody({
     };
     // Remount only when the design, language, active stage, or layout mode actually changes; never on transient callback identity churn.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, entry.key, entry.slug, canvasLang, canvasAttempt, compact, canvasActive]);
+  }, [api, resolvedHostId, entry.key, entry.slug, canvasLang, canvasAttempt, compact, canvasActive]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, theme.fontSize); }, [theme]);
   // The review stream queues a send while the agent is working.
-  useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
+  useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api, canvasChunkState.state]);
 
   const readOnly = entry.live !== true || entry.archived === true;
   return (
-    <DesktopWorkspace
-      key={`${workspaceId}:${entry.slug}`}
-      theme={theme}
-      workspaceId={workspaceId}
-      entry={entry}
-      callRpc={callRpc}
-      translate={translate}
-      hostRef={hostRef}
-      canvasHandleRef={handleRef}
-      onCanvasActiveChange={setCanvasActive}
-      readOnly={readOnly}
-      agentId={effectiveAgentId}
-      sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-      openAgent={openAgent}
-      onClose={onClose}
-      onStartImplementation={api.startImplementation}
-      onRenameDesign={onRenameDesign}
-      fullscreen={fullscreen}
-      onToggleFullscreen={onToggleFullscreen}
-      sendToAgent={(text) => api.sendToAgent(text)}
-      canvasStatus={canvasChunkState}
-      onRetryCanvas={() => setCanvasAttempt(value => value + 1)}
-      {...(initialReportId ? { initialReportId } : {})}
-      {...(initialArtboardId ? { initialArtboardId } : {})}
-    />
+    <>
+      {effectiveAgentId ? <DesktopAgentStatusObserver agentId={effectiveAgentId} onStatus={setAgentStatus} /> : null}
+      <DesktopWorkspace
+        key={`${resolvedHostId}:${workspaceId}:${entry.slug}`}
+        hostId={resolvedHostId}
+        theme={theme}
+        workspaceId={workspaceId}
+        entry={entry}
+        callRpc={callRpc}
+        translate={translate}
+        hostRef={hostRef}
+        canvasHandleRef={handleRef}
+        onCanvasActiveChange={setCanvasActive}
+        readOnly={readOnly}
+        agentId={effectiveAgentId}
+        sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
+        openAgent={openAgent}
+        onClose={onClose}
+        onStartImplementation={api.startImplementation}
+        onRenameDesign={onRenameDesign}
+        fullscreen={fullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+        sendToAgent={(text) => api.sendToAgent(text)}
+        canvasStatus={canvasChunkState}
+        onRetryCanvas={() => setCanvasAttempt(value => value + 1)}
+        {...(initialReportId ? { initialReportId } : {})}
+        {...(initialArtboardId ? { initialArtboardId } : {})}
+      />
+    </>
   );
 }

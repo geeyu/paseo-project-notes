@@ -37,6 +37,8 @@ import { workflowsReadRpc } from "../shared/workflows";
 import { implementStage } from "./workflow-form";
 import type { DashboardData } from "./sync";
 import type { CallRpc } from "./canvas/types";
+import { invalidateDesignLibraryForHost, resolveCanvasHostId } from "./canvas/use-design-session";
+import { queryKeys } from "./queries/keys";
 
 /** The synthetic workspace id the canvas server resolves to this design's folder (live repository or snapshot library). */
 export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "live">): string {
@@ -134,6 +136,8 @@ function findNoteOrigin(noteId: string, dashboard: unknown): NoteOrigin | null {
 export interface DesignCanvasViewProps {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
+  /** Host identifier for TanStack Query cache isolation across multiple Paseo hosts (defaults to `"default"`). */
+  hostId?: string;
   /** The conversation currently open in front of the canvas; takes precedence over a stale library agentId. */
   currentAgentId?: string | null;
   /** Narrow phone layout: use the mobile viewer (artboard tabs and controls sized for touch). */
@@ -164,6 +168,7 @@ export interface DesignCanvasViewProps {
 }
 
 export interface StartImplementationContext {
+  hostId?: string | null;
   callRpc: CallRpc;
   paseo: ReturnType<typeof usePaseo>;
   translate(key: string, values?: Record<string, string>): string;
@@ -223,6 +228,7 @@ export function useStartImplementation(
   const queryClient = useQueryClient();
   return useCallback(async ({ title, prompt }: { title: string; prompt: string }) => {
     const { workspaceId, agentId, noteId, noteProjectId, noteRepoId, paseo: current, callRpc: rpc, translate } = latest.current;
+    const resolvedHostId = resolveCanvasHostId(latest.current.hostId);
     // An active conversation already has the design context: send the confirmed handoff to it, never open another Space/agent.
     if (agentId) {
       await sendAgentQueued(current, agentId, prompt);
@@ -233,7 +239,8 @@ export function useStartImplementation(
     if (noteId) {
       let origin: NoteOrigin | null = noteProjectId ? { projectId: noteProjectId, ...(noteRepoId ? { repoId: noteRepoId } : {}) } : null;
       if (!origin) {
-        for (const [, cached] of queryClient.getQueriesData<DashboardData>({ queryKey: ["project-notes", "dashboard"] })) {
+        const dashKey = queryKeys.dashboard(resolvedHostId);
+        for (const [, cached] of queryClient.getQueriesData<DashboardData>({ queryKey: dashKey })) {
           origin = findNoteOrigin(noteId, cached);
           if (origin) break;
         }
@@ -264,7 +271,7 @@ export function useStartImplementation(
         }
         if (!result || typeof result !== "object") throw new Error(translate("handoffFailed", { error: translate("handoffEmptyResult") }));
         if (result.error) throw new Error(result.error);
-        void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+        void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
         if (result.stage === "queued") return "agent";
         if (result.agentId) {
           latest.current.openAgent?.(result.agentId);
@@ -287,7 +294,7 @@ export function useStartImplementation(
           prompt,
         });
         latest.current.openAgent?.(agent.id);
-        void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+        void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
         return "agent";
       } catch {
         throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));

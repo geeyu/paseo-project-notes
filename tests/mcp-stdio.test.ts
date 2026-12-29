@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { AdminService } from "../server/admin-service";
-import { handleMcpMessage } from "../server/mcp-stdio";
+import { handleMcpMessage, runMcpStdio } from "../server/mcp-stdio";
 import { pluginDataRoot } from "../server/store";
 
 describe("Stdio MCP JSON-RPC 2.0 server", () => {
@@ -67,5 +68,41 @@ describe("Stdio MCP JSON-RPC 2.0 server", () => {
       params: { name: "nonexistent_tool", arguments: {} },
     }, service);
     expect((unknown?.result as { isError?: boolean }).isError).toBe(true);
+  });
+
+  it("rejects id: null and invalid jsonrpc immediately without hanging in handleMcpMessage and runMcpStdio", async () => {
+    const nullId = await handleMcpMessage(
+      { jsonrpc: "2.0", id: null, method: "tools/list" },
+      service,
+    );
+    expect(nullId).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600 },
+    });
+
+    const badVersion = await handleMcpMessage(
+      { jsonrpc: "1.0", id: 1, method: "ping" },
+      service,
+    );
+    expect(badVersion).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      error: { code: -32600 },
+    });
+
+    const input = new PassThrough();
+    const lines: string[] = [];
+    const done = runMcpStdio(service, { input, output: (line) => lines.push(line) });
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, method: "tools/list" })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "1.0", id: 2, method: "ping" })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" })}\n`);
+    input.end();
+    await done;
+
+    expect(lines).toHaveLength(3);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ jsonrpc: "2.0", id: 2, error: { code: -32600 } });
+    expect(JSON.parse(lines[2]!)).toMatchObject({ jsonrpc: "2.0", id: 3, result: {} });
   });
 });

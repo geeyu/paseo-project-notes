@@ -1,9 +1,10 @@
-// Captures screenshots of the v0.23.0 fixture preview across desktop (1280×800) and phone (390×844),
+// Captures screenshots of the fixture preview across desktop (1440×900) and phone (390×844),
 // in dark and light themes, for English (`en`) or Simplified Chinese (`zh-CN`).
 //
 // Usage:
 //   npm run preview:build && node scripts/shots.mjs [--lang en|zh-CN] [--out <dir>] [--prefix <name>]
-//     [--only board,prompts,designs,canvas,launch] [--device desktop|phone] [--theme dark|light]
+//     [--only tree,board,inbox,designs,spaces,cockpit,prompts,detail,canvas,launch]
+//     [--device desktop|phone] [--theme dark|light]
 //     [--chrome 0|1] [--timezone UTC] [--engine playwright|obscura] [--cdp http://127.0.0.1:9222]
 //
 // Serves `preview/dist` over a temporary 127.0.0.1 HTTP server so iframes, localStorage, and both
@@ -77,7 +78,6 @@ const COPY = {
     chooseAgent: "Choose Agent to start",
     completed: "Completed",
     trash: "Trash",
-    spacePanel: "Space panel",
     shareManager: "Share manager",
   },
   "zh-CN": {
@@ -89,23 +89,25 @@ const COPY = {
     chooseAgent: "选 Agent 启动",
     completed: "已完成",
     trash: "回收站",
-    spacePanel: "Space 面板",
     shareManager: "分享管理",
   },
 }[lang];
 
 const devices = {
-  desktop: { viewport: { width: 1280, height: 800 } },
+  desktop: { viewport: { width: 1440, height: 900 } },
   phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
 };
 
 const clickButton = (page, name) => page.getByRole("button", { name, exact: true }).first().click();
 
 const views = {
+  tree: { query: "view=tree" },
   board: { query: "view=board" },
-  prompts: { query: "view=prompts" },
-  ideas: { query: "view=ideas" },
+  inbox: { query: "view=inbox" },
   designs: { query: "view=designs" },
+  spaces: { query: "view=spaces" },
+  cockpit: { query: "surface=cockpit" },
+  prompts: { query: "surface=prompts" },
   canvas: {
     query: "view=designs&slug=flow&artboardId=flow",
     settleMs: 900,
@@ -130,14 +132,8 @@ const views = {
   },
   "canvas-overview": { query: "view=designs&slug=result-page", settleMs: 700 },
   detail: {
-    query: "view=board",
-    act: async (page, device) => {
-      if (device === "phone") {
-        await page.getByRole("tab", { name: lang === "en" ? /^To do/ : /^待办/ }).click();
-        await page.waitForTimeout(250);
-      }
-      await clickButton(page, COPY.primaryTask);
-    },
+    query: "view=board&itemId=00000000-0000-4000-8000-000000000001",
+    settleMs: 500,
   },
   editor: {
     query: "view=board",
@@ -162,13 +158,6 @@ const views = {
   menu: {
     query: "view=board",
     act: page => clickButton(page, COPY.moreActions),
-  },
-  "space-panel": {
-    query: "view=board",
-    act: async page => {
-      await clickButton(page, COPY.moreActions);
-      await clickButton(page, COPY.spacePanel);
-    },
   },
   "share-manager": {
     query: "view=board",
@@ -250,6 +239,8 @@ let failures = 0;
 
 try {
   if (engine === "obscura") {
+    const localObscura = join(homedir(), ".local", "bin", "obscura");
+    const obscuraBin = existsSync(localObscura) ? localObscura : "obscura";
     // URL-addressable views captured directly via `obscura fetch --allow-private-network -s <file>`.
     for (const [device] of Object.entries(devices)) {
       if (arg("device") && arg("device") !== device) continue;
@@ -264,7 +255,7 @@ try {
           const target = buildUrl(origin, { theme, device, query: view.query });
           const file = outputFile(name, device, theme);
           try {
-            await execFileAsync("obscura", ["fetch", "--allow-private-network", "--wait", "2", "-s", file, target]);
+            await execFileAsync(obscuraBin, ["fetch", "--allow-private-network", "--wait", "2", "-s", file, target]);
             console.log(`captured ${file}`);
           } catch (error) {
             failures++;

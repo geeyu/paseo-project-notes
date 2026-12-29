@@ -1,11 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { HtmlFrame, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { HtmlFrame, type HtmlFrameHandle, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Image, Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
+import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV } from "../../shared/canvas/runtime-protocol";
 import { MarkdownTable, parseMarkdown, renderMarkdownInlines, type MarkdownBlock } from "./markdown";
-import { previewHtml } from "./preview";
+import { parseRuntimeMessage, previewHtml } from "./preview";
 import { toneColor } from "../kit";
 
 export { parseMarkdown, type MarkdownBlock };
@@ -250,9 +251,13 @@ function CompareReader({
         <View style={{ gap: space.sm }}>
           {content.checklist.map((item) => (
             <View key={item.id} style={{ minHeight: 48, flexDirection: "row", alignItems: "flex-start", gap: space.sm, padding: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-              <Text style={{ color: item.checked ? colors.statusSuccess : colors.foregroundMuted, fontSize: font.title, fontWeight: "700" }}>
-                {item.checked ? "✓" : "○"}
-              </Text>
+              <View style={{ paddingTop: 2 }}>
+                <Icon
+                  name={item.checked ? "Check" : "Circle"}
+                  size={16}
+                  color={item.checked ? colors.statusSuccess : colors.foregroundMuted}
+                />
+              </View>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <Text style={{ color: colors.foreground, fontSize: font.body, fontWeight: "600" }}>{item.label}</Text>
                 <Text style={{ color: item.checked ? colors.statusSuccess : colors.foregroundMuted, fontSize: font.meta }}>
@@ -266,6 +271,17 @@ function CompareReader({
       )}
     </ScrollView>
   );
+}
+
+function scaledCompareHtml(html: string, artboardWidth: number, scale: number): string {
+  const safeWidth = Math.max(1, Math.round(artboardWidth));
+  const safeScale = Math.max(0.1, Math.min(1, scale)).toFixed(4);
+  const inject =
+    `<meta name="viewport" content="width=${safeWidth}, initial-scale=${safeScale}, maximum-scale=${safeScale}">` +
+    `<style data-dc-compare-fit="1">html,body{margin:0;overflow:hidden!important;}body{width:${safeWidth}px;transform-origin:0 0;transform:scale(${safeScale});}</style>`;
+  const base = previewHtml(html);
+  const headClose = base.indexOf("</head>");
+  return headClose >= 0 ? `${base.slice(0, headClose)}${inject}${base.slice(headClose)}` : `${inject}${base}`;
 }
 
 function PairCard({
@@ -285,14 +301,65 @@ function PairCard({
   const referenceImage = reference?.image ?? null;
   const hasDesign = Boolean(design && (design.html || design.image));
   const [mode, setMode] = useState<"design" | "reference" | "overlay">(referenceImage ? "reference" : "design");
+  const [containerWidth, setContainerWidth] = useState(320);
+  const frameRef = useRef<HtmlFrameHandle | null>(null);
   const height = 300;
+  const artboardWidth = Math.max(1, design?.width || 1440);
+  const scale = Math.max(0.1, Math.min(1, containerWidth / artboardWidth));
+
+  const postFitZoom = useCallback(() => {
+    frameRef.current?.postMessage({
+      mark: PROTOCOL_MARK,
+      type: "page-zoom",
+      scale,
+      center: true,
+      nativeScroll: false,
+      viewport: { width: containerWidth, height },
+    });
+  }, [containerWidth, height, scale]);
+
+  useEffect(() => {
+    postFitZoom();
+  }, [postFitZoom]);
+
+  const handleFrameMessage = useCallback(
+    (raw: unknown) => {
+      const msg = parseRuntimeMessage(raw);
+      if (!msg) return;
+      if (msg.type === "hello") {
+        frameRef.current?.postMessage({ mark: PROTOCOL_MARK, type: "welcome", rev: RUNTIME_REV, caps: [...HOST_CAPS] });
+        return;
+      }
+      if (msg.type === "ready" || msg.type === "size") {
+        postFitZoom();
+      }
+    },
+    [postFitZoom],
+  );
+
+  const fittedHtml = useMemo(
+    () => (design?.html ? scaledCompareHtml(design.html, artboardWidth, scale) : null),
+    [artboardWidth, design?.html, scale],
+  );
+
   const renderDesign = () => {
     if (!design) return null;
     if (design.kind === "image" && design.image) {
       return <Image source={{ uri: design.image }} resizeMode="contain" style={{ width: "100%", height }} />;
     }
-    if (design.html) {
-      return <HtmlFrame html={previewHtml(design.html)} height={height} autoHeight={false} scrollEnabled={false} />;
+    if (fittedHtml) {
+      return (
+        <View style={{ width: "100%", height, overflow: "hidden" }}>
+          <HtmlFrame
+            ref={frameRef}
+            html={fittedHtml}
+            height={height}
+            autoHeight={false}
+            scrollEnabled={false}
+            onMessage={handleFrameMessage}
+          />
+        </View>
+      );
     }
     return null;
   };
@@ -344,7 +411,13 @@ function PairCard({
           );
         })}
       </View>
-      <View style={{ height, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
+      <View
+        onLayout={(event) => {
+          const nextW = Math.round(event.nativeEvent.layout.width);
+          if (nextW > 0 && Math.abs(nextW - containerWidth) >= 2) setContainerWidth(nextW);
+        }}
+        style={{ height, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, overflow: "hidden", alignItems: "center", justifyContent: "center" }}
+      >
         {content ?? <Text style={{ color: colors.foregroundMuted, fontSize: font.small }}>{t("reportPairNoImage")}</Text>}
       </View>
     </View>

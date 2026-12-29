@@ -65,7 +65,7 @@ vi.mock("../client/design-canvas-view", () => ({
 }));
 
 const { ChatNoteFooter } = await import("../client/chat-footer");
-const { DesignDialog, DesignPopover, TaskDialog, closeDesignDialog, openLatestDesignDialog } = await import("../client/design-popover");
+const { DesignDialog, DesignPopover, TaskDialog, closeDesignDialog, hasSpaceDialogHost, openLatestDesignDialog, useSpaceDialog } = await import("../client/design-popover");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
 const props = { theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" as const }, itemId: "task-1", close: () => undefined };
 
@@ -151,7 +151,7 @@ describe("DesignPopover RPC routing", () => {
     const tree = await mount(createElement(DesignDialog, { ...props, layout: { compact: false, platform: "web" as const } }));
     const dialogs = tree.root.findAll(node => node.props.role === "dialog");
     expect(dialogs).toHaveLength(1);
-    expect(dialogs[0]!.props.style).toMatchObject({ maxWidth: 1440, height: "100%", minHeight: 520, borderRadius: 14 });
+    expect(dialogs[0]!.props.style).toMatchObject({ maxWidth: 1440, height: "100%", minHeight: 520, borderRadius: 12 });
     const shell = tree.root.findAll(node => (node.props.style as Record<string, unknown> | undefined)?.paddingTop === 44)[0]!;
     expect(shell.props.style).toMatchObject({ paddingTop: 44, paddingBottom: 20, paddingHorizontal: 24 });
     // The old outer "设计稿 ×" header and the inner title/switch bar are gone for a single design.
@@ -161,7 +161,7 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => tree.unmount());
   });
 
-  it("drops the duplicate 48px header on the native task dialog", async () => {
+  it("uses unified single-layer fullscreen shell with task title (no generic header) on native task dialog", async () => {
     probe.platform = "ios";
     const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
       if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [{ id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "点不动", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null, revision: 1, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null }] }] };
@@ -177,16 +177,8 @@ describe("DesignPopover RPC routing", () => {
       expect(texts).not.toContain("任务详情");
     });
     expect(tree.root.findAll(node => node.props.accessibilityLabel === "关闭").length).toBeGreaterThan(0);
-    // Native TaskDialog must wrap its body in a nested-scrollable ScrollView so long task content is never truncated.
+    // Native TaskDialog uses OverlayModalShell's single-layer nested-scrollable ScrollView.
     expect(tree.root.findAll(node => (node.type as unknown) === "ScrollView" && node.props.nestedScrollEnabled === true && (node.props.style as { flex?: number } | undefined)?.flex === 1)).toHaveLength(1);
-    // Dragging the native sheet handle upward (negative gesture.dy) increases its height rather than shrinking it.
-    const sheetHeight = probe.animatedValues[0]!;
-    const beforeDrag = sheetHeight.current;
-    await act(async () => {
-      probe.panCallbacks!.onPanResponderGrant!();
-      probe.panCallbacks!.onPanResponderMove!({}, { dy: -60 });
-    });
-    expect(sheetHeight.current).toBeGreaterThan(beforeDrag);
     await act(async () => tree.unmount());
   });
 
@@ -241,7 +233,10 @@ describe("DesignPopover RPC routing", () => {
       expect(shown).not.toContain("**");
       expect(shown).not.toContain("](<");
     });
-    expect(tree.root.findAll(node => (node.type as unknown) === "ScrollView" && (node.props.style as { flex?: number; minHeight?: number } | undefined)?.flex === 1 && (node.props.style as { minHeight?: number }).minHeight === 0).length).toBeGreaterThan(0);
+    expect(tree.root.findAll(node => {
+      const style = node.props.style as { flex?: number; flexShrink?: number; minHeight?: number } | undefined;
+      return (node.type as unknown) === "ScrollView" && style?.minHeight === 0 && (style?.flex === 1 || style?.flexShrink === 1);
+    }).length).toBeGreaterThan(0);
     expect(tree.root.findAll(node => node.props.accessibilityLabel === "预览 规格.md").length).toBeGreaterThan(0);
     expect(tree.root.findAll(node => (node.type as unknown) === "Text" && String(node.props.children ?? "").includes("图片")).length + tree.root.findAll(node => node.props.accessibilityLabel === "截图").length).toBeGreaterThan(0);
     await act(async () => tree.unmount());
@@ -367,5 +362,25 @@ describe("DesignPopover RPC routing", () => {
     const result = await probe.views[0]!.rpc!(listDesigns, { workspaceId: "pn:key:note-task-1" });
     expect(result.version).toBe("v1");
     expect(external).toHaveBeenCalledWith(listDesigns, { workspaceId: "pn:key:note-task-1" });
+  });
+
+  it("matches mounted Space dialog hosts by target agentId/workspaceId so other Spaces never swallow clicks", async () => {
+    function HostProbe({ agentId, workspaceId }: { agentId: string; workspaceId: string }) {
+      useSpaceDialog(agentId, workspaceId);
+      return null;
+    }
+    expect(hasSpaceDialogHost({ kind: "task", agentId: "agent-a" })).toBe(false);
+    const tree = await act(async () => create(createElement(HostProbe, { agentId: "agent-a", workspaceId: "ws-a" })));
+    try {
+      expect(hasSpaceDialogHost({ kind: "task", agentId: "agent-a" })).toBe(true);
+      expect(hasSpaceDialogHost({ kind: "task", agentId: "agent-b" })).toBe(false);
+      expect(hasSpaceDialogHost({ kind: "design", agentId: "agent-b" })).toBe(false);
+      expect(hasSpaceDialogHost({ kind: "latest-design", workspaceId: "ws-a" })).toBe(true);
+      expect(hasSpaceDialogHost({ kind: "latest-design", workspaceId: "ws-b" })).toBe(false);
+      expect(hasSpaceDialogHost({ kind: "latest-design", workspaceId: "ws-a", agentId: "agent-b" })).toBe(false);
+    } finally {
+      await act(async () => tree.unmount());
+    }
+    expect(hasSpaceDialogHost({ kind: "task", agentId: "agent-a" })).toBe(false);
   });
 });

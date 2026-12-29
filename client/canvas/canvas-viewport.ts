@@ -1,5 +1,5 @@
 import type { DesignView } from "../../shared/canvas/rpc";
-import type { CanvasMode, RuntimeCommand } from "../../shared/canvas/runtime-protocol";
+import type { RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 import type { Board, CanvasApi, Translate } from "./canvas-dom";
 import {
   bounds,
@@ -27,7 +27,6 @@ export interface CanvasViewportDeps {
   isDestroyed(): boolean;
   getSlug(): string | null;
   getDesign(): DesignView | null;
-  getMode(): CanvasMode;
   broadcast(message: RuntimeCommand): void;
   hasOpenPopover(): boolean;
   closePopover(): void;
@@ -364,11 +363,11 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     queueLayout();
   }
 
-  /** An artboard's title drags the artboard, unless Pan is held; a click without dragging centres it. */
+  /** An artboard's title drags the artboard; a click without dragging centres it. */
   function startBoardDrag(board: Board, event: PointerEvent): void {
     if (event.button !== 0) return;
     event.stopPropagation();
-    if (!board.placed || deps.getMode() === "hand") return;
+    if (!board.placed || spaceHeld) return;
     event.preventDefault();
     const start = { x: board.placed.x, y: board.placed.y };
     const before =
@@ -393,7 +392,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       board.label.removeEventListener("pointermove", move);
       board.label.removeEventListener("pointerup", up);
       board.label.removeEventListener("pointercancel", up);
-      if (deps.getMode() !== "hand" && !spaceHeld) world.classList.remove("dc-panning");
+      if (!spaceHeld) world.classList.remove("dc-panning");
       if (!moved) {
         focusBoard(board.view.id);
         return;
@@ -432,7 +431,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   function stopDrag(): void {
     drag = null;
     viewport.classList.remove("dc-grabbing");
-    if (!spaceHeld && deps.getMode() !== "hand") world.classList.remove("dc-panning");
+    if (!spaceHeld) world.classList.remove("dc-panning");
   }
 
   /** A middle-button press over an artboard, at a point in its page. */
@@ -445,9 +444,8 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   }
 
   function syncPanningClasses(): void {
-    const panning = deps.getMode() === "hand" || spaceHeld;
-    viewport.classList.toggle("dc-grab", panning);
-    if (!drag) world.classList.toggle("dc-panning", panning);
+    viewport.classList.toggle("dc-grab", spaceHeld);
+    if (!drag) world.classList.toggle("dc-panning", spaceHeld);
   }
 
   function setSpaceHeld(held: boolean): void {
@@ -469,10 +467,9 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
 
   const onPointerDown = (event: PointerEvent) => {
     const onBackground = event.target === viewport || event.target === world;
-    const mode = deps.getMode();
-    if (!(onBackground || spaceHeld || mode === "hand" || event.button === 1)) return;
+    if (!(onBackground || spaceHeld || event.button === 1)) return;
     if (event.button !== 0 && event.button !== 1) return;
-    if (deps.hasOpenPopover() && onBackground && !spaceHeld && mode !== "hand") deps.closePopover();
+    if (deps.hasOpenPopover() && onBackground && !spaceHeld) deps.closePopover();
     startDrag(event.clientX, event.clientY, event.pointerId);
     viewport.setPointerCapture(event.pointerId);
     event.preventDefault();

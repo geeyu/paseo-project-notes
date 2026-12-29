@@ -5,7 +5,7 @@ import { useForeground } from "./use-foreground";
 /**
  * Motion for live states. Web uses CSS keyframes (compositor-driven, no JavaScript per frame); native uses
  * Animated on the native driver. Loops pause while the app is in the background and never start when the
- * system asks for reduced motion. One-shot effects (flash, pop, enter) run only when something changes.
+ * system asks for reduced motion. One-shot effects (flash) run only when something changes.
  */
 const web = Platform.OS === "web";
 // Stable easing functions: a new function per render would restart native loops.
@@ -16,9 +16,8 @@ const css = (web ? StyleSheet.create({
   ping: { ...loop, animationKeyframes: [{ "0%": { transform: "scale(1)", opacity: 0.6 }, "75%": { transform: "scale(2.3)", opacity: 0 }, "100%": { transform: "scale(2.3)", opacity: 0 } }], animationDuration: "1.7s", animationTimingFunction: "cubic-bezier(0, 0, 0.2, 1)" },
   breathe: { ...loop, animationKeyframes: [{ "0%": { opacity: 1 }, "50%": { opacity: 0.3 }, "100%": { opacity: 1 } }], animationDuration: "2.2s", animationTimingFunction: "ease-in-out" },
   flash: { animationKeyframes: [{ "0%": { opacity: 1 }, "100%": { opacity: 0 } }], animationDuration: "1.8s", animationTimingFunction: "ease-out", animationFillMode: "forwards" },
-  enter: { animationKeyframes: [{ "0%": { opacity: 0, transform: "translateY(-8px)" }, "100%": { opacity: 1, transform: "translateY(0px)" } }], animationDuration: "0.4s", animationTimingFunction: "ease-out" },
   paused: { animationPlayState: "paused" },
-} as never) : {}) as Record<"ping" | "breathe" | "flash" | "enter" | "paused", StyleProp<ViewStyle>>;
+} as never) : {}) as Record<"ping" | "breathe" | "flash" | "paused", StyleProp<ViewStyle>>;
 // Spelled out: React Native 0.86 (the Paseo 0.13 phone app) removed StyleSheet.absoluteFillObject, and spreading it gave nothing.
 const shared = StyleSheet.create({ overlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" } });
 
@@ -107,21 +106,5 @@ export function Flash({ count, color, radius = 0 }: { count: number; color: stri
   if (!count || reduce) return null;
   if (web) return <View key={count} style={[shared.overlay, { backgroundColor: color, borderRadius: radius }, css.flash]} />;
   return <Animated.View style={[shared.overlay, { backgroundColor: color, borderRadius: radius, opacity: value }]} />;
-}
-
-/** Fades and slides a newly arrived item in once, on mount. */
-export function Enter({ active, children }: { active: boolean; children: ReactNode }) {
-  const reduce = useReducedMotion();
-  // Decided once at mount: later renders must not cut a running entrance short.
-  const [animate] = useState(active && !reduce);
-  const value = useRef(new Animated.Value(animate ? 0 : 1)).current;
-  useEffect(() => {
-    if (web || !animate) return;
-    const animation = Animated.timing(value, { toValue: 1, duration: 400, easing: easeOut, useNativeDriver: true });
-    animation.start();
-    return () => animation.stop();
-  }, [animate, value]);
-  if (web) return <View style={animate ? css.enter : null}>{children}</View>;
-  return <Animated.View style={{ opacity: value, transform: [{ translateY: value.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) }] }}>{children}</Animated.View>;
 }
 

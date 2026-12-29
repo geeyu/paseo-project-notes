@@ -5,24 +5,46 @@ import { z } from "zod";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDisplayTitle } from "../shared/display-labels";
 import { NO_REPO_ID, type LaunchReceipt, type LaunchRecord, type OrchestrateInput } from "../shared/launch";
-import { AGENT_META_KEYS } from "../shared/space-checklist-schema";
 import type { WorkflowConfig } from "../shared/workflows";
 import { AdminService, resolveTaskId, type AdminContext, type AdminServiceDeps } from "./admin-service";
 import { keyFromDirectory } from "./canvas/paths";
 import { agentLabels } from "./canvas/repo";
 import { resolvePluginDirs } from "./canvas/tools";
-import { fetchDaemonWorkspace, invalidateDaemonWorkspaceCache } from "./daemon-rpc";
+import { invalidateDaemonWorkspaceCache } from "./daemon-rpc";
 import type { DeferredSend } from "./deferred-send";
 import { checkWorkspaceArchiveSafety, type GitWorkspaceCheckResult } from "./git-gate";
 import type { LaunchService } from "./launch";
 import { countActiveTasksForSpace } from "./lifecycle";
 import type { LinkStore } from "./links";
+import {
+  LABEL_DISPATCH_DEPTH,
+  LABEL_EXPECTS_CODE_CHANGE,
+  LABEL_IM_CONNECTION,
+  LABEL_IM_POLICY_PROFILE,
+  LABEL_IM_SUBAGENT,
+  LABEL_MANAGED_BY,
+  LABEL_NOTIFY_OWNER,
+  LABEL_ORCHESTRATOR_BOT_ID,
+  LABEL_PARENT_AGENT_ID,
+  LABEL_PASEO_ROLE,
+  LABEL_TASK_REF,
+  LABEL_TASK_TITLE,
+  LABEL_WAKE_OWNER,
+  RESTRICTED_IM_POLICY_PROFILES,
+  isAuthorizedOrchestratorIdentity,
+  isBotControlIdentity,
+  isBotManagedWorkerIdentity,
+  isImSubagentIdentity,
+  isRestrictedImIdentity,
+  parseAgentPendingPermissions,
+  paseoHostGateway,
+  type HostAgentSnapshot,
+} from "./paseo-host-gateway";
 import type { PromptStore } from "./prompt-store";
 import { assertWorkspaceArchived, type SpacesService } from "./spaces";
 import type { WorkspaceStateBus } from "./state-bus";
 import type { BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
-import { withTimeout } from "./timeout";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -32,20 +54,21 @@ export const ORCHESTRATION_TOOL_NAMES = [
   "pm_space_action",
 ] as const;
 
-export const LABEL_IM_CONNECTION = "im/connection";
-export const LABEL_IM_SUBAGENT = "im/subagent";
-export const LABEL_IM_POLICY_PROFILE = "im/policy-profile";
-export const LABEL_PASEO_ROLE = "paseo.role";
-export const LABEL_DISPATCH_DEPTH = "paseo.dispatch-depth";
-export const LABEL_MANAGED_BY = "paseo.managed-by";
-export const LABEL_ORCHESTRATOR_BOT_ID = "paseo.orchestrator-bot-id";
-export const LABEL_NOTIFY_OWNER = "paseo.notify.owner";
-export const LABEL_WAKE_OWNER = "paseo.wake.owner";
-export const LABEL_TASK_REF = "paseo.task-ref";
-export const LABEL_TASK_TITLE = "paseo.task-title";
-export const LABEL_EXPECTS_CODE_CHANGE = "paseo.expects-code-change";
-
-export const RESTRICTED_IM_POLICY_PROFILES = new Set(["ops_triage_readonly", "standard"]);
+export {
+  LABEL_DISPATCH_DEPTH,
+  LABEL_EXPECTS_CODE_CHANGE,
+  LABEL_IM_CONNECTION,
+  LABEL_IM_POLICY_PROFILE,
+  LABEL_IM_SUBAGENT,
+  LABEL_MANAGED_BY,
+  LABEL_NOTIFY_OWNER,
+  LABEL_ORCHESTRATOR_BOT_ID,
+  LABEL_PASEO_ROLE,
+  LABEL_TASK_REF,
+  LABEL_TASK_TITLE,
+  LABEL_WAKE_OWNER,
+  RESTRICTED_IM_POLICY_PROFILES,
+};
 
 const DISPATCH_SETTLE_TIMEOUT_MS = 12_000;
 const DISPATCH_POLL_INTERVAL_MS = 25;
@@ -55,30 +78,25 @@ const STRICT_NONNEG_INT_RE = /^\d+$/;
 export function isImSubagent(
   labels: Readonly<Record<string, string>> | null | undefined,
 ): boolean {
-  return Boolean(labels?.[LABEL_IM_SUBAGENT]?.trim());
+  return isImSubagentIdentity(labels);
 }
 
 export function isRestrictedImSession(
   labels: Readonly<Record<string, string>> | null | undefined,
 ): boolean {
-  if (!labels) return false;
-  const profile = labels[LABEL_IM_POLICY_PROFILE]?.trim();
-  // Fail closed unconditionally on restricted IM profiles regardless of any `paseo.role` label.
-  return Boolean(profile && RESTRICTED_IM_POLICY_PROFILES.has(profile));
+  return isRestrictedImIdentity(labels);
 }
 
 export function isBotControlSession(
   labels: Readonly<Record<string, string>> | null | undefined,
 ): boolean {
-  if (!labels) return false;
-  return Boolean(labels[LABEL_IM_CONNECTION]?.trim()) || labels[LABEL_PASEO_ROLE] === "orchestrator";
+  return isBotControlIdentity(labels);
 }
 
 export function isBotManagedWorker(
   labels: Readonly<Record<string, string>> | null | undefined,
 ): boolean {
-  if (!labels) return false;
-  return labels[LABEL_MANAGED_BY] === "paseo-bot" || labels[LABEL_WAKE_OWNER] === "trigger-bus";
+  return isBotManagedWorkerIdentity(labels);
 }
 
 /**
@@ -91,18 +109,7 @@ export function isBotManagedWorker(
 export function isAuthorizedOrchestrator(
   labels: Readonly<Record<string, string>> | null | undefined,
 ): boolean {
-  if (!labels) return false;
-  if (isImSubagent(labels)) return false;
-  if (isRestrictedImSession(labels)) return false;
-  const hasIm = Boolean(labels[LABEL_IM_CONNECTION]?.trim());
-  const isOrchestratorRole = labels[LABEL_PASEO_ROLE] === "orchestrator";
-  if (!hasIm && !isOrchestratorRole) return false;
-  if (!Object.prototype.hasOwnProperty.call(labels, LABEL_DISPATCH_DEPTH) || labels[LABEL_DISPATCH_DEPTH] === undefined) {
-    return true;
-  }
-  const rawDepth = labels[LABEL_DISPATCH_DEPTH];
-  if (typeof rawDepth !== "string" || !STRICT_NONNEG_INT_RE.test(rawDepth)) return false;
-  return Number(rawDepth) === 0;
+  return isAuthorizedOrchestratorIdentity(labels);
 }
 
 /** Synthesizes authoritative server-managed labels for a dispatched task session. Never trusts LLM input. */
@@ -236,133 +243,49 @@ function fail(error: unknown, structuredContent?: unknown) {
   };
 }
 
-function parsePendingPermissionsCount(raw: Record<string, unknown>): { count: number; hasPermissionMeta: boolean } {
-  const arrCount = Array.isArray(raw.pendingPermissions) ? raw.pendingPermissions.length : 0;
-  const numCount = typeof raw.pendingPermissionCount === "number" && Number.isFinite(raw.pendingPermissionCount)
-    ? Math.max(0, Math.trunc(raw.pendingPermissionCount))
-    : 0;
-  const status = typeof raw.status === "string" ? raw.status.toLowerCase() : "";
-  const attention = typeof raw.attentionReason === "string"
-    ? raw.attentionReason.toLowerCase()
-    : (typeof raw.attention === "string" ? raw.attention.toLowerCase() : "");
-  const meta = raw.metadata && typeof raw.metadata === "object"
-    ? (raw.metadata as Record<string, unknown>)[AGENT_META_KEYS.NEEDS_YOU]
-    : null;
-  const metaObj = meta && typeof meta === "object" ? (meta as Record<string, unknown>) : null;
-  const hasPermissionMeta =
-    metaObj?.reason === "permission"
-    && (typeof metaObj.count !== "number" || metaObj.count > 0);
-  const metaCount = hasPermissionMeta && typeof metaObj?.count === "number" ? Math.max(1, Math.trunc(metaObj.count)) : 0;
-  const statusPerm = status === "waiting_permission" || attention === "permission" ? 1 : 0;
+function toLiveAgentSummary(snapshot: HostAgentSnapshot): LiveAgentSummary {
+  const { count, hasPermissionMeta } = parseAgentPendingPermissions(snapshot.raw);
   return {
-    count: Math.max(arrCount, numCount, statusPerm, metaCount),
-    hasPermissionMeta,
-  };
-}
-
-/**
- * Unwraps `@getpaseo/client`'s `PaseoAgentRefetchResult` (`{ agent: PaseoAgent, project }`)
- * as well as direct `PaseoAgent` snapshots.
- */
-function unwrapAgentSnapshot(raw: unknown): Record<string, unknown> | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  if ("agent" in obj) {
-    return obj.agent && typeof obj.agent === "object"
-      ? (obj.agent as Record<string, unknown>)
-      : null;
-  }
-  return obj;
-}
-
-/** Rejects empty wrapper shells that lack every meaningful PaseoAgent runtime field. */
-function hasMeaningfulAgentFields(raw: Record<string, unknown>): boolean {
-  return (
-    typeof raw.status === "string"
-    || typeof raw.workspaceId === "string"
-    || typeof raw.provider === "string"
-    || Array.isArray(raw.pendingPermissions)
-    || typeof raw.pendingPermissionCount === "number"
-    || raw.archivedAt !== undefined
-  );
-}
-
-function toLiveAgentSummary(raw: Record<string, unknown>, fallbackId?: string): LiveAgentSummary | null {
-  if (!hasMeaningfulAgentFields(raw)) return null;
-  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id : (fallbackId ?? "");
-  if (!id) return null;
-  const { count, hasPermissionMeta } = parsePendingPermissionsCount(raw);
-  return {
-    id,
-    workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : null,
-    status: typeof raw.status === "string" ? raw.status : "unknown",
-    title: typeof raw.title === "string" ? raw.title : null,
-    archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : null,
+    id: snapshot.id,
+    workspaceId: snapshot.workspaceId,
+    status: snapshot.status ?? "unknown",
+    title: snapshot.title,
+    archivedAt: snapshot.archivedAt,
     pendingPermissionsCount: count,
     hasPermissionNeedsYou: hasPermissionMeta,
-    ...(raw.labels && typeof raw.labels === "object" ? { labels: { ...(raw.labels as Record<string, string>) } } : {}),
+    ...(snapshot.labels ? { labels: { ...snapshot.labels } } : {}),
   };
 }
 
 async function listLiveAgentsMap(paseo: Paseo): Promise<Map<string, LiveAgentSummary>> {
   const out = new Map<string, LiveAgentSummary>();
-  const api = paseo as unknown as {
-    agents?: {
-      list?: (opts?: unknown) => Promise<{ entries?: Array<{ agent?: Record<string, unknown> }> }>;
-    };
-  };
-  if (typeof api.agents?.list !== "function") return out;
-  try {
-    const listed = await withTimeout(
-      Promise.resolve(api.agents.list({ filter: { includeArchived: true }, page: { limit: 200 } })),
-      AGENT_INSPECT_TIMEOUT_MS,
-    );
-    for (const entry of listed?.entries ?? []) {
-      const ag = entry?.agent;
-      if (!ag) continue;
-      const summary = toLiveAgentSummary(ag);
-      if (summary) out.set(summary.id, summary);
-    }
-  } catch { /* fallback to single-agent lookup */ }
+  const listed = await paseoHostGateway.listAgents(paseo, {
+    includeArchived: true,
+    pageLimit: 200,
+    timeoutMs: AGENT_INSPECT_TIMEOUT_MS,
+    requireMeaningfulFields: true,
+  });
+  for (const agent of listed.agents) {
+    out.set(agent.id, toLiveAgentSummary(agent));
+  }
   return out;
 }
 
 /**
- * Inspects live agent status and pending permissions safely:
+ * Inspects live agent status and pending permissions safely via `PaseoHostGateway`:
  * 1. Calls `agents.ref(id).refresh()` and unwraps real `{ agent, project }` SDK shape;
  * 2. Falls back to `agents.ref(id).current()` when refresh returns null or an empty shell;
  * 3. Falls back to `agents.list({ filter: { includeArchived: true } })`.
  * Returns `null` when live state cannot be verified (callers MUST fail closed).
  */
 async function inspectLiveAgent(paseo: Paseo, agentId: string): Promise<LiveAgentSummary | null> {
-  const api = paseo as unknown as {
-    agents?: {
-      ref?: (id: string) => {
-        current?: () => unknown;
-        refresh?: () => Promise<unknown>;
-      } | null | undefined;
-    };
-  };
-  const ref = api.agents?.ref?.(agentId);
-  if (ref) {
-    try {
-      const fresh = typeof ref.refresh === "function"
-        ? await withTimeout(Promise.resolve(ref.refresh()), AGENT_INSPECT_TIMEOUT_MS).catch(() => null)
-        : null;
-      const unwrappedFresh = unwrapAgentSnapshot(fresh);
-      if (unwrappedFresh) {
-        const parsed = toLiveAgentSummary(unwrappedFresh, agentId);
-        if (parsed) return parsed;
-      }
-      const unwrappedCurrent = unwrapAgentSnapshot(ref.current?.() ?? null);
-      if (unwrappedCurrent) {
-        const parsed = toLiveAgentSummary(unwrappedCurrent, agentId);
-        if (parsed) return parsed;
-      }
-    } catch { /* fallback to list */ }
-  }
-  const listed = await listLiveAgentsMap(paseo);
-  return listed.get(agentId) ?? null;
+  const snap = await paseoHostGateway.inspectAgent(paseo, agentId, {
+    timeoutMs: AGENT_INSPECT_TIMEOUT_MS,
+    fallbackToList: true,
+    includeArchivedInList: true,
+    requireMeaningfulFields: true,
+  });
+  return snap ? toLiveAgentSummary(snap) : null;
 }
 
 function mergeStrictCallerLabels(
@@ -411,7 +334,7 @@ async function resolveAndVerifyCaller(
     runtimeLabels = await agentLabels(paseo, agent.workspaceId, agent.id).catch(() => ({}));
   }
   const effective = mergeStrictCallerLabels(sessionLabels, runtimeLabels);
-  if (effective["paseo.parent-agent-id"] || isImSubagent(effective)) {
+  if (effective[LABEL_PARENT_AGENT_ID] || isImSubagent(effective)) {
     throw new Error("FORBIDDEN_DISPATCH: Subagents are not allowed to invoke orchestration tools");
   }
   if (!isAuthorizedOrchestrator(effective)) {
@@ -758,7 +681,9 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
           // P1-4: Surface UI-archived Spaces via daemon fallback when no live agent was found.
           let daemonArchivedAt: string | null = null;
           if (!live && !record.archivedAt && record.workspaceId && !isTestEnv) {
-            const daemonWs = await fetchDaemonWorkspace(record.workspaceId).catch(() => null);
+            const daemonWs = await paseoHostGateway
+              .hydrateWorkspace(undefined, record.workspaceId, { includeDaemonFallback: true })
+              .catch(() => null);
             if (daemonWs?.archivedAt) {
               daemonArchivedAt = daemonWs.archivedAt;
             }
@@ -848,7 +773,7 @@ export function createOrchestrationTools(options: CreateOrchestrationToolsOption
           if (!targetAgentId && targetWorkspaceId) {
             const liveMap = await listLiveAgentsMap(paseo);
             const candidate = [...liveMap.values()].find(
-              a => a.workspaceId === targetWorkspaceId && !a.archivedAt && !a.labels?.["paseo.parent-agent-id"],
+              a => a.workspaceId === targetWorkspaceId && !a.archivedAt && !a.labels?.[LABEL_PARENT_AGENT_ID],
             );
             targetAgentId = candidate?.id ?? options.extraAgentIdForWorkspace?.(targetWorkspaceId) ?? undefined;
           }

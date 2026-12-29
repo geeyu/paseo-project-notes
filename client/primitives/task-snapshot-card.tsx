@@ -1,11 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type React from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { TaskSnapshot } from "../../shared/board";
 import { formatAuthorityRefDisplay } from "../../shared/display-labels";
 import { t } from "../../shared/text";
-import { fontSize, hairline, radius, relativeTime, space, toneColor } from "../kit";
+import { clampedPillLabel, control, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor } from "../kit";
 
 export function isLocalPathRef(ref: string): boolean {
   const trimmed = ref.trim();
@@ -54,7 +54,9 @@ export function TaskSnapshotCard({
   if (!summaryText && !hasSnapshotContent) return null;
 
   const { colors } = theme;
-  const minTouch = compact ? 44 : 24;
+  const chipHeight = compact ? control.compactSm : control.sm;
+  const chipSlopV = Math.max(6, Math.ceil((44 - chipHeight) / 2));
+  const chipHitSlop = { top: chipSlopV, bottom: chipSlopV, left: 6, right: 6 };
   const bodySize = compact ? fontSize.meta : fontSize.small;
   const lineHeight = compact ? 18 : 19;
 
@@ -71,7 +73,7 @@ export function TaskSnapshotCard({
     >
       {showHeader ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Icon name="Sparkles" size={14} color={toneColor(theme, "accent", "mark")} />
+          <Icon name="Sparkles" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
           <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
             {t("peek.telemetryTitle")}
           </Text>
@@ -110,7 +112,6 @@ export function TaskSnapshotCard({
       ) : null}
 
       {snapshot?.branch || snapshot?.headCommit ? (() => {
-        const gitPillHeight = compact ? 32 : 24;
         const gitPillPadH = compact ? 10 : 8;
         return (
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -121,7 +122,7 @@ export function TaskSnapshotCard({
                   alignItems: "center",
                   justifyContent: "center",
                   gap: 4,
-                  minHeight: gitPillHeight,
+                  minHeight: chipHeight,
                   paddingHorizontal: gitPillPadH,
                   paddingVertical: 3,
                   borderRadius: radius.sm,
@@ -131,7 +132,7 @@ export function TaskSnapshotCard({
                   maxWidth: "100%",
                 }}
               >
-                <Icon name="GitBranch" size={12} color={colors.foregroundMuted} />
+                <Icon name="GitBranch" size={iconSize.sm} color={colors.foregroundMuted} />
                 <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16 }}>
                   {snapshot.branch}
                 </Text>
@@ -143,22 +144,25 @@ export function TaskSnapshotCard({
                   accessibilityRole="button"
                   accessibilityLabel={t("peek.commitOpenDiff", { sha: snapshot.headCommit.slice(0, 7) })}
                   onPress={() => onOpenCommit(snapshot.headCommit!)}
-                  hitSlop={compact ? { top: 8, bottom: 8, left: 6, right: 6 } : 6}
-                  style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 4,
-                    minHeight: gitPillHeight,
-                    paddingHorizontal: gitPillPadH,
-                    paddingVertical: 3,
-                    borderRadius: radius.sm,
-                    borderWidth: hairline,
-                    borderColor: toneColor(theme, "info", "line"),
-                    backgroundColor: pressed ? colors.surface2 : toneColor(theme, "info", "soft"),
-                  })}
+                  hitSlop={chipHitSlop}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    return {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 4,
+                      minHeight: chipHeight,
+                      paddingHorizontal: gitPillPadH,
+                      paddingVertical: 3,
+                      borderRadius: radius.sm,
+                      borderWidth: hairline,
+                      borderColor: toneColor(theme, "info", "line"),
+                      backgroundColor: pressed || hovered ? colors.surface2 : toneColor(theme, "info", "soft"),
+                    };
+                  }}
                 >
-                  <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
+                  <Icon name="GitCommitHorizontal" size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
                   <Text
                     style={{
                       color: toneColor(theme, "info", "text"),
@@ -170,7 +174,7 @@ export function TaskSnapshotCard({
                   >
                     {snapshot.headCommit.slice(0, 7)}
                   </Text>
-                  <Icon name="ArrowUpRight" size={11} color={toneColor(theme, "info", "mark")} />
+                  <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
                 </Pressable>
               ) : (
                 <View
@@ -179,7 +183,7 @@ export function TaskSnapshotCard({
                     alignItems: "center",
                     justifyContent: "center",
                     gap: 4,
-                    minHeight: gitPillHeight,
+                    minHeight: chipHeight,
                     paddingHorizontal: gitPillPadH,
                     paddingVertical: 3,
                     borderRadius: radius.sm,
@@ -188,7 +192,7 @@ export function TaskSnapshotCard({
                     backgroundColor: toneColor(theme, "info", "soft"),
                   }}
                 >
-                  <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
+                  <Icon name="GitCommitHorizontal" size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
                   <Text
                     style={{
                       color: toneColor(theme, "info", "text"),
@@ -214,7 +218,7 @@ export function TaskSnapshotCard({
           </Text>
           {snapshot.completed.map((entry, idx) => (
             <View key={`${idx}-${entry}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-              <Icon name="Check" size={13} color={toneColor(theme, "success", "mark")} />
+              <Icon name="Check" size={iconSize.md} color={toneColor(theme, "success", "mark")} />
               <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: bodySize, lineHeight }}>
                 {entry}
               </Text>
@@ -237,7 +241,7 @@ export function TaskSnapshotCard({
             borderColor: toneColor(theme, "success", "line"),
           }}
         >
-          <Icon name="ShieldCheck" size={14} color={toneColor(theme, "success", "mark")} />
+          <Icon name="ShieldCheck" size={iconSize.md} color={toneColor(theme, "success", "mark")} />
           <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: bodySize, lineHeight: lineHeight - 1 }}>
             {snapshot.verified.trim()}
           </Text>
@@ -251,7 +255,7 @@ export function TaskSnapshotCard({
           </Text>
           {snapshot.nextSteps.map((step, idx) => (
             <View key={`${idx}-${step}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-              <Icon name="ArrowRight" size={12} color={toneColor(theme, "info", "mark")} />
+              <Icon name="ArrowRight" size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
               <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: bodySize, lineHeight }}>
                 {step}
               </Text>
@@ -284,8 +288,11 @@ export function TaskSnapshotCard({
               const displayRef = formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") });
               const chipInner = (
                 <>
-                  <Icon name={local ? "FileCode2" : "Link2"} size={12} color={toneColor(theme, "accent", "mark")} />
-                  <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta }}>
+                  <Icon name={local ? "FileCode2" : "Link2"} size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+                  <Text
+                    numberOfLines={Platform?.OS === "web" ? undefined : 1}
+                    style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta }}
+                  >
                     {displayRef}
                   </Text>
                 </>
@@ -293,8 +300,9 @@ export function TaskSnapshotCard({
               const baseStyle = {
                 flexDirection: "row" as const,
                 alignItems: "center" as const,
+                flexShrink: 0,
                 gap: 4,
-                minHeight: minTouch,
+                minHeight: chipHeight,
                 maxWidth: "100%" as const,
                 paddingHorizontal: compact ? 10 : 8,
                 borderRadius: radius.sm,
@@ -314,8 +322,11 @@ export function TaskSnapshotCard({
                   accessibilityRole="button"
                   accessibilityLabel={local ? t("peek.openFileRef", { path: displayRef }) : displayRef}
                   onPress={() => onOpenRef(ref)}
-                  hitSlop={6}
-                  style={({ pressed }) => [baseStyle, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}
+                  hitSlop={chipHitSlop}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    return [baseStyle, { backgroundColor: pressed || hovered ? colors.surface2 : colors.surface0 }];
+                  }}
                 >
                   {chipInner}
                 </Pressable>

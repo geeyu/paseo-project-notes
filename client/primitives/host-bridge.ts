@@ -1,5 +1,3 @@
-import type { PagePeekParams } from "../../shared/space-checklist";
-
 type WorkspaceLayoutLike = {
   open?: (
     target: { panelId: string; params?: Record<string, unknown> },
@@ -16,7 +14,7 @@ type HostLike = {
   host?: { id?: unknown };
   openPanel?: (input: { panelId: string; params?: Record<string, unknown> }) => void;
   openScreen?: (input: { screenId: string; params?: Record<string, string> }) => void;
-  openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
   openDesignDialog?: (itemId: string, agentId?: string) => boolean;
   openLatestDesignDialog?: (workspaceId: string, agentId?: string, itemId?: string) => boolean;
@@ -28,7 +26,7 @@ type HostLike = {
     openWorkspace?: (input: unknown) => void;
   };
   services?: {
-    openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+    openTaskDialog?: (itemId: string, agentId?: string) => boolean;
     openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
     openDesignDialog?: (itemId: string, agentId?: string) => boolean;
     openLatestDesignDialog?: (workspaceId: string, agentId?: string, itemId?: string) => boolean;
@@ -56,31 +54,6 @@ function resolveLayout(host: HostLike, workspaceId?: string | null): WorkspaceLa
   return typeof raw.open === "function" ? raw : null;
 }
 
-/** Picks `"focused"` when a side pane already exists (avoiding a 3-column sandwich), else `"beside"`. */
-function choosePeekPlacement(
-  layout: WorkspaceLayoutLike,
-  explicit?: "beside" | "focused",
-): "beside" | "focused" {
-  if (explicit) return explicit;
-  try {
-    const state = typeof layout.get === "function" ? layout.get() : null;
-    const hasSidePane = (state?.panes?.length ?? 0) >= 2;
-    const hasPeekOrCockpit = Boolean(
-      state?.tabs?.some(
-        tab =>
-          tab.panelId === "page-peek"
-          || tab.panelId.endsWith("/page-peek")
-          || tab.panelId === "project-notes"
-          || tab.panelId.endsWith("/project-notes"),
-      ),
-    );
-    if (hasSidePane || hasPeekOrCockpit) return "focused";
-  } catch {
-    // Ignore layout inspection errors and fall back to beside placement.
-  }
-  return "beside";
-}
-
 /** Resolves a stable host identifier string from any Paseo host/client/panel props object. */
 export function resolveHostId(host: unknown): string {
   if (typeof host === "string" && host.trim()) return host.trim();
@@ -93,63 +66,29 @@ export function resolveHostId(host: unknown): string {
 }
 
 /**
- * Opens a task in the single-slot Side Peek panel (reusing the side pane to avoid a 3-column sandwich),
- * falling back cleanly to `openPanel` or full-screen `openScreen`. Pure imperative — never calls React hooks.
+ * Opens a task in the centered modal (`TaskDialog`) in the active conversation when available,
+ * falling back cleanly to opening the task detail centered in the full-screen workbench.
  */
 export function openTaskPeek(
   host: unknown,
   itemId: string,
   opts?: {
+    agentId?: string | null;
     workspaceId?: string | null;
     poolId?: string | null;
     projectId?: string | null;
     fallbackToScreen?: boolean;
-    placement?: "beside" | "focused";
   },
 ): void {
   const target = asHost(host);
   if (!target || !itemId) return;
 
-  const peekParams: PagePeekParams = {
-    entityType: "task",
-    entityId: itemId,
-    ...(opts?.projectId ? { projectId: opts.projectId } : {}),
-  };
-
-  if (opts?.workspaceId) {
-    const servicePeek = target.services?.openPagePeek ?? target.openPagePeek;
-    if (typeof servicePeek === "function") {
-      try {
-        if (servicePeek(opts.workspaceId, peekParams)) return;
-      } catch {
-        // Fall through to workspaceLayout or screen fallback.
-      }
-    }
-  }
-
-  const layout = resolveLayout(target, opts?.workspaceId);
-  if (layout?.open) {
+  const openDialog = target.services?.openTaskDialog ?? target.openTaskDialog;
+  if (typeof openDialog === "function") {
     try {
-      const placement = choosePeekPlacement(layout, opts?.placement);
-      layout.open(
-        { panelId: "page-peek", params: peekParams as unknown as Record<string, unknown> },
-        { placement: { type: placement }, intent: "reveal" },
-      );
-      return;
+      if (openDialog(itemId, opts?.agentId ?? undefined)) return;
     } catch {
-      // Fall through to openPanel / openScreen fallback.
-    }
-  }
-
-  if (typeof target.openPanel === "function") {
-    try {
-      target.openPanel({
-        panelId: "page-peek",
-        params: peekParams as unknown as Record<string, unknown>,
-      });
-      return;
-    } catch {
-      // Fall through to screen fallback.
+      // Fall through to full-screen workbench fallback.
     }
   }
 
@@ -158,19 +97,37 @@ export function openTaskPeek(
       screenId: "notes",
       params: {
         itemId,
-        ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+        ...(opts?.poolId ? { pool: opts.poolId } : {}),
       },
     });
   }
 }
 
-/** Opens the right-split Space Cockpit on the requested tab (`"space"` or `"global"`), falling back to full screen. */
+export const openTaskModal = openTaskPeek;
+
+/**
+ * Opens the Global Workbench (`view: "spaces"`) when `tab === "global"`,
+ * or the right-split Current Space panel (`project-notes`) otherwise.
+ */
 export function openSpaceCockpit(
   host: unknown,
   opts?: { tab?: "space" | "global"; workspaceId?: string | null; poolId?: string | null },
 ): void {
   const target = asHost(host);
   if (!target) return;
+
+  if (opts?.tab === "global") {
+    if (typeof target.openScreen === "function") {
+      target.openScreen({
+        screenId: "notes",
+        params: {
+          view: "spaces",
+          ...(opts?.poolId ? { pool: opts.poolId } : {}),
+        },
+      });
+      return;
+    }
+  }
 
   if (opts?.workspaceId) {
     const serviceCockpit = target.services?.openCockpit ?? target.openCockpit;
@@ -190,7 +147,7 @@ export function openSpaceCockpit(
       layout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
       return;
     } catch {
-      // Fall through to openPanel / openScreen fallback.
+      // Fall through to openPanel / screen fallback.
     }
   }
 
@@ -199,7 +156,6 @@ export function openSpaceCockpit(
       target.openPanel({
         panelId: "project-notes",
         params: {
-          ...(opts?.tab ? { tab: opts.tab } : {}),
           ...(opts?.workspaceId ? { workspaceId: opts.workspaceId } : {}),
           ...(opts?.poolId ? { poolId: opts.poolId } : {}),
         },
@@ -213,7 +169,7 @@ export function openSpaceCockpit(
   if (typeof target.openScreen === "function") {
     target.openScreen({
       screenId: "notes",
-      ...(opts?.poolId ? { params: { poolId: opts.poolId } } : {}),
+      ...(opts?.poolId ? { params: { pool: opts.poolId } } : {}),
     });
   }
 }

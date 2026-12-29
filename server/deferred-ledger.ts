@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { atomicWriteFile } from "./atomic-io";
 import { withFileLock } from "./file-lock";
-import { contentKey, messageIdKey, type Consent } from "./send-plan";
+import { contentKey, messageIdKey, type Consent } from "../shared/send-plan";
 
 export type DeferredState = "queued" | "held" | "sending" | "sent" | "maybe-sent" | "canceled" | "discarded" | "expired";
 

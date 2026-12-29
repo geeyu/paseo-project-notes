@@ -9,7 +9,7 @@ import type { QuickSendResult } from "../shared/quick-send";
 import { boardProjects, type ProjectDirectory } from "./dashboard";
 import type { DeferredSend } from "./deferred-send";
 import type { PromptStore } from "./prompt-store";
-import { contentKey } from "./send-plan";
+import { contentKey } from "../shared/send-plan";
 import type { BoardStore } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];

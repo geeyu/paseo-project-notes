@@ -9,13 +9,14 @@ import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-nat
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
-import { Banner, Button, Chip, EmptyState, IconButton, aria, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
+import { Banner, Button, Chip, EmptyState, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
 import { AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard } from "./primitives/task-snapshot-card";
 import { StatusGlyph, StatusSegmented, nextTaskStatus } from "./primitives/task-status";
+import { queryKeys } from "./queries/keys";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
@@ -142,21 +143,35 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
 }
 
 /** Exposed pin and priority toggles for the detail header; trashed notes render their own restore/purge actions. */
-export function DetailMarkButtons({ theme, item, busy, size = "md", onUpdate }: {
-  theme: PluginTheme; item: BoardItem; busy: boolean; size?: "sm" | "md";
+export function DetailMarkButtons({ theme, item, busy, size = "md", compact = false, onUpdate }: {
+  theme: PluginTheme; item: BoardItem; busy: boolean; size?: "sm" | "md"; compact?: boolean;
   onUpdate(patch: Partial<Pick<BoardItem, "pinned" | "priority">>): void;
 }) {
   const { colors } = theme;
-  const edge = size === "sm" ? 32 : 36;
+  const edge = compact
+    ? (size === "sm" ? control.compactSm : control.compactMd)
+    : (size === "sm" ? control.sm : control.md);
   const button = (key: "pin" | "priority", on: boolean, label: string, icon: string, tone: "warning" | "danger", onPress: () => void) =>
     <Pressable key={key} testID={`detail-${key}`} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on, disabled: busy }}
       disabled={busy} onPress={onPress} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-      style={({ pressed }) => ({ width: edge, height: edge, alignItems: "center", justifyContent: "center", borderRadius: radius.md,
-        borderWidth: hairline, borderColor: on ? toneColor(theme, tone, "line") : "transparent",
-        backgroundColor: on ? toneColor(theme, tone, "soft") : pressed ? colors.surface2 : "transparent", opacity: busy ? 0.5 : pressed ? 0.8 : 1 })}>
-      <Icon name={icon} size={16} color={on ? toneColor(theme, tone, "mark") : colors.foregroundMuted} />
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          width: edge,
+          height: edge,
+          flexShrink: 0,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: radius.md,
+          borderWidth: hairline,
+          borderColor: on ? toneColor(theme, tone, "line") : "transparent",
+          backgroundColor: on ? toneColor(theme, tone, "soft") : pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
+          opacity: busy ? 0.5 : pressed ? 0.8 : 1,
+        };
+      }}>
+      <Icon name={icon} size={size === "sm" ? iconSize.md : iconSize.lg} color={on ? toneColor(theme, tone, "mark") : colors.foregroundMuted} />
     </Pressable>;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
+  return <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xxs }}>
     {button("pin", item.pinned, item.pinned ? t("detail.unpin") : t("detail.pin"), "Pin", "warning", () => onUpdate({ pinned: !item.pinned }))}
     {button("priority", item.priority === "high", item.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"),
       "Flag", "danger", () => onUpdate({ priority: item.priority === "high" ? "normal" : "high" }))}
@@ -241,7 +256,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
   const toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
-  const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
+  const workflows = useQuery({ queryKey: queryKeys.workflows(hostId, currentLanguage()),
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const startDesign = workflows.data ? defaultWorkflowStartsDesign(workflows.data.config) : false;
@@ -341,7 +356,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const queuedLaunchId = resolution.queuedLaunchId;
   const showAgentPicker = resolution.actions.some(action => action.id === "start" || action.id === "wake") && onStart !== undefined;
   const agentOptions = useQuery({
-    queryKey: ["project-notes", "launch-options", currentLanguage(), "detail"],
+    queryKey: queryKeys.launchOptions(hostId, currentLanguage(), "detail"),
     queryFn: () => loadLaunchOptions({}),
     enabled: showAgentPicker, retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
   });
@@ -349,15 +364,25 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const selectedAgent = agents.find(agent => agent.id === selectedProfileId);
   const selectedAgentLabel = selectedAgent ? agentDisplayName(selectedAgent) : t("detailUi.defaultAgent");
   const selectAgent = (id: string | null) => { setSelectedProfileId(id); setAgentMenuOpen(false); onProfileChange?.(id); };
-  const agentPickerError = agentOptions.isError ? (agentOptions.error instanceof Error ? agentOptions.error.message : t("launchUi.requestFailed")) : null;
+  const agentPickerError = agentOptions.isError ? errorMessage(agentOptions.error, t("launchUi.requestFailed")) : null;
   const agentTrigger = <Pressable key="agent" testID="detail-agent-trigger" accessibilityRole="button" accessibilityLabel={t("detail.chooseAgent")}
     accessibilityState={{ expanded: agentMenuOpen }} {...aria({ expanded: agentMenuOpen })} disabled={busy}
+    hitSlop={compact ? { top: 4, bottom: 4, left: 4, right: 4 } : undefined}
     onPress={() => { if (!busy) setAgentMenuOpen(value => !value); }}
-    style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: 36, paddingHorizontal: space.md, borderRadius: radius.md,
-      borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border, backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.5 : 1 })}>
-    <Icon name="Bot" size={16} color={colors.foreground} />
-    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgentLabel}</Text>
-    <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+    style={state => {
+      const { pressed, hovered } = hoverable(state);
+      return {
+        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2,
+        ...(primaryFooter ? { width: "100%", alignSelf: "stretch" } : { flexShrink: 0 }),
+        minHeight: compact ? control.compactMd : control.md, paddingHorizontal: space.md, borderRadius: radius.md,
+        borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border,
+        backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+        opacity: busy ? 0.5 : 1,
+      };
+    }}>
+    <Icon name="Bot" size={iconSize.lg} color={colors.foreground} />
+    <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(180), color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgentLabel}</Text>
+    <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
   </Pressable>;
   const agentPicker = <AgentPickerList theme={theme} agents={agents} selectedId={selectedProfileId} onSelect={selectAgent}
     loading={agentOptions.isPending} error={agentPickerError} onRetry={() => void agentOptions.refetch()} maxHeight={320} disabled={busy} elevated testID="detail-agent-list" />;
@@ -388,10 +413,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       setNewDesignBrief("");
       toast.show(t("detail.newDesignStarted"), { variant: "success" });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] });
       if (receipt.agentId) (onOpenSession ?? launches?.open)?.(receipt.agentId);
     } catch (failure) {
-      setDesignError(failure instanceof Error ? failure.message : t("board.operationFailed"));
+      setDesignError(errorMessage(failure, t("board.operationFailed")));
     } finally {
       setDesignSending(false);
     }
@@ -405,9 +430,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
         queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", item.id] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] }),
       ]);
-    } catch (failure) { setActionError(failure instanceof Error ? failure.message : t("board.operationFailed")); }
+    } catch (failure) { setActionError(errorMessage(failure, t("board.operationFailed"))); }
     finally { setCancelling(false); }
   };
 
@@ -436,7 +461,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       if (showAgentPicker) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
       continue;
     }
-    rowEntries.push({ key: action.id, node: <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} grow={grow} busy={action.busy} disabled={action.disabled}
+    rowEntries.push({ key: action.id, node: <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} compact={compact} grow={grow} busy={action.busy} disabled={action.disabled}
       onPress={(action.id === "start" || action.id === "wake") && onStart ? () => onStart(selectedProfileId ?? undefined) : actionPress[action.id] ?? (() => undefined)} /> });
     if ((action.id === "start" || action.id === "wake") && showAgentPicker && !rowHasChoose) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
   }
@@ -459,22 +484,22 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             }}
           />
         </View>
-        {!trashed && triggerPromote && item.parentId ? <IconButton theme={theme} icon="ArrowUpLeft" size="sm" label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(item)} /> : null}
+        {!trashed && triggerPromote && item.parentId ? <IconButton theme={theme} icon="ArrowUpLeft" size="sm" compact={compact} label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(item)} /> : null}
       </View> : null}
       <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
           <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
         </View>
-        <View testID="detail-meta" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs + 2 }}>
+        <View testID="detail-meta" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: space.xs + 2, rowGap: space.xs }}>
           {canMove
-            ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} hitSlop={8} onPress={() => { if (!busy) setMoveOpen(true); }}
-                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 4, minHeight: compact ? 36 : undefined, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: pressed ? colors.surface2 : colors.surface2, opacity: pressed ? 0.8 : 1 })}>
-                <Icon name="Folder" size={13} color={colors.foregroundMuted} />
-                <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
+            ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8} onPress={() => { if (!busy) setMoveOpen(true); }}
+                style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: compact ? control.compactSm : 26, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: hoverable(state).hovered || hoverable(state).pressed ? colors.surface2 : colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: hoverable(state).pressed ? 0.8 : 1 })}>
+                <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
+                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </Pressable>
-            : <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: compact ? 36 : undefined, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
-                <Icon name="Folder" size={13} color={colors.foregroundMuted} />
-                <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
+            : <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: compact ? control.compactSm : 26, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
+                <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
+                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </View>}
           {!trashed && isWorkNode && allItems !== undefined && triggerReparent ? (
             <Pressable
@@ -482,30 +507,36 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
               accessibilityRole="button"
               accessibilityLabel={t("reparent.action")}
               disabled={busy}
-              hitSlop={8}
+              hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8}
               onPress={() => { if (!busy) setReparentOpen(true); }}
-              style={({ pressed }) => ({
-                flexDirection: "row", alignItems: "center", gap: 4, maxWidth: 200,
-                minHeight: compact ? 36 : undefined,
+              style={state => ({
+                flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 4, maxWidth: "100%",
+                minHeight: compact ? control.compactSm : 26,
                 paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full,
                 borderWidth: hairline, borderColor: currentParent ? toneColor(theme, "accent", "line") : colors.border,
-                backgroundColor: currentParent ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1,
-                opacity: busy ? 0.5 : pressed ? 0.8 : 1,
+                backgroundColor: currentParent ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1,
+                opacity: busy ? 0.5 : hoverable(state).pressed ? 0.8 : 1,
               })}
             >
-              <Icon name="GitBranch" size={12} color={currentParent ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ flexShrink: 1, color: currentParent ? toneColor(theme, "accent", "text") : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
-                {currentParent ? currentParent.title : t("reparent.topLevel")}
-              </Text>
-              <Icon name="ChevronDown" size={12} color={colors.foregroundMuted} />
+              <Icon name="GitBranch" size={iconSize.sm} color={currentParent ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+              {currentParent ? (
+                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
+                  {currentParent.title}
+                </Text>
+              ) : (
+                <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+                  {t("reparent.topLevel")}
+                </Text>
+              )}
+              <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
             </Pressable>
           ) : null}
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
             {trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) })
               : item.kind === "task" && item.status === "done" ? t("ui.completedAt", { time: relativeTime(item.completedAt ?? item.updatedAt) })
                 : relativeTime(item.updatedAt)}
           </Text>
-          {!trashed && quick && item.kind === "prompt" ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} /> : null}
+          {!trashed && quick && item.kind === "prompt" ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} compact={compact} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} /> : null}
         </View>
       </View>
       {isWorkNode && !trashed ? <View style={{ gap: space.xs + 2 }}>
@@ -521,11 +552,11 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={actions.undoAutoTransition} /> : null}
       </View> : null}
       {isInboxNode ? <View testID="detail-inbox-shortcut" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-        <Icon name="Inbox" size={14} color={colors.foregroundMuted} />
+        <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
         <Text style={{ flex: 1, minWidth: 140, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("detail.inboxBannerHint")}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" variant="primary" disabled={busy} onPress={moveFromInboxToTodo} />
-          {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
+          <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" compact={compact} variant="primary" disabled={busy} onPress={moveFromInboxToTodo} />
+          {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
         </View>
       </View> : null}
       {showTabs ? <View accessibilityRole="tablist" accessibilityLabel={t("detail.tabsLabel")} testID="detail-tabs" style={{ flexDirection: "row", padding: 3, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
@@ -535,23 +566,24 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         ]).map(entry => {
           const selected = tab === entry.key;
           return <Pressable key={entry.key} accessibilityRole="tab" accessibilityLabel={entry.label} aria-selected={selected} accessibilityState={{ selected }}
+            hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
             onPress={() => setTab(entry.key)}
-            style={({ pressed }) => ({ flex: 1, minHeight: compact ? 44 : 32, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
-              backgroundColor: selected ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
-            <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{entry.label}</Text>
+            style={state => ({ flex: 1, minHeight: compact ? control.compactSm : control.sm, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
+              backgroundColor: selected ? colors.surface0 : hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
+            <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{entry.label}</Text>
           </Pressable>;
         })}
       </View> : null}
-      {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+      {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
         <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
+        <Text style={{ flex: 1, minWidth: 120, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
       </View> : null}
       {!trashed && failed && primary?.error ? <Banner theme={theme} tone="danger" message={primary.error} /> : null}
       {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
         action={onManage ? { label: t("board.managePools"), onPress: onManage } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
       {tab === "overview" && inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
-        <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", gap: space.sm, minHeight: 42 }}>
+        <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", flexWrap: "wrap", gap: space.sm, minHeight: 42 }}>
           {rowEntries.map((entry, index) => entry.custom ? entry.node
             : cloneElement(entry.node as ReactElement<{ grow?: boolean; variant?: string }>, index === 0 ? { grow: true } : { grow: false, variant: "secondary" }))}
         </View>
@@ -565,7 +597,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
-        {canCreateDesign && designs.length ? <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" onPress={() => { setDesignError(null); setNewDesignOpen(true); }} /> : null}
+        {canCreateDesign && designs.length ? <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} onPress={() => { setDesignError(null); setNewDesignOpen(true); }} /> : null}
       </View>
       {designs.length ? designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
         onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)
@@ -590,15 +622,15 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <NoteFiles theme={theme} body={item.body} hostId={hostId} />
     </View>
     {!trashed && isWorkNode && (allItems !== undefined || triggerCreateSubtask) ? <View testID="detail-subtasks" style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
-        <Icon name="ListTree" size={15} color={toneColor(theme, "accent", "mark")} />
-        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.subtasksTitle")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+        <Icon name="ListTree" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
+        <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.subtasksTitle")}</Text>
         {subRollup ? <RollupPill theme={theme} rollup={subRollup} showPercent compact={compact} /> : null}
         <View style={{ flex: 1 }} />
-        {subNodes.length > 0 && triggerCreateSubtask ? <Button theme={theme} label={t("detail.addSubtask")} icon="Plus" size="sm" variant="ghost" disabled={busy} onPress={() => triggerCreateSubtask(item)} /> : null}
+        {subNodes.length > 0 && triggerCreateSubtask ? <Button theme={theme} label={t("detail.addSubtask")} icon="Plus" size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => triggerCreateSubtask(item)} /> : null}
       </View>
-      {subRollup && subRollup.totalDescendants > 0 ? <View style={{ height: 5, borderRadius: 3, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.1), overflow: "hidden" }}>
-        <View style={{ width: `${Math.max(0, Math.min(100, subRollup.progressPct))}%`, height: "100%", borderRadius: 3, backgroundColor: subRollup.progressPct >= 100 ? toneColor(theme, "success", "mark") : toneColor(theme, "info", "mark") }} />
+      {subRollup && subRollup.totalDescendants > 0 ? <View style={{ height: 5, borderRadius: radius.full, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.1), overflow: "hidden" }}>
+        <View style={{ width: `${Math.max(0, Math.min(100, subRollup.progressPct))}%`, height: "100%", borderRadius: radius.full, backgroundColor: subRollup.progressPct >= 100 ? toneColor(theme, "success", "mark") : toneColor(theme, "info", "mark") }} />
       </View> : null}
       {subNodes.length > 0 ? <View style={{ gap: 4 }}>
         {subNodes.map(node => {
@@ -608,71 +640,73 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           const pid = child.parentId ?? item.id;
           const siblings = siblingIdsByParent.get(pid) ?? [];
           const canDemote = Boolean(triggerDemote && siblings.indexOf(child.id) > 0);
-          return <View key={child.id} testID={`detail-subtask-${child.id}`} style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingLeft: indent, paddingRight: space.xs, minHeight: compact ? 44 : 34, borderRadius: radius.md, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border }}>
+          return <View key={child.id} testID={`detail-subtask-${child.id}`} style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingLeft: indent, paddingRight: space.xs, minHeight: compact ? control.compactMd : 34, borderRadius: radius.md, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border }}>
             <StatusGlyph
               status={child.status}
               theme={theme}
-              size={15}
+              size={iconSize.md}
               disabled={busy}
-              minTouchSize={compact ? 40 : 28}
+              minTouchSize={compact ? control.compactMd : control.sm}
               accessibilityLabel={t("treeView.cycleStatus", { title: child.title })}
               onPress={() => actions.status(child, nextTaskStatus(child.status))}
             />
             <Pressable accessibilityRole="button" accessibilityLabel={child.title} onPress={() => openSiblingOrChild(child)}
-              style={({ pressed }) => ({ flex: 1, minWidth: 0, paddingVertical: 6, opacity: pressed ? 0.7 : 1 })}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                <Text numberOfLines={compact ? 2 : 1} style={{ flexShrink: 1, minWidth: 0, color: childDone ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "500", textDecorationLine: childDone ? "line-through" : "none" }}>
+              style={state => ({ flex: 1, minWidth: 0, paddingVertical: 6, opacity: hoverable(state).pressed ? 0.7 : 1 })}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, minWidth: 0 }}>
+                <Text numberOfLines={compact ? 2 : 1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: childDone ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "500", textDecorationLine: childDone ? "line-through" : "none" }}>
                   {child.title}
                 </Text>
-                {node.rollup.totalDescendants > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+                {node.rollup.totalDescendants > 0 ? <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
                   {`${node.rollup.doneDescendants}/${node.rollup.totalDescendants}`}
                 </Text> : null}
               </View>
             </Pressable>
-            {!compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-              {triggerPromote ? <IconButton theme={theme} icon="ArrowLeftToLine" size="sm" label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(child)} /> : null}
-              {canDemote && triggerDemote ? <IconButton theme={theme} icon="ArrowRightToLine" size="sm" label={t("treeView.demote")} disabled={busy} onPress={() => triggerDemote(child, siblings)} /> : null}
-              <IconButton theme={theme} icon="ChevronRight" size="sm" label={STATUS_LABELS[child.status]} onPress={() => openSiblingOrChild(child)} />
-            </View> : <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />}
+            {!compact ? <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 2 }}>
+              {triggerPromote ? <IconButton theme={theme} icon="ArrowLeftToLine" size="sm" compact={compact} label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(child)} /> : null}
+              {canDemote && triggerDemote ? <IconButton theme={theme} icon="ArrowRightToLine" size="sm" compact={compact} label={t("treeView.demote")} disabled={busy} onPress={() => triggerDemote(child, siblings)} /> : null}
+              <IconButton theme={theme} icon="ChevronRight" size="sm" compact={compact} label={STATUS_LABELS[child.status]} onPress={() => openSiblingOrChild(child)} />
+            </View> : <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />}
           </View>;
         })}
       </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("detail.noSubtasks")}</Text>}
       {triggerCreateSubtask ? <Pressable testID="detail-add-subtask-footer" accessibilityRole="button" accessibilityLabel={t("detail.addSubtask")} disabled={busy}
+        hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
         onPress={() => triggerCreateSubtask(item)}
-        style={({ pressed }) => ({
+        style={state => ({
+          width: "100%", alignSelf: "stretch",
           flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1,
-          minHeight: compact ? 44 : 32, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed",
-          borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0, opacity: busy ? 0.5 : 1,
+          minHeight: compact ? control.compactSm : control.sm, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: hairline, borderStyle: "dashed",
+          borderColor: colors.border, backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface0, opacity: busy ? 0.5 : 1,
         })}>
-        <Icon name="Plus" size={14} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>{t("detail.addSubtask")}</Text>
+        <Icon name="Plus" size={iconSize.md} color={colors.foregroundMuted} />
+        <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>{t("detail.addSubtask")}</Text>
       </Pressable> : null}
     </View> : null}
     {quick?.on && item.kind === "prompt" && !trashed ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{quick.template ? t("detail.quickTemplateHint") : t("detail.quickHint")}</Text> : null}
     {item.historyCount ? <View style={{ gap: space.sm }}>
-      <Button theme={theme} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />
+      <Button theme={theme} compact={compact} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />
       {historyOpen ? <>
         {history.isPending ? <Text style={{ color: colors.foregroundMuted }}>{t("detail.loadingHistory")}</Text> : null}
         {history.isError ? <Banner theme={theme} tone="danger" message={history.error.message} action={{ label: t("detail.retry"), onPress: () => void history.refetch() }} /> : null}
         {history.data?.missing ? <View style={{ gap: space.sm }}>
           <Banner theme={theme} tone="warning" message={t("detail.missingHistory", { count: history.data.missingCount })} />
-          {onRepairHistory ? repairRevision === null ? <Button theme={theme} label={t("detail.discardMissing")} icon="History" tone="warning" disabled={busy} onPress={() => setRepairRevision(history.data!.itemRevision)} />
+          {onRepairHistory ? repairRevision === null ? <Button theme={theme} compact={compact} label={t("detail.discardMissing")} icon="History" tone="warning" disabled={busy} onPress={() => setRepairRevision(history.data!.itemRevision)} />
             : <View style={{ gap: space.sm }}>
               <Banner theme={theme} tone="warning" message={t("detail.discardWarning")} />
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-                <Button theme={theme} label={t("detail.cancelDiscard")} disabled={busy} onPress={() => setRepairRevision(null)} />
-                <Button theme={theme} label={t("detail.confirmDiscard")} tone="warning" busy={busy} onPress={() => { void onRepairHistory(repairRevision).then(done => { if (done) setRepairRevision(null); }); }} />
+                <Button theme={theme} compact={compact} label={t("detail.cancelDiscard")} disabled={busy} onPress={() => setRepairRevision(null)} />
+                <Button theme={theme} compact={compact} label={t("detail.confirmDiscard")} tone="warning" busy={busy} onPress={() => { void onRepairHistory(repairRevision).then(done => { if (done) setRepairRevision(null); }); }} />
               </View>
             </View> : null}
         </View> : null}
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.restoreHint")}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{[...versions].reverse().map(version => <Chip key={version.revision} theme={theme} tone="violet" selected={previewRevision === version.revision}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{[...versions].reverse().map(version => <Chip key={version.revision} theme={theme} compact={compact} tone="violet" selected={previewRevision === version.revision}
           label={t("detail.revision", { revision: version.revision })} onPress={() => setPreviewRevision(version.revision)} />)}</View>
-        {preview ? <View style={{ padding: space.md, gap: space.sm, borderWidth: 1, borderColor: toneColor(theme, "violet", "line"), borderRadius: 12 }}>
+        {preview ? <View style={{ padding: space.md, gap: space.sm, borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.lg }}>
           <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{preview.title}</Text>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{new Date(preview.updatedAt).toLocaleString(currentLanguage())}</Text>
           <Text selectable style={{ color: colors.foreground, fontSize: fontSize.content }}>{preview.body || t("detail.noBody")}</Text>
-          {!trashed && onRestoreVersion ? <Button theme={theme} label={t("detail.restoreRevision", { revision: preview.revision })} icon="RotateCcw" tone="success" busy={busy} disabled={history.data?.missing} onPress={() => onRestoreVersion(preview.revision)} /> : null}
+          {!trashed && onRestoreVersion ? <Button theme={theme} compact={compact} label={t("detail.restoreRevision", { revision: preview.revision })} icon="RotateCcw" tone="success" busy={busy} disabled={history.data?.missing} onPress={() => onRestoreVersion(preview.revision)} /> : null}
         </View> : null}
       </> : null}
     </View> : null}
@@ -686,16 +720,16 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
         <Pressable key="__unassigned__" testID="detail-move-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
           onPress={() => { onFiling?.(null); setMoveOpen(false); }}
-          style={({ pressed }) => ({ minHeight: compact ? 44 : 40, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === null ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
-          <Icon name="Inbox" size={14} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("boot.moveToUnassigned")}</Text>
+          style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === null ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
+          <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
+          <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{t("boot.moveToUnassigned")}</Text>
         </Pressable>
         {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name}
           onPress={() => { onFiling?.(pool.id); setMoveOpen(false); }}
-          style={({ pressed }) => ({ minHeight: compact ? 44 : 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === pool.id ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
-          <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{pool.name}</Text>
+          style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === pool.id ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{pool.name}</Text>
         </Pressable>)}
-        <Button theme={theme} label={t("detail.cancel")} onPress={() => setMoveOpen(false)} />
+        <Button theme={theme} compact={compact} label={t("detail.cancel")} onPress={() => setMoveOpen(false)} />
       </Modal.Content>
     </Modal>
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
@@ -720,8 +754,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           />
           {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button theme={theme} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
-            <Button theme={theme} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
+            <Button theme={theme} compact={compact} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
+            <Button theme={theme} compact={compact} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
           </View>
         </AvoidView>
       </Modal.Content>

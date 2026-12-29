@@ -90,7 +90,7 @@ export function createBoardActions(deps: BoardActionDeps) {
       const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
         sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}), ...(profileId ? { profileId } : {}) });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] });
       if (!mounted.current) return;
       if (result.error) deps.setOperationError(result.error);
       else {

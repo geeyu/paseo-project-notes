@@ -1,30 +1,31 @@
 import { t } from "../shared/text";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { currentLanguage } from "../shared/i18n";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { Pressable, Text, View, type LayoutChangeEvent, type TextInput as NativeTextInput } from "react-native";
+import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { effectiveItemPoolId, resolvePoolDisplayName, sanitizeDesignLabel } from "../shared/display-labels";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
-import { WideSheet } from "./wide-sheet";
+import { OverlayModalShell } from "./design-modal-shell";
 import { defaultShareHostConfig, toReportExportRpcInput, type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../shared/report-schema";
 import { reportExportRpc, reportListRpc } from "../shared/report-rpc";
+import type { SpaceInboxDesign, SpaceInboxEntry, SpaceInboxTask } from "../shared/space-checklist";
 import { EditorForm, editorFor } from "./editor";
-import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
+import { ActionMenu, Banner, Button, EmptyState, IconButton, NO_WRAP_LABEL, Skeleton, Spacer, control, fontSize, hairline, iconSize, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
-import { activeFilterList, GroupHeader, KIND_ICONS, KIND_LABELS, NeedsYouStrip, NoteCard, NoteRow, PrimaryIconButton, RollupPill, ScopeMark, STATUSES, STATUS_LABELS, STATUS_TONES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, excerpt, itemKey, statusColor, statusText } from "./ui";
+import { activeFilterList, GroupHeader, KIND_ICONS, KIND_LABELS, NeedsYouStrip, NoteCard, NoteRow, STATUSES, STATUS_LABELS, STATUS_TONES, itemKey, statusColor, statusText } from "./ui";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph } from "./primitives/task-status";
+import { queryKeys } from "./queries/keys";
 import { useForeground } from "./visibility";
 import { WorkspaceBinder } from "./launch-ui";
 import { QuickManager, quickChanges } from "./quick-ui";
 import { quickRef } from "../shared/quick";
 import { cancelQueuedRpc, NO_REPO_ID } from "../shared/launch";
-import { type Pool } from "../shared/taxonomy";
 import { DesignGallery } from "./design-gallery";
 import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { OnboardingGuide } from "./onboarding";
@@ -32,7 +33,10 @@ import { copyShareUrl, displayShareUrl, ExportPanel } from "./export";
 import { TaxonomyManager } from "./taxonomy";
 import { ArchivePanel } from "./archive";
 import { WorkTreeView } from "./tree-view";
-import { COMPACT_BELOW, useBoardController, useBoardDashboard, type BoardView, type HostProps, type NotesServices } from "./board-controller";
+import { SpacesGlobalView } from "./spaces-global-view";
+import { InboxView, MoveDialog } from "./board-inbox-view";
+import { BoardActiveFilterBar, BoardFilterBar, BoardModeSubBar, BoardToolbar } from "./board-toolbar";
+import { COMPACT_BELOW, useBoardController, useBoardDashboard, type HostProps, type NotesServices } from "./board-controller";
 import { isInboxItem, isWorkItem } from "./board-selectors";
 import type { DashboardData } from "./sync";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
@@ -49,408 +53,6 @@ const ColumnCardSeparator = () => <View style={{ height: 10 }} />;
 
 export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"]; openScreen?: PluginScreenProps["openScreen"] }) {
   return <NotesApp key={props.host.id} {...props} />;
-}
-
-/** Moves one or several tasks to a pool (or removes them to Unassigned); pressing a choice commits at once. */
-function MoveDialog({ theme, open, count, pools, onClose, onMove }: {
-  theme: PluginTheme; open: boolean; count: number; pools: readonly Pool[]; onClose(): void;
-  onMove(poolId: string | null): void;
-}) {
-  const { colors } = theme;
-  return <Modal title={t("library.moveTo", { count })} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
-      <Pressable key="__unassigned__" testID="move-to-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")} onPress={() => onMove(null)}
-        style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-        <Icon name="Inbox" size={15} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("boot.moveToUnassigned")}</Text>
-      </Pressable>
-      {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => onMove(pool.id)}
-        style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{pool.name}</Text>
-      </Pressable>)}
-      <Button theme={theme} label={t("board.cancel")} onPress={onClose} />
-    </Modal.Content>
-  </Modal>;
-}
-
-/**
- * Supercharged Inbox triage view:
- * - Instant Enter capture bar (focused by `n` shortcut, `fontSize: 16`)
- * - Inline Project selector pill + "Attach under parent" (`ReparentPicker` -> auto `inbox -> todo`)
- * - Batch multi-select support
- */
-function InboxView({
-  theme,
-  items,
-  allWorkItems,
-  pools,
-  selectedKey,
-  busyKey,
-  capturing,
-  compact,
-  asProject,
-  workRollups,
-  selectable,
-  selectedIds,
-  onToggleSelect,
-  focusCaptureRef,
-  onCapture,
-  onOpen,
-  onMoveToTodo,
-  onStartNow,
-  onToDesign,
-  onChangePool,
-  onAttachParent,
-  onMore,
-}: {
-  theme: PluginTheme;
-  items: readonly BoardItem[];
-  allWorkItems: readonly BoardItem[];
-  pools: readonly Pool[];
-  selectedKey: string | null;
-  busyKey: string | null;
-  capturing: boolean;
-  compact: boolean;
-  asProject: (item: BoardItem) => { id: string; name: string; path: string };
-  workRollups: ReadonlyMap<string, import("../shared/tree").WorkTreeRollup>;
-  selectable: boolean;
-  selectedIds: ReadonlySet<string> | null;
-  onToggleSelect: (id: string) => void;
-  focusCaptureRef: MutableRefObject<(() => void) | null>;
-  onCapture: (title: string) => Promise<boolean>;
-  onOpen: (item: BoardItem) => void;
-  onMoveToTodo: (item: BoardItem) => void;
-  onStartNow: (item: BoardItem) => void;
-  onToDesign: (item: BoardItem) => void;
-  onChangePool: (item: BoardItem, poolId: string | null) => Promise<boolean> | void;
-  onAttachParent: (item: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
-  onMore: (item: BoardItem) => void;
-}) {
-  const { colors } = theme;
-  const dark = isDarkTheme(theme);
-  const [draft, setDraft] = useState("");
-  const [poolPickerItem, setPoolPickerItem] = useState<BoardItem | null>(null);
-  const [parentPickerItem, setParentPickerItem] = useState<BoardItem | null>(null);
-  const inputRef = useRef<NativeTextInput>(null);
-
-  useEffect(() => {
-    focusCaptureRef.current = () => { inputRef.current?.focus(); };
-    return () => { focusCaptureRef.current = null; };
-  }, [focusCaptureRef]);
-
-  const submit = async () => {
-    const text = draft.trim();
-    if (!text || capturing) return;
-    const ok = await onCapture(text);
-    if (ok) setDraft("");
-  };
-
-  return (
-    <View testID="inbox-view" style={{ flex: 1, minHeight: 0 }}>
-      {/* Zero-burden instant capture bar (`n` focuses this input when Inbox view is active) */}
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.sm,
-          paddingHorizontal: space.md,
-          paddingVertical: space.sm,
-          borderBottomWidth: hairline,
-          borderBottomColor: colors.border,
-          backgroundColor: colors.surface1,
-        }}
-      >
-        <Icon name="Inbox" size={16} color={toneColor(theme, "accent", "mark")} />
-        <TextInput
-          ref={inputRef}
-          testID="inbox-quick-input"
-          accessibilityLabel={t("inboxView.capturePlaceholder")}
-          value={draft}
-          onChangeText={setDraft}
-          placeholder={t("inboxView.capturePlaceholder")}
-          placeholderTextColor={colors.foregroundMuted}
-          maxLength={160}
-          editable={!capturing}
-          returnKeyType="done"
-          onSubmitEditing={() => void submit()}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: compact ? 44 : 36,
-            paddingHorizontal: space.md,
-            paddingVertical: space.xs + 2,
-            borderRadius: radius.md,
-            borderWidth: hairline,
-            borderColor: colors.border,
-            backgroundColor: colors.surface0,
-            color: colors.foreground,
-            fontSize: 16,
-          }}
-        />
-        <Button
-          theme={theme}
-          testID="inbox-quick-submit"
-          label={t("inboxView.captureAction")}
-          icon="Plus"
-          variant="primary"
-          size={compact ? "md" : "sm"}
-          busy={capturing}
-          disabled={!draft.trim()}
-          onPress={() => void submit()}
-        />
-      </View>
-
-      {items.length === 0 ? (
-        <View style={{ flex: 1, justifyContent: "center", padding: space.lg }}>
-          <EmptyState
-            theme={theme}
-            icon="Inbox"
-            tone="accent"
-            title={t("inboxView.emptyTitle")}
-            message={t("inboxView.emptyHint")}
-          />
-        </View>
-      ) : (
-        <FlatList
-          data={items as BoardItem[]}
-          keyExtractor={itemKey}
-          initialNumToRender={12}
-          maxToRenderPerBatch={12}
-          windowSize={5}
-          style={{ flex: 1 }}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{
-            padding: space.md,
-            gap: space.sm,
-            paddingBottom: compact ? 84 : space.xxl,
-          }}
-          ListHeaderComponent={
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500", paddingBottom: space.xs }}>
-              {t("inboxView.countHint", { count: items.length })}
-            </Text>
-          }
-          renderItem={({ item }) => {
-            const key = itemKey(item);
-            const checked = Boolean(selectedIds?.has(item.id));
-            const selected = selectable ? checked : selectedKey === key;
-            const busy = busyKey === key;
-            const preview = excerpt(item.body);
-            const rollup = workRollups.get(item.id) ?? null;
-            const project = asProject(item);
-            return (
-              <View
-                testID={`inbox-card-${item.id}`}
-                style={{
-                  borderRadius: radius.lg,
-                  borderWidth: hairline,
-                  borderColor: selected ? toneColor(theme, "accent", "line") : colors.border,
-                  backgroundColor: selected ? toneColor(theme, "accent", "soft") : dark ? colors.surface1 : colors.surface0,
-                  overflow: "hidden",
-                  opacity: busy ? 0.65 : 1,
-                }}
-              >
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "flex-start",
-                    gap: space.sm,
-                    padding: space.md,
-                  }}
-                >
-                  {selectable ? (
-                    <Pressable
-                      testID={`inbox-select-${item.id}`}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked }}
-                      accessibilityLabel={t("ui.selectTitle", { title: item.title })}
-                      onPress={() => onToggleSelect(item.id)}
-                      hitSlop={8}
-                      style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center", marginTop: 1 }}
-                    >
-                      <View
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: 5,
-                          borderWidth: 1.5,
-                          borderColor: checked ? toneColor(theme, "info", "mark") : colors.border,
-                          backgroundColor: checked ? toneColor(theme, "info", "mark") : "transparent",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        {checked ? <Icon name="Check" size={12} color={colors.surface0} /> : null}
-                      </View>
-                    </Pressable>
-                  ) : null}
-
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={item.title}
-                    onPress={() => (selectable ? onToggleSelect(item.id) : onOpen(item))}
-                    style={({ pressed }) => ({
-                      flex: 1,
-                      minWidth: 0,
-                      flexDirection: "row",
-                      alignItems: "flex-start",
-                      gap: space.sm,
-                      borderRadius: radius.sm,
-                      backgroundColor: pressed ? colors.surface2 : "transparent",
-                    })}
-                  >
-                    {!selectable ? (
-                      <View style={{ paddingTop: 2 }}>
-                        <StatusGlyph theme={theme} status="inbox" size={16} />
-                      </View>
-                    ) : null}
-                    <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                      <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }}>
-                        {item.title}
-                      </Text>
-                      {preview ? (
-                        <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>
-                          {preview}
-                        </Text>
-                      ) : null}
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-                        {rollup && rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={rollup} compact={compact} /> : null}
-                        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-                          {relativeTime(item.updatedAt)}
-                        </Text>
-                      </View>
-                    </View>
-                  </Pressable>
-                  {!selectable ? (
-                    <IconButton theme={theme} icon="Ellipsis" size={compact ? "md" : "sm"} label={t("ui.moreTitle", { title: item.title })} onPress={() => onMore(item)} />
-                  ) : null}
-                </View>
-
-                {/* Triage bar: inline Project selector pill + Attach under parent + 1-tap actions (zero nested Pressables) */}
-                {!selectable ? (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      gap: space.xs + 2,
-                      paddingHorizontal: space.md,
-                      paddingVertical: space.xs + 2,
-                      borderTopWidth: hairline,
-                      borderTopColor: colors.border,
-                      backgroundColor: colors.surface1,
-                    }}
-                  >
-                    {pools.length > 0 || effectiveItemPoolId(item) !== null ? (
-                      <Pressable
-                        testID={`inbox-project-${item.id}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={t("inboxView.pickProjectTitle", { name: project.name })}
-                        disabled={busy}
-                        onPress={() => setPoolPickerItem(item)}
-                        hitSlop={4}
-                        style={({ pressed }) => ({
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 4,
-                          minHeight: compact ? 36 : 28,
-                          maxWidth: 160,
-                          paddingHorizontal: 9,
-                          borderRadius: radius.full,
-                          borderWidth: hairline,
-                          borderColor: colors.border,
-                          backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                          opacity: busy ? 0.5 : 1,
-                        })}
-                      >
-                        <ScopeMark theme={theme} project={project} size={13} />
-                        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
-                          {project.name}
-                        </Text>
-                        <Icon name="ChevronDown" size={11} color={colors.foregroundMuted} />
-                      </Pressable>
-                    ) : null}
-
-                    <Button
-                      theme={theme}
-                      testID={`inbox-attach-parent-${item.id}`}
-                      label={t("inboxView.attachParent")}
-                      icon="CornerDownRight"
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy}
-                      onPress={() => setParentPickerItem(item)}
-                    />
-                    <Button
-                      theme={theme}
-                      testID={`inbox-to-todo-${item.id}`}
-                      label={t("inboxView.moveToTodo")}
-                      icon="CheckSquare"
-                      size="sm"
-                      variant="primary"
-                      disabled={busy}
-                      onPress={() => onMoveToTodo(item)}
-                    />
-                    <Button
-                      theme={theme}
-                      testID={`inbox-start-now-${item.id}`}
-                      label={t("inboxView.startNow")}
-                      icon="Play"
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy}
-                      onPress={() => onStartNow(item)}
-                    />
-                    <Button
-                      theme={theme}
-                      testID={`inbox-to-design-${item.id}`}
-                      label={t("inboxView.toDesign")}
-                      icon="Palette"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onPress={() => onToDesign(item)}
-                    />
-                  </View>
-                ) : null}
-              </View>
-            );
-          }}
-        />
-      )}
-
-      <MoveDialog
-        theme={theme}
-        open={poolPickerItem !== null && (pools.length > 0 || effectiveItemPoolId(poolPickerItem) !== null)}
-        count={1}
-        pools={pools}
-        onClose={() => setPoolPickerItem(null)}
-        onMove={poolId => {
-          const target = poolPickerItem;
-          setPoolPickerItem(null);
-          if (target) void onChangePool(target, poolId);
-        }}
-      />
-
-      {parentPickerItem ? (
-        <ReparentPicker
-          itemId={parentPickerItem.id}
-          currentParentId={parentPickerItem.parentId ?? null}
-          items={allWorkItems}
-          pools={pools}
-          theme={theme}
-          open={true}
-          busy={busyKey === itemKey(parentPickerItem)}
-          onClose={() => setParentPickerItem(null)}
-          onSelectParent={nextParentId => {
-            const target = parentPickerItem;
-            setParentPickerItem(null);
-            void onAttachParent(target, nextParentId);
-          }}
-        />
-      ) : null}
-    </View>
-  );
 }
 
 function NotesApp(props: HostProps & { defaultProjectId?: string }) {
@@ -478,21 +80,21 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const {
     hostId, board, mutation, syncState, refresh, errorText, copy, setFilters, applyTaxonomy, pools, filters, activeFilter, setActiveSavedFilterId,
     needsOnly, toggleNeedsOnly, setPoolScope, selectionPool, stats, needsCount, boardLayout, setBoardLayout, boardFlatMode, setBoardFlatMode,
-    treeIncludeInbox, setTreeIncludeInbox, sidePeekEnabled, sidePeekExpanded, setSidePeekExpanded,
+    treeIncludeInbox, setTreeIncludeInbox,
     workCounts, activeItems, activeWorkItems, trashedItems, allItems, visibleItems, byStatus, workRollups, parentTitles,
-    boardView, mobileBoard, showPool, repos, projectOf, projectName, poolOf, poolById,
+    boardView, mobileBoard, showPool, isSpacesView, repos, projectOf, projectName, poolOf, poolById,
     poolLabel, asProject, reposFor, defaultRepoFor, search, setSearch, needle, resetViewFilters, filterBarOpen, setFilterBarOpen, confirmDone, setConfirmDone, submitConfirmDone,
-    detailSpace, detailOnOpenSpace, openSpaceCockpitEntry,
+    detailSpace, detailOnOpenSpace,
     designs, designLibrary, rawDesigns, designFocus, openDesignEntry, closeDesignFocus,
     openDesign, openDesignArtboard, openDesignReport, view, switchView,
     allPrompts, promptCount, openPromptsScreen,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParentLabel, editorRepos,
-    editorChangedElsewhere, latestEditorItem, spaceInbox,
-    undoAutoTransition, openNeedsYou, dismissNeedsYou, dismissAllNeedsYou, startingSpace, instantStartSpace,
+    editorChangedElsewhere, latestEditorItem, spaceInbox, spaceInboxQuery,
+    undoAutoTransition, openNeedsYou, dismissNeedsYou, dismissAllNeedsYou, openInboxSpace, startingSpace, instantStartSpace,
     capturingInbox, quickCaptureInbox, moveInboxToTodo, startInboxItem, attachInboxToParent, changeItemPool, focusInboxCaptureRef,
     promoteItem, createSubtask, stablePromote, stableDemote, stableReparent,
-    openCreate, cancelEditor, backFromDetail,
+    openCreate, cancelEditor,
     dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, bindItem,
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
     selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, requestBulkDone, bulkDelete, moveSelected, cardMenu, setCardMenu,
@@ -520,7 +122,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const listReports = useRpc(reportListRpc);
   const readDetailWorkflows = useRpc(workflowsReadRpc);
   const detailWorkflows = useQuery({
-    queryKey: ["project-notes", "workflows", currentLanguage()],
+    queryKey: queryKeys.workflows(hostId, currentLanguage()),
     queryFn: () => readDetailWorkflows({}),
     enabled: compact && sheet?.mode === "detail" && sheetItem?.kind === "task" && sheetItem.deletedAt === null,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
@@ -529,6 +131,17 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const detailWorkflowId = detailWorkflows.data?.config.workflows.default;
   const detailBlocked = Boolean(detailWorkflowId && detailWorkflows.data && issuesForWorkflow(detailWorkflows.data.issues, detailWorkflowId).some(issue => issueLevel(issue) === "error"));
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
+  const lastPagerXRef = useRef(0);
+  const scrollPagerTo = useCallback((x: number, animated: boolean) => {
+    if (x === lastPagerXRef.current) return;
+    lastPagerXRef.current = x;
+    try {
+      pagerRef.current?.scrollTo({ x, animated });
+    } catch {
+      const node = pagerRef.current as unknown as { scrollLeft?: number } | null;
+      if (node && typeof node.scrollLeft === "number") node.scrollLeft = x;
+    }
+  }, []);
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
   useEffect(() => { setDetailTab("overview"); setDetailProfileId(null); }, [sheetItem?.id]);
@@ -541,17 +154,17 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const statusWash = (status: TaskStatus, strength: number) => status === "todo" || status === "inbox" ? colors.surface2 : withAlpha(statusColor(theme, status), (dark ? 1 : 0.65) * strength);
   const jumpStatus = (status: TaskStatus) => {
     setMobileStatus(status);
-    if (pagerWidth > 0) pagerRef.current?.scrollTo({ x: COMPACT_ORDER.indexOf(status) * pagerWidth, animated: true });
+    if (pagerWidth > 0) scrollPagerTo(COMPACT_ORDER.indexOf(status) * pagerWidth, true);
   };
   const statusTab = (status: TaskStatus) => {
     const selected = mobileStatus === status, tone = STATUS_TONES[status];
     return <Pressable key={status} accessibilityRole="tab" accessibilityLabel={STATUS_LABELS[status]} aria-selected={selected} onPress={() => jumpStatus(status)} hitSlop={{ top: 6, bottom: 6 }}
-      style={{ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1, paddingHorizontal: space.xs,
+      style={{ flex: 1, minWidth: 0, minHeight: control.compactMd, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1, paddingHorizontal: space.xs,
         borderRadius: radius.md, borderWidth: selected ? 1.5 : hairline, borderColor: selected ? (status === "todo" ? colors.foregroundMuted : toneColor(theme, tone, "line")) : colors.border,
         backgroundColor: statusWash(status, selected ? (dark ? 0.16 : 0.11) : (dark ? 0.07 : 0.04)), opacity: selected ? 1 : 0.9 }}>
-      <StatusGlyph theme={theme} status={status} size={14} />
-      <Text numberOfLines={1} style={{ color: statusText(theme, status), fontSize: fontSize.small, fontWeight: selected ? "600" : "500" }}>{STATUS_LABELS[status]}</Text>
-      <Text style={{ color: status === "todo" ? colors.foregroundMuted : toneColor(theme, tone), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
+      <StatusGlyph theme={theme} status={status} size={iconSize.md} />
+      <Text style={{ ...NO_WRAP_LABEL, color: statusText(theme, status), fontSize: fontSize.small, fontWeight: selected ? "600" : "500" }}>{STATUS_LABELS[status]}</Text>
+      <Text style={{ ...NO_WRAP_LABEL, color: status === "todo" ? colors.foregroundMuted : toneColor(theme, tone), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
     </Pressable>;
   };
   const mobileTabs = mobileBoard && view === "board" ? <View accessibilityRole="tablist" accessibilityLabel={t("board.statusTabs")} style={{ flexDirection: "row", gap: space.xs, paddingHorizontal: space.md, paddingTop: space.xs, paddingBottom: space.sm }}>{COMPACT_ORDER.map(statusTab)}</View> : null;
@@ -571,14 +184,14 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
 
   const mobilePager = <View style={{ flex: 1, minHeight: 0 }} onLayout={event => { const next = Math.round(event.nativeEvent.layout.width); if (next !== pagerWidth) setPagerWidth(next); }}>
     {pagerWidth > 0 ? <ScrollView testID="status-pager" ref={pagerRef} horizontal pagingEnabled snapToInterval={pagerWidth} decelerationRate="fast" showsHorizontalScrollIndicator={false} nestedScrollEnabled directionalLockEnabled
-      onScroll={event => { const status = COMPACT_ORDER[Math.round(event.nativeEvent.contentOffset.x / pagerWidth)]; if (status && status !== mobileStatus) setMobileStatus(status); }} scrollEventThrottle={16}
+      onScroll={event => { const x = event.nativeEvent.contentOffset.x; lastPagerXRef.current = x; const status = COMPACT_ORDER[Math.round(x / pagerWidth)]; if (status && status !== mobileStatus) setMobileStatus(status); }} scrollEventThrottle={16}
       style={{ flex: 1 }} contentContainerStyle={{ flexDirection: "row" }}>{COMPACT_ORDER.map(mobilePage)}</ScrollView> : null}
   </View>;
 
   useEffect(() => {
-    if (mobileBoard && pagerWidth > 0) pagerRef.current?.scrollTo({ x: COMPACT_ORDER.indexOf(mobileStatus) * pagerWidth, animated: false });
+    if (mobileBoard && pagerWidth > 0) scrollPagerTo(COMPACT_ORDER.indexOf(mobileStatus) * pagerWidth, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the viewport width realigns the page
-  }, [pagerWidth, mobileBoard]);
+  }, [pagerWidth, mobileBoard, scrollPagerTo]);
 
   const sections = useMemo<Section[]>(() => COMPACT_ORDER.map(status => ({
     key: `status:${status}`, title: STATUS_LABELS[status], status, items: byStatus[status], collapsible: true,
@@ -641,17 +254,47 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       }
     : null;
 
-  const viewLabels = (value: BoardView) => value === "tree" ? t("board.viewTree")
-    : value === "board" ? t("board.viewBoard")
-    : value === "inbox" ? t("board.viewInbox")
-    : t("designLibrary.title");
-  const viewIcons = (value: BoardView) => value === "tree" ? "ListTree"
-    : value === "board" ? "Columns3"
-    : value === "inbox" ? "Inbox"
-    : "LayoutGrid";
-  const viewTone = (value: BoardView) => value === "designs" ? "green" as const
-    : value === "inbox" ? "amber" as const
-    : "blue" as const;
+  const activeSpacesCount = useMemo(
+    () => (spaceInbox?.spaces ?? []).filter(entry => !entry.archived).length,
+    [spaceInbox],
+  );
+
+  const handleOpenSpaceTask = useCallback((task: SpaceInboxTask) => {
+    const matched = allItems.find(entry => entry.id === task.itemId && entry.deletedAt === null)
+      ?? allItems.find(entry => entry.id === task.itemId);
+    if (matched) {
+      openDetail(matched);
+      return;
+    }
+    toast.show(t("peek.notFound"), { variant: "warning" });
+  }, [allItems, openDetail, toast]);
+
+  const handleOpenSpaceDesign = useCallback((design: SpaceInboxDesign, entry: SpaceInboxEntry) => {
+    const matched = rawDesigns.find(d => d.key === design.key && d.slug === design.slug);
+    if (matched) {
+      openDesignEntry(matched);
+      return;
+    }
+    openDesignEntry({
+      key: design.key,
+      slug: design.slug,
+      title: sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel")),
+      commit: "",
+      createdAt: entry.updatedAt,
+      updatedAt: entry.updatedAt,
+      archived: false,
+      artboards: [],
+      artboardRefs: [],
+      live: true,
+      lifecycleState: design.lifecycleState as DesignLibraryEntryView["lifecycleState"],
+      openDecisions: design.openDecisions,
+      needsDevSync: Boolean(design.needsDevSync),
+      ...(design.activeBaseline ? { activeBaseline: design.activeBaseline } : {}),
+      ...(design.workingVersion ? { workingVersion: design.workingVersion } : {}),
+      taskIds: design.taskIds,
+      workspaceId: entry.workspaceId,
+    });
+  }, [rawDesigns, openDesignEntry]);
 
   const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports"), [rawDesigns]);
   const activeGalleryDesigns = useMemo(() => galleryDesigns.filter(design => !design.archived), [galleryDesigns]);
@@ -729,7 +372,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     setSharingDesignKey(busyId);
     try {
       type ReportListCache = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[] };
-      let listData = queryClient.getQueryData<ReportListCache>(["project-notes", "report", "exports"]);
+      let listData = queryClient.getQueryData<ReportListCache>(queryKeys.reportExports(hostId));
       if (!listData) listData = await listReports({}).catch(() => undefined);
       const shareConfig = listData?.shareConfig ?? defaultShareHostConfig();
       const hostCandidates = listData?.hostCandidates ?? [];
@@ -739,7 +382,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
         mode: "lan",
         ...(shareConfig.mode === "local" ? { local: true } : {}),
       }));
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.reportExports(hostId) });
       const formatted = displayShareUrl(result.url, shareConfig, hostCandidates);
       const copied = await copyShareUrl(formatted);
       if (copied) {
@@ -765,193 +408,22 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     : filters.includeTrash
       ? t("board.searchTrash")
       : t("board.search", { kind: view === "inbox" ? t("board.viewInbox") : t("board.taskNoun") });
-  const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={searchPlaceholder} />;
-  const sync = syncState ? <SyncStatus theme={theme} state={syncState} label={syncState === "syncing" && !compact ? t("board.syncing") : undefined} /> : null;
-
   const poolStats = view === "designs" ? designScopeStats : view === "inbox" ? inboxScopeStats : stats;
-
-  const filterActive = view === "designs"
+  const filterActive = view === "designs" || isSpacesView
     ? filters.poolId !== null
     : view === "inbox"
       ? filters.poolId !== null || filters.priority === "high"
       : filters.poolId !== null || filters.workType !== "all" || filters.priority === "high" || needsOnly || activeFilter !== null;
-  const hasCollapsedActiveBar = !filterBarOpen && (activeFilters.length > 0 || scopeActiveChip !== null);
-  const filterDivider = <View style={{ width: hairline, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />;
-  const clearChip = <Chip theme={theme} label={t("filters.clearAll")} icon="X" onPress={resetViewFilters} testID="quick-clear" />;
-  const poolChips = <>
-    <Chip theme={theme} label={t("library.allProjects")} icon="Layers" count={poolStats.all} tone={filters.poolId === null ? "accent" : undefined}
-      selected={filters.poolId === null} onPress={() => setPoolScope(null)} testID="filter-pool-all" />
-    {pools.map(pool => {
-      const selected = filters.poolId === pool.id;
-      return <Chip key={pool.id} theme={theme} label={pool.name} icon="Folder" count={poolStats.pool.get(pool.id) ?? 0}
-        tone={selected ? "accent" : undefined} selected={selected} onPress={() => setPoolScope(selected ? null : pool.id)} testID={`filter-pool-${pool.id}`} />;
-    })}
-    <IconButton theme={theme} icon="Settings2" size="sm" label={t("library.manage")} testID="filter-manage-pools" onPress={() => setManageOpen(true)} />
-  </>;
-  const extraFilterChips = (view === "tree" || view === "board") ? <>
-    <Chip theme={theme} label={t("library.needsQuick")} count={needsCount} tone={needsCount > 0 ? "warning" : undefined}
-      selected={needsOnly} onPress={toggleNeedsOnly} testID="quick-needs" />
-    {filterDivider}
-    {WORK_TYPES.map(type => {
-      const selected = filters.workType === type;
-      return <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={selected}
-        onPress={() => setFilters({ workType: filters.workType === type ? "all" : type })} testID={`filter-worktype-${type}`} />;
-    })}
-    {filterDivider}
-    <Chip theme={theme} label={t("ui.priority")} icon="Flag" tone="danger" selected={filters.priority === "high"}
-      onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
-    {filterActive ? clearChip : null}
-  </> : view === "inbox" ? <>
-    <Chip theme={theme} label={t("ui.priority")} icon="Flag" tone="danger" selected={filters.priority === "high"}
-      onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
-    {filterActive ? clearChip : null}
-  </> : null;
-
-  const filterBar = !filterBarOpen ? null : compact
-    ? <View testID="filter-bar" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
-        <ScrollView testID="filter-pool-list" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-          style={{ flexGrow: 0, flexShrink: 0 }}
-          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingTop: space.xs + 2, paddingBottom: view === "designs" ? space.xs + 2 : space.xxs }}>
-          {poolChips}
-          {view === "designs" && filterActive ? clearChip : null}
-        </ScrollView>
-        {view === "designs" ? null : <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-          style={{ flexGrow: 0, flexShrink: 0 }}
-          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingTop: space.xxs, paddingBottom: space.xs + 2 }}>
-          {extraFilterChips}
-        </ScrollView>}
-      </View>
-    : <View testID="filter-bar" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.xs + 2, rowGap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
-        <View testID="filter-pool-list" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-          {poolChips}
-        </View>
-        {view === "designs" ? (filterActive ? clearChip : null) : <>
-          {filterDivider}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-            {extraFilterChips}
-          </View>
-        </>}
-      </View>;
-
-  const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterBarOpen || filterActive} badge={filterActive}
-    testID="filter-bar-toggle" onPress={() => setFilterBarOpen(value => !value)} />;
-
-  // Notion Multi-View segmented switcher: 大纲树 | 看板 | 收集箱 | 设计
-  const multiViewSegmented = <Segmented theme={theme} size="sm" value={view} accessibilityLabel={t("boardShell.viewLabel")}
-    options={[
-      { value: "tree", label: t("board.viewTree"), icon: "ListTree" },
-      { value: "board", label: t("board.viewBoard"), icon: "Columns3", count: workCounts.tasks },
-      { value: "inbox", label: t("board.viewInbox"), icon: "Inbox", count: workCounts.inbox },
-      { value: "designs", label: t("designLibrary.title"), icon: "LayoutGrid", count: designCountForFilter },
-    ]} onChange={next => switchView(next)} />;
-
-  // Standalone Prompt Library button (routes to dedicated `prompts` screen — zero static `./composer` import in `ui-chunk`)
-  const promptLibraryButton = <Pressable testID="prompt-library-button" accessibilityRole="button" accessibilityLabel={t("boot.promptsTitle")}
-    onPress={openPromptsScreen}
-    style={state => {
-      const { pressed, hovered } = state as { pressed: boolean; hovered?: boolean };
-      return {
-        flexDirection: "row", alignItems: "center", gap: 5, minHeight: 32, paddingHorizontal: space.sm + 2, borderRadius: radius.md,
-        borderWidth: hairline,
-        borderColor: hovered ? toneColor(theme, "violet", "line") : colors.border,
-        backgroundColor: pressed || hovered ? toneColor(theme, "violet", "soft") : colors.surface1,
-      };
-    }}>
-    <Icon name={KIND_ICONS.prompt} size={13} color={toneColor(theme, "violet", "mark")} />
-    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-      {t("boot.promptsTitle")}
-    </Text>
-    <Text style={{ color: toneColor(theme, "violet", "text"), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-      {promptCount}
-    </Text>
-  </Pressable>;
-
-  const mediumDesktop = !compact && width > 0 && width < 1040;
+  const hasCollapsedActiveBar = !isSpacesView && !filterBarOpen && (activeFilters.length > 0 || scopeActiveChip !== null);
   const createDisabled = view === "designs" ? designLibrary.isPending : !board.data;
   const handleCreate = view === "designs" ? () => openDesignCreate() : () => openCreate(view === "inbox" ? "inbox" : "todo");
-  const create = compact || mediumDesktop ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={createDisabled} onPress={handleCreate} />
-    : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={createDisabled} onPress={handleCreate} />;
-  const startSpaceButton = view !== "designs"
-    ? (mediumDesktop
-      ? <IconButton theme={theme} testID="instant-start-space" icon="TerminalSquare" label={t("cockpit.instantStartSpace")} disabled={startingSpace} onPress={() => void instantStartSpace()} />
-      : <Button theme={theme} testID="instant-start-space" label={t("cockpit.instantStartSpace")} icon="TerminalSquare" size="sm" variant="secondary" busy={startingSpace} onPress={() => void instantStartSpace()} />)
-    : null;
-  const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
-  const viewSwitchButton = <Pressable accessibilityRole="button" accessibilityLabel={t("boardShell.viewLabel")} accessibilityState={{ expanded: viewMenuOpen }} testID="kind-switch" onPress={() => setViewMenuOpen(true)}
-    hitSlop={compact ? { top: 4, bottom: 4, left: 4, right: 4 } : undefined}
-    style={state => {
-      const { pressed, hovered } = state as { pressed: boolean; hovered?: boolean };
-      return { flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: compact ? 44 : 32, paddingHorizontal: space.sm, borderRadius: radius.md,
-        borderWidth: hairline, borderColor: hovered ? colors.foregroundMuted : colors.border, backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1 };
-    }}>
-    <Icon name={viewIcons(view)} size={14} color={toneColor(theme, viewTone(view), "mark")} />
-    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{viewLabels(view)}</Text>
-    <Icon name="ChevronDown" size={13} color={colors.foregroundMuted} />
-  </Pressable>;
-
-  const toolbar = compact ? <Toolbar theme={theme} border={!filterBarOpen && !hasCollapsedActiveBar}>
-    {viewSwitchButton}
-    <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    {sync}{filterButton}{more}
-  </Toolbar> : <Toolbar theme={theme} border={!filterBarOpen && !hasCollapsedActiveBar}>
-    {mediumDesktop ? viewSwitchButton : multiViewSegmented}
-    <View style={{ flexBasis: mediumDesktop ? 170 : 210, flexGrow: mediumDesktop ? 1 : 0, flexShrink: 1, minWidth: mediumDesktop ? 110 : 150, maxWidth: mediumDesktop ? 320 : 280 }}>{searchField}</View>
-    <Spacer />
-    {mediumDesktop ? <IconButton theme={theme} testID="prompt-library-button" icon="Terminal" tone="violet" label={t("boot.promptsTitle")} onPress={openPromptsScreen} /> : promptLibraryButton}
-    {filterButton}
-    {view === "designs" ? null : <IconButton theme={theme} icon="CheckSquare" label={selectedIds ? t("library.cancelSelect") : t("library.select")} active={selectedIds !== null}
-      testID="toolbar-multiselect" onPress={() => setSelectedIds(current => current ? null : new Set())} />}
-    <IconButton theme={theme} icon="Archive" label={t("board.completed")} testID="toolbar-archive" onPress={() => setArchiveTab("done")} />
-    {sync}{startSpaceButton}{create}{more}
-  </Toolbar>;
-
-  const boardSubBar = view === "board" ? (
-    <View
-      testID="board-mode-bar"
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm,
-        paddingHorizontal: space.md,
-        paddingVertical: space.xs + 1,
-        borderBottomWidth: hairline,
-        borderBottomColor: colors.border,
-        backgroundColor: colors.surface0,
-      }}
-    >
-      <Segmented
-        theme={theme}
-        size="sm"
-        value={boardFlatMode ? "flat" : "top"}
-        accessibilityLabel={t("board.boardHierarchyLabel")}
-        onChange={value => setBoardFlatMode(value === "flat")}
-        options={[
-          { value: "top", label: t("board.boardModeTopOnly") },
-          { value: "flat", label: t("board.boardModeFlat") },
-        ]}
-      />
-      <Spacer />
-      {!compact ? (
-        <Segmented
-          theme={theme}
-          size="sm"
-          value={boardLayout ? "board" : "list"}
-          accessibilityLabel={t("boardShell.viewLabel")}
-          onChange={value => setBoardLayout(value === "board")}
-          options={[
-            { value: "board", label: t("boardShell.viewBoard") },
-            { value: "list", label: t("boardShell.viewList") },
-          ]}
-        />
-      ) : null}
-    </View>
-  ) : null;
 
   const viewActions: MenuAction[] = [
     { key: "view-tree", label: t("board.viewTree"), icon: "ListTree", onPress: () => { switchView("tree"); setViewMenuOpen(false); } },
     { key: "view-board", label: `${t("board.viewBoard")} (${workCounts.tasks})`, icon: "Columns3", onPress: () => { switchView("board"); setViewMenuOpen(false); } },
     { key: "view-inbox", label: `${t("board.viewInbox")} (${workCounts.inbox})`, icon: "Inbox", onPress: () => { switchView("inbox"); setViewMenuOpen(false); } },
     { key: "view-design", label: `${t("designLibrary.title")} (${designCountForFilter})`, icon: "LayoutGrid", onPress: () => { switchView("designs"); setViewMenuOpen(false); } },
+    { key: "view-spaces", label: activeSpacesCount > 0 ? `${t("board.viewSpaces")} (${activeSpacesCount})` : t("board.viewSpaces"), icon: "Layers", onPress: () => { switchView("spaces"); setViewMenuOpen(false); } },
     { key: "open-prompts", section: t("board.sectionTools"), label: `${t("boot.promptsTitle")} (${promptCount})`, icon: KIND_ICONS.prompt, onPress: () => { setViewMenuOpen(false); openPromptsScreen(); } },
   ];
 
@@ -962,7 +434,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const desktopTrashMenu: MenuAction[] = !compact ? [
     { key: "trash", section: t("board.sectionTools"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
   ] : [];
-  const selectMenus: MenuAction[] = compact && view !== "designs" ? [
+  const selectMenus: MenuAction[] = compact && view !== "designs" && !isSpacesView ? [
     { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
   ] : [];
   const menuActions: MenuAction[] = [
@@ -970,7 +442,6 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     ...(compact ? [{ key: "prompts", section: t("board.sectionTools"), label: `${t("boot.promptsTitle")} (${promptCount})`, icon: KIND_ICONS.prompt, onPress: () => { setMenuOpen(false); openPromptsScreen(); } }] : []),
     ...(services ? [{ key: "quick-prompts", section: t("board.sectionTools"), label: t("quick.managerTitle"), icon: "Zap", onPress: () => { setMenuOpen(false); setQuickError(null); setQuickOpen(true); } }] : []),
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
-    { key: "space-cockpit", section: t("board.sectionTools"), label: t("boot.chatFooterOpenCockpit"), icon: "LayoutDashboard", onPress: () => { setMenuOpen(false); openSpaceCockpitEntry({ tab: "global" }); } },
     ...selectMenus,
     { key: "export", section: t("board.sectionTools"), label: t("board.shareManager"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
     ...desktopTrashMenu,
@@ -1040,9 +511,9 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minHeight: 34, paddingHorizontal: space.xs, marginBottom: space.sm }}>
         <StatusGlyph theme={theme} status={status} size={14} />
-        <Text numberOfLines={1} style={{ color: statusText(theme, status), fontSize: fontSize.small, fontWeight: "600" }}>{STATUS_LABELS[status]}</Text>
-        <View style={{ minWidth: 22, paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: countBg, alignItems: "center" }}>
-          <Text style={{ color: neutral ? colors.foregroundMuted : statusText(theme, status), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
+        <Text style={{ ...NO_WRAP_LABEL, color: statusText(theme, status), fontSize: fontSize.small, fontWeight: "600" }}>{STATUS_LABELS[status]}</Text>
+        <View style={{ flexShrink: 0, minWidth: 22, paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: countBg, alignItems: "center" }}>
+          <Text style={{ ...NO_WRAP_LABEL, color: neutral ? colors.foregroundMuted : statusText(theme, status), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
         </View>
         <Spacer />
         <IconButton theme={theme} icon="Plus" size="sm" label={t("board.createStatusTask", { status: STATUS_LABELS[status] })} disabled={!board.data} onPress={() => openCreate(status)} />
@@ -1063,14 +534,34 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const compactSession = compactPrimary?.id === "session" ? undefined : compactFooterActions.find(action => action.id === "session");
   const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
 
-  // Side Peek on wide desktop (>= 960px): docked right drawer keeps left tree/board/inbox live & clickable.
-  const showDockedSidePeek = sidePeekEnabled && sheet?.mode === "detail" && sheetItem !== null && !sidePeekExpanded;
-  const showWideSheetDetail = !compact && sheet?.mode === "detail" && sheetItem !== null && (!sidePeekEnabled || sidePeekExpanded);
-  const sidePeekWidth = width >= 1320 ? 480 : 430;
-
   let content: ReactNode;
-  if (view === "designs") {
-    content = <DesignGallery theme={theme} designs={rawDesigns} attachedReports={attachedReports} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
+  if (isSpacesView) {
+    content = <SpacesGlobalView
+      theme={theme}
+      hostId={hostId}
+      width={width}
+      compact={compact}
+      spaceInbox={spaceInbox}
+      loading={spaceInboxQuery.isPending}
+      refreshing={spaceInboxQuery.isRefetching}
+      error={spaceInboxQuery.isError && !spaceInbox ? errorText(spaceInboxQuery.error) : null}
+      pools={pools}
+      poolId={filters.poolId}
+      onSelectPool={setPoolScope}
+      search={search}
+      onChangeSearch={setSearch}
+      onRefresh={() => void spaceInboxQuery.refetch()}
+      onStartSpace={() => void instantStartSpace()}
+      startingSpace={startingSpace}
+      onOpenSpace={openInboxSpace}
+      onOpenTask={handleOpenSpaceTask}
+      onOpenDesign={handleOpenSpaceDesign}
+      onJumpNeedsYou={openNeedsYou}
+      onDismissNeedsYou={dismissNeedsYou}
+      onClearAllNeedsYou={dismissAllNeedsYou}
+    />;
+  } else if (view === "designs") {
+    content = <DesignGallery theme={theme} hostId={hostId} designs={rawDesigns} attachedReports={attachedReports} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
       layout={boardLayout && !compact ? "board" : "list"}
       loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} sharingKey={sharingDesignKey} onRetry={() => void designLibrary.refetch()}
       poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={design => setDesignCardMenu({ design, step: "menu" })}
@@ -1193,17 +684,75 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const canMoveSelected = selectedItems.length > 0 && (pools.length > 0 || selectedItems.some(item => effectiveItemPoolId(item) !== null));
 
   return <View style={{ flex: 1, minHeight: 0 }}>
-    {toolbar}
-    {filterBar}
-    {boardSubBar}
-    {spaceInbox && spaceInbox.needsYou.length > 0
+    <BoardToolbar
+      theme={theme}
+      compact={compact}
+      view={view}
+      isSpacesView={isSpacesView}
+      workCounts={workCounts}
+      designCountForFilter={designCountForFilter}
+      activeSpacesCount={activeSpacesCount}
+      promptCount={promptCount}
+      search={search}
+      onChangeSearch={setSearch}
+      searchPlaceholder={searchPlaceholder}
+      syncState={syncState}
+      filterBarOpen={filterBarOpen}
+      filterActive={filterActive}
+      hasCollapsedActiveBar={hasCollapsedActiveBar}
+      onToggleFilterBar={() => setFilterBarOpen(value => !value)}
+      viewMenuOpen={viewMenuOpen}
+      onOpenViewMenu={() => setViewMenuOpen(true)}
+      onSwitchView={switchView}
+      onOpenPrompts={openPromptsScreen}
+      selectedActive={selectedIds !== null}
+      onToggleMultiselect={() => setSelectedIds(current => current ? null : new Set())}
+      onOpenArchive={() => setArchiveTab("done")}
+      startingSpace={startingSpace}
+      onStartSpace={() => void instantStartSpace()}
+      createLabel={createLabel}
+      createDisabled={createDisabled}
+      onCreate={handleCreate}
+      onOpenMore={openMenu}
+    />
+    <BoardFilterBar
+      theme={theme}
+      compact={compact}
+      open={filterBarOpen}
+      view={view}
+      isSpacesView={isSpacesView}
+      pools={pools}
+      poolStats={poolStats}
+      filters={filters}
+      needsOnly={needsOnly}
+      needsCount={needsCount}
+      filterActive={filterActive}
+      onSelectPool={setPoolScope}
+      onManagePools={() => setManageOpen(true)}
+      onToggleNeedsOnly={toggleNeedsOnly}
+      onUpdateFilters={setFilters}
+      onResetFilters={resetViewFilters}
+    />
+    <BoardModeSubBar
+      theme={theme}
+      compact={compact}
+      visible={view === "board"}
+      boardFlatMode={boardFlatMode}
+      onChangeFlatMode={setBoardFlatMode}
+      boardLayout={boardLayout}
+      onChangeBoardLayout={setBoardLayout}
+    />
+    {!isSpacesView && spaceInbox && spaceInbox.needsYou.length > 0
       ? <NeedsYouStrip theme={theme} items={spaceInbox.needsYou} compact={compact} onJump={openNeedsYou} onDismiss={dismissNeedsYou} onClearAll={dismissAllNeedsYou} />
       : null}
-    {hasCollapsedActiveBar ? <ChipBar theme={theme} border>
-      {scopeActiveChip ? <Chip key={scopeActiveChip.key} theme={theme} label={scopeActiveChip.label} selected onRemove={scopeActiveChip.onRemove} testID="active-filter-scope" /> : null}
-      {activeFilters.map(entry => <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => setFilters(entry.clear)} testID={`active-filter-${entry.key}`} />)}
-      <Chip theme={theme} label={t("filters.clearAll")} onPress={resetViewFilters} testID="quick-clear" />
-    </ChipBar> : null}
+    <BoardActiveFilterBar
+      theme={theme}
+      visible={hasCollapsedActiveBar}
+      scopeActiveChip={scopeActiveChip}
+      activeFilters={activeFilters}
+      onClearFilter={setFilters}
+      onResetAll={resetViewFilters}
+    />
     {mobileTabs}
     {selectedIds ? (compact
       ? <View style={{ flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
@@ -1223,7 +772,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
         </View>
       : <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
         contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
+        <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
         <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
         <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!canMoveSelected || bulkBusy} onPress={() => setMoving(selectedItems)} />
         {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy}
@@ -1236,132 +785,151 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     {board.isError && board.data ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={t("board.syncInterrupted")} action={{ label: t("board.retry"), onPress: () => void refresh() }} /></View> : null}
     {unavailable.length > 0 ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={unavailableText(unavailable, projectName)} /></View> : null}
 
-    {/* Main workspace + docked Desktop Side Peek drawer */}
-    <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-      <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>{content}</View>
-      {showDockedSidePeek && sheetItem ? (
-        <View
-          testID="side-peek-panel"
-          style={{
-            width: sidePeekWidth,
-            flexShrink: 0,
-            minHeight: 0,
-            borderLeftWidth: hairline,
-            borderLeftColor: colors.border,
-            backgroundColor: colors.surface0,
-          }}
-        >
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: space.xs,
-              minHeight: 46,
-              paddingHorizontal: space.md,
-              borderBottomWidth: hairline,
-              borderBottomColor: colors.border,
-              backgroundColor: colors.surface1,
-            }}
-          >
-            <IconButton theme={theme} testID="side-peek-expand" icon="Maximize2" size="sm" label={t("board.expandPeek")} onPress={() => setSidePeekExpanded(true)} />
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "600" }}>
-              {sheetTitle}
-            </Text>
-            {!sheetItem.deletedAt ? <DetailMarkButtons theme={theme} item={sheetItem} busy={pendingKey === itemKey(sheetItem) || quickBusy} size="sm" onUpdate={patch => actions.update(sheetItem, patch)} /> : null}
-            <IconButton theme={theme} icon="Pencil" size="sm" label={t("detail.edit")} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.edit(sheetItem)} />
-            <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("detail.more")} onPress={() => setDetailMenuOpen(true)} />
-            <IconButton theme={theme} testID="side-peek-close" icon="X" size="sm" label={t("board.closePeek")} onPress={dismissSheet} />
-          </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, gap: space.lg, paddingBottom: space.xxl }}>
-            {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-            {renderDetailNode(sheetItem, false)}
-          </ScrollView>
-        </View>
-      ) : null}
-    </View>
+    {/* Main workspace */}
+    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>{content}</View>
 
     {compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
-      {view !== "designs" ? <Pressable testID="instant-start-space" accessibilityRole="button" accessibilityLabel={t("cockpit.instantStartSpace")}
-        accessibilityState={{ disabled: startingSpace, busy: startingSpace }} disabled={startingSpace}
-        onPress={() => void instantStartSpace()}
-        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0, opacity: startingSpace ? 0.5 : 1, flexShrink: 1 })}>
-        <Icon name="TerminalSquare" size={15} color={colors.foreground} />
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("cockpit.instantStartSpace")}</Text>
-      </Pressable> : null}
-      <Pressable accessibilityRole="button" accessibilityLabel={createLabel} accessibilityState={{ disabled: createDisabled }}
-        disabled={createDisabled} onPress={handleCreate}
-        style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: colors.accent, opacity: createDisabled ? 0.45 : pressed ? 0.8 : 1 })}>
-        <Icon name="Plus" size={16} color={colors.accentForeground} />
-        <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: fontSize.body, fontWeight: "500" }}>{createLabel}</Text>
-      </Pressable>
+      {view !== "designs" ? (
+        <Button
+          theme={theme}
+          testID="instant-start-space"
+          label={t("cockpit.instantStartSpace")}
+          icon="TerminalSquare"
+          variant={isSpacesView ? "primary" : "secondary"}
+          compact={compact}
+          grow={isSpacesView}
+          busy={startingSpace}
+          disabled={startingSpace}
+          onPress={() => void instantStartSpace()}
+        />
+      ) : null}
+      {!isSpacesView ? (
+        <Button
+          theme={theme}
+          label={createLabel}
+          icon="Plus"
+          variant="primary"
+          compact={compact}
+          grow
+          disabled={createDisabled}
+          onPress={handleCreate}
+        />
+      ) : null}
     </View> : null}
 
-    {editor ? (compact
-      ? <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
-          <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-            <EditorForm theme={theme} hostId={hostId} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentLabel={editorParentLabel} allItems={allItems} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-              pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, ...(poolId ? { repoId: defaultRepoFor(poolId) } : {}) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
-              onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
-              onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
-          </Modal.Content>
-        </Modal>
-      : <WideSheet theme={theme} title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onClose={dismissSheet} maxWidth={760} scroll={false}>
-          <EditorForm theme={theme} hostId={hostId} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentLabel={editorParentLabel} allItems={allItems} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-            pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, ...(poolId ? { repoId: defaultRepoFor(poolId) } : {}) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
-            onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
-            onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
-        </WideSheet>) : null}
+    {editor ? (
+      <OverlayModalShell
+        theme={theme}
+        title={sheetTitle}
+        icon={KIND_ICONS[editor.fields.kind]}
+        open={sheet !== null && sheet.mode === "editor"}
+        onClose={dismissSheet}
+        size="md"
+        compact={compact}
+        disabled={mutation.isPending || manageOpen || confirmDone !== null}
+        scroll={false}
+      >
+        <EditorForm theme={theme} hostId={hostId} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentLabel={editorParentLabel} allItems={allItems} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, ...(poolId ? { repoId: defaultRepoFor(poolId) } : {}) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
+          onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
+      </OverlayModalShell>
+    ) : null}
 
-    <WideSheet theme={theme} title={sheetTitle} open={showWideSheetDetail} onClose={dismissSheet} onMore={sheetItem ? () => setDetailMenuOpen(true) : undefined} moreLabel={t("detail.more")}
-      actions={sheetItem ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
-        {sidePeekEnabled ? <IconButton theme={theme} testID="side-peek-dock" icon="PanelRight" label={t("board.dockSidePeek")} onPress={() => setSidePeekExpanded(false)} /> : null}
-        {!sheetItem.deletedAt ? <DetailMarkButtons theme={theme} item={sheetItem} busy={pendingKey === itemKey(sheetItem) || quickBusy} onUpdate={patch => actions.update(sheetItem, patch)} /> : null}
-        <IconButton theme={theme} icon="Pencil" label={t("detail.edit")} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.edit(sheetItem)} />
-      </View> : undefined}>
-      {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-      {sheetItem ? renderDetailNode(sheetItem, false) : null}
-    </WideSheet>
+    <OverlayModalShell
+      theme={theme}
+      title={sheetItem?.title.trim() || sheetTitle}
+      icon={sheetItem ? KIND_ICONS[sheetItem.kind] : KIND_ICONS.task}
+      open={sheet?.mode === "detail" && sheetItem !== null}
+      onClose={dismissSheet}
+      size="md"
+      compact={compact}
+      scroll={!compact}
+      testID={compact ? "compact-detail" : "task-detail-modal"}
+      disabled={detailMenuOpen || confirmDone !== null || purgeItem !== null || bindItem !== null || moving !== null || reparentMenuTarget !== null || manageOpen || launchOpen || designFocus !== null || designCreateOpen}
+      onMore={sheetItem ? () => setDetailMenuOpen(true) : undefined}
+      moreLabel={t("detail.more")}
+      headerActions={sheetItem ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
+          {!sheetItem.deletedAt && designs[sheetItem.id] ? (
+            <IconButton
+              theme={theme}
+              icon="Palette"
+              tone="accent"
+              size="sm"
+              compact={compact}
+              label={t("cockpit.openCanvas")}
+              onPress={() => openDesign(sheetItem.id, null, designs[sheetItem.id]?.slug ?? null)}
+            />
+          ) : null}
+          {!sheetItem.deletedAt ? (
+            <DetailMarkButtons
+              theme={theme}
+              item={sheetItem}
+              busy={pendingKey === itemKey(sheetItem) || quickBusy}
+              size="sm"
+              compact={compact}
+              onUpdate={patch => actions.update(sheetItem, patch)}
+            />
+          ) : null}
+          <IconButton
+            theme={theme}
+            icon="Pencil"
+            size="sm"
+            compact={compact}
+            label={t("detail.edit")}
+            disabled={pendingKey === itemKey(sheetItem) || quickBusy}
+            onPress={() => actions.edit(sheetItem)}
+          />
+        </View>
+      ) : undefined}
+    >
+      {sheetItem ? (compact ? (
+        <View style={{ flex: 1, minHeight: 0 }}>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.md, gap: space.lg, paddingBottom: space.xxl }}>
+            {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
+            {renderDetailNode(sheetItem, true)}
+          </ScrollView>
+          {!compactTaskControlsHidden && compactPrimary ? (
+            <View style={{ flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
+              <Button theme={theme} label={compactPrimary.label} icon={compactPrimary.icon} variant={compactPrimary.variant} tone={compactPrimary.tone} compact={compact} grow busy={compactPrimary.busy} disabled={compactPrimary.disabled} onPress={compactActionPress(compactPrimary.id) ?? (() => undefined)} />
+              {isWorkItem(sheetItem) && !sheetItem.deletedAt && sheetItem.status !== "done" ? (
+                <Button theme={theme} label={t("library.archiveDone")} icon="Check" compact={compact} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.status(sheetItem, "done")} />
+              ) : null}
+              {compactSession ? (
+                <Button theme={theme} label={compactSession.label} icon={compactSession.icon} compact={compact} onPress={compactActionPress(compactSession.id) ?? (() => undefined)} />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : (
+        <>
+          {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
+          {renderDetailNode(sheetItem, false)}
+        </>
+      )) : null}
+    </OverlayModalShell>
 
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <ActionMenu theme={theme} title={t("board.sectionViewType")} open={viewMenuOpen} onClose={() => setViewMenuOpen(false)} actions={viewActions} />
-    <DesignCanvasOverlayHost theme={theme} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
-    <DesignCardMenu theme={theme} design={designCardMenu?.design ?? null} initialStep={designCardMenu?.step ?? "menu"} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
+    <DesignCanvasOverlayHost theme={theme} hostId={hostId} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
+    <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu?.design ?? null} initialStep={designCardMenu?.step ?? "menu"} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
       onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
-    <NewDesignDialog theme={theme} open={designCreateOpen} compact={compact} defaultPoolId={filters.poolId} initialBrief={designCreateBrief} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => { setDesignCreateOpen(false); setDesignCreateBrief(undefined); }} />
-    <ExportPanel theme={theme} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
-    <ArchivePanel theme={theme} hostId={hostId} open={archiveTab !== null} onClose={() => setArchiveTab(null)} initialTab={archiveTab ?? "done"}
+    <NewDesignDialog theme={theme} hostId={hostId} open={designCreateOpen} compact={compact} defaultPoolId={filters.poolId} initialBrief={designCreateBrief} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => { setDesignCreateOpen(false); setDesignCreateBrief(undefined); }} />
+    <ExportPanel theme={theme} hostId={hostId} compact={compact} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
+    <ArchivePanel theme={theme} hostId={hostId} compact={compact} open={archiveTab !== null} onClose={() => setArchiveTab(null)} initialTab={archiveTab ?? "done"}
       items={allItems} pools={pools} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => { setArchiveTab(null); openDetail(item); }} onEmptyTrash={() => void actionEmptyTrash()} />
-    <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
+    <TaxonomyManager theme={theme} compact={compact} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
-    <OnboardingGuide theme={theme} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} onStartSpace={() => void instantStartSpace()} repos={repos} />
-    {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} prompts={allPrompts.length ? allPrompts : undefined} find={quickNote} busy={quickBusy} error={quickError}
+    <OnboardingGuide theme={theme} hostId={hostId} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} onStartSpace={() => void instantStartSpace()} repos={repos} />
+    {services ? <QuickManager theme={theme} hostId={hostId} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} prompts={allPrompts.length ? allPrompts : undefined} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
       onEditPrompt={() => { setQuickOpen(false); setQuickError(null); openPromptsScreen(); }}
       onEdit={(_, item) => { setQuickOpen(false); setQuickError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: null }); }} /> : null}
     {launchItem ? <LaunchDialog key={`${hostId}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
       repoIds={reposFor(effectiveItemPoolId(launchItem)).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(effectiveItemPoolId(launchItem))}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
-
-    {compact && sheet?.mode === "detail" && sheetItem ? <View testID="compact-detail" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs, paddingVertical: 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
-        <IconButton theme={theme} icon="ChevronLeft" size="sm" label={t("board.backToNotes")} onPress={backFromDetail} />
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "600" }}>{sheetTitle}</Text>
-        {!sheetItem.deletedAt ? <DetailMarkButtons theme={theme} item={sheetItem} busy={pendingKey === itemKey(sheetItem) || quickBusy} size="sm" onUpdate={patch => actions.update(sheetItem, patch)} /> : null}
-        <IconButton theme={theme} icon="Pencil" size="sm" label={t("detail.edit")} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.edit(sheetItem)} />
-        <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("detail.more")} onPress={() => setDetailMenuOpen(true)} />
-      </View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 120 }}>
-        {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-        {renderDetailNode(sheetItem, true)}
-      </ScrollView>
-      {!compactTaskControlsHidden && compactPrimary ? <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
-        <Button theme={theme} label={compactPrimary.label} icon={compactPrimary.icon} variant={compactPrimary.variant} tone={compactPrimary.tone} grow busy={compactPrimary.busy} disabled={compactPrimary.disabled} onPress={compactActionPress(compactPrimary.id) ?? (() => undefined)} />
-        {isWorkItem(sheetItem) && !sheetItem.deletedAt && sheetItem.status !== "done" ? <Button theme={theme} label={t("library.archiveDone")} icon="Check" disabled={pendingKey === itemKey(sheetItem) || quickBusy}
-          onPress={() => actions.status(sheetItem, "done")} /> : null}
-        {compactSession ? <Button theme={theme} label={compactSession.label} icon={compactSession.icon} onPress={compactActionPress(compactSession.id) ?? (() => undefined)} /> : null}
-      </View> : null}
-    </View> : null}
 
     <ActionMenu theme={theme} title={t("detail.more")} open={detailMenuOpen && sheetItem !== null} onClose={() => setDetailMenuOpen(false)} actions={sheetItem ? [
       { key: "copy", label: t("detail.copyContent"), icon: "Copy", onPress: () => actions.copy(sheetItem) },

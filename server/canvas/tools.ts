@@ -1,35 +1,23 @@
 import { randomBytes } from "node:crypto";
-import { open, readFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
   type Artboard,
   artboardChangeKindSchema,
-  artboardKind,
-  artboardSchema,
   attachedReportFormatSchema,
   attachedReportKindSchema,
   compareReportBodySchema,
   type DesignDecision,
   designDecisionSchema,
-  designKindSchema,
-  designOverviewSchema,
-  effectiveDesignArchetype,
   isOpen,
-  type Manifest,
-  manifestSchema,
   MANIFEST_FILE,
-  README_FILE,
   REPORTS_DIR,
   slugSchema,
-  stageSchema,
 } from "../../shared/canvas/design";
 import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
-import { escapeHtml } from "../../shared/html-utils";
 import { designRef, parseDesignRef } from "../../shared/links";
-import { checkPages, summarizeFindingsByCategory, type FindingCategory } from "./check";
-import { collectDesignCheckSources, missingFilesToFindings } from "./check-sources";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
 import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
 import { LinkStore } from "../links";
@@ -75,31 +63,6 @@ export async function resolvePluginDirs(paseo: PluginConfigReader | null | undef
   return dirs;
 }
 
-function placeholderPage(title: string, artboardTitle: string): string {
-  const safeTitle = escapeHtml(title);
-  const safeArtboardTitle = escapeHtml(artboardTitle);
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${safeTitle} · ${safeArtboardTitle}</title>
-<style>
-  :root { --bg: #f6f5f1; --ink: #1f1e1c; --muted: #6b6963; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
-  p { color: var(--muted); }
-</style>
-</head>
-<body>
-  <main data-dc-id="placeholder">
-    <h1>${safeArtboardTitle}</h1>
-    <p>Placeholder: write this artboard's design here.</p>
-  </main>
-</body>
-</html>
-`;
-}
-
 function text(value: string, structuredContent?: unknown) {
   return structuredContent === undefined ? { text: value } : { text: value, structuredContent };
 }
@@ -137,24 +100,6 @@ function looksLikeImage(head: Buffer): boolean {
   }
   return false;
 }
-
-const createInput = z.object({
-  slug: slugSchema.describe("Folder name under design/, e.g. pricing-page"),
-  title: z.string().min(1).max(200).describe("Shown on the canvas"),
-  kind: designKindSchema.describe("prototype, wireframe, one-pager, slides or other"),
-  description: z.string().max(4000).optional().describe("What the design is for"),
-  overview: designOverviewSchema.optional().describe("Structured summary for the overview page (goal, audience, scope)"),
-  stages: z.array(stageSchema).min(1).max(20).optional().describe('Chapters in reading order; omitted derives one per artboard group. kind must be one of "concept" | "structure" | "flow" | "screens" | "delivery" | "custom", never "ui"'),
-  artboards: z
-    .array(
-      artboardSchema.extend({
-        file: artboardSchema.shape.file.optional().describe("Defaults to <id>.html"),
-      }),
-    )
-    .min(1)
-    .max(48)
-    .describe("Screens to draw; variants of one screen share a group; stageId, layout and viewport are optional"),
-});
 
 export function createDesignTools(now: () => number = Date.now): AgentToolDefinition[] {
   async function currentKey(paseo: Parameters<typeof agentLabels>[0], agent: { id: string; workspaceId: string | null; cwd: string }) {
@@ -202,70 +147,6 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
     }
     return { designKey: defaultKey, slug: slugOrRef };
   }
-
-  const designCreate = defineAgentTool({
-    name: "design_create",
-    title: "Create a design",
-    // i18n-ignore
-    description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. This tool resolves the current task's plugin design directory (note-<itemId>) automatically; call design_list or design_create to get the actual path. NEVER search the whole disk (find ~, ls, glob) for design.json and NEVER create a design/ folder or canvas.json inside a business repository.
-
-Choose the design depth adaptively — never force a heavy staged document onto a small request:
-- Light / quick (single-screen check, Hello World, small tweak, quick sketch): produce 1–2 clean, interactive artboards in one slug and stop. Do not invent V0 concept / V1 contract / V2 flow / 10-state matrix / V4 checklists.
-- Full feature / complex system: split by stage into separate small artboards — never pack several stages or seven or eight pages onto one giant artboard — and set stageId plus layout (flow/diagram/fixed) on each artboard. stages[].kind must be one of "concept" | "structure" | "flow" | "screens" | "delivery" | "custom" (never "ui"). Each artboard focuses on one clear view and reads well on a phone; record open decisions with design_add_decision and attach visual reports with design_add_report.
-
-After each round run design_check and fix every error to 0, then call design_submit_review so the user's phone bottom bar immediately shows 待评审. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design.`,
-    input: createInput,
-    async execute(input, { agent, paseo }) {
-      const root = agent.cwd;
-      const manifest: Manifest = {
-        version: 1,
-        title: input.title,
-        kind: input.kind,
-        ...(input.description ? { description: input.description } : {}),
-        ...(input.overview ? { overview: input.overview } : {}),
-        ...(input.stages ? { stages: input.stages } : {}),
-        artboards: input.artboards.map((artboard) => ({ ...artboard, file: artboard.file ?? `${artboard.id}.html` })),
-      };
-      const checked = manifestSchema.safeParse(manifest);
-      if (!checked.success) return failure(`Invalid design: ${checked.error.issues.map((issue) => issue.message).join("; ")}`);
-      const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
-      const design = await store.initCanvas(root, { paseo, workspaceId: agent.workspaceId, labels });
-      const designKey = design.designKey;
-      const designFolder = design.directory;
-      const dir = designDir(root, input.slug, designKey);
-      // Creating the folder without `recursive` is the claim: one creator wins, the others get EEXIST,
-      // so two agents naming a design alike cannot overwrite each other's pages.
-      try {
-        await mkdir(dir);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        return failure(`${dir}/ already exists. Pick another slug, or edit that design.`);
-      }
-      try {
-        await store.writeManifest(root, input.slug, checked.data, designKey);
-        for (const artboard of checked.data.artboards) {
-          if (artboardKind(artboard) !== "html") continue;
-          await writeFile(path.join(dir, artboard.file), placeholderPage(checked.data.title, artboard.title), "utf8");
-        }
-      } catch (error) {
-        // Give the name back: a half-written folder would block that slug for good.
-        await rm(dir, { recursive: true, force: true });
-        throw error;
-      }
-      // Only lets the home screen open the design next to this agent's chat; the design works without it.
-      await store.rememberDesignAgent(root, input.slug, agent.id, designKey).catch(() => {});
-      const files = checked.data.artboards.map((artboard) => `- ${dir}/${artboard.file} (${artboard.title}, ${artboard.width}px wide)`);
-      return text(
-        [
-          `Created ${dir}/. It shows on the Design canvas now. Replace each placeholder page with the design:`,
-          ...files,
-          "",
-          `Conventions are in ${designFolder}/${README_FILE}: self-contained pages with local assets only, data-dc-id on every element the user may comment on and on every clickable element, tunable values as CSS custom properties. On the phone the viewer defaults to the 电脑 view (page at its designed width, pan/zoom) and offers a 手机 view where an artboard without a height reflows to the viewer's width (~390px): write responsive CSS and check there is no horizontal overflow; set a height only for phone frames (390x844) or slides. To add artboards later, edit ${MANIFEST_FILE}. When the design is implemented, screenshot the result at the same viewport and add it beside the matching artboard with design_add_reference.`,
-        ].join("\n"),
-        { slug: input.slug, directory: dir, manifest: checked.data },
-      );
-    },
-  });
 
   const designAddReference = defineAgentTool({
     name: "design_add_reference",
@@ -502,66 +383,6 @@ After each round run design_check and fix every error to 0, then call design_sub
     },
   });
 
-  const designCheck = defineAgentTool({
-    name: "design_check",
-    title: "Check a design's pages",
-    description:
-      "Run the canvas's deterministic quality floor over a design's HTML pages, SVG diagrams, and local stylesheets: remote/network resources, localStorage (blocked in the sandbox), unlabeled button controls, duplicate page chrome in diagram/spec artboards, SVG geometry (missing viewBox, tiny text, text overflow, connector crossing text/cards, label overlap), missing alt text or data-dc-id, non-semantic <div onclick>, zoom-disabled viewport, Tailwind arbitrary magic values, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, APCA/WCAG/OKLCH token contrast, UI hardcoded colors outside :root, and phone readability (390px reflow). Read-only. Run it before saying a design is done, and fix every error.",
-    input: z.object({
-      slug: slugOrRefSchema,
-      categories: z.array(z.enum(["html", "css", "color", "svg", "a11y"])).max(5).optional().describe("Optional finding categories to filter"),
-      artboardId: slugSchema.optional().describe("Optional single artboard id to focus findings on"),
-    }),
-    async execute({ slug: rawSlug, categories, artboardId }, { agent, paseo }) {
-      let designKey: string | undefined;
-      let slug: string;
-      try {
-        ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
-      } catch (error) {
-        return failure(error instanceof Error ? error.message : String(error));
-      }
-      const dir = designDir(agent.cwd, slug, designKey);
-      const read = await store.readManifest(agent.cwd, slug, designKey);
-      if (!read.manifest) return failure(read.error);
-      let artboardFile: string | undefined;
-      if (artboardId) {
-        const board = read.manifest.artboards.find((a) => a.id === artboardId);
-        if (!board) return failure(`Artboard not found: ${artboardId}`);
-        artboardFile = board.file;
-      }
-      const collected = await collectDesignCheckSources(dir, read.manifest);
-      const categoryFilter = categories?.length ? new Set<FindingCategory>(categories) : null;
-      const missingFindings = missingFilesToFindings(collected.missingFiles).filter(
-        (f) => (!artboardFile || f.file === artboardFile) && (!categoryFilter || categoryFilter.has(f.category)),
-      );
-      const findings = [
-        ...missingFindings,
-        ...checkPages(collected.sources, {
-          archetype: effectiveDesignArchetype(read.manifest),
-          artboardCount: collected.artboardCount,
-          artboardTargets: collected.activeHtmlFiles,
-          ...(categories?.length ? { categories } : {}),
-          ...(artboardFile ? { artboardFile } : {}),
-        }),
-      ];
-      const errors = findings.filter((finding) => finding.level === "error").length;
-      const warns = findings.length - errors;
-      const byCategory = summarizeFindingsByCategory(findings);
-      const pageCount = collected.pages.length;
-      const styleCount = collected.stylesheets.length;
-      const scope = styleCount === 0 ? `${pageCount} page(s)` : `${pageCount} page(s) and ${styleCount} stylesheet(s)`;
-      if (findings.length === 0) {
-        return text(`Checked ${scope} of "${slug}": no findings.`, { findings, byCategory, pages: pageCount, stylesheets: styleCount });
-      }
-      const lines = findings.map(
-        (finding) =>
-          `${finding.file}:${finding.line} [${finding.level}/${finding.category}] ${finding.rule}: ${finding.message}${finding.hint ? ` (hint: ${finding.hint})` : ""}`,
-      );
-      const summary = `Checked ${scope} of "${slug}": ${errors} error(s), ${warns} warning(s).\n\n${lines.join("\n")}`;
-      return { text: summary, structuredContent: { findings, byCategory, pages: pageCount, stylesheets: styleCount }, isError: errors > 0 };
-    },
-  });
-
   const designAddDecision = defineAgentTool({
     name: "design_add_decision",
     title: "Add a design decision",
@@ -742,13 +563,11 @@ After each round run design_check and fix every error to 0, then call design_sub
   });
 
   return [
-    designCreate,
     designAddReference,
     designList,
     designRead,
     designResolve,
     designSetTweaks,
-    designCheck,
     designAddDecision,
     designRecordChange,
     designSubmitReview,

@@ -4,7 +4,6 @@ import path from "node:path";
 import pLimit from "p-limit";
 import {
   CANVAS_FILE,
-  canvasFileSchema,
   COMMENTS_FILE,
   type Anchor,
   type Artboard,
@@ -52,7 +51,6 @@ import {
   readManifest,
   readManifestFromDir,
   renderArtboardFromDir,
-  serialize,
   statKey,
   walk,
   writeFileAtomic,
@@ -176,7 +174,7 @@ export function addReport(
   env?: Record<string, string | undefined>,
 ): Promise<AttachedReportMeta> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, REPORTS_FILE), () => withPathLock(externalLockFile(dir, "reports", env), async () => {
+  return withPathLock(externalLockFile(dir, "reports", env), async () => {
     await ensureDesignExists(dir, slug);
     const extension = reportExtension(input.format);
     const name = input.fileName ?? `${input.id}.${extension}`;
@@ -214,7 +212,7 @@ export function addReport(
     else reports.push(meta);
     await writeFileAtomic(path.join(dir, REPORTS_FILE), `${JSON.stringify(reportsFileSchema.parse({ version: 1, reports }), null, 2)}\n`);
     return reports.find((candidate) => candidate.id === meta.id) ?? meta;
-  }));
+  });
 }
 
 export interface ReportContent {
@@ -283,7 +281,7 @@ export function addArtboard(
   env?: Record<string, string | undefined>,
 ): Promise<void> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     if (read.manifest.artboards.some((candidate) => candidate.id === artboard.id)) {
@@ -296,7 +294,7 @@ export function addArtboard(
     );
     artboards.push(artboard);
     await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
-  })).then(async () => {
+  }).then(async () => {
     await enterRevisingIfApproved(root, slug, designKey, env);
   });
 }
@@ -352,7 +350,7 @@ export function updateComments<T>(
   env?: Record<string, string | undefined>,
 ): Promise<T> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, COMMENTS_FILE), () => withPathLock(externalLockFile(dir, "comments", env), async () => {
+  return withPathLock(externalLockFile(dir, "comments", env), async () => {
     try {
       await stat(path.join(dir, MANIFEST_FILE));
     } catch (error) {
@@ -361,7 +359,7 @@ export function updateComments<T>(
     const { file, result } = change(await readComments(root, slug, designKey, env));
     await writeFileAtomic(path.join(dir, COMMENTS_FILE), `${JSON.stringify(commentsFileSchema.parse(file), null, 2)}\n`);
     return result;
-  }));
+  });
 }
 
 function newCommentId(): string {
@@ -508,29 +506,6 @@ async function designVersionFromDir(dir: string): Promise<string> {
 /** Changes when any file of the design changes. */
 export async function designVersion(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string> {
   return designVersionFromDir(designDir(root, slug, designKey, env));
-}
-
-/** Remembers which agent created a design in the key folder's canvas.json. */
-export function rememberDesignAgent(
-  root: string,
-  slug: string,
-  agentId: string,
-  designKey?: string,
-  env?: Record<string, string | undefined>,
-): Promise<void> {
-  const base = designRoot(root, designKey, env);
-  const file = path.join(base, CANVAS_FILE);
-  return serialize(file, () => withPathLock(externalLockFile(base, "canvas", env), async () => {
-    let current: Record<string, unknown> = { version: 1 };
-    try {
-      const parsed = canvasFileSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
-      if (parsed.success) current = parsed.data;
-    } catch (error) {
-      if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
-    }
-    const agents = { ...(canvasFileSchema.safeParse(current).data?.agents ?? {}), [slug]: agentId };
-    await writeFileAtomic(file, `${JSON.stringify({ ...current, version: 1, agents }, null, 2)}\n`);
-  }));
 }
 
 export async function listVersion(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string> {

@@ -1,4 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
@@ -69,7 +70,7 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
           const on = compareTab === key;
           const label = key === "pairs" ? t("reportTabCompare") : t("reportTabChecklist");
           return <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on }} onPress={() => setCompareTab(key)}
-            style={{ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 7, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : colors.surface0 }}>
+            style={{ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : colors.surface0 }}>
             <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: FONT.small, fontWeight: on ? "600" : "400" }}>{label}</Text>
           </Pressable>;
         })}
@@ -98,8 +99,14 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
           </View>;
         }))
         : compare.checklist.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportChecklistEmpty")}</Text>
-          : compare.checklist.map(item => <View key={item.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <Text style={{ color: item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted, fontSize: FONT.title, fontWeight: "700" }}>{item.checked ? "✓" : "○"}</Text>
+          : compare.checklist.map(item => <View key={item.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+            <View style={{ paddingTop: 2 }}>
+              <Icon
+                name={item.checked ? "Check" : "Circle"}
+                size={16}
+                color={item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted}
+              />
+            </View>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{item.label}</Text>
               <Text style={{ color: item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted, fontSize: FONT.meta }}>{item.checked ? t("reportChecklistChecked") : t("reportChecklistUnchecked")}</Text>

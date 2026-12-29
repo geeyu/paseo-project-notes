@@ -851,7 +851,7 @@ describe("11. media: saveMediaFromPath blocks sensitive system/credential paths 
       path.join(root, ".env"),
       path.join(root, ".env.local"),
     ]) {
-      await expect(saveMediaFromPath(storage, sensitive), sensitive).rejects.toThrow(/敏感路径/);
+      await expect(saveMediaFromPath(storage, sensitive), sensitive).rejects.toThrow(/敏感文件|sensitive file/i);
     }
 
     // 2. Symlinks disguised with `.png` pointing to sensitive targets are blocked via realpath.
@@ -859,7 +859,7 @@ describe("11. media: saveMediaFromPath blocks sensitive system/credential paths 
     await writeFile(envFile, minimalPng());
     const envLink = path.join(root, "disguised-env.png");
     await symlink(envFile, envLink);
-    await expect(saveMediaFromPath(storage, envLink)).rejects.toThrow(/敏感路径/);
+    await expect(saveMediaFromPath(storage, envLink)).rejects.toThrow(/敏感文件|sensitive file/i);
 
     const sshDir = path.join(root, ".ssh");
     await mkdir(sshDir, { recursive: true });
@@ -867,19 +867,19 @@ describe("11. media: saveMediaFromPath blocks sensitive system/credential paths 
     await writeFile(sshImg, minimalPng());
     const sshLink = path.join(root, "disguised-ssh.png");
     await symlink(sshImg, sshLink);
-    await expect(saveMediaFromPath(storage, sshLink)).rejects.toThrow(/敏感路径/);
+    await expect(saveMediaFromPath(storage, sshLink)).rejects.toThrow(/敏感文件|sensitive file/i);
 
     const keypair = path.join(fakeHome, "daemon-keypair.json");
     await mkdir(fakeHome, { recursive: true });
     await writeFile(keypair, minimalPng());
     const keyLink = path.join(root, "disguised-key.png");
     await symlink(keypair, keyLink);
-    await expect(saveMediaFromPath(storage, keyLink)).rejects.toThrow(/敏感路径/);
+    await expect(saveMediaFromPath(storage, keyLink)).rejects.toThrow(/敏感文件|sensitive file/i);
 
     if (await stat("/etc/hosts").catch(() => null)) {
       const etcLink = path.join(root, "disguised-etc.png");
       await symlink("/etc/hosts", etcLink);
-      await expect(saveMediaFromPath(storage, etcLink)).rejects.toThrow(/敏感路径/);
+      await expect(saveMediaFromPath(storage, etcLink)).rejects.toThrow(/敏感文件|sensitive file/i);
     }
 
     // 3. Normal image and symlink to a normal image in temp dir still work cleanly.

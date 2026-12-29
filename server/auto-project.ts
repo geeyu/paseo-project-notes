@@ -13,12 +13,11 @@ import {
 } from "../shared/space-checklist-schema";
 import { poolColorSchema, type Pool } from "../shared/taxonomy-schema";
 import { updateDesignMeta } from "./design-library";
-import { fetchDaemonWorkspace } from "./daemon-rpc";
 import type { LinkSnapshotIndex, LinkStore } from "./links";
+import { isBotInternalWorkspaceMetadata, paseoHostGateway } from "./paseo-host-gateway";
 import type { WorkspaceStateBus } from "./state-bus";
 import { paseoHome, pluginDataRoot, type BoardStore } from "./store";
 import { applyTaxonomyOperation, type TaxonomyStore } from "./taxonomy";
-import { withTimeout } from "./timeout";
 import {
   buildProjectActionCardTitle,
   emitProjectActionTimelineCard,
@@ -30,7 +29,7 @@ import {
   type PendingProjectActionPayload,
 } from "./workspace-sync";
 
-export { syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata };
+export { isBotInternalWorkspaceMetadata, syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata };
 
 export type PoolColor = z.infer<typeof poolColorSchema>;
 
@@ -224,15 +223,6 @@ export function isManagedWorkspacePath(
   return isUserManagedWorkspacePath(dirPath, env);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** True when workspace metadata marks a `paseo-bot` internal workspace (e.g. butler/chat/cron). */
-export function isBotInternalWorkspaceMetadata(metadata: unknown): boolean {
-  return isRecord(metadata) && typeof metadata["paseo-bot.kind"] === "string" && metadata["paseo-bot.kind"].trim().length > 0;
-}
-
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
@@ -306,162 +296,25 @@ async function inspectPaseoWorkspace(
   workspaceId: string,
   hintRepoId?: string | null,
 ): Promise<PaseoWorkspaceContext> {
-  const ctx: PaseoWorkspaceContext = {
-    repoId: nonEmptyString(hintRepoId),
-    repoName: null,
-    repoRootPath: null,
-    workspaceDirectory: null,
-    workspaceName: null,
-    metadata: null,
+  const snap = await paseoHostGateway.hydrateWorkspace(paseo, workspaceId, {
+    strategy: "ref-first",
+    timeoutMs: 1_500,
+    hintRepoId,
+    enrichProject: true,
+  });
+  return {
+    repoId: snap.projectId,
+    repoName: snap.projectDisplayName,
+    repoRootPath: snap.projectRootPath,
+    workspaceDirectory: snap.workspaceDirectory,
+    workspaceName: snap.title ?? snap.name,
+    metadata: snap.metadata,
   };
-  if (!isRecord(paseo)) return ctx;
-
-  let hasAuthoritativeMeta = false;
-  const absorbWorkspace = (raw: unknown, authoritative = false) => {
-    if (!isRecord(raw)) return;
-    if (authoritative) {
-      const nextRepoId = nonEmptyString(raw.projectId);
-      if (nextRepoId) ctx.repoId = nextRepoId;
-      const nextRepoName = nonEmptyString(raw.projectDisplayName);
-      if (nextRepoName) ctx.repoName = nextRepoName;
-      const nextRepoRoot = nonEmptyString(raw.projectRootPath);
-      if (nextRepoRoot) ctx.repoRootPath = nextRepoRoot;
-      const nextDir = nonEmptyString(raw.workspaceDirectory) ?? nonEmptyString(raw.directory);
-      if (nextDir) ctx.workspaceDirectory = nextDir;
-      const nextName = nonEmptyString(raw.title) ?? nonEmptyString(raw.name);
-      if (nextName) ctx.workspaceName = nextName;
-      if (isRecord(raw.metadata)) {
-        ctx.metadata = { ...raw.metadata };
-        hasAuthoritativeMeta = true;
-      }
-      return;
-    }
-    ctx.repoId ??= nonEmptyString(raw.projectId);
-    ctx.repoName ??= nonEmptyString(raw.projectDisplayName);
-    ctx.repoRootPath ??= nonEmptyString(raw.projectRootPath);
-    ctx.workspaceDirectory ??= nonEmptyString(raw.workspaceDirectory) ?? nonEmptyString(raw.directory);
-    ctx.workspaceName ??= nonEmptyString(raw.title) ?? nonEmptyString(raw.name);
-    if (!hasAuthoritativeMeta && isRecord(raw.metadata)) {
-      ctx.metadata = ctx.metadata ? { ...raw.metadata, ...ctx.metadata } : { ...raw.metadata };
-    }
-  };
-
-  try {
-    const workspaces = isRecord(paseo.workspaces) ? paseo.workspaces : null;
-    let refreshedObj: unknown = null;
-    if (workspaces && typeof workspaces.ref === "function") {
-      const ref = (workspaces.ref as (id: string) => unknown)(workspaceId);
-      if (isRecord(ref)) {
-        // Always prioritize fresh `ref.refresh()` over stale `ref.current()` so metadata such as
-        // `POOL_UNASSIGNED_BY_USER` is never masked by cached snapshots.
-        if (typeof ref.refresh === "function") {
-          refreshedObj = await withTimeout(Promise.resolve((ref.refresh as () => unknown)()), 1_500).catch(() => null);
-          absorbWorkspace(refreshedObj, true);
-        }
-        if (typeof ref.current === "function") absorbWorkspace((ref.current as () => unknown)(), false);
-        if (!hasAuthoritativeMeta && !ctx.metadata && isRecord(ref.metadata)) ctx.metadata = { ...ref.metadata };
-        if (!ctx.workspaceDirectory && typeof ref.directory === "string" && ref.directory.trim()) {
-          ctx.workspaceDirectory = ref.directory.trim();
-        }
-      }
-    }
-    if ((!isRecord(refreshedObj) || !ctx.repoId || !ctx.metadata) && workspaces && typeof workspaces.get === "function") {
-      const got = await withTimeout(
-        Promise.resolve((workspaces.get as (id: string) => unknown)(workspaceId)),
-        1_500,
-      ).catch(() => null);
-      if (isRecord(got)) {
-        refreshedObj = refreshedObj ?? got;
-        absorbWorkspace(got, true);
-      }
-    }
-    if ((!ctx.repoId || !ctx.repoName || !ctx.metadata) && workspaces && typeof workspaces.list === "function") {
-      const listed = (await withTimeout(
-        Promise.resolve((workspaces.list as (arg: unknown) => unknown)({ page: { limit: 200 } })),
-        1_500,
-      ).catch(() => null)) as { entries?: unknown[] } | null;
-      const found = Array.isArray(listed?.entries)
-        ? listed!.entries.find(entry => isRecord(entry) && nonEmptyString(entry.id) === workspaceId)
-        : undefined;
-      if (isRecord(found)) {
-        refreshedObj = refreshedObj ?? found;
-        absorbWorkspace(found, false);
-      }
-    }
-    // Fallback to loopback daemon WS when `ref.refresh()` returned null (e.g. projectless Spaces on Paseo 0.22.x).
-    if (!isRecord(refreshedObj)) {
-      const daemonSnap = await fetchDaemonWorkspace(workspaceId).catch(() => null);
-      if (daemonSnap) {
-        absorbWorkspace(daemonSnap, true);
-      }
-    }
-  } catch {
-    /* Never block auto-project on host workspace lookup errors */
-  }
-
-  if (ctx.repoId && (!ctx.repoName || !ctx.repoRootPath)) {
-    try {
-      const projects = isRecord(paseo.projects) ? paseo.projects : null;
-      if (projects && typeof projects.list === "function") {
-        const listed = (await withTimeout(
-          Promise.resolve((projects.list as () => unknown)()),
-          1_500,
-        ).catch(() => null)) as { projects?: unknown[] } | null;
-        const found = Array.isArray(listed?.projects)
-          ? listed!.projects.find(entry => isRecord(entry) && nonEmptyString(entry.projectId) === ctx.repoId)
-          : undefined;
-        if (isRecord(found)) {
-          ctx.repoName ??= nonEmptyString(found.projectDisplayName);
-          ctx.repoRootPath ??= nonEmptyString(found.projectRootPath);
-        }
-      }
-    } catch {
-      /* Swallow host project directory failures */
-    }
-  }
-
-  return ctx;
 }
 
 async function findLatestInteractiveAgentId(paseo: unknown, workspaceId: string): Promise<string | null> {
-  if (!isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.list !== "function") return null;
-  try {
-    const listed = (await withTimeout(
-      Promise.resolve(
-        (paseo.agents.list as (arg: unknown) => unknown)({
-          filter: { includeArchived: false },
-          page: { limit: 200 },
-        }),
-      ),
-      1_500,
-    ).catch(() => null)) as { entries?: unknown[] } | null;
-    if (!Array.isArray(listed?.entries)) return null;
-
-    let bestId: string | null = null;
-    let bestStamp = "";
-    for (const rawEntry of listed.entries) {
-      if (!isRecord(rawEntry)) continue;
-      const agent = isRecord(rawEntry.agent) ? rawEntry.agent : rawEntry;
-      if (nonEmptyString(agent.workspaceId) !== workspaceId) continue;
-      if (agent.archivedAt || agent.background || agent.parentAgentId) continue;
-      const labels = isRecord(agent.labels) ? agent.labels : null;
-      if (labels?.["paseo.parent-agent-id"]) continue;
-      const id = nonEmptyString(agent.id);
-      if (!id) continue;
-      const stamp =
-        nonEmptyString(agent.lastUserMessageAt)
-        ?? nonEmptyString(agent.updatedAt)
-        ?? nonEmptyString(agent.createdAt)
-        ?? "";
-      if (!bestId || stamp > bestStamp) {
-        bestId = id;
-        bestStamp = stamp;
-      }
-    }
-    return bestId;
-  } catch {
-    return null;
-  }
+  const agent = await paseoHostGateway.findLatestWorkspaceAgent(paseo, workspaceId, { timeoutMs: 1_500 });
+  return agent?.id ?? null;
 }
 
 function pickDistinctColor(pools: readonly Pool[], preferred?: PoolColor): PoolColor {

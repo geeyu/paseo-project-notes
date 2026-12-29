@@ -10,7 +10,7 @@ import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tree";
 import { DesignLine } from "./design";
-import { Button, Chip, EmptyState, IconButton, Spacer, fontSize, hairline, hue, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
+import { Button, Chip, EmptyState, IconButton, NO_WRAP_LABEL, Spacer, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
@@ -161,13 +161,13 @@ const TreeRowItem = memo(function TreeRowItem({
         accessibilityLabel={item.title}
         aria-selected={selected}
         onPress={() => (selectable ? onToggleSelect?.(item.id) : actions.open(item))}
-        style={({ pressed }) => ({
+        style={state => ({
           position: "absolute",
           top: 0,
           right: 0,
           bottom: 0,
           left: 0,
-          backgroundColor: pressed ? colors.surface2 : "transparent",
+          backgroundColor: hoverable(state).pressed ? colors.surface2 : "transparent",
         })}
       />
       <View
@@ -186,7 +186,7 @@ const TreeRowItem = memo(function TreeRowItem({
       >
         {/* Indentation guides */}
         {visualDepth > 0 ? (
-          <View style={[touch.ignore, { flexDirection: "row", alignSelf: "stretch", paddingTop: 2, paddingBottom: 2 }]}>
+          <View style={[touch.ignore, { flexDirection: "row", alignSelf: "stretch", flexShrink: 0, paddingTop: 2, paddingBottom: 2 }]}>
             {Array.from({ length: visualDepth }).map((_, level) => (
               <View
                 key={level}
@@ -203,7 +203,7 @@ const TreeRowItem = memo(function TreeRowItem({
         ) : null}
 
         {/* Expand / collapse chevron */}
-        <View style={{ width: compact ? 28 : 22, minHeight: compact ? 34 : 26, alignItems: "center", justifyContent: "center" }}>
+        <View style={{ width: compact ? 28 : 22, flexShrink: 0, minHeight: compact ? control.compactSm : 26, alignItems: "center", justifyContent: "center" }}>
           {hasChildren ? (
             <Pressable
               testID={`tree-toggle-${item.id}`}
@@ -212,19 +212,19 @@ const TreeRowItem = memo(function TreeRowItem({
               aria-expanded={!collapsed}
               hitSlop={compact ? { top: 8, bottom: 8, left: 8, right: 6 } : { top: 6, bottom: 6, left: 4, right: 4 }}
               onPress={() => onToggleCollapse(item.id)}
-              style={({ pressed }) => ({
+              style={state => ({
                 width: compact ? 28 : 22,
-                height: compact ? 34 : 24,
+                height: compact ? control.compactSm : 24,
                 borderRadius: radius.sm,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: pressed ? colors.surface2 : "transparent",
+                backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
               })}
             >
-              <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+              <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
             </Pressable>
           ) : (
-            <View style={[touch.ignore, { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.border, opacity: 0.45 }]} />
+            <View style={[touch.ignore, { width: 6, height: 6, borderRadius: radius.full, backgroundColor: colors.border, opacity: 0.45 }]} />
           )}
         </View>
 
@@ -236,13 +236,13 @@ const TreeRowItem = memo(function TreeRowItem({
             accessibilityLabel={t("ui.selectTitle", { title: item.title })}
             onPress={() => onToggleSelect?.(item.id)}
             hitSlop={compact ? { top: 8, bottom: 8, left: 4, right: 4 } : { top: 4, bottom: 4, left: 2, right: 2 }}
-            style={{ width: compact ? 30 : 24, minHeight: compact ? 34 : 26, alignItems: "center", justifyContent: "center" }}
+            style={{ width: compact ? 30 : 24, flexShrink: 0, minHeight: compact ? control.compactSm : 26, alignItems: "center", justifyContent: "center" }}
           >
             <View
               style={{
                 width: 17,
                 height: 17,
-                borderRadius: 5,
+                borderRadius: radius.sm,
                 borderWidth: 1.5,
                 borderColor: checked ? toneColor(theme, "info", "mark") : colors.border,
                 backgroundColor: checked ? toneColor(theme, "info", "mark") : "transparent",
@@ -250,16 +250,16 @@ const TreeRowItem = memo(function TreeRowItem({
                 justifyContent: "center",
               }}
             >
-              {checked ? <Icon name="Check" size={11} color={colors.surface0} /> : null}
+              {checked ? <Icon name="Check" size={iconSize.sm} color={colors.surface0} /> : null}
             </View>
           </Pressable>
         ) : (
-          <View style={{ width: compact ? 30 : 24, minHeight: compact ? 34 : 26, alignItems: "center", justifyContent: "center" }}>
+          <View style={{ width: compact ? 30 : 24, flexShrink: 0, minHeight: compact ? control.compactSm : 26, alignItems: "center", justifyContent: "center" }}>
             <StatusGlyph
               testID={`tree-status-${item.id}`}
               status={item.status}
               theme={theme}
-              size={16}
+              size={iconSize.lg}
               disabled={busy}
               minTouchSize={compact ? 30 : 24}
               accessibilityLabel={t("treeView.cycleStatus", { title: item.title })}
@@ -269,14 +269,15 @@ const TreeRowItem = memo(function TreeRowItem({
         )}
 
         {/* Title, Rollup, AI summary & metadata */}
-        <View style={[touch.through, { flex: 1, minWidth: 0, gap: 4, paddingTop: compact ? 5 : 2 }]}>
-          <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }]}>
+        <View style={[touch.through, { flex: 1, minWidth: 0, gap: 4, paddingTop: compact ? 4 : 2 }]}>
+          <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 6, rowGap: 4, minWidth: 0 }]}>
             <WorkTypeBadge theme={theme} type={workTypeOf(item)} />
-            {item.pinned ? <Icon name="Pin" size={12} color={hue(theme, MARK_HUES.pinned)} /> : null}
-            {item.priority === "high" ? <Icon name="Flag" size={12} color={hue(theme, MARK_HUES.high)} /> : null}
+            {item.pinned ? <Icon name="Pin" size={iconSize.sm} color={hue(theme, MARK_HUES.pinned)} /> : null}
+            {item.priority === "high" ? <Icon name="Flag" size={iconSize.sm} color={hue(theme, MARK_HUES.high)} /> : null}
             <Text
-              numberOfLines={compact ? 2 : 1}
+              numberOfLines={2}
               style={{
+                flexGrow: 1,
                 flexShrink: 1,
                 minWidth: 0,
                 color: done ? colors.foregroundMuted : colors.foreground,
@@ -292,12 +293,12 @@ const TreeRowItem = memo(function TreeRowItem({
           </View>
 
           {autoSummary ? (
-            <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
-              <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
+            <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }]}>
+              <Icon name="Sparkles" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
               <Text
                 testID={`tree-summary-${item.id}`}
                 numberOfLines={1}
-                style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}
+                style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}
               >
                 {autoSummary}
               </Text>
@@ -307,9 +308,9 @@ const TreeRowItem = memo(function TreeRowItem({
           {showPoolTag || design || pagePill || launches || showAutoUndo ? (
             <View style={[touch.through, { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }]}>
               {showPoolTag ? (
-                <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
-                  <Icon name="Folder" size={11} color={colors.foregroundMuted} />
-                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 120 }}>
+                <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 4 }]}>
+                  <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 160 }}>
                     {poolName}
                   </Text>
                 </View>
@@ -335,6 +336,7 @@ const TreeRowItem = memo(function TreeRowItem({
               testID={`tree-add-subtask-${item.id}`}
               icon="Plus"
               size="sm"
+              compact={compact}
               label={t("treeView.addSubtask")}
               disabled={busy}
               onPress={() => onCreateSubtask(item)}
@@ -345,6 +347,7 @@ const TreeRowItem = memo(function TreeRowItem({
                 testID={`tree-reparent-${item.id}`}
                 icon="GitBranch"
                 size="sm"
+                compact={compact}
                 label={t("reparent.action")}
                 disabled={busy}
                 onPress={() => onOpenReparent(item)}
@@ -356,6 +359,7 @@ const TreeRowItem = memo(function TreeRowItem({
                 testID={`tree-promote-${item.id}`}
                 icon="ArrowLeftToLine"
                 size="sm"
+                compact={compact}
                 label={t("treeView.promote")}
                 disabled={busy}
                 onPress={() => onPromote(item)}
@@ -367,6 +371,7 @@ const TreeRowItem = memo(function TreeRowItem({
                 testID={`tree-demote-${item.id}`}
                 icon="ArrowRightToLine"
                 size="sm"
+                compact={compact}
                 label={t("treeView.demote")}
                 disabled={busy}
                 onPress={() => onDemote(item, siblingIds)}
@@ -377,6 +382,7 @@ const TreeRowItem = memo(function TreeRowItem({
                 theme={theme}
                 icon="Ellipsis"
                 size="sm"
+                compact={compact}
                 label={t("ui.moreTitle", { title: item.title })}
                 onPress={() => onMore(item)}
               />
@@ -385,22 +391,14 @@ const TreeRowItem = memo(function TreeRowItem({
         ) : compact && !selectable ? (
           <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
             {onMore ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("ui.moreTitle", { title: item.title })}
+              <IconButton
+                theme={theme}
+                icon="Ellipsis"
+                size="sm"
+                compact={compact}
+                label={t("ui.moreTitle", { title: item.title })}
                 onPress={() => onMore(item)}
-                style={({ pressed }) => ({
-                  width: 36,
-                  minHeight: 36,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: radius.sm,
-                  opacity: pressed ? 0.65 : 1,
-                })}
-                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-              >
-                <Icon name="Ellipsis" size={16} color={colors.foregroundMuted} />
-              </Pressable>
+              />
             ) : null}
           </View>
         ) : null}
@@ -608,23 +606,26 @@ export function WorkTreeView({
           testID={entry.kind === "group-add" ? `tree-add-in-${entry.poolId}` : "tree-add-root"}
           accessibilityRole="button"
           accessibilityLabel={t("treeView.newTaskInGroup")}
+          hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
           onPress={() => onOpenCreate("todo", targetPoolId ? { poolId: targetPoolId } : undefined)}
-          style={({ pressed }) => ({
+          style={state => ({
+            width: "100%",
+            alignSelf: "stretch",
             flexDirection: "row",
             alignItems: "center",
             gap: space.xs + 2,
-            minHeight: compact ? 44 : 32,
+            minHeight: compact ? control.compactSm : control.sm,
             paddingHorizontal: space.md,
             marginBottom: space.xs,
             borderRadius: radius.md,
             borderWidth: hairline,
             borderStyle: "dashed",
             borderColor: colors.border,
-            backgroundColor: pressed ? colors.surface2 : "transparent",
+            backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
           })}
         >
-          <Icon name="Plus" size={14} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>
+          <Icon name="Plus" size={iconSize.md} color={colors.foregroundMuted} />
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>
             {t("treeView.newTaskInGroup")}
           </Text>
         </Pressable>
@@ -682,7 +683,7 @@ export function WorkTreeView({
           backgroundColor: colors.surface0,
         }}
       >
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500", fontVariant: ["tabular-nums"] }}>
+        <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500", fontVariant: ["tabular-nums"] }}>
           {t("treeView.nodeCount", { count: items.length })}
         </Text>
         <Spacer />
@@ -693,6 +694,7 @@ export function WorkTreeView({
           label={t("treeView.includeInbox")}
           selected={includeInbox}
           tone={includeInbox ? "accent" : undefined}
+          compact={compact}
           onPress={toggleIncludeInbox}
         />
         {allowGroupByPool ? (
@@ -702,6 +704,7 @@ export function WorkTreeView({
             icon={groupByPool ? "FolderTree" : "ListTree"}
             label={groupByPool ? t("treeView.groupByProject") : t("treeView.flatOutline")}
             selected={groupByPool}
+            compact={compact}
             onPress={toggleGroupByPool}
           />
         ) : null}
@@ -712,6 +715,7 @@ export function WorkTreeView({
             label={anyCollapsed ? t("treeView.expandAll") : t("treeView.collapseAll")}
             icon={anyCollapsed ? "ChevronsUpDown" : "ChevronsDownUp"}
             size="sm"
+            compact={compact}
             variant="ghost"
             onPress={anyCollapsed ? expandAll : collapseAll}
           />

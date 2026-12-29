@@ -9,17 +9,17 @@ import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/re
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { reportListRpc } from "../shared/report-rpc";
 import { reconcileNowRpc } from "../shared/reconcile";
-import { EmptyState, IconButton, ProjectMark, Skeleton, Spacer, StatusDot, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";
+import { EmptyState, IconButton, NO_WRAP_LABEL, ProjectMark, Skeleton, Spacer, StatusDot, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";
+import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 
 export type DesignGalleryStatus = "all" | "in_review" | "approved" | "implementing" | "delivered" | "revising" | "drafting" | "archived" | "report";
 type Lifecycle = "in_review" | "approved" | "implementing" | "delivered" | "revising" | "drafting";
 export type DesignBoardColumnId = "drafting" | "in_review" | "approved" | "delivered";
 
-const BOARD_MIN_WIDTH = 760;
+const BOARD_TWO_COL_MIN_WIDTH = 760;
+const BOARD_FOUR_COL_MIN_WIDTH = 1080;
 const HORIZONTAL_LIST_MIN_WIDTH = 820;
 
-type Interaction = { pressed: boolean; hovered?: boolean };
-const hoverable = (state: unknown) => state as Interaction;
 const touch = StyleSheet.create({ through: { pointerEvents: "box-none" }, ignore: { pointerEvents: "none" } });
 
 export function designLifecycleOf(design: DesignLibraryEntryView): Lifecycle {
@@ -27,10 +27,6 @@ export function designLifecycleOf(design: DesignLibraryEntryView): Lifecycle {
   return state === "in_review" || state === "approved" || state === "implementing" || state === "delivered" || state === "revising"
     ? state
     : "drafting";
-}
-
-export function designArtboardCount(design: DesignLibraryEntryView): number {
-  return design.artboardCount ?? design.artboardRefs?.length ?? design.artboards?.length ?? 0;
 }
 
 export function designDisplayTitle(design: Pick<DesignLibraryEntryView, "title" | "slug" | "key">): string {
@@ -61,22 +57,6 @@ function reportMatchesSearch(report: AttachedReportSummary, needle: string): boo
     report.summary ?? "",
     sanitizeDesignLabel({ title: report.designTitle, slug: report.designSlug, key: report.designKey }, ""),
   ].join(" ").toLowerCase().includes(needle);
-}
-
-function cardShadow(dark: boolean, hovered: boolean): ViewStyle {
-  if (Platform.OS !== "web") return {};
-  if (dark) {
-    return {
-      boxShadow: hovered
-        ? "0 6px 18px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24)"
-        : "0 1px 2px rgba(0, 0, 0, 0.22)",
-    } as ViewStyle;
-  }
-  return {
-    boxShadow: hovered
-      ? "0 6px 16px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05)"
-      : "0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03)",
-  } as ViewStyle;
 }
 
 function DesignColumnGlyph({ theme, id, size = 14 }: { theme: PluginTheme; id: DesignBoardColumnId; size?: number }) {
@@ -131,11 +111,12 @@ function DesignStatusBadge({ theme, design, onPress }: { theme: PluginTheme; des
   const baseBorder = state === "drafting" ? colors.border : withAlpha(dot, dark ? 0.32 : 0.26);
   const hoverBorder = state === "drafting" ? colors.foregroundMuted : toneColor(theme, tone, "line");
   const content = <>
-    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot, opacity: state === "drafting" ? 0.7 : 1 }} />
-    <Text numberOfLines={1} style={{ color: fg, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16, fontVariant: ["tabular-nums"] }}>{label}</Text>
-    {onPress ? <Icon name="ChevronDown" size={11} color={fg} /> : null}
+    <View style={{ width: 6, height: 6, flexShrink: 0, borderRadius: 3, backgroundColor: dot, opacity: state === "drafting" ? 0.7 : 1 }} />
+    <Text style={{ ...NO_WRAP_LABEL, color: fg, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16, fontVariant: ["tabular-nums"] }}>{label}</Text>
+    {onPress ? <Icon name="ChevronDown" size={iconSize.sm} color={fg} /> : null}
   </>;
   const badgeStyle = (hovered = false): ViewStyle => ({
+    flexShrink: 0,
     minHeight: 22,
     paddingHorizontal: 8,
     paddingVertical: 2,
@@ -166,6 +147,7 @@ function SignalPill({ theme, label, tone, icon }: { theme: PluginTheme; label: s
   const dark = isDarkTheme(theme);
   const mark = toneColor(theme, tone, "mark");
   return <View style={{
+    flexShrink: 0,
     minHeight: 21,
     paddingHorizontal: 7,
     paddingVertical: 1,
@@ -177,8 +159,8 @@ function SignalPill({ theme, label, tone, icon }: { theme: PluginTheme; label: s
     alignItems: "center",
     gap: 3,
   }}>
-    <Icon name={icon} size={10} color={mark} />
-    <Text numberOfLines={1} style={{ color: toneColor(theme, tone, "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16, fontVariant: ["tabular-nums"] }}>{label}</Text>
+    <Icon name={icon} size={iconSize.sm} color={mark} />
+    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, tone, "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16, fontVariant: ["tabular-nums"] }}>{label}</Text>
   </View>;
 }
 
@@ -188,13 +170,14 @@ function BoardPill({ theme, label, tone, maxWidth }: { theme: PluginTheme; label
   const accent = tone === "accent";
   const muted = tone === "muted";
   return <View style={{
+    flexShrink: 0,
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: accent ? hairline : hairline,
+    borderRadius: radius.sm,
+    borderWidth: hairline,
     borderColor: accent ? withAlpha(toneColor(theme, "accent", "mark"), dark ? 0.36 : 0.28) : withAlpha(colors.border, dark ? 0.7 : 0.55),
     backgroundColor: accent ? toneColor(theme, "accent", "soft") : muted ? "transparent" : colors.surface2,
-    ...(maxWidth ? { maxWidth } : {}),
+    maxWidth: maxWidth ?? "100%",
   }}>
     <Text numberOfLines={1} style={{
       color: accent ? toneColor(theme, "accent", "text") : colors.foregroundMuted,
@@ -206,8 +189,8 @@ function BoardPill({ theme, label, tone, maxWidth }: { theme: PluginTheme; label
   </View>;
 }
 
-function ShareActionButton({ theme, design, sharing, shareBusy, iconOnly = false, onShare }: {
-  theme: PluginTheme; design: DesignLibraryEntryView; sharing: boolean; shareBusy?: boolean; iconOnly?: boolean; onShare(design: DesignLibraryEntryView): void;
+function ShareActionButton({ theme, design, sharing, shareBusy, iconOnly = false, compact = false, onShare }: {
+  theme: PluginTheme; design: DesignLibraryEntryView; sharing: boolean; shareBusy?: boolean; iconOnly?: boolean; compact?: boolean; onShare(design: DesignLibraryEntryView): void;
 }) {
   const { colors } = theme;
   const dark = isDarkTheme(theme);
@@ -216,17 +199,18 @@ function ShareActionButton({ theme, design, sharing, shareBusy, iconOnly = false
   const shareLabel = shareBusy ? t("reportExport.exporting") : sharing ? t("designGallery.sharing") : t("designGallery.exportShare");
   const compactIcon = iconOnly && !sharing && !shareBusy;
   const title = designDisplayTitle(design);
+  const btnHeight = compact ? control.compactSm : control.sm;
   return <Pressable testID={`design-share-${design.key}-${design.slug}`} accessibilityRole="button"
     accessibilityLabel={sharing ? t("designGallery.shareCardActive", { title }) : t("designGallery.shareCard", { title })}
     disabled={Boolean(shareBusy)}
-    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }} onPress={() => onShare(design)}
+    hitSlop={compact ? { top: 8, bottom: 8, left: 6, right: 6 } : { top: 6, bottom: 6, left: 4, right: 4 }} onPress={() => onShare(design)}
     style={state => {
       const { pressed, hovered } = hoverable(state);
       return {
         flexShrink: 0,
-        height: 27,
-        ...(compactIcon ? { width: 27, justifyContent: "center" } : { paddingHorizontal: 9 }),
-        borderRadius: radius.sm + 1,
+        height: btnHeight,
+        ...(compactIcon ? { width: btnHeight, justifyContent: "center" } : { paddingHorizontal: 9 }),
+        borderRadius: radius.sm,
         borderWidth: hairline,
         borderColor: sharing
           ? withAlpha(accentMark, hovered ? 0.65 : dark ? 0.42 : 0.36)
@@ -242,8 +226,8 @@ function ShareActionButton({ theme, design, sharing, shareBusy, iconOnly = false
     }}>
     {sharing
       ? <StatusDot theme={theme} tone="accent" size={6} />
-      : <Icon name="Share2" size={12} color={colors.foregroundMuted} />}
-    {compactIcon ? null : <Text numberOfLines={1} style={{ color: sharing ? accentText : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: sharing ? "600" : "500" }}>{shareLabel}</Text>}
+      : <Icon name="Share2" size={iconSize.sm} color={colors.foregroundMuted} />}
+    {compactIcon ? null : <Text style={{ ...NO_WRAP_LABEL, color: sharing ? accentText : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: sharing ? "600" : "500" }}>{shareLabel}</Text>}
   </Pressable>;
 }
 
@@ -257,24 +241,24 @@ function ProjectMeta({ theme, poolName, linked, commentCount, time, alignEnd = f
   return <View style={[touch.ignore, { flex: alignEnd ? 0 : 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: alignEnd ? "flex-end" : "flex-start", gap: 6 }]}>
     {cleanPool
       ? <ProjectMark theme={theme} name={cleanPool} size={15} />
-      : <View style={{ width: 15, height: 15, borderRadius: 4, backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
-          <Icon name="Inbox" size={10} color={colors.foregroundMuted} />
+      : <View style={{ width: 15, height: 15, flexShrink: 0, borderRadius: radius.sm - 2, backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
+          <Icon name="Inbox" size={iconSize.sm} color={colors.foregroundMuted} />
         </View>}
     <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
-    {linked ? <View accessibilityLabel={t("designGallery.linkedTask")}><Icon name="Link" size={11} color={accentMark} /></View> : null}
-    {commentCount > 0 ? <View accessibilityLabel={t("designGallery.commentsCount", { count: commentCount })} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-      <Icon name="MessageSquare" size={11} color={colors.foregroundMuted} />
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{commentCount}</Text>
+    {linked ? <View accessibilityLabel={t("designGallery.linkedTask")} style={{ flexShrink: 0 }}><Icon name="Link" size={iconSize.sm} color={accentMark} /></View> : null}
+    {commentCount > 0 ? <View accessibilityLabel={t("designGallery.commentsCount", { count: commentCount })} style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 3 }}>
+      <Icon name="MessageSquare" size={iconSize.sm} color={colors.foregroundMuted} />
+      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{commentCount}</Text>
     </View> : null}
     {time ? <>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, opacity: 0.55 }}>·</Text>
-      <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{time}</Text>
+      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, opacity: 0.55 }}>·</Text>
+      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{time}</Text>
     </> : null}
   </View>;
 }
 
-function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = false, tight = false, horizontal = false, onOpen, onMore, onShare, onStatus }: {
-  theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean; shareBusy?: boolean; dense?: boolean; tight?: boolean; horizontal?: boolean;
+function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = false, tight = false, horizontal = false, compact = false, onOpen, onMore, onShare, onStatus }: {
+  theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean; shareBusy?: boolean; dense?: boolean; tight?: boolean; horizontal?: boolean; compact?: boolean;
   onOpen(design: DesignLibraryEntryView): void; onMore(design: DesignLibraryEntryView): void; onShare(design: DesignLibraryEntryView): void;
   onStatus?(design: DesignLibraryEntryView): void;
 }) {
@@ -304,40 +288,33 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
         style={state => {
           const { pressed, hovered: pillHovered } = hoverable(state);
           return {
+            flexShrink: 0,
             minHeight: 22, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline,
             borderColor: pillHovered ? colors.foregroundMuted : colors.border, backgroundColor: colors.surface2,
             flexDirection: "row", alignItems: "center", gap: 3, opacity: pressed ? 0.72 : 1,
           };
         }}>
-        <Icon name="Archive" size={10} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designGallery.statusArchived")}</Text>
+        <Icon name="Archive" size={iconSize.sm} color={colors.foregroundMuted} />
+        <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designGallery.statusArchived")}</Text>
       </Pressable>
-    : <View style={{ minHeight: 22, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, flexDirection: "row", alignItems: "center", gap: 3 }}>
-        <Icon name="Archive" size={10} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designGallery.statusArchived")}</Text>
+    : <View style={{ flexShrink: 0, minHeight: 22, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, flexDirection: "row", alignItems: "center", gap: 3 }}>
+        <Icon name="Archive" size={iconSize.sm} color={colors.foregroundMuted} />
+        <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designGallery.statusArchived")}</Text>
       </View>) : null;
   const signals = <>
     {openDecisions > 0 ? <SignalPill theme={theme} label={t("designGallery.openDecisions", { count: openDecisions })} tone="warning" icon="CircleAlert" /> : null}
     {design.needsDevSync ? <SignalPill theme={theme} label={t("designGallery.needsDevSync")} tone="info" icon="RefreshCw" /> : null}
     {design.lastActor === "reconciler" ? <SignalPill theme={theme} label={t("designGallery.autoSyncedBadge")} tone="accent" icon="Sparkles" /> : null}
   </>;
-  const moreButton = <Pressable testID={`design-card-more-${design.key}-${design.slug}`} accessibilityRole="button"
-    accessibilityLabel={t("ui.moreTitle", { title })} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+  const moreButton = <IconButton
+    theme={theme}
+    testID={`design-card-more-${design.key}-${design.slug}`}
+    icon="Ellipsis"
+    size="sm"
+    compact={compact}
+    label={t("ui.moreTitle", { title })}
     onPress={() => onMore(design)}
-    style={state => {
-      const { pressed, hovered: btnHovered } = hoverable(state);
-      return {
-        width: 28,
-        height: 28,
-        borderRadius: radius.sm,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: pressed || btnHovered ? colors.surface2 : "transparent",
-        opacity: pressed ? 0.75 : 1,
-      };
-    }}>
-    <Icon name="Ellipsis" size={15} color={colors.foregroundMuted} />
-  </Pressable>;
+  />;
   const webHover = Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {};
 
   if (horizontal) {
@@ -348,7 +325,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
       borderColor,
       backgroundColor: hovered ? hoverBg : baseBg,
       overflow: "hidden",
-    }, cardShadow(dark, hovered)]}>
+    }, cardElevation(theme, hovered)]}>
       <Pressable testID={`design-card-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={openLabel}
         onPress={() => onOpen(design)}
         style={state => ({
@@ -365,7 +342,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
           </View>
           {summary ? <Text numberOfLines={1} style={[touch.ignore, { color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }]}>{summary}</Text> : null}
           {boards.length || (design.reportCount ?? 0) > 0 ? <View style={[touch.ignore, { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingTop: 1 }]}>
-            {boards.map(title => <BoardPill key={title} theme={theme} label={title} tone="default" maxWidth={220} />)}
+            {boards.map(boardTitle => <BoardPill key={boardTitle} theme={theme} label={boardTitle} tone="default" maxWidth={220} />)}
             {extra > 0 ? <BoardPill theme={theme} label={t("designGallery.morePages", { count: extra })} tone="muted" /> : null}
             {(design.reportCount ?? 0) > 0 ? <BoardPill theme={theme} label={t("designGallery.hasReport")} tone="accent" /> : null}
           </View> : null}
@@ -376,7 +353,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
             {noteTitle ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, opacity: 0.78 }}>{noteTitle}</Text> : null}
           </View>
           <View style={[touch.through, { flexDirection: "row", alignItems: "center", gap: 6 }]}>
-            <ShareActionButton theme={theme} design={design} sharing={sharing} shareBusy={shareBusy} onShare={onShare} />
+            <ShareActionButton theme={theme} design={design} sharing={sharing} shareBusy={shareBusy} compact={compact} onShare={onShare} />
             {moreButton}
           </View>
         </View>
@@ -391,7 +368,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
     borderColor,
     backgroundColor: hovered ? hoverBg : baseBg,
     overflow: "hidden",
-  }, cardShadow(dark, hovered)]}>
+  }, cardElevation(theme, hovered)]}>
     <Pressable testID={`design-card-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={openLabel}
       onPress={() => onOpen(design)}
       style={state => ({
@@ -399,7 +376,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
         backgroundColor: hoverable(state).pressed ? colors.surface2 : "transparent",
       })} />
     <View style={[touch.through, { paddingHorizontal: pad, paddingTop: pad, paddingBottom: pad - 2, gap: 7 }]}>
-      <View style={[touch.through, { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, paddingRight: 30 }]}>
+      <View style={[touch.through, { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, paddingRight: compact ? 38 : 32 }]}>
         <DesignStatusBadge theme={theme} design={design} onPress={onStatus ? () => onStatus(design) : undefined} />
         {archivedBadge}
         {signals}
@@ -407,7 +384,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
       <Text numberOfLines={dense ? 2 : undefined} style={[touch.ignore, { color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }]}>{title}</Text>
       {summary ? <Text numberOfLines={2} style={[touch.ignore, { color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }]}>{summary}</Text> : null}
       {boards.length || (design.reportCount ?? 0) > 0 ? <View style={[touch.ignore, { flexDirection: "row", flexWrap: "wrap", gap: 5, paddingTop: 2 }]}>
-        {boards.map(title => <BoardPill key={title} theme={theme} label={title} tone="default" maxWidth={dense ? 156 : 220} />)}
+        {boards.map(boardTitle => <BoardPill key={boardTitle} theme={theme} label={boardTitle} tone="default" maxWidth={dense ? 156 : 220} />)}
         {extra > 0 ? <BoardPill theme={theme} label={t("designGallery.morePages", { count: extra })} tone="muted" /> : null}
         {(design.reportCount ?? 0) > 0 ? <BoardPill theme={theme} label={t("designGallery.hasReport")} tone="accent" /> : null}
       </View> : null}
@@ -424,7 +401,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
       minHeight: 40,
     }]}>
       <ProjectMeta theme={theme} poolName={poolName} linked={linked} commentCount={commentCount} time={time} />
-      <ShareActionButton theme={theme} design={design} sharing={sharing} shareBusy={shareBusy} iconOnly={tight} onShare={onShare} />
+      <ShareActionButton theme={theme} design={design} sharing={sharing} shareBusy={shareBusy} iconOnly={tight} compact={compact} onShare={onShare} />
     </View>
     <View style={{ position: "absolute", top: 8, right: 8 }}>{moreButton}</View>
   </View>;
@@ -441,13 +418,14 @@ function reportKindMeta(kind: AttachedReportSummary["kind"]): { label: string; t
 
 export interface DesignGalleryProps {
   theme: PluginTheme;
+  hostId?: string;
   designs: readonly DesignLibraryEntryView[];
   attachedReports?: readonly AttachedReportSummary[];
   poolFilterId: string | null;
   needle: string;
   searchText: string;
   width: number;
-  /** Mirrors Task board/list toggle: `"board"` shows a 3-column kanban on wide viewports when viewing all active designs. */
+  /** Mirrors Task board/list toggle: `"board"` shows a 4-col kanban on >=1080px, 2x2 grid on 760–1079px, single column on narrow phones. */
   layout?: "board" | "list";
   loading?: boolean;
   error?: string | null;
@@ -463,16 +441,17 @@ export interface DesignGalleryProps {
   onOpenReport?(report: AttachedReportSummary, design?: DesignLibraryEntryView): void;
 }
 
-/** The design view inside 项目: supports both a 3-column Kanban board (matching Tasks) and full-width row cards. */
-export function DesignGallery({ theme, designs, attachedReports = [], poolFilterId, needle, searchText, width, layout = "list", loading = false, error = null, sharingKey = null, onRetry, poolNameOf, onOpen, onMore, onShare, onStatus, onCreate, onClearFilters, onOpenReport }: DesignGalleryProps) {
+/** The design view inside 项目: adapts cleanly across 4-col desktop, 2x2 narrow-desktop, and 390px single-column mobile. */
+export function DesignGallery({ theme, hostId = "default", designs, attachedReports = [], poolFilterId, needle, searchText, width, layout = "list", loading = false, error = null, sharingKey = null, onRetry, poolNameOf, onOpen, onMore, onShare, onStatus, onCreate, onClearFilters, onOpenReport }: DesignGalleryProps) {
   const { colors } = theme;
   const dark = isDarkTheme(theme);
+  const resolvedHostId = hostId || "default";
   const toast = useToast();
   const queryClient = useQueryClient();
   const listReports = useRpc(reportListRpc);
   const runReconcile = useRpc(reconcileNowRpc);
   const [reconciling, setReconciling] = useState(false);
-  const reports = useQuery({ queryKey: ["project-notes", "report", "exports"], queryFn: () => listReports({}), retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
+  const reports = useQuery({ queryKey: queryKeys.reportExports(resolvedHostId), queryFn: () => listReports({}), retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
   const serving = (reports.data?.exports ?? []).filter(record => record.status === "serving" && record.scope === "design" && record.designSlug);
   const [statusFilter, setStatusFilter] = useState<DesignGalleryStatus>("all");
   const handleReconcile = async () => {
@@ -480,11 +459,7 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     setReconciling(true);
     try {
       const report = await runReconcile({ scope: "all", dryRun: false });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "dashboard"] }),
-      ]);
+      await invalidateProjectNotesQueries(queryClient, resolvedHostId, { includeDesigns: true });
       toast.show(
         report.changedCount > 0
           ? t("designGallery.reconcileDone", { count: report.changedCount })
@@ -492,7 +467,7 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
         { variant: "success" },
       );
     } catch (failure) {
-      toast.show(t("designGallery.reconcileFailed", { message: failure instanceof Error ? failure.message : String(failure) }), { variant: "error" });
+      toast.show(t("designGallery.reconcileFailed", { message: errorMessage(failure) }), { variant: "error" });
     } finally {
       setReconciling(false);
     }
@@ -552,7 +527,9 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     else if (owner) onOpen(owner);
   };
 
-  const kanbanActive = layout === "board" && (width === 0 || width >= BOARD_MIN_WIDTH) && statusFilter === "all" && visibleDesigns.length > 0;
+  const isNarrowPhone = width > 0 && width < BOARD_TWO_COL_MIN_WIDTH;
+  const kanbanActive = layout === "board" && (width === 0 || width >= BOARD_TWO_COL_MIN_WIDTH) && statusFilter === "all" && visibleDesigns.length > 0;
+  const kanbanTwoCol = kanbanActive && width > 0 && width < BOARD_FOUR_COL_MIN_WIDTH;
   const horizontalList = !kanbanActive && width >= HORIZONTAL_LIST_MIN_WIDTH;
   const kanbanColumns: Array<{
     id: DesignBoardColumnId;
@@ -591,11 +568,11 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
       items: visibleDesigns.filter(design => designLifecycleOf(design) === "delivered"),
     },
   ];
-  const tightKanban = kanbanActive && width > 0 && width < 1020;
+  const tightKanban = kanbanActive && !kanbanTwoCol && width > 0 && width < 1200;
   const renderCard = (design: DesignLibraryEntryView, options: { dense?: boolean; horizontal?: boolean } = {}) =>
     <GalleryCard key={`${design.key}/${design.slug}`} theme={theme} design={design} poolName={poolNameOf(design)}
       sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`}
-      dense={options.dense} tight={Boolean(options.dense && tightKanban)} horizontal={options.horizontal}
+      dense={options.dense} tight={Boolean(options.dense && tightKanban)} horizontal={options.horizontal} compact={isNarrowPhone}
       onOpen={onOpen} onMore={onMore} onShare={onShare} onStatus={onStatus} />;
 
   const renderStatusTab = (item: { value: DesignGalleryStatus; label: string; tone?: Tone; icon?: string }) => {
@@ -607,11 +584,12 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     const textTone = tinted ? toneColor(theme, tone, "text") : colors.foreground;
     return <Pressable key={item.value} accessibilityRole="tab" accessibilityLabel={`${item.label} ${count}`} accessibilityState={{ selected }}
       aria-selected={selected} testID={`design-status-${item.value}`} onPress={() => setStatusFilter(item.value)}
-      hitSlop={{ top: 4, bottom: 4 }}
+      hitSlop={isNarrowPhone ? { top: 6, bottom: 6 } : { top: 4, bottom: 4 }}
       style={state => {
         const { pressed, hovered } = hoverable(state);
         return {
-          minHeight: width > 0 && width < BOARD_MIN_WIDTH ? 32 : 30,
+          flexShrink: 0,
+          minHeight: isNarrowPhone ? control.compactSm : 30,
           paddingHorizontal: 10,
           flexDirection: "row",
           alignItems: "center",
@@ -628,12 +606,13 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
         };
       }}>
       {item.icon
-        ? <Icon name={item.icon} size={12} color={selected ? (tinted ? markColor : colors.foreground) : colors.foregroundMuted} />
+        ? <Icon name={item.icon} size={iconSize.sm} color={selected ? (tinted ? markColor : colors.foreground) : colors.foregroundMuted} />
         : item.value !== "all"
           ? <StatusDot theme={theme} tone={tone} size={6} />
           : null}
-      <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "500" }}>{item.label}</Text>
+      <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "500" }}>{item.label}</Text>
       <Text style={{
+        ...NO_WRAP_LABEL,
         color: selected ? (tinted ? textTone : colors.foreground) : colors.foregroundMuted,
         fontSize: fontSize.meta,
         fontWeight: selected ? "600" : "500",
@@ -643,89 +622,122 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
     </Pressable>;
   };
 
+  const renderKanbanLane = (col: typeof kanbanColumns[number], innerScroll: boolean) => {
+    const neutral = col.tone === "neutral";
+    const toneMark = neutral ? colors.foregroundMuted : toneColor(theme, col.tone, "mark");
+    const headColor = neutral ? colors.foreground : toneColor(theme, col.tone, "text");
+    const laneBg = neutral
+      ? (dark ? withAlpha(colors.surface1, 0.68) : colors.surface1)
+      : withAlpha(toneMark, dark ? 0.075 : 0.045);
+    const laneBorder = neutral
+      ? withAlpha(colors.border, dark ? 0.85 : 0.85)
+      : withAlpha(toneMark, dark ? 0.24 : 0.18);
+    const countBg = neutral ? colors.surface2 : toneColor(theme, col.tone, "soft");
+    const dashedColor = neutral ? colors.border : withAlpha(toneMark, dark ? 0.34 : 0.28);
+    const laneBody = col.items.length > 0
+      ? col.items.map(design => renderCard(design, { dense: true }))
+      : <View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", gap: 6, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: dashedColor, padding: space.md }}>
+        <Icon name={col.id === "approved" ? "CheckCircle2" : col.id === "in_review" ? "Sparkles" : "LayoutGrid"} size={iconSize.lg} color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.columnEmpty")}</Text>
+      </View>;
+    return <View key={col.id} testID={`design-column-${col.id}`} style={{
+      flex: 1,
+      minWidth: 0,
+      minHeight: 0,
+      borderRadius: radius.lg,
+      borderWidth: hairline,
+      borderColor: laneBorder,
+      backgroundColor: laneBg,
+      paddingTop: space.sm,
+      paddingHorizontal: space.sm,
+      ...(innerScroll ? {} : { paddingBottom: space.sm }),
+    }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minHeight: 34, paddingHorizontal: space.xs, marginBottom: space.sm }}>
+        <DesignColumnGlyph theme={theme} id={col.id} size={iconSize.md} />
+        <Text style={{ ...NO_WRAP_LABEL, color: headColor, fontSize: fontSize.small, fontWeight: "600" }}>{col.label}</Text>
+        <View style={{ flexShrink: 0, minWidth: 22, paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: countBg, alignItems: "center" }}>
+          <Text style={{ ...NO_WRAP_LABEL, color: neutral ? colors.foregroundMuted : headColor, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{col.items.length}</Text>
+        </View>
+        <Spacer />
+        {col.id === "drafting" ? <IconButton theme={theme} icon="Plus" size="sm" label={t("designGallery.createDesign")} onPress={onCreate} /> : null}
+      </View>
+      {innerScroll ? (
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+          contentContainerStyle={{ gap: 10, paddingBottom: space.xl, flexGrow: 1 }}>
+          {laneBody}
+        </ScrollView>
+      ) : (
+        <View style={{ gap: 10 }}>{laneBody}</View>
+      )}
+    </View>;
+  };
+
   if (loading && allDesigns.length === 0 && legacyReports.length === 0) return <View style={{ padding: space.md }}><Skeleton theme={theme} rows={4} /></View>;
   if (error) return <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("designGallery.loadFailed", { message: error })}
     action={onRetry ? { label: t("designGallery.retry"), icon: "RefreshCw", onPress: onRetry } : undefined} /></View>;
 
+  const statusFilterContent = <>
+    {primaryStatuses.map(renderStatusTab)}
+    <View style={{ width: hairline, height: 15, backgroundColor: colors.border, marginHorizontal: 3 }} />
+    {secondaryStatuses.map(renderStatusTab)}
+    <View style={{ width: hairline, height: 15, backgroundColor: colors.border, marginHorizontal: 3 }} />
+    <Pressable testID="design-gallery-reconcile" accessibilityRole="button"
+      accessibilityLabel={t("designGallery.reconcileAction")} disabled={reconciling}
+      hitSlop={isNarrowPhone ? { top: 6, bottom: 6 } : { top: 4, bottom: 4 }}
+      onPress={() => void handleReconcile()}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          flexShrink: 0,
+          minHeight: isNarrowPhone ? control.compactSm : 30,
+          paddingHorizontal: 10,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          borderRadius: radius.full,
+          borderWidth: hairline,
+          borderColor: hovered ? toneColor(theme, "accent", "line") : withAlpha(colors.border, dark ? 0.65 : 0.7),
+          backgroundColor: hovered ? toneColor(theme, "accent", "soft") : "transparent",
+          opacity: reconciling ? 0.55 : pressed ? 0.75 : 1,
+        };
+      }}>
+      <Icon name="RefreshCw" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "500" }}>
+        {reconciling ? t("designGallery.reconcileRunning") : t("designGallery.reconcileAction")}
+      </Text>
+    </Pressable>
+  </>;
+
   return <View style={{ flex: 1, minHeight: 0 }}>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-      style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: withAlpha(colors.border, dark ? 0.8 : 0.75) }}
-      contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingVertical: space.sm }}
-      accessibilityRole="tablist" accessibilityLabel={t("designGallery.statusFilterLabel")}>
-      {primaryStatuses.map(renderStatusTab)}
-      <View style={{ width: hairline, height: 15, backgroundColor: colors.border, marginHorizontal: 3 }} />
-      {secondaryStatuses.map(renderStatusTab)}
-      <View style={{ width: hairline, height: 15, backgroundColor: colors.border, marginHorizontal: 3 }} />
-      <Pressable testID="design-gallery-reconcile" accessibilityRole="button"
-        accessibilityLabel={t("designGallery.reconcileAction")} disabled={reconciling}
-        onPress={() => void handleReconcile()}
-        style={state => {
-          const { pressed, hovered } = hoverable(state);
-          return {
-            minHeight: width > 0 && width < BOARD_MIN_WIDTH ? 32 : 30,
-            paddingHorizontal: 10,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            borderRadius: radius.full,
-            borderWidth: hairline,
-            borderColor: hovered ? toneColor(theme, "accent", "line") : withAlpha(colors.border, dark ? 0.65 : 0.7),
-            backgroundColor: hovered ? toneColor(theme, "accent", "soft") : "transparent",
-            opacity: reconciling ? 0.55 : pressed ? 0.75 : 1,
-          };
-        }}>
-        <Icon name="RefreshCw" size={12} color={toneColor(theme, "accent", "mark")} />
-        <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "500" }}>
-          {reconciling ? t("designGallery.reconcileRunning") : t("designGallery.reconcileAction")}
-        </Text>
-      </Pressable>
-    </ScrollView>
-    {kanbanActive
-      ? <View testID="design-gallery-board" style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.md }}>
-        {kanbanColumns.map(col => {
-          const neutral = col.tone === "neutral";
-          const toneMark = neutral ? colors.foregroundMuted : toneColor(theme, col.tone, "mark");
-          const headColor = neutral ? colors.foreground : toneColor(theme, col.tone, "text");
-          const laneBg = neutral
-            ? (dark ? withAlpha(colors.surface1, 0.68) : colors.surface1)
-            : withAlpha(toneMark, dark ? 0.075 : 0.045);
-          const laneBorder = neutral
-            ? withAlpha(colors.border, dark ? 0.85 : 0.85)
-            : withAlpha(toneMark, dark ? 0.24 : 0.18);
-          const countBg = neutral ? colors.surface2 : toneColor(theme, col.tone, "soft");
-          const dashedColor = neutral ? colors.border : withAlpha(toneMark, dark ? 0.34 : 0.28);
-          return <View key={col.id} testID={`design-column-${col.id}`} style={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: 0,
-            borderRadius: radius.lg,
-            borderWidth: hairline,
-            borderColor: laneBorder,
-            backgroundColor: laneBg,
-            paddingTop: space.sm,
-            paddingHorizontal: space.sm,
-          }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minHeight: 34, paddingHorizontal: space.xs, marginBottom: space.sm }}>
-              <DesignColumnGlyph theme={theme} id={col.id} size={14} />
-              <Text numberOfLines={1} style={{ color: headColor, fontSize: fontSize.small, fontWeight: "600" }}>{col.label}</Text>
-              <View style={{ minWidth: 22, paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: countBg, alignItems: "center" }}>
-                <Text style={{ color: neutral ? colors.foregroundMuted : headColor, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{col.items.length}</Text>
-              </View>
-              <Spacer />
-              {col.id === "drafting" ? <IconButton theme={theme} icon="Plus" size="sm" label={t("designGallery.createDesign")} onPress={onCreate} /> : null}
-            </View>
-            <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-              contentContainerStyle={{ gap: 10, paddingBottom: space.xl, flexGrow: 1 }}>
-              {col.items.length > 0
-                ? col.items.map(design => renderCard(design, { dense: true }))
-                : <View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", gap: 6, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: dashedColor, padding: space.md }}>
-                  <Icon name={col.id === "approved" ? "CheckCircle2" : col.id === "in_review" ? "Sparkles" : "LayoutGrid"} size={16} color={colors.foregroundMuted} />
-                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.columnEmpty")}</Text>
-                </View>}
-            </ScrollView>
-          </View>;
-        })}
+    {isNarrowPhone ? (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+        style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: withAlpha(colors.border, dark ? 0.8 : 0.75) }}
+        contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingVertical: space.sm }}
+        accessibilityRole="tablist" accessibilityLabel={t("designGallery.statusFilterLabel")}>
+        {statusFilterContent}
+      </ScrollView>
+    ) : (
+      <View
+        style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: withAlpha(colors.border, dark ? 0.8 : 0.75) }}
+        accessibilityRole="tablist" accessibilityLabel={t("designGallery.statusFilterLabel")}>
+        {statusFilterContent}
       </View>
+    )}
+    {kanbanActive
+      ? kanbanTwoCol
+        ? <ScrollView testID="design-gallery-board" style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.md, gap: space.md, paddingBottom: space.xxl }}>
+          <View style={{ flexDirection: "row", gap: space.md, alignItems: "flex-start" }}>
+            {renderKanbanLane(kanbanColumns[0]!, false)}
+            {renderKanbanLane(kanbanColumns[1]!, false)}
+          </View>
+          <View style={{ flexDirection: "row", gap: space.md, alignItems: "flex-start" }}>
+            {renderKanbanLane(kanbanColumns[2]!, false)}
+            {renderKanbanLane(kanbanColumns[3]!, false)}
+          </View>
+        </ScrollView>
+        : <View testID="design-gallery-board" style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.md }}>
+          {kanbanColumns.map(col => renderKanbanLane(col, true))}
+        </View>
       : <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xxl, flexGrow: 1 }}>
       {allDesigns.length === 0 && legacyReports.length === 0
         ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="LayoutGrid" tone="accent" title={t("designGallery.emptyTitle")}
@@ -750,27 +762,27 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
                   style={state => {
                     const { pressed, hovered } = hoverable(state);
                     return [{
-                      flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.md + 2, paddingVertical: space.md,
+                      width: "100%", flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.md + 2, paddingVertical: space.md,
                       borderRadius: radius.lg, borderWidth: hairline,
                       borderColor: hovered ? withAlpha(colors.foreground, dark ? 0.2 : 0.16) : colors.border,
                       backgroundColor: pressed ? colors.surface2 : hovered ? (dark ? colors.surface2 : colors.surface0) : (dark ? colors.surface1 : colors.surface0),
-                    }, cardShadow(dark, Boolean(hovered))];
+                    }, cardElevation(theme, Boolean(hovered))];
                   }}>
-                  <View style={{ width: 34, height: 34, borderRadius: radius.md, backgroundColor: toneColor(theme, kind.tone, "soft"), alignItems: "center", justifyContent: "center" }}>
-                    <Icon name="FileText" size={16} color={kind.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, kind.tone, "mark")} />
+                  <View style={{ width: 34, height: 34, flexShrink: 0, borderRadius: radius.md, backgroundColor: toneColor(theme, kind.tone, "soft"), alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="FileText" size={iconSize.lg} color={kind.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, kind.tone, "mark")} />
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{reportTitle}</Text>
-                      <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: toneColor(theme, kind.tone, "soft") }}>
-                        <Text style={{ color: kind.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, kind.tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{kind.label}</Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{reportTitle}</Text>
+                      <View style={{ flexShrink: 0, paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: toneColor(theme, kind.tone, "soft") }}>
+                        <Text style={{ ...NO_WRAP_LABEL, color: kind.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, kind.tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{kind.label}</Text>
                       </View>
                     </View>
                     <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
                       {t("designGallery.reportFrom", { title: reportDesignTitle })}{reportTime ? ` · ${reportTime}` : ""}
                     </Text>
                   </View>
-                  <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} />
+                  <Icon name="ChevronRight" size={iconSize.lg} color={colors.foregroundMuted} />
                 </Pressable>;
               })}
               {visibleReportDesigns.map(design => renderCard(design, { horizontal: horizontalList }))}

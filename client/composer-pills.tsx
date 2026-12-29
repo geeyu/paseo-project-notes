@@ -9,26 +9,11 @@ import { writePromptCache } from "./composer-cache";
 import { onComposerNotice, showComposerNotice } from "./composer-notice";
 import type { AgentDirectory, AgentLite } from "./agent-directory";
 import type { QuickStore } from "./quick-store";
-import { createQuickPills } from "./quick-pills";
+import { createQuickPills, DEFAULT_QUICK_PILL_ICONS } from "./quick-pills";
 import { composerSearchRpc } from "../shared/composer";
 import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
-
-/** Pick the light or the dark shade of a mark for the composer's ground, by the same contrast rule as the kit. */
-function markColor(surface: string, light: string, dark: string): string {
-  const short = /^#([a-f\d])([a-f\d])([a-f\d])$/i.exec(surface);
-  const hex = short ? short.slice(1).map(part => part + part).join("") : /^#([a-f\d]{6})(?:[a-f\d]{2})?$/i.exec(surface)?.[1];
-  if (!hex) return light;
-  const [r, g, b] = [0, 2, 4].map(offset => { const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
-  const luminance = 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-  return 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 ? dark : light;
-}
-/** The kit's violet (prompts) and amber (waits for something) marks. */
-const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"];
-const mark = (name: string, colors: [string, string]) => function PillMark({ theme, size }: PluginButtonIconProps) {
-  return <Icon name={name} color={markColor(theme.colors.surface0, colors[0], colors[1])} size={size} />;
-};
 
 /** The prompt library's non-empty signal, shared by every agent and read once per client until it changes. */
 interface PromptProbe {
@@ -40,14 +25,13 @@ const promptProbes = new WeakMap<object, PromptProbe>();
 
 /**
  * Composer pills: 「指令」 (`note-prompts`) on every agent, then the quick prompts (`quick-*` / `quick-menu`).
- * Top-right header slot is owned solely by `project-notes-hub` in `paseo-native-hooks.tsx`; designs are accessed
- * directly from the right-split Space Cockpit and the 1-line chat footer backlinks bar.
+ * Uses Paseo-native monochrome icons and folds quick prompts into a single compact menu pill on narrow viewports (< 1024px).
  */
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
   const { directory, quick: store } = services;
   const activeToasts = new Set<(message: string) => void>();
   let stopNotice: (() => void) | null = null;
-  function PromptIcon({ theme, size }: PluginButtonIconProps) {
+  function PromptIcon({ theme, size, color }: PluginButtonIconProps) {
     useI18n();
     const toast = useToast();
     const showRef = useRef(toast.show);
@@ -69,7 +53,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
         }
       };
     }, []);
-    return <Icon name="Terminal" color={markColor(theme.colors.surface0, VIOLET[0], VIOLET[1])} size={size} />;
+    return <Icon name="Terminal" color={color ?? theme.colors.foregroundMuted} size={size} />;
   }
   // One stable fill form per prompt: the prompt picker opened on it.
   const forms = new Map<string, ComponentType<PluginButtonContentProps>>();
@@ -90,7 +74,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     openManager: () => client.openScreen({ screenId: "notes", params: { view: "quick" } }),
     fill,
     openFill: (agentId, entry) => client.openScreen({ screenId: "prompts", params: { agentId, projectId: entry.projectId, itemId: entry.itemId } }),
-    icons: { send: mark("Zap", VIOLET), ask: mark("Zap", AMBER), fill: mark("Braces", VIOLET) },
+    icons: DEFAULT_QUICK_PILL_ICONS,
   });
   // Paseo's pill row is one line that neither wraps nor scrolls: separate one-tap pills would squeeze every plugin's
   // label to a letter on a phone, and on a window under 1024 px with the sidebar (a 900 px window leaves the composer

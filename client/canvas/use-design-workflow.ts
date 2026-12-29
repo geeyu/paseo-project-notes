@@ -2,6 +2,7 @@ import { copyText } from "@getpaseo/plugin/client/ui";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
 import { starterDraftPrompt } from "../../shared/canvas/view";
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
+import { sendAgentQueued, type QueuedAgentHost } from "../design-canvas-api";
 import type { CallRpc } from "./types";
 import {
   approveDesignRpc,
@@ -15,35 +16,8 @@ import {
 
 export type WorkflowTranslate = (key: string, values?: Record<string, string | number>) => string;
 
-export interface PaseoAgentSender {
-  agents: {
-    ref(id: string): {
-      send(text: string, options?: { activeTurnBehavior?: "queue" | "interrupt" | "steer" }): Promise<void>;
-    };
-  };
-}
-
-const QUEUE_UNSUPPORTED_RE =
-  /activeTurnBehavior|sourceAgentId|nonAgentMessageQueue|queue a message|Update the Paseo host|unrecognized|unknown\s+(?:key|option|field|param)|invalid\s+(?:option|argument|param)|unsupported|too many arguments|expected\s+1\s+argument/i;
-
-/**
- * Sends a prompt to an agent queued behind any running turn, falling back safely to the
- * single-argument `send(text)` signature on older Paseo host runtimes.
- */
-export async function sendAgentQueued(
-  paseo: PaseoAgentSender,
-  agentId: string,
-  text: string,
-): Promise<void> {
-  const ref = paseo.agents.ref(agentId);
-  try {
-    await ref.send(text, { activeTurnBehavior: "queue" });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error ?? "");
-    if (!QUEUE_UNSUPPORTED_RE.test(message)) throw error;
-    await ref.send(text);
-  }
-}
+export type PaseoAgentSender = QueuedAgentHost;
+export { sendAgentQueued };
 
 /** Shared status pill text for both desktop and mobile canvas workbenches. */
 export function formatWorkflowStatusLabel(

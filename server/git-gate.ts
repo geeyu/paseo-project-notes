@@ -15,14 +15,6 @@ export const GIT_GATE_TIMEOUT_MS = 8_000;
 const GIT_MAX_BUFFER_BYTES = 1024 * 1024;
 const PASEO_LOOKUP_TIMEOUT_MS = 2_500;
 
-/**
- * Compatibility export (no-op): working-tree cleanliness is always probed fresh via `git status`
- * because POSIX `stat(cwd)` does not observe in-place tracked edits or subdirectory writes.
- */
-export function invalidateGitCleanCache(_cwd?: string): void {
-  // Intentionally no-op: never cache clean results across calls.
-}
-
 function isStrictParentDir(parentDir: string, childDir: string): boolean {
   const rel = path.relative(parentDir, childDir);
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);

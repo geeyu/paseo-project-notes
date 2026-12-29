@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import {
   INBOX_PROJECT_ID,
@@ -20,7 +20,7 @@ import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import { EditorForm, editorFor, type Editor } from "./editor";
 import { useI18n } from "./i18n-client";
-import { Badge, Banner, Button, fontSize, hairline, space, toneColor } from "./kit";
+import { Badge, Banner, Button, errorMessage, fontSize, hairline, iconSize, space, toneColor } from "./kit";
 import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 
 type WorkType = NonNullable<NoteFields["workType"]>;
@@ -67,13 +67,6 @@ export interface TaskCreateSheetProps {
   onOpenAgent?: (agentId: string) => void;
   onOpenWorkspace?: (workspaceId: string) => void;
 }
-
-type CompatEditorFormProps = Parameters<typeof EditorForm>[0] & {
-  submitLabel?: string;
-  startLabel?: string;
-};
-
-const CompatEditorForm = EditorForm as ComponentType<CompatEditorFormProps>;
 
 let sheetReqSeq = 0;
 function nextRequestId(prefix: string): string {
@@ -412,7 +405,7 @@ export function TaskCreateSheet({
       onClose();
     } catch (err) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : t("board.operationFailed"));
+        setError(errorMessage(err, t("board.operationFailed")));
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -497,7 +490,7 @@ export function TaskCreateSheet({
       onClose();
     } catch (err) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : t("launchUi.requestFailed"));
+        setError(errorMessage(err, t("launchUi.requestFailed")));
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -533,7 +526,7 @@ export function TaskCreateSheet({
                 backgroundColor: toneColor(theme, "accent", "soft"),
               }}
             >
-              <Icon name="GitBranch" size={14} color={toneColor(theme, "accent", "mark")} />
+              <Icon name="GitBranch" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
               <Text
                 numberOfLines={1}
                 style={{
@@ -561,7 +554,7 @@ export function TaskCreateSheet({
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-                <Icon name="Sparkles" size={14} color={toneColor(theme, "info", "mark")} />
+                <Icon name="Sparkles" size={iconSize.md} color={toneColor(theme, "info", "mark")} />
                 <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18 }}>
                   {t("cockpit.spinoffContextBanner")}
                 </Text>
@@ -601,12 +594,12 @@ export function TaskCreateSheet({
                 }
               />
               <View style={{ marginTop: space.sm, alignItems: "flex-end" }}>
-                <Button theme={theme} label={t("cockpit.close")} variant="secondary" onPress={onClose} />
+                <Button theme={theme} label={t("cockpit.close")} variant="secondary" compact={compact} onPress={onClose} />
               </View>
             </View>
           ) : (
             <SheetQueryBoundary>
-              <CompatEditorForm
+              <EditorForm
                 key={`${mode}-${openKey}-${editingItem?.id ?? "new"}`}
                 theme={theme}
                 hostId={hostId}

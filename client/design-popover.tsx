@@ -1,8 +1,8 @@
 import type { PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { isRawInternalId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
@@ -13,26 +13,45 @@ import { ancestorChain } from "../shared/tree";
 import { NoteFiles } from "./files";
 import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
-import { DesktopDesignModalShell, portal, useEscape } from "./design-modal-shell";
+import { OverlayModalShell } from "./design-modal-shell";
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
-import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, IconButton, Spacer, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard } from "./primitives/task-snapshot-card";
 import { StatusSegmented, type Status } from "./primitives/task-status";
 import { queryKeys } from "./queries/keys";
+import { resolveHostId } from "./primitives/host-bridge";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
 
-/** One big dialog for the current Space: composer pill and chat footer ask this dialog to open a design or a task. */
+/** One big dialog for the current Space: composer pill, chat footer, and cockpit ask this dialog to open a design or a task. */
 type DialogRequest =
   | { kind: "design" | "task"; itemId: string; agentId?: string; seq: number }
   | { kind: "latest-design"; workspaceId: string; itemId?: string; agentId?: string; seq: number };
+type DialogHostRegistration = { agentId: string; workspaceId: string | null };
+type DialogTarget = { kind?: "design" | "task" | "latest-design"; agentId?: string; workspaceId?: string };
 let request: DialogRequest | null = null;
 let seq = 0;
-const listeners = new Set<() => void>();
-const emit = () => { for (const listener of listeners) listener(); };
-export function hasSpaceDialogHost(): boolean { return listeners.size > 0; }
+const listeners = new Map<() => void, DialogHostRegistration>();
+const emit = () => { for (const listener of [...listeners.keys()]) listener(); };
+
+function matchesDialogHost(host: DialogHostRegistration, target: DialogTarget): boolean {
+  if (target.kind === "latest-design") {
+    if (target.agentId) return target.agentId === host.agentId;
+    return !target.workspaceId || !host.workspaceId || target.workspaceId === host.workspaceId;
+  }
+  return !target.agentId || target.agentId === host.agentId;
+}
+
+export function hasSpaceDialogHost(target?: DialogTarget): boolean {
+  if (listeners.size === 0) return false;
+  if (!target) return true;
+  for (const reg of listeners.values()) {
+    if (matchesDialogHost(reg, target)) return true;
+  }
+  return false;
+}
 export function openDesignDialog(itemId: string, agentId?: string) { request = { kind: "design", itemId, ...(agentId ? { agentId } : {}), seq: ++seq }; emit(); }
 /** The header button's one-step path: opens the newest design belonging to this Space or its bound task (never another Space's). */
 export function openLatestDesignDialog(workspaceId: string, agentId?: string, itemId?: string) {
@@ -42,15 +61,15 @@ export function openLatestDesignDialog(workspaceId: string, agentId?: string, it
 export function openTaskDialog(itemId: string, agentId?: string) { request = { kind: "task", itemId, ...(agentId ? { agentId } : {}), seq: ++seq }; emit(); }
 export function closeDesignDialog() { request = null; emit(); }
 export function closeOwnerDialog(agentId: string) { if (request?.agentId === agentId) closeDesignDialog(); }
-function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 export function useSpaceDialog(agentId: string, workspaceId?: string | null): DialogRequest | null {
+  const normalizedWorkspaceId = workspaceId ?? null;
+  const subscribe = useCallback((listener: () => void) => {
+    listeners.set(listener, { agentId, workspaceId: normalizedWorkspaceId });
+    return () => { listeners.delete(listener); };
+  }, [agentId, normalizedWorkspaceId]);
   return useSyncExternalStore(subscribe, () => {
     if (!request) return null;
-    if (request.kind === "latest-design") {
-      if (request.agentId) return request.agentId === agentId ? request : null;
-      return !request.workspaceId || !workspaceId || request.workspaceId === workspaceId ? request : null;
-    }
-    return !request.agentId || request.agentId === agentId ? request : null;
+    return matchesDialogHost({ agentId, workspaceId: normalizedWorkspaceId }, request) ? request : null;
   }, () => null);
 }
 
@@ -90,8 +109,9 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
 
 function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
+  const hostId = resolveHostId(host);
   const query = useQuery({
-    queryKey: ["project-notes", "design-library", "list", host?.id ?? "", mode, mode === "latest" ? (workspaceId ?? "") : ""],
+    queryKey: queryKeys.designLibrary(hostId, `${mode}:${mode === "latest" ? (workspaceId ?? "") : (itemId ?? "")}`),
     queryFn: () => callRpc(designLibraryListRpc, mode === "latest" ? { filter: "designs", ...(workspaceId ? { workspaceId } : {}) } : {}),
     staleTime: 10_000,
     refetchOnWindowFocus: false,
@@ -124,86 +144,196 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
   const frame = fill ? { flex: 1, minHeight: 0 } : { height: Math.min(layout.compact ? 420 : 520, 560), flexShrink: 0 };
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
   const closeDialog = onClose ?? close;
-  const dismiss = singleLayer ? (
-    <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.close")} onPress={close} hitSlop={8} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-      <Icon name="X" size={18} color={colors.foreground} />
-    </Pressable>
-  ) : null;
-  const desktopHeader = singleLayer ? null : (
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, minHeight: 44, paddingHorizontal: 12, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
-      {onToggleFullscreen ? <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? t("spacePanelUi.exitFullscreen") : t("spacePanelUi.fullscreen")} onPress={onToggleFullscreen} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
-        <Icon name={fullscreen ? "Minimize2" : "Maximize2"} size={15} color={colors.foregroundMuted} />
-      </Pressable> : null}
-      <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDialog} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
-        <Icon name="X" size={16} color={colors.foregroundMuted} />
-      </Pressable>
+
+  // Always render a safe dismissible bar for loading/error/empty/picker views — especially on singleLayer where the outer modal shell is bare.
+  const renderSafeBar = (options?: { title?: string; onBack?: () => void }) => (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.xs,
+        minHeight: 44,
+        paddingHorizontal: space.md,
+        borderBottomWidth: hairline,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface0,
+      }}
+    >
+      {options?.onBack ? (
+        <IconButton
+          theme={theme}
+          icon="ArrowLeft"
+          compact={singleLayer}
+          size="sm"
+          label={t("designLibrary.close")}
+          onPress={options.onBack}
+        />
+      ) : null}
+      {options?.title ? (
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
+          {options.title}
+        </Text>
+      ) : (
+        <Spacer />
+      )}
+      {!singleLayer && onToggleFullscreen ? (
+        <IconButton
+          theme={theme}
+          icon={fullscreen ? "Minimize2" : "Maximize2"}
+          size="sm"
+          label={fullscreen ? t("spacePanelUi.exitFullscreen") : t("spacePanelUi.fullscreen")}
+          onPress={onToggleFullscreen}
+        />
+      ) : null}
+      <IconButton
+        theme={theme}
+        icon="X"
+        compact={singleLayer}
+        size="sm"
+        label={t("spacePanelUi.close")}
+        onPress={closeDialog}
+      />
     </View>
   );
-  if (query.isPending) return <View style={[frame, { flex: 1 }]}>
-    {desktopHeader}
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}><ActivityIndicator color={colors.foregroundMuted} /></View>
-  </View>;
-  if (query.isError) return <View style={[frame, { flex: 1 }]}>
-    {desktopHeader}
-    <View style={{ padding: space.md, gap: space.sm }}>
-      {dismiss}
-      <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: query.error instanceof Error ? query.error.message : String(query.error) })} />
-    </View>
-  </View>;
-  if (!entry) return <View style={[frame, { flex: 1 }]}>
-    {desktopHeader}
-    <View style={{ padding: space.lg, gap: space.md, alignItems: "flex-start" }}>
-      {dismiss ? <View style={{ alignSelf: "flex-end" }}>{dismiss}</View> : null}
-      <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t(mode === "latest" && !itemId ? "designLibrary.noSpaceDesignTitle" : "designLibrary.noTaskDesignTitle")}</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t(mode === "latest" && !itemId ? "designLibrary.noSpaceDesignBody" : "designLibrary.noTaskDesignBody")}</Text>
-      {openScreen ? <Button theme={theme} label={t("designLibrary.openLibrary")} icon="Library" size="sm" onPress={() => { close(); openScreen({ screenId: "notes", params: mode === "latest" ? { view: "design" } : { view: "design", itemId: itemId ?? "" } }); }} /> : null}
-    </View>
-  </View>;
-  const canSwitch = linked.length > 1;
-  if (picking) return <View style={frame}>
-    {desktopHeader}
-    <ScrollView contentContainerStyle={{ padding: space.md, gap: space.xs }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, marginBottom: space.xs }}>
-        <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.switchDesign")}</Text>
-        {singleLayer ? <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.close")} onPress={() => setPicking(false)} hitSlop={8} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-          <Icon name="X" size={16} color={colors.foregroundMuted} />
-        </Pressable> : null}
+
+  if (query.isPending) {
+    return (
+      <View style={[frame, { flex: 1 }]}>
+        {renderSafeBar()}
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+          <ActivityIndicator color={colors.foregroundMuted} />
+        </View>
       </View>
-      {linked.map(design => {
-        const id = `${design.key}/${design.slug}`;
-        const active = entry !== null && id === `${entry.key}/${entry.slug}`;
-        const title = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
-        const subtitleLabel = sanitizeDisplayTitle(design.folderTitle) ?? (isRawInternalId(design.key) ? null : design.key);
-        return <Pressable key={id} accessibilityRole="button" accessibilityLabel={title} onPress={() => { setPickedSlug(id); setPicking(false); }}
-          style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: 10, borderRadius: radius.md, borderWidth: hairline, borderColor: active ? colors.accent : colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-          <Icon name="Palette" size={16} color={toneColor(theme, "accent", "mark")} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{title}</Text>
-            {subtitleLabel ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-              {subtitleLabel}
-              {design.artboardRefs?.length ? ` · ${design.artboardRefs.length}` : ""}
-            </Text> : null}
-          </View>
-          {active ? <Icon name="Check" size={16} color={toneColor(theme, "accent", "mark")} /> : null}
-        </Pressable>;
-      })}
-    </ScrollView>
-  </View>;
+    );
+  }
+  if (query.isError) {
+    return (
+      <View style={[frame, { flex: 1 }]}>
+        {renderSafeBar()}
+        <View style={{ padding: space.md, gap: space.sm }}>
+          <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error) })} />
+        </View>
+      </View>
+    );
+  }
+  if (!entry) {
+    return (
+      <View style={[frame, { flex: 1 }]}>
+        {renderSafeBar()}
+        <View style={{ padding: space.lg, gap: space.md, alignItems: "flex-start" }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>
+            {t(mode === "latest" && !itemId ? "designLibrary.noSpaceDesignTitle" : "designLibrary.noTaskDesignTitle")}
+          </Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>
+            {t(mode === "latest" && !itemId ? "designLibrary.noSpaceDesignBody" : "designLibrary.noTaskDesignBody")}
+          </Text>
+          {openScreen ? (
+            <Button
+              theme={theme}
+              compact={singleLayer}
+              label={t("designLibrary.openLibrary")}
+              icon="Library"
+              size="sm"
+              onPress={() => {
+                closeDialog();
+                openScreen({ screenId: "notes", params: mode === "latest" ? { view: "design" } : { view: "design", itemId: itemId ?? "" } });
+              }}
+            />
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+  const canSwitch = linked.length > 1;
+  if (picking) {
+    return (
+      <View style={frame}>
+        {renderSafeBar({ title: t("designLibrary.switchDesign"), onBack: () => setPicking(false) })}
+        <ScrollView contentContainerStyle={{ padding: space.md, gap: space.xs }}>
+          {linked.map(design => {
+            const id = `${design.key}/${design.slug}`;
+            const active = entry !== null && id === `${entry.key}/${entry.slug}`;
+            const title = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
+            const subtitleLabel = sanitizeDisplayTitle(design.folderTitle) ?? (isRawInternalId(design.key) ? null : design.key);
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityLabel={title}
+                onPress={() => { setPickedSlug(id); setPicking(false); }}
+                hitSlop={singleLayer ? { top: 4, bottom: 4 } : undefined}
+                style={state => {
+                  const { pressed, hovered } = hoverable(state);
+                  return {
+                    minHeight: singleLayer ? control.compactMd : control.md,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.sm,
+                    paddingHorizontal: space.md,
+                    paddingVertical: space.sm,
+                    borderRadius: radius.md,
+                    borderWidth: hairline,
+                    borderColor: active ? colors.accent : colors.border,
+                    backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                  };
+                }}
+              >
+                <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{title}</Text>
+                  {subtitleLabel ? (
+                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+                      {subtitleLabel}
+                      {design.artboardRefs?.length ? ` · ${design.artboardRefs.length}` : ""}
+                    </Text>
+                  ) : null}
+                </View>
+                {active ? <Icon name="Check" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} /> : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
+  }
   const switchLabel = t("designLibrary.switchDesign");
-  return <View style={frame}>
-    {!singleLayer && canSwitch ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: 10, minHeight: 34, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
-      <Pressable accessibilityRole="button" accessibilityLabel={switchLabel} onPress={() => setPicking(true)} hitSlop={8} style={{ minHeight: 40, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 4 }}>
-        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{switchLabel}</Text>
-        <Icon name="ChevronDown" size={15} color={toneColor(theme, "accent", "mark")} />
-      </Pressable>
-    </View> : null}
-    <View style={{ flex: 1, minHeight: 0 }}>
-      <DesignCanvasView theme={theme} entry={entry} currentAgentId={currentAgentId} openAgent={openAgent} onEscape={close} compact={singleLayer} onClose={closeDialog} dialog={fill} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} rpc={rpc} onSwitchDesign={canSwitch ? () => setPicking(true) : undefined} />
+  return (
+    <View style={frame}>
+      {!singleLayer && canSwitch ? (
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: space.sm + 2, minHeight: 36, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
+          <Button
+            theme={theme}
+            size="sm"
+            variant="ghost"
+            tone="accent"
+            icon="ChevronDown"
+            label={switchLabel}
+            onPress={() => setPicking(true)}
+          />
+        </View>
+      ) : null}
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <DesignCanvasView
+          theme={theme}
+          hostId={hostId}
+          entry={entry}
+          currentAgentId={currentAgentId}
+          openAgent={openAgent}
+          onEscape={closeDialog}
+          compact={singleLayer}
+          onClose={closeDialog}
+          dialog={fill}
+          fullscreen={fullscreen}
+          onToggleFullscreen={onToggleFullscreen}
+          rpc={rpc}
+          onSwitchDesign={canSwitch ? () => setPicking(true) : undefined}
+        />
+      </View>
     </View>
-  </View>;
+  );
 }
 
-/** Single-layer full-screen modal on native/compact; large centered dialog on desktop web. */
+/** Single-layer full-screen modal on native/compact; large centered canvas modal on desktop web via OverlayModalShell. */
 export function DesignDialog({ theme, host, layout, itemId, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, rpc }: PluginHostProps & {
   itemId?: string;
   mode?: "design" | "latest";
@@ -214,119 +344,54 @@ export function DesignDialog({ theme, host, layout, itemId, mode = "design", wor
   rpc?: CallRpc;
 }) {
   useI18n({ full: true });
-  const colors = theme.colors;
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
-  useEscape(closeDesignDialog, singleLayer && Platform.OS === "web");
   const [fullscreen, setFullscreen] = useState(false);
   const toggleFullscreen = () => setFullscreen(value => !value);
-  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} mode={mode} workspaceId={workspaceId} currentAgentId={currentAgentId} close={closeDesignDialog} openScreen={openScreen} openAgent={openAgent} fill fullscreen={fullscreen} onToggleFullscreen={singleLayer ? undefined : toggleFullscreen} onClose={closeDesignDialog} rpc={rpc} />;
-  if (singleLayer) {
-    if (Platform.OS === "web") {
-      return portal(<View {...({ role: "dialog", "aria-modal": "true", "aria-label": t("boot.designTitle") } as object)}
-        style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, backgroundColor: colors.surface0 }}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{body}</SafeAreaView>
-      </View>);
-    }
-    return <RNModal visible animationType="slide" onRequestClose={closeDesignDialog} transparent={false}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{body}</SafeAreaView>
-    </RNModal>;
-  }
-  return <DesktopDesignModalShell theme={theme} title={t("boot.designTitle")} onClose={closeDesignDialog} fullscreen={fullscreen}>{body}</DesktopDesignModalShell>;
+  return (
+    <OverlayModalShell
+      theme={theme}
+      title={t("boot.designTitle")}
+      size="canvas"
+      bare
+      compact={singleLayer}
+      fullscreen={fullscreen}
+      open
+      onClose={closeDesignDialog}
+    >
+      <DesignPopover
+        theme={theme}
+        host={host}
+        layout={layout}
+        itemId={itemId}
+        mode={mode}
+        workspaceId={workspaceId}
+        currentAgentId={currentAgentId}
+        close={closeDesignDialog}
+        openScreen={openScreen}
+        openAgent={openAgent}
+        fill
+        fullscreen={fullscreen}
+        onToggleFullscreen={singleLayer ? undefined : toggleFullscreen}
+        onClose={closeDesignDialog}
+        rpc={rpc}
+      />
+    </OverlayModalShell>
+  );
 }
 
-/** Bottom sheet at 90% of the screen; drag the handle (or tap it) to expand to full height. */
-function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { colors: PluginHostProps["theme"]["colors"]; onClose: () => void; children: ReactNode; fitContent?: boolean }) {
-  const { height: screenHeight } = useWindowDimensions();
-  const screenHeightRef = useRef(screenHeight);
-  screenHeightRef.current = screenHeight;
-  const fitContentRef = useRef(fitContent);
-  fitContentRef.current = fitContent;
-  const [contentHeight, setContentHeight] = useState(0);
-  const HANDLE_HEIGHT = 28;
-  const collapsed = fitContent && contentHeight > 0 ? Math.min(Math.round(screenHeight * 0.9), Math.max(240, Math.round(contentHeight) + HANDLE_HEIGHT)) : Math.round(screenHeight * 0.9);
-  const collapsedRef = useRef(collapsed);
-  collapsedRef.current = collapsed;
-  const [expanded, setExpanded] = useState(false);
-  const expandedRef = useRef(false);
-  const height = useRef(new Animated.Value(collapsed)).current;
-  const currentHeight = useRef(collapsed);
-  const dragFrom = useRef(collapsed);
-  useEffect(() => {
-    const next = expandedRef.current ? screenHeight : collapsed;
-    height.setValue(next);
-    currentHeight.current = next;
-  }, [screenHeight, collapsed, height]);
-  const snap = (toExpanded: boolean) => {
-    expandedRef.current = toExpanded;
-    setExpanded(toExpanded);
-    const target = toExpanded ? screenHeightRef.current : collapsedRef.current;
-    currentHeight.current = target;
-    Animated.spring(height, { toValue: target, useNativeDriver: false, damping: 22, stiffness: 220, mass: 0.8 }).start();
-  };
-  const pan = useRef(PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderTerminationRequest: () => false,
-    onPanResponderGrant: () => { height.stopAnimation(); dragFrom.current = currentHeight.current; },
-    onPanResponderMove: (_event, gesture) => {
-      const fullHeight = screenHeightRef.current;
-      const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
-      const next = Math.max(floor, Math.min(fullHeight, dragFrom.current - gesture.dy));
-      currentHeight.current = next;
-      height.setValue(next);
-    },
-    onPanResponderRelease: (_event, gesture) => {
-      if (Math.abs(gesture.dy) < 6 && Math.abs(gesture.dx) < 6) { snap(!expandedRef.current); return; }
-      const fullHeight = screenHeightRef.current;
-      const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
-      const next = Math.max(floor, Math.min(fullHeight, currentHeight.current));
-      currentHeight.current = next;
-      height.setValue(next);
-      const isFull = next >= fullHeight - 4;
-      expandedRef.current = isFull;
-      setExpanded(isFull);
-    },
-    onPanResponderTerminate: () => {
-      const fullHeight = screenHeightRef.current;
-      const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
-      const next = Math.max(floor, Math.min(fullHeight, currentHeight.current));
-      currentHeight.current = next;
-      height.setValue(next);
-      const isFull = next >= fullHeight - 4;
-      expandedRef.current = isFull;
-      setExpanded(isFull);
-    },
-  })).current;
-  return <RNModal visible transparent animationType="slide" onRequestClose={onClose}>
-    <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.45)" }}>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
-      <Animated.View style={{ height, backgroundColor: colors.surface0, borderTopLeftRadius: expanded ? 0 : 18, borderTopRightRadius: expanded ? 0 : 18, overflow: "hidden" }}>
-        {(() => {
-          const content = <>
-            <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel={t("spacePanelUi.sheetExpandCollapse")} style={{ height: HANDLE_HEIGHT, flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
-              <View style={{ width: 40, height: 4, borderRadius: 2, backgroundColor: colors.border }} />
-              <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose} hitSlop={10} style={{ position: "absolute", right: 6, top: -2, bottom: -2, width: 36, alignItems: "center", justifyContent: "center" }}>
-                <Icon name="X" size={17} color={colors.foregroundMuted} />
-              </Pressable>
-            </View>
-            <View style={fitContent && !expanded ? undefined : { flex: 1, minHeight: 0 }} onLayout={fitContent && !expanded ? event => setContentHeight(event.nativeEvent.layout.height) : undefined}>{children}</View>
-          </>;
-          return expanded
-            ? <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{content}</SafeAreaView>
-            : <View style={{ flex: 1, backgroundColor: colors.surface0 }}>{content}</View>;
-        })()}
-      </Animated.View>
-    </View>
-  </RNModal>;
-}
-
-type TaskDialogProps = PluginHostProps & {
+export type TaskDialogProps = PluginHostProps & {
   itemId: string;
   /** The conversation currently hosting the task dialog; preserves multi-Space dialog ownership on retarget. */
   currentAgentId?: string | null;
   openScreen?(input: PluginOpenScreenInput): void;
-  /** Notifies the hosting footer immediately when status or priority changes succeed. */
+  /** Notifies the hosting surface immediately when status or priority changes succeed. */
   onTaskUpdated?(item: BoardItem): void;
+  /** Optional custom close handler (defaults to `closeDesignDialog` for resident host usage). */
+  onClose?(): void;
+  /** Optional custom breadcrumb navigation handler (defaults to `openTaskDialog`). */
+  onSelectTask?(itemId: string): void;
+  /** Optional custom design opener when clicking a linked design (defaults to `openDesignDialog`). */
+  onOpenDesign?(design: { key: string; slug: string; title: string }): void;
   /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
   rpc?: CallRpc;
 };
@@ -339,7 +404,7 @@ type TaskDialogContextData = {
   fromFallback: boolean;
 };
 
-/** In-place task detail for the current Space: reads focused `readTaskContextRpc` without fetching full boards. */
+/** In-place centered task detail dialog backed by `OverlayModalShell` and focused `readTaskContextRpc`. */
 export function TaskDialog(props: TaskDialogProps) {
   if (props.rpc) return <TaskDialogBody {...props} callRpc={props.rpc} />;
   return <TaskDialogWithHostRpc {...props} />;
@@ -358,13 +423,27 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
   return <TaskDialogBody {...props} callRpc={callRpc} />;
 }
 
-function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScreen, onTaskUpdated, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
+function TaskDialogBody({
+  theme,
+  host,
+  layout,
+  itemId,
+  currentAgentId,
+  openScreen,
+  onTaskUpdated,
+  onClose,
+  onSelectTask,
+  onOpenDesign,
+  callRpc,
+}: TaskDialogProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
-  useEscape(closeDesignDialog, Platform.OS === "web");
   const colors = theme.colors;
+  const closeDialog = onClose ?? closeDesignDialog;
+  const singleLayer = Platform.OS !== "web" || layout.compact === true;
+  const hostId = resolveHostId(host);
 
   const query = useQuery<TaskDialogContextData>({
-    queryKey: queryKeys.taskContext(host.id, itemId),
+    queryKey: queryKeys.taskContext(hostId, itemId),
     queryFn: async () => {
       try {
         const ctx = await callRpc(readTaskContextRpc, { itemId });
@@ -438,7 +517,7 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
       onTaskUpdated?.(updated ?? { ...item, ...patch });
     } catch (failure) {
       if (mountedRef.current) {
-        setActionError(failure instanceof Error && failure.message ? failure.message : t("board.operationFailed"));
+        setActionError(errorMessage(failure, t("board.operationFailed")));
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -455,149 +534,177 @@ function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScree
     void change({ status });
   };
 
-  const native = Platform.OS !== "web";
-  const compactWeb = Boolean(layout.compact && Platform.OS === "web");
-  const header = native ? null : (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, minHeight: 48, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-      <Icon name="NotebookPen" size={16} color={toneColor(theme, "accent", "mark")} />
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
-        {t("board.detail", { kind: t("board.taskNoun") })}
-      </Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} hitSlop={8} style={{ width: compactWeb ? 44 : 32, height: compactWeb ? 44 : 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
-        <Icon name="X" size={16} color={colors.foregroundMuted} />
-      </Pressable>
-    </View>
-  );
-
   const visibleStatuses: readonly Status[] = item?.status === "inbox"
     ? ["inbox", "todo", "doing", "done"]
     : ["todo", "doing", "done"];
 
-  const body = query.isPending ? (
-    <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}>
-      <ActivityIndicator color={colors.foregroundMuted} />
-    </View>
-  ) : !item ? (
-    <View style={{ padding: space.lg }}>
-      <Text style={{ color: colors.foregroundMuted }}>{t("board.readFailed")}</Text>
-    </View>
-  ) : (
-    <View style={{ paddingBottom: space.lg }}>
-      <View style={{ paddingHorizontal: space.lg, paddingTop: native ? space.sm : space.md, paddingBottom: space.md, gap: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-        {ancestors.length > 0 ? (
-          <View style={{ flexDirection: "row", alignItems: "center" }}>
-            <TaskBreadcrumbs
-              ancestors={ancestors.map(a => ({ id: a.id, title: a.title, status: a.status }))}
-              currentTitle={item.title}
-              theme={theme}
-              compact={layout.compact}
-              onSelect={id => openTaskDialog(id, currentAgentId ?? undefined)}
-            />
-          </View>
-        ) : null}
+  const headerActions = openScreen ? (
+    <Button
+      theme={theme}
+      label={t("boot.backToNotesLabel")}
+      icon="ArrowUpRight"
+      size="sm"
+      variant="ghost"
+      compact={singleLayer}
+      onPress={() => {
+        closeDialog();
+        openScreen({ screenId: "notes", params: { itemId } });
+      }}
+    />
+  ) : undefined;
 
-        <Text selectable style={{ color: colors.foreground, fontSize: 18, lineHeight: 25, fontWeight: "600" }}>
-          {item.title}
-        </Text>
-
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-          <StatusSegmented
-            value={item.status}
-            theme={theme}
-            disabled={busy}
-            compact={layout.compact}
-            statuses={visibleStatuses}
-            onChange={onPressStatus}
-          />
-          <Button
-            theme={theme}
-            label={t("ui.priority")}
-            icon="Flag"
-            size="sm"
-            variant={item.priority === "high" ? "primary" : "secondary"}
-            disabled={busy}
-            onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })}
-          />
-          {openScreen ? (
-            <Button
-              theme={theme}
-              label={t("boot.backToNotesLabel")}
-              icon="ArrowUpRight"
-              size="sm"
-              onPress={() => { closeDesignDialog(); openScreen({ screenId: "notes", params: { itemId } }); }}
-            />
-          ) : null}
+  return (
+    <OverlayModalShell
+      theme={theme}
+      size="md"
+      compact={singleLayer}
+      open
+      onClose={closeDialog}
+      icon="ListTodo"
+      title={(singleLayer && item ? sanitizeDisplayTitle(item.title) : null) ?? t("board.detail", { kind: t("board.taskNoun") })}
+      headerActions={headerActions}
+    >
+      {query.isPending ? (
+        <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}>
+          <ActivityIndicator color={colors.foregroundMuted} />
         </View>
+      ) : !item ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("board.readFailed")}</Text>
+      ) : (
+        <View style={{ gap: space.md }}>
+          <View style={{ gap: space.sm, paddingBottom: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+            {ancestors.length > 0 ? (
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <TaskBreadcrumbs
+                  ancestors={ancestors.map(a => ({ id: a.id, title: a.title, status: a.status }))}
+                  currentTitle={item.title}
+                  theme={theme}
+                  compact={singleLayer}
+                  onSelect={id => {
+                    if (onSelectTask) onSelectTask(id);
+                    else openTaskDialog(id, currentAgentId ?? undefined);
+                  }}
+                />
+              </View>
+            ) : null}
 
-        {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
+            <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>
+              {item.title}
+            </Text>
 
-        {confirmDone ? (
-          <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
-            <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
-            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-              <Button theme={theme} label={t("board.cancel")} size="sm" disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+              <StatusSegmented
+                value={item.status}
+                theme={theme}
+                disabled={busy}
+                compact={singleLayer}
+                statuses={visibleStatuses}
+                onChange={onPressStatus}
+              />
               <Button
                 theme={theme}
-                label={t("board.confirmDoneAction")}
-                icon="Check"
+                label={t("ui.priority")}
+                icon="Flag"
                 size="sm"
-                tone="warning"
-                variant="secondary"
-                busy={busy}
-                onPress={() => { setConfirmDone(false); void change({ status: "done" }); }}
-                testID="confirm-done-submit"
+                compact={singleLayer}
+                variant={item.priority === "high" ? "primary" : "secondary"}
+                disabled={busy}
+                onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })}
               />
             </View>
+
+            {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
+
+            {confirmDone ? (
+              <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
+                <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
+                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+                  <Button theme={theme} label={t("board.cancel")} size="sm" compact={singleLayer} disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
+                  <Button
+                    theme={theme}
+                    label={t("board.confirmDoneAction")}
+                    icon="Check"
+                    size="sm"
+                    compact={singleLayer}
+                    tone="warning"
+                    variant="secondary"
+                    busy={busy}
+                    onPress={() => { setConfirmDone(false); void change({ status: "done" }); }}
+                    testID="confirm-done-submit"
+                  />
+                </View>
+              </View>
+            ) : null}
           </View>
-        ) : null}
-      </View>
 
-      <View style={{ padding: space.lg, gap: space.md }}>
-        <TaskSnapshotCard
-          snapshot={item.snapshot}
-          autoSummary={item.autoSummary}
-          designTitles={designTitles}
-          theme={theme}
-          compact={layout.compact}
-        />
-        {item.body ? (
-          <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} />
-        ) : (
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>
-            {t("detail.noBody")}
-          </Text>
-        )}
-        {fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
-      </View>
-    </View>
-  );
-
-  if (Platform.OS === "web") {
-    const scrollBody = <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
-    const panel = (
-      <View
-        {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
-        style={compactWeb
-          ? { width: "100%", height: "100%", overflow: "hidden", borderRadius: 0, backgroundColor: colors.surface0 }
-          : { width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}
-      >
-        {header}
-        {scrollBody}
-      </View>
-    );
-    return portal(
-      <View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: compactWeb ? 0 : 12 }}>
-        {compactWeb ? null : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("spacePanelUi.close")}
-            onPress={closeDesignDialog}
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }}
+          <TaskSnapshotCard
+            snapshot={item.snapshot}
+            autoSummary={item.autoSummary}
+            designTitles={designTitles}
+            theme={theme}
+            compact={singleLayer}
           />
-        )}
-        {panel}
-      </View>,
-    );
-  }
-  return <NativeDesignSheet colors={colors} onClose={closeDesignDialog}><ScrollView style={{ flex: 1 }} nestedScrollEnabled>{body}</ScrollView></NativeDesignSheet>;
+
+          {linkedDesigns.length > 0 ? (
+            <View style={{ gap: space.xs + 2 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                  {t("boot.designTitle")}
+                </Text>
+              </View>
+              <View style={{ gap: space.xs }}>
+                {linkedDesigns.map(design => {
+                  const label = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
+                  return (
+                    <Pressable
+                      key={`${design.key}/${design.slug}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      hitSlop={singleLayer ? { top: 6, bottom: 6 } : 4}
+                      onPress={() => {
+                        if (onOpenDesign) onOpenDesign(design);
+                        else openDesignDialog(item.id, currentAgentId ?? undefined);
+                      }}
+                      style={state => {
+                        const { pressed, hovered } = hoverable(state);
+                        return {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: space.sm,
+                          minHeight: singleLayer ? control.compactSm : control.md,
+                          paddingHorizontal: space.md,
+                          paddingVertical: space.xs + 2,
+                          borderRadius: radius.md,
+                          borderWidth: hairline,
+                          borderColor: colors.border,
+                          backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                        };
+                      }}
+                    >
+                      <Icon name="Palette" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
+                        {label}
+                      </Text>
+                      <Icon name="ArrowUpRight" size={iconSize.sm} color={colors.foregroundMuted} />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          {item.body ? (
+            <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} />
+          ) : (
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>
+              {t("detail.noBody")}
+            </Text>
+          )}
+
+          {fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
+        </View>
+      )}
+    </OverlayModalShell>
+  );
 }

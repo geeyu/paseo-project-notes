@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { canSteer, consentFor, coversConsent, permissionIds, sendPlan, type SendTarget } from "./send-plan";
+import { canSteer, consentFor, coversConsent, permissionIds, sendPlan, type SendTarget } from "../shared/send-plan";
 import { addDefaults, t, type Params } from "../shared/i18n";
 import { kitDeferredServer } from "../shared/locales/kit/zh-CN.json";
 import {

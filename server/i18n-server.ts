@@ -1,7 +1,6 @@
 import { constants, readFileSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   bindTranslator,
@@ -14,6 +13,9 @@ import {
   type Catalog,
 } from "../shared/i18n";
 import { BUILTIN_CATALOGS, createI18nextTranslator } from "./locales";
+import { paseoHome, PLUGIN_ID } from "./store";
+
+export { paseoHome };
 
 /**
  * Server & standalone CLI language resolution backed by `i18next`.
@@ -39,13 +41,6 @@ const LOCALE_FILE = /^([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})\.json$/;
 const MAX_FILES = 40;
 const MAX_BYTES = 2 * 1024 * 1024;
 
-export function paseoHome(env: Record<string, string | undefined> = process.env): string {
-  let home = env.PASEO_HOME?.trim() || join(homedir(), ".paseo");
-  if (home === "~") home = homedir();
-  else if (home.startsWith("~/")) home = join(homedir(), home.slice(2));
-  return resolve(home);
-}
-
 /** Reads a bounded regular JSON file without following symlinks. */
 async function readBoundedJson(file: string, maxBytes: number): Promise<unknown> {
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -69,7 +64,7 @@ function envLanguage(env: Record<string, string | undefined>): string {
   return normalizeLanguage(env.PASEO_LANG || env.LC_ALL || env.LC_MESSAGES || env.LANG || "");
 }
 
-const DEFAULT_PLUGIN_ID = "paseo-project-notes";
+const DEFAULT_PLUGIN_ID = PLUGIN_ID;
 
 /** Loads and binds the active server/CLI language via `i18next`, with English fallback for missing keys/plurals. */
 export async function loadLocaleFromDisk(options: {

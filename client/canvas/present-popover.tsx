@@ -1,4 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, type RefObject } from "react";
 import { Platform } from "react-native";
 import type { Comment } from "../../shared/canvas/design";
@@ -117,7 +118,7 @@ export function PresentCommentPopover({
   const btnStyle = (primary = false, dangerBtn = false): Record<string, string | number> => ({
     height: "28px",
     padding: "0 10px",
-    borderRadius: "7px",
+    borderRadius: "8px",
     border: primary ? "none" : `1px solid ${colors.border}`,
     backgroundColor: primary ? colors.accent : colors.surface0,
     color: primary ? colors.accentForeground : dangerBtn ? danger : colors.foreground,
@@ -174,17 +175,19 @@ export function PresentCommentPopover({
                       style: {
                         width: "22px",
                         height: "22px",
-                        borderRadius: "5px",
+                        padding: 0,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: "6px",
                         border: `1px solid ${colors.border}`,
                         backgroundColor: colors.surface0,
                         color: colors.foreground,
-                        fontSize: "12px",
-                        fontWeight: 700,
                         cursor: popover.canExpand ? "pointer" : "default",
                         opacity: popover.canExpand ? 1 : 0.35,
                       },
                     },
-                    "↑",
+                    createElement(Icon, { name: "ArrowUp", size: 12, color: colors.foreground }),
                   ),
                   createElement(
                     "button",
@@ -198,17 +201,19 @@ export function PresentCommentPopover({
                       style: {
                         width: "22px",
                         height: "22px",
-                        borderRadius: "5px",
+                        padding: 0,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: "6px",
                         border: `1px solid ${colors.border}`,
                         backgroundColor: colors.surface0,
                         color: colors.foreground,
-                        fontSize: "12px",
-                        fontWeight: 700,
                         cursor: popover.canShrink ? "pointer" : "default",
                         opacity: popover.canShrink ? 1 : 0.35,
                       },
                     },
-                    "↓",
+                    createElement(Icon, { name: "ArrowDown", size: 12, color: colors.foreground }),
                   ),
                 )
               : null,
@@ -300,15 +305,20 @@ export function PresentCommentPopover({
                   "aria-label": t("close"),
                   onClick: onClose,
                   style: {
+                    width: "24px",
+                    height: "24px",
+                    padding: 0,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
                     border: "none",
+                    borderRadius: "6px",
                     background: "transparent",
                     color: muted,
-                    fontSize: "16px",
                     cursor: "pointer",
-                    padding: "0 4px",
                   },
                 },
-                "×",
+                createElement(Icon, { name: "X", size: 14, color: muted }),
               ),
             ),
             createElement(
@@ -384,6 +394,9 @@ export function PresentCommentPopover({
                   {
                     key: "resolution",
                     style: {
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: "6px",
                       padding: "6px 8px",
                       borderRadius: "6px",
                       border: `1px solid ${successLine}`,
@@ -393,7 +406,12 @@ export function PresentCommentPopover({
                       lineHeight: 1.45,
                     },
                   },
-                  `✓ ${comment.resolution}`,
+                  createElement(
+                    "span",
+                    { style: { paddingTop: "2px", display: "inline-flex", flexShrink: 0 } },
+                    createElement(Icon, { name: "Check", size: 12, color: successText }),
+                  ),
+                  createElement("span", { style: { flex: 1 } }, comment.resolution),
                 )
               : null,
             popoverError
@@ -483,7 +501,7 @@ export function PresentCommentPopover({
           display: "flex",
           flexDirection: "column",
           gap: "8px",
-          borderRadius: "11px",
+          borderRadius: "12px",
           border: `1px solid ${colors.border}`,
           backgroundColor: colors.surface1,
           boxShadow: "0 16px 40px rgba(15, 23, 42, 0.24)",

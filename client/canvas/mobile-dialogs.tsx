@@ -235,7 +235,7 @@ export function MobileHistoryDialog({
           </Text>
         </Pressable>
       ) : null}
-      <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
         {baselines.length === 0 && rounds.length === 0 ? (
           <Text style={muted}>{t("historyEmpty")}</Text>
         ) : (
@@ -456,10 +456,10 @@ export function MobileCommentDraftOverlay({
                   accessibilityLabel={t("mobilePickShrink")}
                   accessibilityState={{ disabled: saving || !canShrink }}
                   disabled={saving || !canShrink}
-                  hitSlop={6}
+                  hitSlop={8}
                   onPress={() => onPickStep(-1)}
                   style={({ pressed }) => ({
-                    minHeight: 30,
+                    minHeight: 32,
                     paddingHorizontal: 8,
                     borderRadius: MOBILE_RADIUS.sm,
                     borderWidth: 1,
@@ -480,10 +480,10 @@ export function MobileCommentDraftOverlay({
                   accessibilityLabel={t("mobilePickExpand")}
                   accessibilityState={{ disabled: saving || !canExpand }}
                   disabled={saving || !canExpand}
-                  hitSlop={6}
+                  hitSlop={8}
                   onPress={() => onPickStep(1)}
                   style={({ pressed }) => ({
-                    minHeight: 30,
+                    minHeight: 32,
                     paddingHorizontal: 8,
                     borderRadius: MOBILE_RADIUS.sm,
                     borderWidth: 1,
@@ -589,7 +589,7 @@ export function MobileCommentDialog({
       placement={editing ? "top" : "center"}
       zIndex={50}
     >
-      <View style={{ gap: 10 }}>
+      <View style={{ flexShrink: 1, minHeight: 0, gap: 10 }}>
         {comment ? (
           <>
             <Text style={muted}>{t(STATUS_LABELS[comment.status])}</Text>
@@ -810,7 +810,7 @@ export function MobileGateResultDialog({
         {result.externalUiGate.message ? (
           <Text style={{ color: colors.foregroundMuted, fontSize: size.meta, lineHeight: 17 }}>{result.externalUiGate.message}</Text>
         ) : null}
-        <ScrollView style={{ maxHeight: 320 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+        <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
           {result.issues.length === 0 ? (
             <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>
               {t("gateNoIssues", { count: result.artboardCount })}
@@ -946,7 +946,7 @@ export function MobilePendingCommentsSheet({
       placement="sheet"
       zIndex={50}
     >
-      <View style={{ gap: 10 }}>
+      <View style={{ flexShrink: 1, minHeight: 0, gap: 10 }}>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
           {tabs.map((item) => {
             const selected = tab === item.id;
@@ -996,7 +996,7 @@ export function MobilePendingCommentsSheet({
         {visibleComments.length === 0 ? (
           <Text style={muted}>{tab === "pending" ? t("sendNoneHint") : t("desktopCommentsEmpty")}</Text>
         ) : (
-          <ScrollView style={{ maxHeight: 300 }} contentContainerStyle={{ gap: 8 }}>
+          <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 8 }}>
             {visibleComments.map((comment) => {
               const board = artboards.find((candidate) => candidate.id === comment.anchor.artboardId) ?? null;
               const element = comment.anchor.dcId || comment.anchor.text || comment.anchor.path;

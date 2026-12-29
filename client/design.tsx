@@ -4,10 +4,11 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { designStatusRpc, type DesignStatus } from "../shared/launch";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
-import { fontSize, hairline, radius, space, toneColor, type Tone } from "./kit";
+import { NO_WRAP_LABEL, cardElevation, clampedPillLabel, fontSize, hairline, hoverable, iconSize, radius, space, toneColor, type Tone } from "./kit";
+import { queryKeys } from "./queries/keys";
 import { useForeground } from "./visibility";
 
 /** The list never asks for more than this at once; a note outside it keeps its line until the next list shows it. */
@@ -16,10 +17,12 @@ export const DESIGN_BATCH = 50;
 const NO_DESIGNS: Readonly<Record<string, DesignStatus | null>> = {};
 
 /** Every visible note's design, read together; silent when a read fails, so the board shows no line rather than an error. */
-export function useDesignStatus(hostId: string, itemIds: readonly string[]): Readonly<Record<string, DesignStatus | null>> {
+export function useDesignStatus(hostId: string | undefined, itemIds: readonly string[]): Readonly<Record<string, DesignStatus | null>> {
+  const resolvedHostId = hostId || "default";
   const load = useRpc(designStatusRpc), foreground = useForeground();
   const ids = useMemo(() => [...new Set(itemIds)].slice(0, 100).sort(), [itemIds]);
-  const queryKey = useMemo(() => ["project-notes", "design", hostId, ids.join(",")], [hostId, ids]);
+  const idsKey = useMemo(() => ids.join(","), [ids]);
+  const queryKey = useMemo(() => queryKeys.designStatus(resolvedHostId, idsKey), [resolvedHostId, idsKey]);
   const query = useQuery({
     queryKey, enabled: foreground && ids.length > 0, retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
     queryFn: () => load({ itemIds: ids }),
@@ -97,17 +100,19 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
   const label = badge?.label ?? designLegacyLabel(status);
   const tone = badge?.tone ?? "info";
   const color = pillColor(theme, tone);
-  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, maxWidth: "100%" as const, minHeight: 24,
+  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, flexShrink: 0, maxWidth: "100%" as const, minHeight: 24,
     paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, tone) };
   const content = <>
-    <Icon name="Palette" size={12} color={color} />
-    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color, fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>
-    {archived ? <Text testID="design-archived" numberOfLines={1} style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, opacity: 0.85 }}>{t("designs.archived")}</Text> : null}
-    {onOpen ? <Icon name="ArrowUpRight" size={11} color={color} /> : null}
+    <Icon name="Palette" size={iconSize.sm} color={color} />
+    {badge
+      ? <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>
+      : <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(220), color, fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>}
+    {archived ? <Text testID="design-archived" style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, opacity: 0.85 }}>{t("designs.archived")}</Text> : null}
+    {onOpen ? <Icon name="ArrowUpRight" size={iconSize.sm} color={color} /> : null}
   </>;
   if (!onOpen) return <View style={frame}>{content}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: label })} hitSlop={{ top: 6, bottom: 6 }}
-    onPress={event => { event?.stopPropagation?.(); onOpen(); }} style={({ pressed }) => [frame, pressed ? { opacity: 0.7 } : null]}>{content}</Pressable>;
+    onPress={event => { event?.stopPropagation?.(); onOpen(); }} style={state => [frame, hoverable(state).pressed ? { opacity: 0.7 } : null]}>{content}</Pressable>;
 }
 
 /** A task's design as one compact, whole-card clickable row in the detail's 设计稿 tab. */
@@ -136,28 +141,34 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
     (status.openComments ?? 0) > 0 ? t("designs.cardComments", { count: status.openComments ?? 0 }) : null,
   ].filter((text): text is string => text !== null);
   const color = pillColor(theme, badge.tone);
-  return <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+  return <View style={[{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug)}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
-      <Icon name="Palette" size={16} color={toneColor(theme, "accent", "mark")} />
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return { width: "100%", flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md, backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface2 : "transparent" };
+      }}>
+      <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
         {stats.length ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
       </View>
-      <View style={{ flexShrink: 0, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
-        <Text numberOfLines={1} style={{ color, fontSize: fontSize.meta, fontWeight: "600" }}>{badge.label}</Text>
+      <View style={{ flexShrink: 0, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
+        <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "600" }}>{badge.label}</Text>
       </View>
-      <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+      <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />
     </Pressable>
     {status.reports?.length ? <View style={{ borderTopWidth: hairline, borderTopColor: colors.border }}>
       {status.reports.map(report => {
         const reportTitle = sanitizeDisplayTitle(report.title) ?? t("designGallery.statusReport");
         return <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("designs.openReport", { title: reportTitle })}
           onPress={() => onOpenReport?.(report.id, slug)}
-          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
-          <Icon name="FileText" size={12} color={toneColor(theme, "accent", "mark")} />
+          style={state => {
+            const { pressed, hovered } = hoverable(state);
+            return { width: "100%", flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed || hovered ? colors.surface2 : "transparent" };
+          }}>
+          <Icon name="FileText" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{reportTitle}</Text>
-          <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
+          <Icon name="ChevronRight" size={iconSize.sm} color={colors.foregroundMuted} />
         </Pressable>;
       })}
     </View> : null}

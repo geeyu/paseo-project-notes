@@ -2,7 +2,6 @@ import { createContext, createElement, useCallback, useContext, useMemo, useSync
 import { workTypeOf } from "../shared/organize";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
-import { readPref, writePref } from "./prefs";
 
 /** The one shared filter state of the board, list and search results. */
 export interface NotesFilters {
@@ -21,6 +20,7 @@ export const DEFAULT_NOTES_FILTERS: Readonly<NotesFilters> = {
 export type WorkType = NonNullable<BoardItem["workType"]>;
 export const defaultNotesFilters = (): NotesFilters => ({ ...DEFAULT_NOTES_FILTERS });
 
+/** Legacy key constant retained for compatibility; persistent filter state now lives solely in `workbench-state.ts`. */
 export const NOTES_FILTERS_STORAGE_KEY = "project-notes.filters";
 
 /** Page states a task card and the page list show: launch phases and the server's live workspace states. */
@@ -93,17 +93,6 @@ export function hasActiveFilters(filters: NotesFilters): boolean {
     || filters.priority !== "all" || filters.includeTrash;
 }
 
-function validFilters(value: unknown): Partial<NotesFilters> {
-  if (typeof value !== "object" || value === null) return {};
-  const record = value as Record<string, unknown>, next: Partial<NotesFilters> = {};
-  if (record.kind === "all" || record.kind === "task" || record.kind === "prompt" || record.kind === "idea") next.kind = record.kind;
-  if (record.poolId === null || typeof record.poolId === "string") next.poolId = record.poolId;
-  if (record.workType === "all" || record.workType === "requirement" || record.workType === "bug" || record.workType === "chore") next.workType = record.workType;
-  if (record.priority === "all" || record.priority === "high") next.priority = record.priority;
-  if (typeof record.includeTrash === "boolean") next.includeTrash = record.includeTrash;
-  return next;
-}
-
 interface NotesUiState { filters: NotesFilters; search: string }
 export interface NotesUiStore {
   getState(): NotesUiState;
@@ -113,30 +102,14 @@ export interface NotesUiStore {
   setSearch(value: string): void;
 }
 
-function readPersisted(): NotesUiState {
-  const fallback: NotesUiState = { filters: defaultNotesFilters(), search: "" };
-  try {
-    const raw = readPref(NOTES_FILTERS_STORAGE_KEY).value;
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as { filters?: unknown; search?: unknown };
-    return {
-      filters: { ...DEFAULT_NOTES_FILTERS, ...validFilters(parsed.filters) },
-      search: typeof parsed.search === "string" ? parsed.search : "",
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-function persist(state: NotesUiState) {
-  try { writePref(NOTES_FILTERS_STORAGE_KEY, JSON.stringify(state)); } catch { /* storage unavailable: keep in memory */ }
-}
-
-/** One in-memory filter/search state per provider (or per module when none wraps the board). */
+/**
+ * Pure in-memory session store for ephemeral search / kind / trash state (compatible with `preview/index.jsx` and legacy callers).
+ * Persisted workbench filters live exclusively in `WorkbenchStateStore` (`client/workbench-state.ts`).
+ */
 export function createNotesUiStore(): NotesUiStore {
-  let state = readPersisted();
+  let state: NotesUiState = { filters: defaultNotesFilters(), search: "" };
   const listeners = new Set<() => void>();
-  const emit = (next: NotesUiState) => { state = next; persist(state); for (const listener of listeners) listener(); };
+  const emit = (next: NotesUiState) => { state = next; for (const listener of listeners) listener(); };
   return {
     getState: () => state,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -152,14 +125,14 @@ export function createNotesUiStore(): NotesUiStore {
       emit({ ...state, filters: next });
     },
     clearFilters() { emit({ ...state, filters: defaultNotesFilters() }); },
-    setSearch(value) { emit({ ...state, search: value }); },
+    setSearch(value) { if (value !== state.search) emit({ ...state, search: value }); },
   };
 }
 
 const defaultStore = createNotesUiStore();
 const NotesUiContext = createContext<NotesUiStore | null>(null);
 
-/** Wraps the board so every child shares one filter/search state. Optional: hooks fall back to the module store. */
+/** Wraps the board so every child shares one session filter/search state. Optional: hooks fall back to the module store. */
 export function NotesUiProvider({ children, store }: { children: ReactNode; store?: NotesUiStore }) {
   const value = useMemo(() => store ?? defaultStore, [store]);
   return createElement(NotesUiContext.Provider, { value }, children);
@@ -199,6 +172,7 @@ export {
   type WorkbenchState,
   type WorkbenchStateStore,
   type WorkbenchView,
+  type WorkbenchWorkType,
 } from "./workbench-state";
 
 export interface AgentRole { profileId: string | null; label: string }
@@ -217,4 +191,3 @@ export function agentRoles(config: WorkflowConfig | null): Record<string, AgentR
   }
   return roles;
 }
-

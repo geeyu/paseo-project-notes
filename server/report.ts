@@ -19,11 +19,13 @@ import {
 import { artboardConnectionSchema, type ArtboardConnection } from "../shared/canvas/design";
 import { injectDesignShareFrameScript, renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
 import { currentLanguage } from "../shared/i18n";
+import { designRef } from "../shared/links";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/schema";
 import { t } from "../shared/text";
 import { atomicWriteJson } from "./atomic-io";
-import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
+import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState, REPORT_LIBRARY_KEY } from "./design-library";
 import { withFileLock } from "./file-lock";
+import { LinkStore } from "./links";
 import {
   ensureHubServer, listShareHostCandidates, readReportServerState, readShareConfig, selectReportHost, stopHubProcess,
   verifyReportServer, withHubLock,
@@ -60,6 +62,7 @@ export interface BuildExportDeps {
   env?: Record<string, string | undefined>;
   now?: () => Date;
   library?: DesignLibrary;
+  links?: LinkStore;
   loadBoard?: (request: ReportExportRequest) => Promise<ExportBoardData> | ExportBoardData;
   loadSpacePages?: (root: string) => Promise<ReportSpacePage[]>;
   loadLaunches?: (root: string) => Promise<ReportLaunch[]>;
@@ -973,13 +976,28 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     }
     if (request.include.designs) {
       const snapshots = await library.listDesigns();
+      const linkStore = deps.links ?? new LinkStore({ file: path.join(root, "links.json") });
+      const linkIndex = await linkStore.snapshotIndex().catch(() => null);
       const candidates: Array<{
         key: string; slug: string; title: string; dir: string; lastCommit: string | null;
         noteIds: Set<string>;
+        projectIds: Set<string>;
       }> = [];
       for (const entry of snapshots) {
+        if (entry.key === REPORT_LIBRARY_KEY) continue;
+        const ref = designRef(entry.key, entry.slug);
         const noteIds = new Set<string>();
         if (entry.key.startsWith("note-")) noteIds.add(entry.key.slice("note-".length));
+        for (const linked of linkIndex?.tasksByDesign.get(ref) ?? []) {
+          noteIds.add(linked.taskId);
+        }
+        const projectIds = new Set<string>();
+        const directProject = linkIndex?.projectByDesign.get(ref);
+        if (directProject) projectIds.add(directProject);
+        for (const wsId of linkIndex?.spacesByDesign.get(ref) ?? []) {
+          const spaceProject = linkIndex?.projectBySpace.get(wsId);
+          if (spaceProject) projectIds.add(spaceProject);
+        }
         candidates.push({
           key: entry.key,
           slug: entry.slug,
@@ -987,16 +1005,52 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
           dir: path.join(library.root, entry.key, entry.slug),
           lastCommit: entry.lastCommit,
           noteIds,
+          projectIds,
         });
       }
       const includeAllDesigns = request.scope === "pool" && !poolId;
-      const inScope = (noteIds: Set<string>): boolean => {
+      const wantedPoolIds = new Set<string>();
+      if (request.scope === "board" && wanted) {
+        wantedPoolIds.add(wanted);
+        for (const [pid, pname] of poolNames) {
+          if (pname === wanted) wantedPoolIds.add(pid);
+        }
+        if (data) {
+          for (const board of data.boards) {
+            for (const item of board.items) {
+              const pid = item.projectId || board.projectId;
+              if (!item.deletedAt && (pid === wanted || names.get(pid) === wanted) && item.poolId) {
+                wantedPoolIds.add(item.poolId);
+              }
+            }
+          }
+        }
+      }
+      const deletedNoteIds = new Set<string>();
+      if (data) {
+        for (const board of data.boards) {
+          for (const item of board.items) {
+            if (item.deletedAt) deletedNoteIds.add(item.id);
+          }
+        }
+      }
+      const inScope = (candidate: { noteIds: Set<string>; projectIds: Set<string> }): boolean => {
         if (includeAllDesigns) return true;
+        if (request.scope === "pool" && poolId && candidate.projectIds.has(poolId)) return true;
+        if (request.scope === "board") {
+          if (wanted) {
+            for (const pid of candidate.projectIds) if (wantedPoolIds.has(pid)) return true;
+          } else {
+            // Whole-board export includes standalone/pool-bound designs unless exclusively linked to soft-deleted tasks.
+            const liveLinked = [...candidate.noteIds].filter(id => !deletedNoteIds.has(id));
+            if (candidate.projectIds.size > 0 || (candidate.noteIds.size === 0) || liveLinked.length > 0) return true;
+          }
+        }
         if (!scopedNoteIds) return true;
-        for (const noteId of noteIds) if (scopedNoteIds.has(noteId)) return true;
+        for (const noteId of candidate.noteIds) if (scopedNoteIds.has(noteId)) return true;
         return false;
       };
-      const selected = candidates.filter(candidate => inScope(candidate.noteIds)).sort((a, b) => `${a.key}/${a.slug}`.localeCompare(`${b.key}/${b.slug}`));
+      const selected = candidates.filter(inScope).sort((a, b) => `${a.key}/${a.slug}`.localeCompare(`${b.key}/${b.slug}`));
       for (const candidate of selected) {
         let key: string, slug: string;
         try {

@@ -12,6 +12,19 @@ import type { QuickSend } from "./quick-send";
 /** Why a pill asks first: the turn cannot take a message (interrupt), or approvals would be cancelled. */
 export type QuickAsk = { approvals: boolean; consent: QuickConsent };
 
+/** Icon set for quick-send composer pills; accepts any Paseo-native Lucide icon name or custom icon component. */
+export interface QuickPillIcons {
+  send: PluginButtonIcon;
+  ask: PluginButtonIcon;
+  fill: PluginButtonIcon;
+}
+
+export const DEFAULT_QUICK_PILL_ICONS: QuickPillIcons = {
+  send: "Zap",
+  ask: "Clock3",
+  fill: "Braces",
+};
+
 export interface QuickPillHost {
   addComposerPill(contribution: PluginComposerPillContribution): PluginButtonRegistration;
   /**
@@ -29,7 +42,7 @@ export interface QuickPillHost {
    * close whenever the menu changes with the agent's state (Paseo 0.11 closes an open menu on such an update).
    */
   openFill(agentId: string, entry: QuickEntry): void;
-  icons: { send: PluginButtonIcon; ask: PluginButtonIcon; fill: PluginButtonIcon };
+  icons?: Partial<QuickPillIcons>;
 }
 
 /**
@@ -60,6 +73,11 @@ const WORDS = ["boot.quickSendTitle", "boot.quickAskTitle", "boot.quickFillTitle
  * with variables opens its fill form. A factory, not a class: Hermes (the phone app) rejects class syntax.
  */
 export function createQuickPills(host: QuickPillHost) {
+  const icons: QuickPillIcons = {
+    send: host.icons?.send ?? DEFAULT_QUICK_PILL_ICONS.send,
+    ask: host.icons?.ask ?? DEFAULT_QUICK_PILL_ICONS.ask,
+    fill: host.icons?.fill ?? DEFAULT_QUICK_PILL_ICONS.fill,
+  };
   /** Shown prompts; null until the list is read, so nothing flashes before. */
   let entries: QuickEntry[] | null = null, steerable: ReadonlySet<string> | null = null, textVersion = 0, narrow = false;
   const targets = new Map<string, AgentLite>(), registered = new Map<string, { workspaceId: string; pills: Pill[] }>();
@@ -108,15 +126,15 @@ export function createQuickPills(host: QuickPillHost) {
   ];
   function pillButton(agentId: string, entry: QuickEntry, ask: QuickAsk | null): PluginButton {
     const label = pillLabel(named(entry)), title = named(entry);
-    if (entry.template) return { title: t("boot.quickFillTitle", { title }), label, icon: host.icons.fill, behavior: { kind: "popover", Content: host.fill(entry) } };
-    return ask ? { title: t("boot.quickAskTitle", { title }), label, icon: host.icons.ask, behavior: { kind: "menu", items: askItems(agentId, entry, ask) } }
-      : { title: t("boot.quickSendTitle", { title }), label, icon: host.icons.send, behavior: { kind: "action", onPress: () => run(agentId, entry) } };
+    if (entry.template) return { title: t("boot.quickFillTitle", { title }), label, icon: icons.fill, behavior: { kind: "popover", Content: host.fill(entry) } };
+    return ask ? { title: t("boot.quickAskTitle", { title }), label, icon: icons.ask, behavior: { kind: "menu", items: askItems(agentId, entry, ask) } }
+      : { title: t("boot.quickSendTitle", { title }), label, icon: icons.send, behavior: { kind: "action", onPress: () => run(agentId, entry) } };
   }
   function menuButton(agentId: string, shown: QuickEntry[], ask: QuickAsk | null): PluginButton {
     const items = shown.map((entry, index): PluginButtonMenuEntry => ({ kind: "item", id: `p${index}`, title: pillLabel(named(entry), 40), icon: entry.template ? "Braces" : ask ? "Clock3" : "Zap",
       behavior: entry.template ? { kind: "action", onPress: () => host.openFill(agentId, entry) } : ask ? { kind: "menu", items: askItems(agentId, entry, ask) } : { kind: "action", onPress: () => run(agentId, entry) } }));
     // Narrow: the shortest label the language allows, so the row keeps room for the other plugins' pills.
-    return { title: t("boot.quickMenuTitle"), label: t(narrow ? "boot.quickMenuNarrow" : "boot.quickMenuLabel", { count: shown.length }), icon: ask ? host.icons.ask : host.icons.send, behavior: { kind: "menu", items: [...items,
+    return { title: t("boot.quickMenuTitle"), label: t(narrow ? "boot.quickMenuNarrow" : "boot.quickMenuLabel", { count: shown.length }), icon: ask ? icons.ask : icons.send, behavior: { kind: "menu", items: [...items,
       { kind: "separator", id: "manage-line" }, { kind: "item", id: "manage", title: t("boot.quickManage"), icon: "Settings2", behavior: { kind: "action", onPress: () => host.openManager() } }] } };
   }
   function specs(agent: AgentLite): { id: string; content: string; button(): PluginButton }[] {

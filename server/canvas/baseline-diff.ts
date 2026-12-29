@@ -1,13 +1,16 @@
 /**
  * Pure directory-to-directory design snapshot differ for baselines, revisions, and working trees.
- * Compares content files (SHA-256 + line deltas), manifest structure (artboards/stages/connections),
- * and optionally quality-gate error/warning deltas.
+ * Compares content files (SHA-256 + exact jsdiff line/hunk deltas), manifest structure (microdiff
+ * over artboards/stages/connections), and optionally quality-gate error/warning deltas.
  *
  * All diagnostics and summaries are strictly English ASCII (zero CJK literals).
  */
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { diffLines } from "diff";
+import { isBinaryFileSync } from "isbinaryfile";
+import microdiff from "microdiff";
 import {
   effectiveDesignArchetype,
   MANIFEST_FILE,
@@ -30,15 +33,16 @@ const IGNORED_TOP_LEVEL = new Set([
   "reports",
 ]);
 
+/** Fast-path binary extensions whose leading bytes may look like ASCII headers (e.g. PDF, fonts, containers). */
 const BINARY_EXTENSIONS = new Set([
   ".png",
   ".jpg",
   ".jpeg",
-  ".webp",
   ".gif",
-  ".heic",
-  ".heif",
+  ".webp",
   ".ico",
+  ".bmp",
+  ".avif",
   ".woff",
   ".woff2",
   ".ttf",
@@ -47,10 +51,13 @@ const BINARY_EXTENSIONS = new Set([
   ".pdf",
   ".zip",
   ".gz",
+  ".tar",
+  ".wasm",
   ".mp4",
-  ".webm",
   ".mp3",
   ".wav",
+  ".webm",
+  ".mov",
 ]);
 
 export interface SnapshotFileEntry {
@@ -71,6 +78,9 @@ export interface ModifiedFileDiff {
   fromLines: number | null;
   toLines: number | null;
   linesDelta: number | null;
+  addedLines: number | null;
+  removedLines: number | null;
+  hunks: number | null;
 }
 
 export interface ManifestItemChange {
@@ -138,19 +148,52 @@ export interface DiffDesignSnapshotsInput {
 }
 
 function looksBinary(filePath: string, data: Buffer): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  if (BINARY_EXTENSIONS.has(ext)) return true;
-  const sampleLen = Math.min(data.length, 8192);
-  for (let i = 0; i < sampleLen; i += 1) {
-    if (data[i] === 0) return true;
-  }
-  return false;
+  if (BINARY_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return true;
+  return data.length > 0 && isBinaryFileSync(data, data.length);
 }
 
 function countLines(data: Buffer): number {
   if (data.length === 0) return 0;
   const text = data.toString("utf8");
   return text.split(/\r?\n/).length;
+}
+
+function computeLineDiffStats(fromText: string, toText: string): {
+  addedLines: number;
+  removedLines: number;
+  hunks: number;
+} {
+  const parts = diffLines(fromText, toText);
+  let addedLines = 0;
+  let removedLines = 0;
+  let hunks = 0;
+  let inChangeHunk = false;
+
+  for (const part of parts) {
+    const count = part.count ?? 0;
+    if (part.added) {
+      addedLines += count;
+      if (!inChangeHunk) {
+        hunks += 1;
+        inChangeHunk = true;
+      }
+    } else if (part.removed) {
+      removedLines += count;
+      if (!inChangeHunk) {
+        hunks += 1;
+        inChangeHunk = true;
+      }
+    } else {
+      inChangeHunk = false;
+    }
+  }
+
+  return { addedLines, removedLines, hunks };
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  return microdiff({ v: a }, { v: b }).length === 0;
 }
 
 async function scanSnapshotFiles(rootDir: string): Promise<Map<string, SnapshotFileEntry>> {
@@ -220,7 +263,7 @@ function diffById<T extends { id: string }>(
     if (!toItem) continue;
     const changed: string[] = [];
     for (const field of compareFields) {
-      if (JSON.stringify(fromItem[field]) !== JSON.stringify(toItem[field])) {
+      if (!deepEqual(fromItem[field], toItem[field])) {
         changed.push(field);
       }
     }
@@ -347,6 +390,19 @@ export async function diffDesignSnapshots(input: DiffDesignSnapshotsInput): Prom
       unchangedFileCount += 1;
       continue;
     }
+    let addedLines: number | null = null;
+    let removedLines: number | null = null;
+    let hunks: number | null = null;
+    if (!fromEntry.isBinary && !toEntry.isBinary) {
+      const [fromText, toText] = await Promise.all([
+        readFile(path.join(fromDir, file), "utf8"),
+        readFile(path.join(toDir, file), "utf8"),
+      ]);
+      const stats = computeLineDiffStats(fromText, toText);
+      addedLines = stats.addedLines;
+      removedLines = stats.removedLines;
+      hunks = stats.hunks;
+    }
     modifiedFiles.push({
       file,
       fromSha256: fromEntry.sha256,
@@ -357,6 +413,9 @@ export async function diffDesignSnapshots(input: DiffDesignSnapshotsInput): Prom
       fromLines: fromEntry.lines,
       toLines: toEntry.lines,
       linesDelta: fromEntry.lines !== null && toEntry.lines !== null ? toEntry.lines - fromEntry.lines : null,
+      addedLines,
+      removedLines,
+      hunks,
     });
   }
 

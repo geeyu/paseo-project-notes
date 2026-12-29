@@ -19,7 +19,6 @@ import {
   isMissing,
   MAX_VERSIONED_FILES,
   readManifest,
-  serialize,
   walk,
 } from "./store-core";
 import { readZip, writeZip, type ZipEntry } from "./zip";
@@ -158,7 +157,7 @@ export async function importDesign(
   if (!designKey) await initCanvas(root, env);
   const base = designRoot(root, designKey, env);
   const realBase = await realpath(base);
-  return serialize(path.join(base, "#import"), () => withPathLock(externalLockFile(base, "import", env), async () => {
+  return withPathLock(externalLockFile(base, "import", env), async () => {
     const stem = (slugSchema.safeParse(from).success ? from : slugify(manifest.data.title)).slice(0, 56);
     let slug = stem;
     for (let n = 2; await exists(designDir(root, slug, designKey, env)); n++) slug = `${stem}-${n}`;
@@ -208,5 +207,5 @@ export async function importDesign(
     }
 
     return { slug, title: manifest.data.title, kept };
-  }));
+  });
 }

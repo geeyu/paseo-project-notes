@@ -93,7 +93,6 @@ export const BOOT_RESOURCES = {
       close: "Close",
       exitFullscreen: "Exit fullscreen",
       fullscreen: "Fullscreen",
-      sheetExpandCollapse: "Expand or collapse",
     },
     ui: {
       priority: "Important",
@@ -164,7 +163,6 @@ export const BOOT_RESOURCES = {
       close: "关闭", // i18n-ignore
       exitFullscreen: "退出全屏", // i18n-ignore
       fullscreen: "全屏", // i18n-ignore
-      sheetExpandCollapse: "展开或收起", // i18n-ignore
     },
     ui: {
       priority: "重点", // i18n-ignore

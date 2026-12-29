@@ -21,7 +21,13 @@ vi.mock("../client/lazy-chunk", () => ({
 vi.mock("../client/board", () => ({ NotesSurface: () => null, NotesWorkspacePanel: () => null }));
 vi.mock("../client/composer", () => ({ PromptScreen: () => null, PromptPopover: () => null }));
 vi.mock("../client/kit", () => ({ hue: () => "#8833dd", fontSize: { meta: 12 }, toneColor: () => "#888888" }));
-const designDialogs = vi.hoisted(() => ({ openLatestDesignDialog: vi.fn() }));
+const designDialogs = vi.hoisted(() => ({
+  hasSpaceDialogHost: vi.fn(() => false),
+  openDesignDialog: vi.fn(),
+  openLatestDesignDialog: vi.fn(),
+  openTaskDialog: vi.fn(),
+  closeDesignDialog: vi.fn(),
+}));
 vi.mock("../client/design-popover", () => designDialogs);
 vi.mock("@getpaseo/plugin/client/ui", () => ({ SidebarRow: () => null, Icon: () => null, useToast: () => ({ show: vi.fn() }) }));
 // The window: wide unless a test turns it into a phone; `turn` stands for rotation or a resized window.
@@ -74,7 +80,7 @@ describe("composer contributions", () => {
     screen.listeners.clear();
   });
 
-  it("registers Paseo 0.22 native screens, panels (project-notes + single-slot page-peek), optional project-tree sidebar view, actions, and command center items", async () => {
+  it("registers Paseo 0.22 native screens, focused project-notes cockpit panel (no page-peek), optional project-tree sidebar view, actions, and command center items", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
     expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "指令库"]]);
@@ -82,16 +88,10 @@ describe("composer contributions", () => {
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
     expect(modern.client.addChatFooterItem).toHaveBeenCalledTimes(1);
 
-    // Registers both `project-notes` and `page-peek` workspace panels; `page-peek` omits `identity` and rejects `{}`.
-    expect(modern.panels.map(panel => panel.id)).toEqual(["project-notes", "page-peek"]);
+    // Registers strictly the focused `project-notes` Current Space panel; `page-peek` is retired in favor of centered TaskDialog.
+    expect(modern.panels.map(panel => panel.id)).toEqual(["project-notes"]);
     const cockpitPanel = modern.panels.find(panel => panel.id === "project-notes")!;
-    const peekPanel = modern.panels.find(panel => panel.id === "page-peek")!;
     expect(cockpitPanel).toMatchObject({ id: "project-notes", minWidth: 360 });
-    expect(peekPanel).toMatchObject({ id: "page-peek", minWidth: 360 });
-    expect("identity" in peekPanel).toBe(false);
-    expect(peekPanel.params).toBeDefined();
-    expect(peekPanel.params.safeParse({}).success).toBe(false);
-    expect(peekPanel.params.safeParse({ entityType: "task", entityId: "task-1" }).success).toBe(true);
 
     // Optional `project-tree` Sidebar View is registered, and startup NEVER hijacks the default sidebar via `sidebarView.select`.
     expect(modern.sidebarViews.map(view => view.id)).toEqual(["project-tree"]);
@@ -117,7 +117,7 @@ describe("composer contributions", () => {
     modern.actions.find(action => action.id === "open-project-notes").run({ workspaceLayout });
     expect(workspaceLayout.open).toHaveBeenCalledWith({ panelId: "project-notes" }, { placement: { type: "beside" } });
     stop(); stop();
-    expect(modern.removers.length).toBeGreaterThanOrEqual(21);
+    expect(modern.removers.length).toBeGreaterThanOrEqual(20);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {

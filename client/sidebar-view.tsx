@@ -8,13 +8,14 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID } from "../shared/board";
 import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../shared/display-labels";
 import { NO_REPO_ID } from "../shared/launch";
-import { spaceInboxRpc, type SpaceInboxEntry } from "../shared/space-checklist";
+import { spaceInboxRpc, type SpaceInboxEntry, type SpaceInboxTask } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
+import type { NotesServices } from "./board-controller";
 import { useI18n } from "./i18n-client";
-import { StatusDot, fontSize, hairline, hue, radius, space, toneColor, type Hue, type Tone } from "./kit";
-import { openSpaceCockpit, openSpaceWorkspace, resolveHostId } from "./primitives/host-bridge";
+import { Button, StatusDot, control, fontSize, hairline, hoverable, iconSize, radius, space, type Tone } from "./kit";
+import { openSpaceCockpit, openSpaceWorkspace, openTaskPeek, resolveHostId } from "./primitives/host-bridge";
 import { queryKeys, useWorkspaceStateInvalidation } from "./queries/keys";
 
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | undefined {
@@ -36,25 +37,6 @@ const useWorkspaceRefs: () => readonly WorkspaceRef[] = rawUseWorkspaces
     }
   : () => EMPTY_REFS;
 
-function poolColorToHue(color?: Pool["color"]): Hue {
-  switch (color) {
-    case "blue":
-      return "blue";
-    case "violet":
-      return "violet";
-    case "green":
-      return "green";
-    case "amber":
-      return "amber";
-    case "rose":
-      return "pink";
-    case "cyan":
-      return "cyan";
-    default:
-      return "gray";
-  }
-}
-
 function spaceTone(entry: SpaceInboxEntry): Tone {
   if (entry.attention === "error") return "danger";
   if (entry.attention === "permission") return "warning";
@@ -68,7 +50,6 @@ function spaceTone(entry: SpaceInboxEntry): Tone {
 interface PoolGroup {
   id: string;
   name: string;
-  color: Hue | null;
   spaces: SpaceInboxEntry[];
   activeTasks: number;
   needsAlert: "danger" | "warning" | null;
@@ -77,6 +58,9 @@ interface PoolGroup {
 export type ProjectTreeSidebarViewProps = PluginSidebarViewProps & {
   client: PluginClientContext;
   directory: AgentDirectory;
+  services?: NotesServices & {
+    openTaskDialog?: (itemId: string, agentId?: string) => boolean;
+  };
 };
 
 function SidebarQueryBoundary({ children }: { children: ReactNode }) {
@@ -113,10 +97,14 @@ function ProjectTreeSidebarBody({
   navigation,
   dismiss,
   client,
+  services,
 }: ProjectTreeSidebarViewProps) {
   useI18n();
   const { colors } = theme;
-  const minTouch = layout.compact ? 44 : 32;
+  const rowHeight = layout.compact ? control.compactMd : control.md;
+  const taskRowHeight = layout.compact ? control.compactSm : control.sm;
+  const rowHitSlop = layout.compact ? { top: 4, bottom: 4 } : undefined;
+  const taskHitSlop = layout.compact ? { top: 6, bottom: 6 } : undefined;
   const queryClient = useQueryClient();
   const workspaceRefs = useWorkspaceRefs();
   const hostId = resolveHostId(active.workspace?.hostId ?? workspaceRefs[0]?.hostId ?? "default");
@@ -210,7 +198,6 @@ function ProjectTreeSidebarBody({
       result.push({
         id: pool.id,
         name: resolvePoolDisplayName(pool.id, { poolName: pool.name, fallback: t("boot.chatFooterInbox") }) ?? t("boot.chatFooterInbox"),
-        color: poolColorToHue(pool.color),
         spaces: entries,
         activeTasks,
         needsAlert,
@@ -228,7 +215,6 @@ function ProjectTreeSidebarBody({
       result.push({
         id: poolId,
         name: safeName,
-        color: "blue",
         spaces: entries,
         activeTasks,
         needsAlert,
@@ -240,7 +226,6 @@ function ProjectTreeSidebarBody({
       result.push({
         id: "__unassigned__",
         name: t("boot.sidebarTreeUnassigned"),
-        color: null,
         spaces: unassigned,
         activeTasks,
         needsAlert,
@@ -276,8 +261,17 @@ function ProjectTreeSidebarBody({
     if (layout.compact) dismiss();
   };
 
+  const handleOpenTask = (sp: SpaceInboxEntry, task: SpaceInboxTask) => {
+    openTaskPeek(
+      { services, openScreen: client.openScreen },
+      task.itemId,
+      { agentId: sp.agentId, workspaceId: sp.workspaceId, poolId: sp.poolId, projectId: task.projectId },
+    );
+    if (layout.compact) dismiss();
+  };
+
   const handleOpenOverview = () => {
-    openSpaceCockpit({ openScreen: client.openScreen });
+    openSpaceCockpit({ openScreen: client.openScreen }, { tab: "global" });
     if (layout.compact) dismiss();
   };
 
@@ -289,38 +283,25 @@ function ProjectTreeSidebarBody({
           alignItems: "center",
           gap: space.sm,
           paddingHorizontal: space.md,
-          paddingVertical: space.sm,
+          paddingVertical: space.xs + 2,
           borderBottomWidth: hairline,
           borderBottomColor: colors.border,
           backgroundColor: colors.surface0,
         }}
       >
-        <Icon name="FolderTree" size={15} color={toneColor(theme as PluginTheme, "accent", "mark")} />
-        <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
+        <Icon name="ListChecks" size={iconSize.lg} color={colors.foregroundMuted} />
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
           {t("boot.sidebarTreeTitle")}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("boot.sidebarTreeOpenOverview")}
+        <Button
+          theme={theme as PluginTheme}
+          size="sm"
+          variant="ghost"
+          compact={layout.compact}
+          icon="NotebookPen"
+          label={t("boot.sidebarTreeOpenOverview")}
           onPress={handleOpenOverview}
-          hitSlop={6}
-          style={({ pressed }) => ({
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            minHeight: layout.compact ? 44 : 28,
-            paddingHorizontal: 8,
-            borderRadius: radius.md,
-            borderWidth: hairline,
-            borderColor: colors.border,
-            backgroundColor: pressed ? colors.surface2 : colors.surface1,
-          })}
-        >
-          <Icon name="LayoutGrid" size={13} color={toneColor(theme as PluginTheme, "accent", "mark")} />
-          <Text style={{ color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
-            {t("boot.sidebarTreeOpenOverview")}
-          </Text>
-        </Pressable>
+        />
       </View>
 
       <ScrollView
@@ -334,7 +315,7 @@ function ProjectTreeSidebarBody({
           </View>
         ) : groups.length === 0 ? (
           <View style={{ alignItems: "center", gap: space.sm, paddingVertical: space.xl, paddingHorizontal: space.md }}>
-            <Icon name="Inbox" size={20} color={colors.foregroundMuted} />
+            <Icon name="NotebookPen" size={20} color={colors.foregroundMuted} />
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, textAlign: "center" }}>
               {t("boot.sidebarTreeEmpty")}
             </Text>
@@ -349,25 +330,22 @@ function ProjectTreeSidebarBody({
                   accessibilityLabel={group.name}
                   accessibilityState={{ expanded: !collapsed }}
                   onPress={() => toggleGroup(group.id)}
-                  style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 6,
-                    minHeight: minTouch,
-                    paddingHorizontal: space.sm,
-                    borderRadius: radius.md,
-                    backgroundColor: pressed ? colors.surface1 : "transparent",
-                  })}
+                  hitSlop={rowHitSlop}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    return {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      minHeight: rowHeight,
+                      paddingHorizontal: space.sm,
+                      borderRadius: radius.md,
+                      backgroundColor: pressed || hovered ? colors.surface1 : "transparent",
+                    };
+                  }}
                 >
-                  <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={13} color={colors.foregroundMuted} />
-                  <View
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: 4,
-                      backgroundColor: group.color ? hue(theme as PluginTheme, group.color) : colors.foregroundMuted,
-                    }}
-                  />
+                  <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={iconSize.sm} color={colors.foregroundMuted} />
+                  <Icon name="Folder" size={iconSize.md} color={colors.foregroundMuted} />
                   <Text
                     numberOfLines={1}
                     style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}
@@ -388,7 +366,7 @@ function ProjectTreeSidebarBody({
                   <View style={{ paddingLeft: space.md, gap: 2 }}>
                     {group.spaces.map(sp => {
                       const selected = active.workspace?.id === sp.workspaceId;
-                      const activeCount = sp.linkedTasks.filter(task => task.status !== "done").length;
+                      const activeTasks = sp.linkedTasks.filter(task => task.status !== "done");
                       const alertTone = needsByWorkspace.get(sp.workspaceId);
                       const spaceTitle = resolveSpaceDisplayTitle({
                         wsTitle: sp.title,
@@ -399,48 +377,84 @@ function ProjectTreeSidebarBody({
                         archivedFallback: t("boot.spaceArchivedUntitled"),
                       });
                       return (
-                        <Pressable
-                          key={sp.workspaceId}
-                          accessibilityRole="button"
-                          accessibilityLabel={spaceTitle}
-                          accessibilityState={{ selected }}
-                          onPress={() => handleOpenSpace(sp)}
-                          style={({ pressed }) => ({
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: space.sm,
-                            minHeight: minTouch,
-                            paddingHorizontal: space.sm + 2,
-                            borderRadius: radius.md,
-                            backgroundColor: selected
-                              ? colors.surface2
-                              : pressed
-                                ? colors.surface1
-                                : "transparent",
-                            borderWidth: selected ? hairline : 0,
-                            borderColor: colors.border,
-                          })}
-                        >
-                          <StatusDot theme={theme as PluginTheme} tone={spaceTone(sp)} size={7} />
-                          <Text
-                            numberOfLines={1}
-                            style={{
-                              flex: 1,
-                              minWidth: 0,
-                              color: colors.foreground,
-                              fontSize: fontSize.small,
-                              fontWeight: selected ? "600" : "400",
+                        <View key={sp.workspaceId} style={{ gap: 2 }}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={spaceTitle}
+                            accessibilityState={{ selected }}
+                            onPress={() => handleOpenSpace(sp)}
+                            hitSlop={rowHitSlop}
+                            style={state => {
+                              const { pressed, hovered } = hoverable(state);
+                              return {
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: space.sm,
+                                minHeight: rowHeight,
+                                paddingHorizontal: space.sm + 2,
+                                borderRadius: radius.md,
+                                backgroundColor: selected
+                                  ? colors.surface2
+                                  : pressed || hovered
+                                    ? colors.surface1
+                                    : "transparent",
+                                borderWidth: selected ? hairline : 0,
+                                borderColor: colors.border,
+                              };
                             }}
                           >
-                            {spaceTitle}
-                          </Text>
-                          {activeCount > 0 ? (
-                            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
-                              {activeCount}
+                            <StatusDot theme={theme as PluginTheme} tone={spaceTone(sp)} size={7} />
+                            <Text
+                              numberOfLines={1}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                color: colors.foreground,
+                                fontSize: fontSize.small,
+                                fontWeight: selected ? "600" : "400",
+                              }}
+                            >
+                              {spaceTitle}
                             </Text>
+                            {activeTasks.length > 0 ? (
+                              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+                                {activeTasks.length}
+                              </Text>
+                            ) : null}
+                            {alertTone ? <StatusDot theme={theme as PluginTheme} tone={alertTone} size={6} /> : null}
+                          </Pressable>
+
+                          {selected && activeTasks.length > 0 ? (
+                            <View style={{ paddingLeft: space.md, gap: 2 }}>
+                              {activeTasks.slice(0, 6).map(task => (
+                                <Pressable
+                                  key={task.itemId}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={task.title}
+                                  onPress={() => handleOpenTask(sp, task)}
+                                  hitSlop={taskHitSlop}
+                                  style={state => {
+                                    const { pressed, hovered } = hoverable(state);
+                                    return {
+                                      flexDirection: "row",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      minHeight: taskRowHeight,
+                                      paddingHorizontal: space.sm,
+                                      borderRadius: radius.sm,
+                                      backgroundColor: pressed || hovered ? colors.surface1 : "transparent",
+                                    };
+                                  }}
+                                >
+                                  <Icon name="ListChecks" size={iconSize.sm} color={colors.foregroundMuted} />
+                                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+                                    {task.title}
+                                  </Text>
+                                </Pressable>
+                              ))}
+                            </View>
                           ) : null}
-                          {alertTone ? <StatusDot theme={theme as PluginTheme} tone={alertTone} size={6} /> : null}
-                        </Pressable>
+                        </View>
                       );
                     })}
                   </View>

@@ -1,14 +1,13 @@
 import { t } from "../shared/text";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Image, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Image, Platform, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { fileReferences, readFileRpc, type FileReference } from "../shared/files";
-import { Button, IconButton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Button, IconButton, fontSize, hairline, hoverable, radius, space, toneColor } from "./kit";
 
-type Hover = { pressed: boolean; hovered?: boolean };
 const SIZE_UNITS = ["B", "KB", "MB", "GB"];
 export function fileSize(bytes: number): string {
   let value = bytes, unit = 0;
@@ -29,7 +28,7 @@ export function NoteFiles({ theme, body, hostId }: { theme: PluginTheme; body: s
       {/* The row opens the preview; the copy control is a sibling, because a button cannot contain another button. */}
       <Pressable accessibilityRole="button" accessibilityLabel={t("files.open", { name: file.label })} onPress={() => setOpen(file)}
         style={state => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingLeft: space.md, paddingRight: space.sm, paddingVertical: space.sm,
-          borderRadius: radius.md, backgroundColor: (state as Hover).hovered ? colors.surface1 : "transparent" })}>
+          borderRadius: radius.md, backgroundColor: hoverable(state).hovered ? colors.surface1 : "transparent" })}>
         <Icon name="FileText" size={15} color={toneColor(theme, "info", "mark")} />
         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body }}>{file.label}</Text>
@@ -69,7 +68,7 @@ export function FilePreviewDialog({ theme, hostId, file, onClose }: { theme: Plu
         {data.kind === "text" ? <>
           <ScrollView style={{ maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
             contentContainerStyle={{ padding: space.md }}>
-            <Text selectable style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 19, fontFamily: typeof Platform?.select === "function" ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" }) : "Menlo, monospace" }}>{data.text}</Text>
+            <Text selectable style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 19, fontFamily: typeof Platform?.select === "function" ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" }) : "Menlo, monospace" }}>{data.text}</Text>
           </ScrollView>
           {data.truncated ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
         </> : null}

@@ -41,20 +41,6 @@ export function writeFileAtomic(file: string, text: string): Promise<void> {
   return atomicWriteFile(file, text, { ensureDir: false });
 }
 
-const locks = new Map<string, Promise<unknown>>();
-
-/** Runs `task` after every earlier task on the same key. */
-export function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const previous = locks.get(key) ?? Promise.resolve();
-  const next = previous.then(task, task);
-  locks.set(key, next);
-  const release = () => {
-    if (locks.get(key) === next) locks.delete(key);
-  };
-  next.then(release, release);
-  return next;
-}
-
 export async function isInitialized(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<boolean> {
   try {
     return (await stat(path.join(designRoot(root, designKey, env), CANVAS_FILE))).isFile();

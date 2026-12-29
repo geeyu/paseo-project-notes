@@ -15,7 +15,8 @@ import { realpathSync } from "node:fs";
 import { open, realpath, stat, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs as nodeParseArgs, promisify } from "node:util";
+import { promisify } from "node:util";
+import { Command, CommanderError } from "commander";
 import { z } from "zod";
 import {
   BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, dueSchema, getInboxDescription, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, fieldsSchema, kindSchema, statusSchema,
@@ -32,7 +33,10 @@ import {
 import { t } from "../shared/text";
 import { joinList } from "../shared/i18n";
 import { loadLocaleFromDisk } from "./i18n-server";
-import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_VALUE_OPTIONS, adminSubcommandUsage, adminUsage, runAdminCli } from "./cli-admin";
+import {
+  ADMIN_COMMANDS, adminSubcommandUsage, adminUsage, registerAdminCommands, runAdminCli,
+  type CliSubcommandSpec,
+} from "./cli-admin";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 class CwdProjectUnmatchedError extends CliError { constructor(message: string) { super(message); } }
@@ -67,20 +71,69 @@ const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.
 const MAX_BODY_BYTES = BODY_MAX_LENGTH * 3;
 /** The same bound as the `paseo project ls` output that projects.json stands in for. */
 const MAX_PROJECTS_BYTES = 8 * 1024 * 1024;
-const BASE_VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags", ...ADMIN_VALUE_OPTIONS]);
-const REPORT_VALUE_OPTIONS = new Set(["dir", "slug", "key", "id", "host", "port", "share-id", "root", "ready-file"]);
-const REPORT_FLAG_OPTIONS = new Set(["local", "all-interfaces"]);
-const VALUE_OPTIONS = BASE_VALUE_OPTIONS;
-const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due", ...ADMIN_FLAG_OPTIONS]);
+const GLOBAL_FLAG_OPTIONS = ["json", "help"] as const;
 
-const MULTI_VALUE_OPTIONS = new Set(["var"]);
-const PARSE_ARGS_OPTIONS = Object.fromEntries([
-  ...[...VALUE_OPTIONS, ...REPORT_VALUE_OPTIONS].map(name => [
-    name,
-    MULTI_VALUE_OPTIONS.has(name) ? { type: "string" as const, multiple: true as const } : { type: "string" as const },
-  ]),
-  ...[...FLAG_OPTIONS, ...REPORT_FLAG_OPTIONS].map(name => [name, { type: "boolean" as const }]),
-]);
+const LEGACY_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
+  { name: "help" },
+  { name: "projects" },
+  {
+    name: "list",
+    values: ["project", "kind", "status", "limit"],
+    flags: ["all", "trash"],
+  },
+  {
+    name: "add",
+    values: ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"],
+    flags: ["high", "pinned"],
+  },
+  {
+    name: "show",
+    values: ["project"],
+    flags: ["history"],
+  },
+  {
+    name: "update",
+    values: ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"],
+    flags: ["high", "normal", "pinned", "no-pinned", "no-due", "force"],
+  },
+  {
+    name: "done",
+    values: ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"],
+    flags: ["high", "normal", "pinned", "no-pinned", "no-due", "force"],
+  },
+  {
+    name: "delete",
+    values: ["project", "request-id"],
+  },
+  {
+    name: "restore",
+    values: ["project", "request-id"],
+  },
+  {
+    name: "report",
+    subcommands: [
+      { name: "help" },
+      {
+        name: "publish",
+        values: ["dir", "slug", "key", "title", "host", "port", "root"],
+        flags: ["local"],
+      },
+      {
+        name: "list",
+        values: ["root"],
+      },
+      {
+        name: "stop",
+        values: ["id", "root"],
+      },
+      {
+        name: "serve",
+        values: ["dir", "host", "port", "share-id", "root", "ready-file"],
+        flags: ["local", "all-interfaces"],
+      },
+    ],
+  },
+];
 
 export interface ParsedArgs {
   command: string;
@@ -90,58 +143,275 @@ export interface ParsedArgs {
   flags: Set<string>;
 }
 
-export function parseArgs(argv: readonly string[]): ParsedArgs {
-  let parsed: ReturnType<typeof nodeParseArgs>;
-  try {
-    parsed = nodeParseArgs({
-      args: [...argv],
-      options: PARSE_ARGS_OPTIONS,
-      allowPositionals: true,
-      strict: true,
-      tokens: true,
-    });
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    const msg = err.message ?? "";
-    const optMatch = /'--([^'\s=]+)/.exec(msg) ?? /'-([^'\s=]+)/.exec(msg);
-    const key = optMatch?.[1] ?? "";
-    if (err.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
-      throw new CliError(t("cli.unknownOption", { key }));
-    }
-    if (err.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE") {
-      if (msg.includes("does not take an argument")) throw new CliError(t("cli.flagNoValue", { key }));
-      throw new CliError(t("cli.optionNeedsValue", { key }));
-    }
-    throw new CliError(msg);
+interface CommandMeta {
+  valueOptions: Set<string>;
+  multiOptions: Set<string>;
+  flagOptions: Set<string>;
+}
+
+const commandMetaMap = new WeakMap<Command, CommandMeta>();
+
+function registerScopedOptions(cmd: Command, spec: Pick<CliSubcommandSpec, "values" | "multiValues" | "flags">): CommandMeta {
+  const valueOptions = new Set<string>();
+  const multiOptions = new Set<string>();
+  const flagOptions = new Set<string>();
+
+  const registered = new Set<string>();
+  for (const name of GLOBAL_FLAG_OPTIONS) {
+    if (registered.has(name)) continue;
+    registered.add(name);
+    flagOptions.add(name);
+    cmd.option(`--${name}`);
   }
+  for (const name of spec.values ?? []) {
+    if (registered.has(name)) continue;
+    registered.add(name);
+    valueOptions.add(name);
+    cmd.option(`--${name} <value>`);
+  }
+  for (const name of spec.multiValues ?? []) {
+    if (registered.has(name)) continue;
+    registered.add(name);
+    valueOptions.add(name);
+    multiOptions.add(name);
+    cmd.option(`--${name} <value>`, "", (val: string, prev: string[]) => [...prev, val], [] as string[]);
+  }
+  for (const name of spec.flags ?? []) {
+    if (registered.has(name)) continue;
+    registered.add(name);
+    flagOptions.add(name);
+    cmd.option(`--${name}`);
+  }
+
+  const meta: CommandMeta = { valueOptions, multiOptions, flagOptions };
+  commandMetaMap.set(cmd, meta);
+  return meta;
+}
+
+function collectOptionSets(cmd: Command): { valueOptions: Set<string>; flagOptions: Set<string> } {
+  const valueOptions = new Set<string>();
+  const flagOptions = new Set<string>();
+  let cur: Command | null = cmd;
+  while (cur) {
+    const meta = commandMetaMap.get(cur);
+    if (meta) {
+      for (const v of meta.valueOptions) valueOptions.add(v);
+      for (const f of meta.flagOptions) flagOptions.add(f);
+    }
+    cur = cur.parent;
+  }
+  return { valueOptions, flagOptions };
+}
+
+function extractParsedArgs(matchedCmd: Command, topCommand: string, subPrefix: readonly string[]): ParsedArgs {
   const values = new Map<string, string>();
   const multiValues = new Map<string, string[]>();
   const flags = new Set<string>();
-  const positionals: string[] = [];
-  for (const token of parsed.tokens ?? []) {
-    if (token.kind === "positional") {
-      positionals.push(token.value);
-    } else if (token.kind === "option") {
-      if (typeof token.value === "string") {
-        // Reject `--title --json` as a missing value when the token matches a known CLI option,
-        // without rejecting legitimate `--`-prefixed values like Markdown `---` or `--watch`.
-        if (!token.inlineValue && token.value.startsWith("--")) {
-          const candidateOption = token.value.slice(2).split("=")[0] ?? "";
-          if (candidateOption && Object.prototype.hasOwnProperty.call(PARSE_ARGS_OPTIONS, candidateOption)) {
-            throw new CliError(t("cli.optionNeedsValue", { key: token.name }));
-          }
-        }
-        values.set(token.name, token.value);
-        const list = multiValues.get(token.name);
-        if (list) list.push(token.value);
-        else multiValues.set(token.name, [token.value]);
-      } else {
-        flags.add(token.name);
+
+  const chain: Command[] = [];
+  let cur: Command | null = matchedCmd;
+  while (cur) {
+    chain.unshift(cur);
+    cur = cur.parent;
+  }
+
+  for (const node of chain) {
+    const seenAttrs = new Set<string>();
+    for (const opt of node.options) {
+      const attr = opt.attributeName();
+      if (seenAttrs.has(attr)) continue;
+      if (node.getOptionValueSource(attr) !== "cli") continue;
+      seenAttrs.add(attr);
+
+      const rawLong = (opt.long ?? "").replace(/^--/, "");
+      const positiveName = opt.negate ? rawLong.replace(/^no-/, "") : rawLong;
+      const val = node.getOptionValue(attr);
+      if (Array.isArray(val)) {
+        const list = val.map(v => String(v));
+        multiValues.set(positiveName, list);
+        if (list.length > 0) values.set(positiveName, list[list.length - 1]!);
+      } else if (typeof val === "string") {
+        values.set(positiveName, val);
+        multiValues.set(positiveName, [val]);
+      } else if (val === true) {
+        flags.add(positiveName);
+      } else if (val === false) {
+        flags.add(`no-${positiveName}`);
       }
     }
   }
-  const [command = "help", ...rest] = positionals;
-  return { command, positionals: rest, values, multiValues, flags };
+
+  const rawArgs = [...subPrefix, ...matchedCmd.args];
+  if (topCommand === "") {
+    const [command = "help", ...rest] = rawArgs;
+    return { command, positionals: rest, values, multiValues, flags };
+  }
+  return { command: topCommand, positionals: rawArgs, values, multiValues, flags };
+}
+
+function attachCommandTree(
+  parent: Command,
+  spec: CliSubcommandSpec,
+  handler: (args: ParsedArgs) => Promise<void> | void,
+  topCommandName?: string,
+  subPrefix: readonly string[] = [],
+): void {
+  const cmd = parent
+    .command(spec.name)
+    .aliases([...(spec.aliases ?? [])])
+    .helpOption(false)
+    .exitOverride()
+    .configureOutput({ writeOut: () => {}, writeErr: () => {} })
+    .allowExcessArguments(true);
+
+  const effectiveTop = topCommandName ?? spec.name;
+  const defaultSub = spec.defaultSubcommand
+    ? spec.subcommands?.find(sub => sub.name === spec.defaultSubcommand)
+    : undefined;
+
+  registerScopedOptions(cmd, {
+    values: [...(spec.values ?? []), ...(defaultSub?.values ?? [])],
+    multiValues: [...(spec.multiValues ?? []), ...(defaultSub?.multiValues ?? [])],
+    flags: [...(spec.flags ?? []), ...(defaultSub?.flags ?? [])],
+  });
+
+  cmd.action(async () => {
+    const parsed = extractParsedArgs(cmd, effectiveTop, subPrefix);
+    await handler(parsed);
+  });
+
+  if (spec.subcommands) {
+    for (const sub of spec.subcommands) {
+      attachCommandTree(cmd, sub, handler, effectiveTop, [...subPrefix, sub.name]);
+    }
+  }
+}
+
+function buildCliProgram(
+  onLegacyOrUnknown: (args: ParsedArgs) => Promise<void> | void,
+  onReport: (args: ParsedArgs) => Promise<void> | void,
+  onAdmin: (args: ParsedArgs) => Promise<void> | void,
+): Command {
+  const program = new Command("notes")
+    .helpOption(false)
+    .exitOverride()
+    .configureOutput({ writeOut: () => {}, writeErr: () => {} })
+    .allowExcessArguments(true);
+
+  registerScopedOptions(program, {});
+
+  program.action(async () => {
+    const parsed = extractParsedArgs(program, "", []);
+    await onLegacyOrUnknown(parsed);
+  });
+
+  for (const spec of LEGACY_COMMAND_SPECS) {
+    attachCommandTree(program, spec, spec.name === "report" ? onReport : onLegacyOrUnknown);
+  }
+  registerAdminCommands(program, (parent, spec, handler) => attachCommandTree(parent, spec, handler), onAdmin);
+  return program;
+}
+
+function findSubcommand(parent: Command, token: string): Command | undefined {
+  return parent.commands.find(sub => sub.name() === token || sub.aliases().includes(token));
+}
+
+/** Resolves the deepest Commander subcommand that `argv` will dispatch to (skipping options & their values). */
+function resolveTargetCommand(program: Command, argv: readonly string[]): Command {
+  let current = program;
+  let i = 0;
+  while (i < argv.length) {
+    const token = argv[i]!;
+    if (token === "--") break;
+    if (token.startsWith("-")) {
+      if (token.startsWith("--") && !token.includes("=")) {
+        const key = token.slice(2);
+        const { valueOptions } = collectOptionSets(current);
+        if (valueOptions.has(key)) i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    const nextCmd = findSubcommand(current, token);
+    if (!nextCmd) break;
+    current = nextCmd;
+    i += 1;
+    if (current.commands.length === 0) break;
+  }
+  return current;
+}
+
+/** Rejects `--title --json` (missing value before another known option) and `--json=1` (inline value on a flag). */
+function validateScopedArgv(targetCmd: Command, argv: readonly string[]): void {
+  const { valueOptions, flagOptions } = collectOptionSets(targetCmd);
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (token === "--") break;
+    if (!token.startsWith("--")) continue;
+    const eq = token.indexOf("=");
+    if (eq !== -1) {
+      const key = token.slice(2, eq);
+      if (flagOptions.has(key)) {
+        throw new CliError(t("cli.flagNoValue", { key }));
+      }
+      continue;
+    }
+    const key = token.slice(2);
+    if (valueOptions.has(key)) {
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new CliError(t("cli.optionNeedsValue", { key }));
+      }
+      if (next.startsWith("--")) {
+        const candidate = next.slice(2).split("=")[0] ?? "";
+        if (candidate && (valueOptions.has(candidate) || flagOptions.has(candidate))) {
+          throw new CliError(t("cli.optionNeedsValue", { key }));
+        }
+      }
+      i += 1;
+    }
+  }
+}
+
+function translateCommanderError(error: unknown, targetCmd: Command): never {
+  if (error instanceof CliError) throw error;
+  if (error instanceof CommanderError) {
+    const msg = error.message ?? "";
+    const { flagOptions } = collectOptionSets(targetCmd);
+    if (error.code === "commander.optionMissingArgument") {
+      const m = /'--([^'\s=]+)/.exec(msg) ?? /'-([^'\s=]+)/.exec(msg);
+      throw new CliError(t("cli.optionNeedsValue", { key: m?.[1] ?? "" }));
+    }
+    if (error.code === "commander.unknownOption") {
+      const m = /'--([^'\s]+)/.exec(msg) ?? /'-([^'\s]+)/.exec(msg);
+      const raw = m?.[1] ?? "";
+      const eq = raw.indexOf("=");
+      if (eq !== -1) {
+        const baseKey = raw.slice(0, eq);
+        if (flagOptions.has(baseKey)) throw new CliError(t("cli.flagNoValue", { key: baseKey }));
+        throw new CliError(t("cli.unknownOption", { key: baseKey }));
+      }
+      throw new CliError(t("cli.unknownOption", { key: raw }));
+    }
+    throw new CliError(msg);
+  }
+  throw error;
+}
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  let captured: ParsedArgs | null = null;
+  const capture = (args: ParsedArgs) => {
+    captured = args;
+  };
+  const program = buildCliProgram(capture, capture, capture);
+  const targetCmd = resolveTargetCommand(program, argv);
+  validateScopedArgv(targetCmd, argv);
+  try {
+    program.parse([...argv], { from: "user" });
+  } catch (error) {
+    translateCommanderError(error, targetCmd);
+  }
+  return captured ?? { command: "help", positionals: [], values: new Map(), multiValues: new Map(), flags: new Set() };
 }
 
 /** 项目引用：inbox / prj_… / 绝对路径 / 名称（精确或唯一子串）。省略时按当前目录归属。 */
@@ -351,25 +621,60 @@ function describeZodError(error: z.ZodError): string {
 }
 
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
-  const args = parseArgs(argv);
-  const json = args.flags.has("json");
-  const emit = (human: string, data: unknown) => deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
-  if (args.command === "help") {
-    const topic = args.positionals[0];
-    if (topic === "report") { deps.stdout(reportUsage() + "\n"); return 0; }
-    if (topic && ADMIN_COMMANDS.has(topic)) { deps.stdout(adminSubcommandUsage(topic) + "\n"); return 0; }
-    deps.stdout(usage());
-    return 0;
-  }
-  if (args.flags.has("help")) {
-    if (args.command === "report") { deps.stdout(reportUsage() + "\n"); return 0; }
-    if (ADMIN_COMMANDS.has(args.command)) { deps.stdout(adminSubcommandUsage(args.command) + "\n"); return 0; }
-    deps.stdout(usage());
-    return 0;
-  }
-  if (args.command === "report") return runReportCli(args, deps, emit);
-  if (ADMIN_COMMANDS.has(args.command)) return runAdminCli(args, deps, { emit, readBody });
+  let exitCode = 0;
+  const makeEmit = (args: ParsedArgs) => {
+    const json = args.flags.has("json");
+    return (human: string, data: unknown) =>
+      deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
+  };
 
+  const handleHelpIfRequested = (args: ParsedArgs): boolean => {
+    if (args.command === "help") {
+      const topic = args.positionals[0];
+      if (topic === "report") { deps.stdout(reportUsage() + "\n"); return true; }
+      if (topic && ADMIN_COMMANDS.has(topic)) { deps.stdout(adminSubcommandUsage(topic) + "\n"); return true; }
+      deps.stdout(usage());
+      return true;
+    }
+    if (args.flags.has("help")) {
+      if (args.command === "report") { deps.stdout(reportUsage() + "\n"); return true; }
+      if (ADMIN_COMMANDS.has(args.command)) { deps.stdout(adminSubcommandUsage(args.command) + "\n"); return true; }
+      deps.stdout(usage());
+      return true;
+    }
+    return false;
+  };
+
+  const program = buildCliProgram(
+    async (args) => {
+      if (handleHelpIfRequested(args)) { exitCode = 0; return; }
+      exitCode = await runLegacyCommand(args, deps, makeEmit(args));
+    },
+    async (args) => {
+      if (handleHelpIfRequested(args)) { exitCode = 0; return; }
+      exitCode = await runReportCli(args, deps, makeEmit(args));
+    },
+    async (args) => {
+      if (handleHelpIfRequested(args)) { exitCode = 0; return; }
+      exitCode = await runAdminCli(args, deps, { emit: makeEmit(args), readBody });
+    },
+  );
+
+  const targetCmd = resolveTargetCommand(program, argv);
+  validateScopedArgv(targetCmd, argv);
+  try {
+    await program.parseAsync([...argv], { from: "user" });
+  } catch (error) {
+    translateCommanderError(error, targetCmd);
+  }
+  return exitCode;
+}
+
+async function runLegacyCommand(
+  args: ParsedArgs,
+  deps: CliDeps,
+  emit: (human: string, data: unknown) => void,
+): Promise<number> {
   if (args.command === "projects") {
     const projects = await projectsWithInbox(deps);
     emit(projects.map(p => `${p.id}\t${p.name}\t${p.path || t("cli.inboxPath", { description: getInboxDescription() })}`).join("\n"), { projects });

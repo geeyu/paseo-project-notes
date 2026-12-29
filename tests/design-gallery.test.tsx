@@ -461,7 +461,7 @@ describe("DesignCanvasOverlayHost", () => {
       const dialog = renderer.root.findAll(node => node.props.role === "dialog")[0]!;
       expect(dialog.props["aria-modal"]).toBe("true");
       expect(dialog.props["aria-label"]).toBe("首页改版");
-      expect(dialog.props.style).toMatchObject({ maxWidth: 1440, height: "100%", minHeight: 520, borderRadius: 14 });
+      expect(dialog.props.style).toMatchObject({ maxWidth: 1440, height: "100%", minHeight: 520, borderRadius: 12 });
       const backdrop = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.paddingTop === 44)[0]!;
       expect(backdrop.props.style).toMatchObject({ position: "fixed", paddingTop: 44, paddingBottom: 20, paddingHorizontal: 24 });
       const closeBackdrop = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "关闭")[0]!;
@@ -484,10 +484,12 @@ describe("DesignCanvasOverlayHost", () => {
     }
   });
 
-  it("keeps the compact mobile overlay full-screen without the desktop dialog shell", async () => {
+  it("keeps the compact mobile overlay full-screen without the desktop dialog frame", async () => {
     const renderer = await render(createElement(DesignCanvasOverlayHost, { theme, pending: false, compact: true, onClose: () => undefined,
       focus: { noteId: "task-1", slug: "home" }, designs: [design({ noteId: "task-1", slug: "home" })] }));
-    expect(renderer.root.findAll(node => node.props.role === "dialog")).toHaveLength(0);
+    const dialogs = renderer.root.findAll(node => node.props.role === "dialog");
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0]!.props["data-fullscreen"]).toBe("true");
     expect(renderer.root.findAll(node => is(node, "SafeAreaView")).length).toBeGreaterThan(0);
     expect(renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.paddingTop === 44)).toHaveLength(0);
     await act(async () => renderer.unmount());

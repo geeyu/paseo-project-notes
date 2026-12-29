@@ -5,7 +5,7 @@ import { Pressable, Text, View, type ViewStyle } from "react-native";
 import type { TaskStatus } from "../../shared/board";
 import { t as translateKey } from "../../shared/i18n";
 import { t, type MessageId } from "../../shared/text";
-import { fontSize, hairline, radius, toneColor, type Tone } from "../kit";
+import { contrastForeground, control, fontSize, hairline, hoverable, iconSize, radius, toneColor, type Tone } from "../kit";
 
 export type Status = TaskStatus;
 
@@ -70,6 +70,7 @@ export function statusColorToken(status: Status, theme: PluginTheme): string {
 /**
  * Pure React Native status indicator glyph.
  * Renders as a non-interactive `<View>` unless `onPress` is provided, preventing nested `<button>` issues on web.
+ * Keeps a crisp 28–32px visual footprint while expanding hitSlop to >= 44px for touch ergonomics.
  */
 export function StatusGlyph({
   status,
@@ -110,7 +111,7 @@ export function StatusGlyph({
     >
       {status === "done" ? (
         <View style={[disc, { backgroundColor: color }]}>
-          <Icon name="Check" size={Math.max(8, Math.round(ring * 0.72))} color={theme.colors.surface0} />
+          <Icon name="Check" size={Math.max(8, Math.round(ring * 0.72))} color={contrastForeground(color)} />
         </View>
       ) : status === "inbox" ? (
         <View style={[disc, { borderWidth: stroke, borderStyle: "dashed", borderColor: color }]}>
@@ -118,7 +119,7 @@ export function StatusGlyph({
             style={{
               width: Math.max(3, Math.round(size * 0.24)),
               height: Math.max(3, Math.round(size * 0.24)),
-              borderRadius: 99,
+              borderRadius: radius.full,
               backgroundColor: color,
               opacity: 0.85,
             }}
@@ -147,7 +148,10 @@ export function StatusGlyph({
     return testID ? <View testID={testID}>{glyph}</View> : glyph;
   }
 
-  const touch = minTouchSize ?? Math.max(size + 6, 22);
+  const visual = Math.min(control.compactSm, Math.max(control.sm, minTouchSize ?? size + 12));
+  const targetHit = Math.max(44, minTouchSize ?? 44);
+  const slop = Math.max(6, Math.ceil((targetHit - visual) / 2));
+
   return (
     <Pressable
       testID={testID}
@@ -156,16 +160,20 @@ export function StatusGlyph({
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      hitSlop={8}
-      style={{
-        minWidth: touch,
-        minHeight: touch,
-        width: touch,
-        height: touch,
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: radius.full,
-        opacity: disabled ? 0.45 : 1,
+      hitSlop={slop}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          minWidth: visual,
+          minHeight: visual,
+          width: visual,
+          height: visual,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: radius.full,
+          backgroundColor: hovered || pressed ? theme.colors.surface2 : "transparent",
+          opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
+        };
       }}
     >
       {glyph}
@@ -175,6 +183,7 @@ export function StatusGlyph({
 
 /**
  * Pure React Native segmented status switcher (zero nested pressables, wraps safely at 390px).
+ * Uses refined 28–32px pill height with >= 44px touch hitSlop on compact viewports.
  */
 export function StatusSegmented({
   value,
@@ -192,7 +201,9 @@ export function StatusSegmented({
   statuses?: readonly Status[];
 }): React.ReactElement {
   const { colors } = theme;
-  const minHeight = compact ? 44 : 30;
+  const visualHeight = compact ? control.compactSm : control.sm;
+  const verticalSlop = Math.max(6, Math.ceil((44 - visualHeight) / 2));
+  const hitSlop = { top: verticalSlop, bottom: verticalSlop, left: 6, right: 6 };
 
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -226,21 +237,24 @@ export function StatusSegmented({
             onPress={() => {
               if (!selected && !disabled) onChange(status);
             }}
-            hitSlop={4}
-            style={({ pressed }) => ({
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              minHeight,
-              paddingHorizontal: compact ? 12 : 10,
-              borderRadius: radius.full,
-              borderWidth: hairline,
-              borderColor,
-              backgroundColor: pressed && !selected ? colors.surface1 : backgroundColor,
-              opacity: disabled ? 0.5 : 1,
-            })}
+            hitSlop={hitSlop}
+            style={state => {
+              const { pressed, hovered } = hoverable(state);
+              return {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minHeight: visualHeight,
+                paddingHorizontal: 10,
+                borderRadius: radius.full,
+                borderWidth: hairline,
+                borderColor,
+                backgroundColor: (pressed || hovered) && !selected ? colors.surface1 : backgroundColor,
+                opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
+              };
+            }}
           >
-            <StatusGlyph status={status} theme={theme} size={14} />
+            <StatusGlyph status={status} theme={theme} size={iconSize.md} />
             <Text
               numberOfLines={1}
               style={{

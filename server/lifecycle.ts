@@ -12,78 +12,30 @@ import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
-import { withTimeout } from "./timeout";
+import {
+  isAgentMidTurn,
+  isBotManagedWorkerIdentity,
+  paseoHostGateway,
+  type HostAgentSnapshot,
+} from "./paseo-host-gateway";
 import { enqueueWorkspaceOp, type PaseoWorkspaceSyncHost } from "./workspace-sync";
 import { t } from "../shared/text";
 
 const AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS = 800;
-const MID_TURN_AGENT_STATUSES = new Set(["running", "initializing", "waiting", "waiting_permission"]);
 
-interface LiveAgentLifecycleSnapshot {
-  status?: string | null;
-  labels?: Record<string, string>;
-  activeTurn?: unknown;
-  pendingPermissions?: unknown[];
-  pendingPermissionCount?: number;
-}
-
-function isLiveAgentMidTurn(liveAgent: LiveAgentLifecycleSnapshot | null): boolean {
-  if (!liveAgent) return false;
-  if (liveAgent.activeTurn) return true;
-  if ((liveAgent.pendingPermissions?.length ?? 0) > 0) return true;
-  if ((liveAgent.pendingPermissionCount ?? 0) > 0) return true;
-  const status = (liveAgent.status ?? "").toLowerCase();
-  return MID_TURN_AGENT_STATUSES.has(status);
-}
-
-function unwrapAgentSnapshot(raw: unknown): LiveAgentLifecycleSnapshot | null {
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const candidate =
-    record.agent && typeof record.agent === "object"
-      ? (record.agent as Record<string, unknown>)
-      : record;
-  const status = typeof candidate.status === "string" ? candidate.status : null;
-  const rawLabels = candidate.labels;
-  const labels =
-    rawLabels && typeof rawLabels === "object" && !Array.isArray(rawLabels)
-      ? Object.fromEntries(
-          Object.entries(rawLabels as Record<string, unknown>).filter(
-            (entry): entry is [string, string] => typeof entry[1] === "string",
-          ),
-        )
-      : undefined;
-  const activeTurn = candidate.activeTurn;
-  const pendingPermissions = Array.isArray(candidate.pendingPermissions) ? candidate.pendingPermissions : undefined;
-  const pendingPermissionCount = typeof candidate.pendingPermissionCount === "number" ? candidate.pendingPermissionCount : undefined;
-  return { status, labels, activeTurn, pendingPermissions, pendingPermissionCount };
-}
+type LiveAgentLifecycleSnapshot = Pick<
+  HostAgentSnapshot,
+  "status" | "labels" | "activeTurn" | "pendingPermissions" | "pendingPermissionCount"
+>;
 
 async function inspectLiveAgentForLifecycle(
   agentId: string | null | undefined,
   paseo: Paseo,
 ): Promise<LiveAgentLifecycleSnapshot | null> {
-  if (!agentId) return null;
-  const refFn = (paseo as unknown as { agents?: { ref?: (id: string) => unknown } })?.agents?.ref;
-  if (typeof refFn !== "function") return null;
-  const handle = refFn(agentId) as { refresh?: () => Promise<unknown>; current?: () => unknown } | null | undefined;
-  if (!handle) return null;
-  if (typeof handle.refresh === "function") {
-    const refreshed = await withTimeout(
-      Promise.resolve().then(() => handle.refresh!()),
-      AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS,
-      "agent lifecycle inspect",
-    ).catch(() => null);
-    if (refreshed) return unwrapAgentSnapshot(refreshed);
-  }
-  if (typeof handle.current === "function") {
-    try {
-      return unwrapAgentSnapshot(handle.current());
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return paseoHostGateway.inspectAgent(paseo, agentId, {
+    timeoutMs: AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS,
+    fallbackToList: false,
+  });
 }
 
 /**
@@ -96,9 +48,7 @@ export function isExternallyManagedLaunch(
   liveAgent: LiveAgentLifecycleSnapshot | null,
 ): boolean {
   if (record.launchId.startsWith("dispatch-")) return true;
-  const labels = liveAgent?.labels;
-  if (!labels) return false;
-  return labels["paseo.managed-by"] === "paseo-bot" || labels["paseo.wake.owner"] === "trigger-bus";
+  return isBotManagedWorkerIdentity(liveAgent?.labels);
 }
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -302,7 +252,7 @@ export class TaskLifecycle {
       return false;
     };
     const replacedWorkspaceIds = restoring
-      ? await this.restoreSpaces(paseo, taskEntries, config)
+      ? await this.restoreSpaces(paseo, taskEntries)
       : new Set<string>();
     const preserveWorkspaces = new Set<string>();
     for (const record of taskRecords) {
@@ -315,7 +265,7 @@ export class TaskLifecycle {
             if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
             continue;
           }
-          if (isLiveAgentMidTurn(liveAgent) && record.agentId) {
+          if (isAgentMidTurn(liveAgent) && record.agentId) {
             this.deferDoneForAgent(record.agentId, itemId);
             if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
             continue;
@@ -402,10 +352,10 @@ export class TaskLifecycle {
       ? linkIndexIn
       : (this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null);
     for (const entry of activeEntries) {
-      await enqueueWorkspaceOp(entry.key, async () => {
-        // Re-read the latest Space entry inside the per-Space lock so a concurrent reopen cannot interleave with archive.
+      await enqueueWorkspaceOp(entry.workspaceId || entry.key, async () => {
+        // Re-read the latest Space entry inside the per-workspace lock so a concurrent reopen or project switch cannot interleave with archive.
         const latestEntry = (await this.deps.spaces!.read()).entries[entry.key];
-        if (!latestEntry || latestEntry.state !== "active") return;
+        if (!latestEntry || latestEntry.state !== "active" || latestEntry.workspaceId !== entry.workspaceId) return;
         const latestRecords = (await this.launches.records().catch(() => ({ records: allRecords }))).records;
         const latestLinkIndex = this.deps.links
           ? await this.deps.links.snapshotIndex().catch(() => linkIndex)
@@ -460,13 +410,13 @@ export class TaskLifecycle {
     }
   }
 
-  private async restoreSpaces(paseo: Paseo, entries: readonly SpaceEntry[], config: WorkflowConfig | undefined): Promise<Set<string>> {
+  private async restoreSpaces(paseo: Paseo, entries: readonly SpaceEntry[]): Promise<Set<string>> {
     const replaced = new Set<string>();
     if (!this.deps.spaces) return replaced;
     for (const entry of entries) {
-      await enqueueWorkspaceOp(entry.key, async () => {
+      await enqueueWorkspaceOp(entry.workspaceId || entry.key, async () => {
         const latestEntry = (await this.deps.spaces!.read()).entries[entry.key];
-        if (!latestEntry || latestEntry.state !== "archived") return;
+        if (!latestEntry || latestEntry.state !== "archived" || latestEntry.workspaceId !== entry.workspaceId) return;
         const listed = await paseo.projects.list().then(result => result.projects).catch(() => []);
         const updated = await this.deps.spaces!.restoreSpace(paseo, latestEntry.key, async existing => {
           const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
@@ -505,7 +455,6 @@ export class TaskLifecycle {
         }
       });
     }
-    void config;
     return replaced;
   }
 

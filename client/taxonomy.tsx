@@ -6,7 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import type { BoardItem } from "../shared/board";
 import { effectiveItemPoolId } from "../shared/display-labels";
 import { poolColorSchema, taxonomyOperationSchema, type Pool, type TaxonomyOperation } from "../shared/taxonomy";
-import { ActionMenu, Banner, Button, IconButton, InlineInput, Spacer, fontSize, hairline, hue, radius, space, toneColor, type Hue } from "./kit";
+import { ActionMenu, Badge, Banner, Button, IconButton, InlineInput, NO_WRAP_LABEL, Spacer, StatusDot, cardElevation, contrastForeground, control, errorMessage, fontSize, hairline, hoverable, hue, iconSize, radius, space, type Hue } from "./kit";
 import { WideSheet } from "./wide-sheet";
 
 export type PoolColor = Pool["color"];
@@ -27,33 +27,33 @@ export function poolColorHue(color: PoolColor | string | undefined): Hue {
 }
 
 /** One bound repository in a pool's ordered list: star makes it the default, up/down reorders, X unbinds it. */
-function BoundRepoRow({ theme, repo, isDefault, canMoveUp, canMoveDown, last = false, onSetDefault, onMove, onRemove, disabled }: {
-  theme: PluginTheme; repo: { id: string; name: string; path?: string }; isDefault: boolean; canMoveUp: boolean; canMoveDown: boolean; last?: boolean;
+function BoundRepoRow({ theme, repo, isDefault, canMoveUp, canMoveDown, last = false, compact = false, onSetDefault, onMove, onRemove, disabled }: {
+  theme: PluginTheme; repo: { id: string; name: string; path?: string }; isDefault: boolean; canMoveUp: boolean; canMoveDown: boolean; last?: boolean; compact?: boolean;
   onSetDefault(): void; onMove(delta: -1 | 1): void; onRemove(): void; disabled: boolean;
 }) {
   const { colors } = theme;
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingVertical: space.sm, paddingHorizontal: space.xs,
     borderBottomWidth: last ? 0 : hairline, borderBottomColor: colors.border }}>
-    <IconButton theme={theme} icon="Star" size="sm" active={isDefault} tone={isDefault ? "warning" : undefined} label={isDefault ? t("library.repoDefault") : t("taxonomyUi.setDefaultRepo", { name: repo.name })}
+    <IconButton theme={theme} icon="Star" size="sm" compact={compact} active={isDefault} tone={isDefault ? "warning" : undefined} label={isDefault ? t("library.repoDefault") : t("taxonomyUi.setDefaultRepo", { name: repo.name })}
       disabled={disabled} onPress={isDefault ? () => undefined : onSetDefault} />
     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{repo.name}</Text>
-        {isDefault ? <Text style={{ color: toneColor(theme, "warning"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.repoDefault")}</Text> : null}
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{repo.name}</Text>
+        {isDefault ? <Badge theme={theme} label={t("library.repoDefault")} tone="warning" /> : null}
       </View>
       {repo.path ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{repo.path}</Text> : null}
     </View>
     {canMoveUp || canMoveDown ? <>
-      <IconButton theme={theme} icon="ChevronUp" size="sm" label={t("taxonomyUi.moveUp")} disabled={disabled || !canMoveUp} onPress={() => onMove(-1)} />
-      <IconButton theme={theme} icon="ChevronDown" size="sm" label={t("taxonomyUi.moveDown")} disabled={disabled || !canMoveDown} onPress={() => onMove(1)} />
+      <IconButton theme={theme} icon="ChevronUp" size="sm" compact={compact} label={t("taxonomyUi.moveUp")} disabled={disabled || !canMoveUp} onPress={() => onMove(-1)} />
+      <IconButton theme={theme} icon="ChevronDown" size="sm" compact={compact} label={t("taxonomyUi.moveDown")} disabled={disabled || !canMoveDown} onPress={() => onMove(1)} />
     </> : null}
-    <IconButton theme={theme} icon="X" size="sm" label={t("taxonomyUi.repoRemove", { name: repo.name })} disabled={disabled} onPress={onRemove} />
+    <IconButton theme={theme} icon="X" size="sm" compact={compact} label={t("taxonomyUi.repoRemove", { name: repo.name })} disabled={disabled} onPress={onRemove} />
   </View>;
 }
 
 /** Projects and the repositories they launch from. Includes color swatch picker, ordering, and accurate task counts (including Inbox). */
-export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: {
-  theme: PluginTheme; open: boolean; onClose: () => void;
+export function TaxonomyManager({ theme, open, compact, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: {
+  theme: PluginTheme; open: boolean; compact?: boolean; onClose: () => void;
   pools: readonly Pool[]; repos: readonly { id: string; name: string; path?: string }[];
   stats: { pool: Map<string, number>; totalPool?: Map<string, number> };
   /** All non-deleted board items so deleteCount includes Inbox tasks as well as todo/doing/done. */
@@ -169,7 +169,7 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
         const ok = await apply(parsedOp.data);
         if (ok) setLocalOrderIds(null);
       } catch (failure) {
-        setLocalError(failure instanceof Error ? failure.message : t("taxonomyUi.actionFailed"));
+        setLocalError(errorMessage(failure, t("taxonomyUi.actionFailed")));
       } finally {
         setBusy(false);
       }
@@ -193,12 +193,12 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
         setLocalOrderIds(current => current ? current.filter(id => id !== pool.id) : null);
         toast.show(t("taxonomyUi.poolDeleted"), { variant: "success" });
       }
-    } catch (failure) { setLocalError(failure instanceof Error ? failure.message : t("taxonomyUi.actionFailed")); }
+    } catch (failure) { setLocalError(errorMessage(failure, t("taxonomyUi.actionFailed"))); }
     finally { setBusy(false); }
   };
 
   const message = localError ?? error ?? null;
-  const card: object = { gap: space.md, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 };
+  const card = [{ gap: space.md, padding: space.md, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }, cardElevation(theme)];
   const deleteCount = selectedPool
     ? (blockingWorkByPool.get(selectedPool.id) ?? 0) + (designCounts?.get(selectedPool.id) ?? 0)
     : 0;
@@ -218,26 +218,29 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
           accessibilityState={{ selected }}
           disabled={busy}
           onPress={() => onPick(color)}
-          hitSlop={4}
-          style={({ pressed }) => ({
-            width: 30,
-            height: 30,
-            borderRadius: radius.full,
-            alignItems: "center",
-            justifyContent: "center",
-            borderWidth: selected ? 2 : hairline,
-            borderColor: selected ? colors.foreground : colors.border,
-            backgroundColor: swatch,
-            opacity: busy ? 0.5 : pressed ? 0.8 : 1,
-          })}
+          hitSlop={compact ? 8 : 4}
+          style={state => {
+            const { pressed, hovered } = hoverable(state);
+            return {
+              width: 30,
+              height: 30,
+              borderRadius: radius.full,
+              alignItems: "center",
+              justifyContent: "center",
+              borderWidth: selected ? 2 : hairline,
+              borderColor: selected || hovered ? colors.foreground : colors.border,
+              backgroundColor: swatch,
+              opacity: busy ? 0.5 : pressed ? 0.8 : 1,
+            };
+          }}
         >
-          {selected ? <Icon name="Check" size={14} color="#ffffff" /> : null}
+          {selected ? <Icon name="Check" size={iconSize.md} color={contrastForeground(swatch)} /> : null}
         </Pressable>;
       })}
     </View>
   );
 
-  return <WideSheet theme={theme} title={t("taxonomyUi.title")} open={open} onClose={onClose} maxWidth={860}>
+  return <WideSheet theme={theme} title={t("taxonomyUi.title")} open={open} compact={compact} onClose={onClose} maxWidth={860}>
     <View style={{ gap: space.md }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taxonomyUi.manageHint")}</Text>
       {message && !showingDeleteConfirm ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
@@ -246,13 +249,13 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("taxonomyUi.poolsTitle")} ({orderedPools.length})</Text>
           <Spacer />
-          <Button theme={theme} label={t("taxonomyUi.newPool")} icon="Plus" size="sm" variant="secondary" onPress={() => setAddingPool(value => !value)} />
+          <Button theme={theme} label={t("taxonomyUi.newPool")} icon="Plus" size="sm" compact={compact} variant="secondary" onPress={() => setAddingPool(value => !value)} />
         </View>
         {addingPool ? <View style={{ gap: space.sm, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-            <InlineInput theme={theme} value={poolName} onChangeText={setPoolName} autoFocus placeholder={t("taxonomyUi.poolName")} onSubmitEditing={() => void submitPool()} minHeight={36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
-            <Button theme={theme} label={t("taxonomyUi.createPool")} icon="Plus" size="sm" disabled={!poolName.trim() || busy} onPress={() => void submitPool()} />
-            <Button theme={theme} label={t("board.cancel")} size="sm" variant="ghost" onPress={() => { setAddingPool(false); setPoolName(""); }} />
+            <InlineInput theme={theme} value={poolName} onChangeText={setPoolName} autoFocus placeholder={t("taxonomyUi.poolName")} onSubmitEditing={() => void submitPool()} minHeight={compact ? control.compactMd : 36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
+            <Button theme={theme} label={t("taxonomyUi.createPool")} icon="Plus" size="sm" compact={compact} disabled={!poolName.trim() || busy} onPress={() => void submitPool()} />
+            <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} variant="ghost" onPress={() => { setAddingPool(false); setPoolName(""); }} />
           </View>
           {renderColorSwatches(newPoolColor, setNewPoolColor, "new-pool-color")}
         </View> : null}
@@ -260,14 +263,19 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
           {orderedPools.map(pool => {
             const selected = selectedPool?.id === pool.id;
             const poolHue = poolColorHue(pool.color);
-            const dotColor = hue(theme, poolHue, "solid");
+            const pillHeight = compact ? control.compactSm : control.md;
             return <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} accessibilityState={{ selected }}
+              hitSlop={compact ? { top: 6, bottom: 6 } : undefined}
               onPress={() => { setSelectedPoolId(pool.id); setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }}
-              style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 34, paddingHorizontal: space.sm + 2, borderRadius: radius.md,
-                borderWidth: hairline, borderColor: selected ? hue(theme, poolHue, "line") : colors.border, backgroundColor: selected ? hue(theme, poolHue, "soft") : pressed ? colors.surface2 : colors.surface0 })}>
-              <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: dotColor }} />
-              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{pool.name}</Text>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{totalWorkByPool.get(pool.id) ?? 0}</Text>
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return { flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 2, minHeight: pillHeight, paddingHorizontal: space.sm + 2, borderRadius: radius.full,
+                  borderWidth: hairline, borderColor: selected ? hue(theme, poolHue, "line") : hovered ? colors.foregroundMuted : colors.border,
+                  backgroundColor: selected ? hue(theme, poolHue, "soft") : pressed || hovered ? colors.surface2 : colors.surface0 };
+              }}>
+              <StatusDot theme={theme} tone={poolHue} size={8} />
+              <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{pool.name}</Text>
+              <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{totalWorkByPool.get(pool.id) ?? 0}</Text>
             </Pressable>;
           })}
         </View>
@@ -276,25 +284,25 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
 
       {selectedPool ? <View style={card}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-          <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: hue(theme, poolColorHue(selectedPool.color), "solid") }} />
+          <StatusDot theme={theme} tone={poolColorHue(selectedPool.color)} size={12} />
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 120, color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{selectedPool.name}</Text>
           {orderedPools.length > 1 ? <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-            <IconButton theme={theme} testID="pool-move-up" icon="ChevronUp" size="sm" label={t("taxonomyUi.movePoolUp", { name: selectedPool.name })}
+            <IconButton theme={theme} testID="pool-move-up" icon="ChevronUp" size="sm" compact={compact} label={t("taxonomyUi.movePoolUp", { name: selectedPool.name })}
               disabled={busy || selectedIndex <= 0} onPress={() => void movePool(selectedPool, -1)} />
-            <IconButton theme={theme} testID="pool-move-down" icon="ChevronDown" size="sm" label={t("taxonomyUi.movePoolDown", { name: selectedPool.name })}
+            <IconButton theme={theme} testID="pool-move-down" icon="ChevronDown" size="sm" compact={compact} label={t("taxonomyUi.movePoolDown", { name: selectedPool.name })}
               disabled={busy || selectedIndex >= orderedPools.length - 1} onPress={() => void movePool(selectedPool, 1)} />
           </View> : null}
-          <Button theme={theme} label={t("library.rename")} icon="Pencil" size="sm" variant="secondary" disabled={busy}
+          <Button theme={theme} label={t("library.rename")} icon="Pencil" size="sm" compact={compact} variant="secondary" disabled={busy}
             onPress={() => { setRenamingPool(selectedPool.id); setPoolRename(selectedPool.name); setConfirmPoolDelete(null); }} />
-          <Button theme={theme} label={t("library.deletePool")} icon="Trash2" tone="danger" size="sm" variant="secondary" disabled={busy}
+          <Button theme={theme} label={t("library.deletePool")} icon="Trash2" tone="danger" size="sm" compact={compact} variant="secondary" disabled={busy}
             onPress={() => { setConfirmPoolDelete(selectedPool.id); setRenamingPool(null); setLocalError(null); onDismiss?.(); }} />
         </View>
 
         {renamingPool === selectedPool.id ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-          <InlineInput theme={theme} value={poolRename} onChangeText={setPoolRename} autoFocus minHeight={36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
-          <Button theme={theme} label={t("editor.save")} size="sm" disabled={!poolRename.trim() || busy}
+          <InlineInput theme={theme} value={poolRename} onChangeText={setPoolRename} autoFocus minHeight={compact ? control.compactMd : 36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
+          <Button theme={theme} label={t("editor.save")} size="sm" compact={compact} disabled={!poolRename.trim() || busy}
             onPress={() => void apply({ type: "pool.update", id: selectedPool.id, name: poolRename.trim() }).then(ok => { if (ok) setRenamingPool(null); })} />
-          <Button theme={theme} label={t("board.cancel")} size="sm" variant="ghost" onPress={() => setRenamingPool(null)} />
+          <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} variant="ghost" onPress={() => setRenamingPool(null)} />
         </View> : null}
 
         {confirmPoolDelete === selectedPool.id ? <View style={{ gap: space.sm }}>
@@ -303,8 +311,8 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
             : t("taxonomyUi.poolDeleteEmpty", { name: selectedPool.name })} />
           {message ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button theme={theme} label={t("board.cancel")} size="sm" onPress={() => { setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }} />
-            <Button theme={theme} label={t("taxonomyUi.poolDeleteConfirm")} tone="danger" size="sm" busy={busy} disabled={busy || deleteCount > 0} onPress={() => void deletePool(selectedPool)} />
+            <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} onPress={() => { setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }} />
+            <Button theme={theme} label={t("taxonomyUi.poolDeleteConfirm")} tone="danger" size="sm" compact={compact} busy={busy} disabled={busy || deleteCount > 0} onPress={() => void deletePool(selectedPool)} />
           </View>
         </View> : null}
 
@@ -322,13 +330,13 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, ite
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
             <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("taxonomyUi.reposTitle")}</Text>
             <Spacer />
-            {addableRepos.length ? <Button theme={theme} label={t("taxonomyUi.addRepo")} icon="Plus" size="sm" variant="secondary" disabled={busy} onPress={() => setAddRepoOpen(true)} /> : null}
+            {addableRepos.length ? <Button theme={theme} label={t("taxonomyUi.addRepo")} icon="Plus" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={() => setAddRepoOpen(true)} /> : null}
           </View>
           <View style={{ gap: 0 }}>
             {(selectedPool.repoIds ?? []).map((repoId, index, all) => {
               const repo = repos.find(entry => entry.id === repoId);
               if (!repo) return null;
-              return <BoundRepoRow key={repo.id} theme={theme} repo={repo} isDefault={index === 0}
+              return <BoundRepoRow key={repo.id} theme={theme} repo={repo} isDefault={index === 0} compact={compact}
                 canMoveUp={index > 0} canMoveDown={index < all.length - 1} last={index === all.length - 1}
                 disabled={busy} onSetDefault={() => setDefaultRepo(selectedPool, index)}
                 onMove={delta => moveRepo(selectedPool, index, delta)}

@@ -29,7 +29,8 @@ export function readPref(key: string): PrefRead {
         memory.set(key, value);
         return { available: true, value };
       }
-      return { available: true, value: memory.get(key) ?? null };
+      memory.delete(key);
+      return { available: true, value: null };
     } catch { /* blocked on read: fall through as unavailable */ }
   }
   return { available: false, value: memory.get(key) ?? null };

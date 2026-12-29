@@ -22,7 +22,7 @@ export type ScopeSelection =
   | { kind: "pool"; poolId: string }
   | { kind: "filter"; filterId: string };
 
-/** Maps URL/screen params (including legacy "task" / "idea" / "design" aliases) to one of the 4 workbench views. */
+/** Maps URL/screen params (including legacy "task" / "idea" / "design" / "global" / "cockpit" aliases) to one of the 5 workbench views. */
 export function normalizeBoardView(raw?: string | null): BoardView | null {
   return normalizeWorkbenchView(raw);
 }
@@ -384,6 +384,7 @@ export interface BoardViewFlags {
   mobileBoard: boolean;
   showPool: boolean;
   activePoolId: string | null;
+  isSpacesView: boolean;
 }
 
 export function boardViewFlags(input: {
@@ -399,6 +400,7 @@ export function boardViewFlags(input: {
   activeFilter?: SavedFilter | null;
 }): BoardViewFlags {
   const includeTrash = input.includeTrash ?? input.filters?.includeTrash ?? false;
+  const isSpacesView = input.view === "spaces";
   const isBoard = input.view ? input.view === "board" : input.kind === "task";
   const isWork = input.view ? (input.view === "board" || input.view === "tree" || input.view === "inbox") : input.kind === "task";
   const boardView = isBoard && !includeTrash && !input.compact && input.boardLayout && input.width >= BOARD_MIN_WIDTH;
@@ -411,7 +413,7 @@ export function boardViewFlags(input: {
       : input.activeFilter?.poolId ?? input.filters?.poolId ?? null;
   // Cross-cutting views say which pool a task came from; a single-pool view already says it.
   const showPool = isWork && activePoolId === null;
-  return { boardView, mobileBoard, showPool, activePoolId };
+  return { boardView, mobileBoard, showPool, activePoolId, isSpacesView };
 }
 
 /** A new note starts in the visible pool or the suggested project, with that pool's default repository. */

@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
 import { handoffPrompt } from "../../shared/canvas/prompts";
@@ -342,18 +343,37 @@ function oneLine(text: string, max = 300): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** Where a page links onward: `<a href>` and `data-dc-link`, without external or fragment targets. */
+/** Where a page links onward: `<a href>` and `data-dc-link`, extracted via `parse5` AST without external or fragment targets. */
 function linksOf(html: string): string[] {
   const found: string[] = [];
-  const patterns = [/<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, /\bdata-dc-link\s*=\s*(?:"([^"]*)"|'([^']*)')/gi];
-  for (const pattern of patterns) {
-    for (const match of html.matchAll(pattern)) {
-      const raw = (match[1] ?? match[2] ?? "").trim();
-      if (!raw || /^(?:[a-z][a-z0-9+.-]*:|#)/i.test(raw)) continue;
-      const target = raw.replace(/^\.\//, "").replace(/[?#].*$/, "").trim();
-      if (!target || found.includes(target)) continue;
-      found.push(target);
-      if (found.length >= 24) return found;
+  const pushTarget = (rawValue: string | undefined): boolean => {
+    const raw = (rawValue ?? "").trim();
+    if (!raw || /^(?:[a-z][a-z0-9+.-]*:|#)/i.test(raw)) return false;
+    const target = raw.replace(/^\.\//, "").replace(/[?#].*$/, "").trim();
+    if (!target || found.includes(target)) return false;
+    found.push(target);
+    return found.length >= 24;
+  };
+  const doc = parse(html);
+  const stack: DefaultTreeAdapterTypes.Node[] = [doc];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if ("tagName" in node && "attrs" in node) {
+      const isAnchor = node.tagName.toLowerCase() === "a";
+      for (const attr of node.attrs) {
+        const name = attr.name.toLowerCase();
+        if ((isAnchor && name === "href") || name === "data-dc-link") {
+          if (pushTarget(attr.value)) return found;
+        }
+      }
+    }
+    if ("childNodes" in node && Array.isArray(node.childNodes)) {
+      for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
+        stack.push(node.childNodes[i]!);
+      }
+    }
+    if ("content" in node && node.content) {
+      stack.push(node.content as DefaultTreeAdapterTypes.Node);
     }
   }
   return found;

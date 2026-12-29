@@ -4,24 +4,29 @@ import en from "../shared/locales/en.json";
 import kitZh from "../shared/locales/kit/zh-CN.json";
 import kitEn from "../shared/locales/kit/en.json";
 import { t } from "../shared/text";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { NotesSurface } from "../client/board";
+import { PromptScreen } from "../client/composer";
 import { SpaceCockpitPanel } from "../client/space-cockpit";
 import { createNotesUiStore, defaultNotesFilters, NotesUiProvider } from "../client/store";
+import { createWorkbenchStore, normalizeWorkbenchView, WorkbenchStateProvider } from "../client/workbench-state";
 import { Icon, setPreviewLocale, Toasts } from "./adapter.jsx";
 import { createPreviewServices, previewLang } from "./fixtures.js";
 import { paseoDark, paseoLight } from "./themes.js";
 
 // Supported URL query parameters:
-//   ?lang=en|zh-CN            (alias: ?language=en|zh-CN; default follows browser locale)
-//   ?view=board|prompts|designs (aliases: tasks, ideas, design, quick)
-//   ?theme=light|dark         (default: dark)
-//   ?viewport=desktop|phone   (alias: ?compact=1|0)
+//   ?lang=en|zh-CN                   (alias: ?language=en|zh-CN; default follows browser locale)
+//   ?surface=board|cockpit|prompts   (legacy alias: ?panel=1 for cockpit)
+//   ?view=tree|board|inbox|designs|spaces (aliases: outline, tasks, ideas, design, global, cockpit, prompts)
+//   ?theme=light|dark                (default: dark)
+//   ?viewport=desktop|phone          (alias: ?compact=1|0)
+//   ?workspaceId=wks_agent_7c21e0&tab=space|global (when surface=cockpit or panel=1)
 //   ?slug=…&artboardId=…&reportId=…&itemId=…&design=1
 //   ?scenario=empty|many|slow|error|stale|launch-hold|launch-reject|copy-error|…
-//   ?panel=1 (workspace panel)  ?chrome=0 (hide host title bar)  ?nav=0  ?live=0
+//   ?chrome=0 (hide host title bar)  ?nav=0  ?live=0
 const params = new URLSearchParams(location.search);
 const language = previewLang;
 setPreviewLocale(language);
@@ -48,7 +53,15 @@ const compact = params.has("compact")
       ? false
       : innerWidth < 720;
 
-const panel = params.get("panel") === "1";
+const rawSurface = (params.get("surface") ?? "").trim().toLowerCase();
+const rawView = (params.get("view") ?? "").trim().toLowerCase();
+
+const initialSurface = rawSurface === "cockpit" || params.get("panel") === "1"
+  ? "cockpit"
+  : rawSurface === "prompts" || rawView === "prompts" || rawView === "prompt"
+    ? "prompts"
+    : "board";
+
 const navigation = params.get("nav") === "0" ? undefined : {
   openAgent: input => globalThis.__notesNavigation.push({ type: "agent", ...input }),
   openWorkspace: input => globalThis.__notesNavigation.push({ type: "workspace", ...input }),
@@ -58,25 +71,16 @@ const navigation = params.get("nav") === "0" ? undefined : {
 const services = params.get("live") === "0" ? undefined : createPreviewServices();
 globalThis.__previewDirectory = services?.directory ?? null;
 
-// Normalize ?view=tree|board|inbox|prompts|designs (plus legacy aliases).
-const rawView = (params.get("view") ?? "").trim().toLowerCase();
-let initialKind = null;
-let normalizedViewParam = null;
-if (rawView === "tree" || rawView === "outline") {
-  normalizedViewParam = "tree";
-} else if (rawView === "board" || rawView === "tasks" || rawView === "task") {
-  initialKind = "task";
-  normalizedViewParam = "board";
-} else if (rawView === "prompts" || rawView === "prompt") {
-  initialKind = "prompt";
-} else if (rawView === "inbox" || rawView === "ideas" || rawView === "idea") {
-  initialKind = "idea";
-  normalizedViewParam = "inbox";
-} else if (rawView === "designs" || rawView === "design") {
-  normalizedViewParam = "design";
-} else if (rawView === "quick") {
-  normalizedViewParam = "quick";
+// Normalize ?view=tree|board|inbox|designs|spaces (plus legacy aliases).
+function resolveInitialView(raw) {
+  if (!raw) return null;
+  if (raw === "outline") return "tree";
+  if (raw === "tasks") return "board";
+  if (raw === "ideas") return "inbox";
+  return normalizeWorkbenchView(raw);
 }
+
+const normalizedViewParam = resolveInitialView(rawView);
 
 function createScopedStore(kind) {
   let state = { filters: { ...defaultNotesFilters(), kind }, search: "" };
@@ -97,62 +101,118 @@ function createScopedStore(kind) {
   };
 }
 
-const uiStore = initialKind ? createScopedStore(initialKind) : createNotesUiStore();
+const uiStore = rawView === "tasks" || rawView === "task" ? createScopedStore("task") : createNotesUiStore();
+const workbenchStore = createWorkbenchStore(
+  "fixture-host",
+  normalizedViewParam ? { view: normalizedViewParam } : undefined,
+);
 
-// Screen params come straight from the URL: ?view=designs, ?design=1&itemId=…, ?slug=…&reportId=…&artboardId=…
-const screenParams = Object.fromEntries(
-  ["design", "itemId", "slug", "reportId", "artboardId"]
+// Screen params come straight from the URL: ?view=spaces, ?view=designs, ?itemId=…, ?slug=…&reportId=…&artboardId=…
+const initialScreenParams = Object.fromEntries(
+  ["design", "itemId", "slug", "reportId", "artboardId", "query", "agentId", "projectId"]
     .filter(key => params.get(key))
     .map(key => [key, params.get(key)]),
 );
-if (normalizedViewParam) screenParams.view = normalizedViewParam;
+if (normalizedViewParam) initialScreenParams.view = normalizedViewParam;
 
-const props = {
-  theme,
-  host: { id: "fixture-host", label: "dev-server-01" },
-  layout: { compact, platform: "web" },
-  navigation,
-  services,
-  params: screenParams,
-};
+const cockpitParams = Object.fromEntries(
+  ["tab", "poolId", "workspaceId"]
+    .filter(key => params.get(key))
+    .map(key => [key, params.get(key)]),
+);
+
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+const previewTab = { id: "preview-tab", state: null, setTitle() {}, setModified() {}, setState() {} };
 
 /** The host's own title bar around a plugin surface (not part of the plugin). */
-function HostChrome() {
+function HostChrome({ surface }) {
   const { colors } = theme;
+  const label = surface === "prompts"
+    ? t("boot.promptsTitle")
+    : surface === "cockpit"
+      ? t("boot.name")
+      : t("boot.screenTitle");
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 36, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
       <Icon name="NotebookPen" size={14} color={colors.foregroundMuted} />
       <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: 14 }}>
-        {panel ? t("boot.name") : t("boot.screenTitle")}
+        {label}
       </Text>
       <Icon name="X" size={16} color={colors.foregroundMuted} />
     </View>
   );
 }
 
-const framedPhone = viewportMode === "phone" && innerWidth > 460;
-const previewTab = { id: "preview-tab", state: null, setTitle() {}, setModified() {}, setState() {} };
-const appSurface = (
-  <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
-    {params.get("chrome") !== "0" ? <HostChrome /> : null}
-    <View style={{ flex: 1, minHeight: 0 }}>
-      {panel ? <SpaceCockpitPanel {...props} workspaceId={params.get("workspaceId") || "wks_agent_7c21e0"} params={{}} revision={1} tab={previewTab} openScreen={() => {}} /> : <NotesSurface {...props} />}
+function PreviewApp() {
+  const [surface, setSurface] = useState(initialSurface);
+  const [screenParams, setScreenParams] = useState(initialScreenParams);
+
+  const openScreen = input => {
+    globalThis.__notesNavigation.push({ type: "screen", ...input });
+    if (!input) return;
+    if (input.screenId === "prompts") {
+      setScreenParams(input.params ?? {});
+      setSurface("prompts");
+      return;
+    }
+    if (input.screenId === "notes") {
+      const nextParams = input.params ?? {};
+      const nextView = resolveInitialView(nextParams.view ?? "");
+      if (nextView) workbenchStore.switchView(nextView);
+      setScreenParams(nextParams);
+      setSurface("board");
+    }
+  };
+
+  const baseProps = {
+    theme,
+    host: { id: "fixture-host", label: "dev-server-01" },
+    layout: { compact, platform: "web" },
+    navigation,
+    services,
+    params: screenParams,
+    openScreen,
+  };
+
+  const appSurface = (
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
+      {params.get("chrome") !== "0" ? <HostChrome surface={surface} /> : null}
+      <View style={{ flex: 1, minHeight: 0 }}>
+        {surface === "cockpit" ? (
+          <SpaceCockpitPanel
+            {...baseProps}
+            workspaceId={params.get("workspaceId") || "wks_agent_7c21e0"}
+            params={cockpitParams}
+            revision={1}
+            tab={previewTab}
+            openScreen={openScreen}
+          />
+        ) : surface === "prompts" ? (
+          <PromptScreen {...baseProps} />
+        ) : (
+          <NotesSurface {...baseProps} />
+        )}
+      </View>
     </View>
-  </View>
-);
+  );
+
+  const framedPhone = viewportMode === "phone" && innerWidth > 460;
+  return framedPhone ? (
+    <View style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", padding: 16, backgroundColor: theme.colors.surface2 }}>
+      <View style={{ width: 390, maxWidth: "100%", height: Math.min(844, Math.max(560, innerHeight - 32)), borderRadius: 24, borderWidth: 1, borderColor: theme.colors.border, overflow: "hidden", backgroundColor: theme.colors.surface0, boxShadow: "0 16px 48px rgba(0,0,0,0.28)" }}>
+        {appSurface}
+      </View>
+    </View>
+  ) : appSurface;
+}
 
 createRoot(document.getElementById("root")).render(
   <QueryClientProvider client={queryClient}>
-    <NotesUiProvider store={uiStore}>
-      {framedPhone ? (
-        <View style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", padding: 16, backgroundColor: theme.colors.surface2 }}>
-          <View style={{ width: 390, maxWidth: "100%", height: Math.min(844, Math.max(560, innerHeight - 32)), borderRadius: 24, borderWidth: 1, borderColor: theme.colors.border, overflow: "hidden", backgroundColor: theme.colors.surface0, boxShadow: "0 16px 48px rgba(0,0,0,0.28)" }}>
-            {appSurface}
-          </View>
-        </View>
-      ) : appSurface}
-    </NotesUiProvider>
+    <WorkbenchStateProvider store={workbenchStore}>
+      <NotesUiProvider store={uiStore}>
+        <PreviewApp />
+      </NotesUiProvider>
+    </WorkbenchStateProvider>
     <Toasts theme={theme} />
   </QueryClientProvider>,
 );

@@ -3,8 +3,13 @@ import { act, createElement, forwardRef, useImperativeHandle } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import { computeStoryOrder, renderEdgesSvg, routeConnection } from "../client/canvas/spatial-flow";
-import { createTweaksController } from "../client/canvas/canvas-tweaks";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
+import {
+  invalidateDesignSession,
+  updateDesignCommentsCache,
+  useDesignSession,
+} from "../client/canvas/use-design-session";
+import { invalidateProjectNotesQueries, queryKeys } from "../client/queries/keys";
 import { renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
 import { renderShareHubHtml } from "../shared/share-hub-html";
 import type { ArtboardConnection } from "../shared/canvas/design";
@@ -808,80 +813,73 @@ describe("mobile canvas hardening: scrollable menu, slug cache reset, quality ga
   });
 });
 
-describe("controller teardown, queued agent send, and read-only desktop workspace hardening", () => {
-  it("cancels pending tweak save timers on TweaksController.destroy()", () => {
-    vi.useFakeTimers();
-    const saveTweaks = vi.fn(async () => ({ values: {}, versions: {} }));
-    const makeEl = () => {
-      const listeners: Record<string, Array<(ev: unknown) => void>> = {};
-      return {
-        dataset: {} as Record<string, string>,
-        style: {} as Record<string, string>,
-        className: "",
-        textContent: "",
-        innerHTML: "",
-        hidden: false,
-        disabled: false,
-        value: "",
-        checked: false,
-        type: "",
-        min: "",
-        max: "",
-        step: "",
-        spellcheck: false,
-        classList: { toggle() {} },
-        append() {},
-        addEventListener(type: string, fn: (ev: unknown) => void) {
-          (listeners[type] ??= []).push(fn);
-        },
-        trigger(type: string) {
-          for (const fn of listeners[type] ?? []) fn({ target: { closest: () => null } });
-        },
-      };
+describe("controller teardown, host-scoped design session, queued agent send, and read-only desktop workspace hardening", () => {
+  it("isolates canvas design session query keys and invalidations per hostId", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const keyA = queryKeys.canvasDesign("host-a", "pn:key:note-1", "flow-app");
+    const keyB = queryKeys.canvasDesign("host-b", "pn:key:note-1", "flow-app");
+    const verA = queryKeys.canvasDesignVersion("host-a", "pn:key:note-1", "flow-app", "v1.0");
+    expect(keyA).toEqual(["project-notes", "canvas-design", "host-a", "pn:key:note-1", "flow-app"]);
+    expect(verA).toEqual(["project-notes", "canvas-design-version", "host-a", "pn:key:note-1", "flow-app", "v1.0"]);
+
+    client.setQueryData(keyA, makeDemoView());
+    client.setQueryData(keyB, makeDemoView());
+    client.setQueryData(queryKeys.designs("host-a"), []);
+    client.setQueryData(queryKeys.designs("host-b"), []);
+    client.setQueryData(queryKeys.reportExports("host-a"), []);
+    client.setQueryData(queryKeys.reportExports("host-b"), []);
+
+    const sampleComment = {
+      id: "c-host-a",
+      number: 1,
+      body: "仅更新 Host A",
+      status: "pending" as const,
+      createdAt: 1,
+      anchor: { artboardId: "home", path: "body", tag: "body", text: "", html: "", rect: { x: 0, y: 0, width: 10, height: 10 } },
     };
-    const inputs: Array<ReturnType<typeof makeEl>> = [];
-    const controller = createTweaksController({
-      doc: { elementFromPoint: () => null } as unknown as Document,
-      dom: {
-        el(tag: string) {
-          const node = makeEl();
-          if (tag === "input") inputs.push(node);
-          return node as never;
-        },
-        button: () => makeEl() as never,
-      } as never,
-      t,
-      api: { saveTweaks } as never,
-      boards: new Map(),
-      side: makeEl() as never,
-      tweaksTitle: makeEl() as never,
-      tweakList: makeEl() as never,
-      tweakActions: makeEl() as never,
-      resetButton: makeEl() as never,
-      applyButton: makeEl() as never,
-      suggestButton: makeEl() as never,
-      tweakHint: makeEl() as never,
-      getSlug: () => "demo",
-      getDesign: () => ({
-        ...makeDemoView(),
-        manifest: {
-          ...makeDemoView().manifest!,
-          tweaks: [{ id: "gap", label: "Gap", type: "range", var: "--gap", min: 0, max: 32, step: 2, default: 8 }],
-        },
-      }),
-      getAgentStatus: () => "idle",
-      post: () => undefined,
-      broadcast: () => undefined,
-      toast: () => undefined,
-      fail: () => undefined,
+    updateDesignCommentsCache(client, "host-a", "pn:key:note-1", "flow-app", (list) => [...list, sampleComment]);
+    expect(client.getQueryData<DesignView>(keyA)?.comments.map((c) => c.id)).toEqual(["c-host-a"]);
+    expect(client.getQueryData<DesignView>(keyB)?.comments).toEqual([]);
+
+    await invalidateDesignSession(client, "host-a", "pn:key:note-1", "flow-app", { includeLibrary: true, includeReports: true });
+    expect(client.getQueryState(keyA)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.designs("host-a"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.reportExports("host-a"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keyB)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(queryKeys.designs("host-b"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(queryKeys.reportExports("host-b"))?.isInvalidated).toBe(false);
+
+    await invalidateProjectNotesQueries(client, "host-b", { includeDesigns: true });
+    expect(client.getQueryState(keyB)?.isInvalidated).toBe(true);
+
+    // Mount useDesignSession inside QueryClientProvider and confirm live + version queries populate canonical host-scoped keys.
+    const rpc = (async (_contract: { name: string }, input: { baselineVersion?: string }) =>
+      input.baselineVersion ? { ...makeDemoView(), version: `snap-${input.baselineVersion}` } : makeDemoView()) as never;
+    const captured: { view: DesignView | null; versionView: DesignView | null } = { view: null, versionView: null };
+    function Probe({ hostId }: { hostId: string }) {
+      const session = useDesignSession({
+        hostId,
+        workspaceId: "pn:key:note-2",
+        slug: "flow-app",
+        callRpc: rpc,
+        version: "v1.0",
+      });
+      captured.view = session.view;
+      captured.versionView = session.versionView;
+      return null;
+    }
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client }, createElement(Probe, { hostId: "host-c" })));
     });
-    controller.render(true);
-    expect(inputs.length).toBe(1);
-    inputs[0]!.value = "16";
-    inputs[0]!.trigger("input");
-    controller.destroy();
-    vi.advanceTimersByTime(1000);
-    expect(saveTweaks).not.toHaveBeenCalled();
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    expect(captured.view).not.toBeNull();
+    expect(captured.versionView?.version).toBe("snap-v1.0");
+    expect(client.getQueryData<DesignView>(queryKeys.canvasDesign("host-c", "pn:key:note-2", "flow-app"))?.slug).toBe("flow-app");
+    expect(client.getQueryData<DesignView>(queryKeys.canvasDesignVersion("host-c", "pn:key:note-2", "flow-app", "v1.0"))?.version).toBe("snap-v1.0");
+    await act(async () => renderer.unmount());
   });
 
   it("clears pending move timer in CanvasHistoryController.flushAll() and skips loadDesign when destroyed", async () => {
@@ -1205,6 +1203,22 @@ describe("offline share HTML & hub hardening (S key, spatial iframes, image artb
     expect(enKeys).toEqual(zhKeys);
     expect(enKeys).not.toContain("actionSendPending");
     expect(enKeys).not.toContain("shortcutInteractTip");
+    for (const orphan of [
+      "sectionTweaks",
+      "agentBusy",
+      "tweaksAsked",
+      "tweakUnused",
+      "tweaksSaveFailed",
+      "tweaksApplying",
+      "elements_one",
+      "elements_other",
+      "artboards_one",
+      "artboards_other",
+      "openComments_one",
+      "openComments_other",
+    ]) {
+      expect(enKeys).not.toContain(orphan);
+    }
 
     const placeholders = (text: string) =>
       [...text.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)].map((m) => m[1]).sort();

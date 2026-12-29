@@ -3,7 +3,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { copyText, HtmlFrameHandle, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { openExternalLink } from "../open-url";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, SafeAreaView, Text, View } from "react-native";
+import { Platform, Pressable, SafeAreaView, Text, View } from "react-native";
 import {
   type Anchor,
   type Comment,
@@ -73,6 +73,8 @@ import {
 } from "./use-design-workflow";
 import { useMobileDesign } from "./use-mobile-design";
 
+const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as object) : {};
+
 /**
  * The design as a phone shows it: one compact top bar, switchable overview/artboard/report
  * body and a fixed three-slot bottom bar. Reading, annotating and workflow actions are all
@@ -80,6 +82,8 @@ import { useMobileDesign } from "./use-mobile-design";
  */
 export interface MobileCanvasPanelProps {
   theme: PluginTheme;
+  /** Host identifier for TanStack Query cache isolation (defaults to `"default"`). */
+  hostId?: string;
   /** Synthetic workspace id resolved by the fused plugin server: pn:key:<key> or pn:snap:<key>. */
   workspaceId: string;
   /** The design the page opened on. */
@@ -117,6 +121,7 @@ export function MobileCanvasPanel(props: MobileCanvasPanelProps) {
 
 function MobileCanvasPanelBody({
   theme,
+  hostId,
   workspaceId,
   initialSlug,
   initialReportId,
@@ -213,6 +218,7 @@ function MobileCanvasPanelBody({
     activeSlug, activeSlugRef, current, artboards, workflow, starter,
     mode, setMode, activeBoard, reportMeta,
   } = useMobileDesign({
+    hostId,
     callRpc,
     workspaceId,
     initialSlug,
@@ -1126,7 +1132,9 @@ function MobileCanvasPanelBody({
               position: "absolute",
               right: 14,
               bottom: 18,
+              maxWidth: "92%",
               flexDirection: "row",
+              flexWrap: "wrap",
               alignItems: "center",
               gap: 6,
               paddingHorizontal: 10,
@@ -1139,7 +1147,7 @@ function MobileCanvasPanelBody({
             }}
           >
             {pagePosition ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foregroundMuted, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
                 {pagePosition}
               </Text>
             ) : null}
@@ -1149,6 +1157,7 @@ function MobileCanvasPanelBody({
               hitSlop={4}
               onPress={() => canvasControl.current?.toggleFit()}
               style={({ pressed }) => ({
+                flexShrink: 0,
                 minHeight: 32,
                 paddingHorizontal: 8,
                 borderRadius: 14,
@@ -1157,7 +1166,7 @@ function MobileCanvasPanelBody({
                 justifyContent: "center",
               })}
             >
-              <Text style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
                 {immersiveZoomLabel}
               </Text>
             </Pressable>
@@ -1167,6 +1176,7 @@ function MobileCanvasPanelBody({
               hitSlop={4}
               onPress={() => setImmersive(false)}
               style={({ pressed }) => ({
+                flexShrink: 0,
                 minHeight: 32,
                 paddingHorizontal: 10,
                 borderRadius: 14,
@@ -1178,7 +1188,7 @@ function MobileCanvasPanelBody({
               })}
             >
               <Icon name="Minimize2" size={13} color={colors.accentForeground} />
-              <Text style={{ color: colors.accentForeground, fontSize: size.meta, fontWeight: "600" }}>
+              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: size.meta, fontWeight: "600" }}>
                 {t("mobileImmersiveExit")}
               </Text>
             </Pressable>
@@ -1303,7 +1313,7 @@ function MobileCanvasPanelBody({
         section: sectionView,
         label: t("menuViewPhone"),
         hint: activeBoard?.height != null ? t("mobileFixedWidthHint") : undefined,
-        icon: "PenLine",
+        icon: "Smartphone",
         disabled: viewMode === "phone",
         onPress: () => switchViewMode("phone"),
       });
@@ -1715,8 +1725,8 @@ function MobileCanvasPanelBody({
               borderWidth: 1, borderColor: inlineNotice.variant === "error" ? colors.statusDanger : inlineNotice.variant === "warning" ? colors.statusWarning : colors.statusSuccess,
               backgroundColor: colors.surface2, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 2 },
             }}>
-            <Text style={{ flex: 1, color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{inlineNotice.message}</Text>
-            <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>{t("close")}</Text>
+            <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{inlineNotice.message}</Text>
+            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foregroundMuted, fontSize: size.meta }}>{t("close")}</Text>
           </Pressable>
         </View>
       ) : null}

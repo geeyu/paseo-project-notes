@@ -1,13 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { Anchor, Comment, CommentStatus, DesignWorkflowFile } from "../../shared/canvas/design";
 import { commentsPrompt } from "../../shared/canvas/prompts";
 import {
-  addComment, deleteComment, exportDesign, getDesign, getDesignVersion, getReport,
+  addComment, deleteComment, exportDesign, getReport,
   markCommentsSent, runDesignGate, saveTweaks, updateComment,
   type DesignView, type RunDesignGateOutput,
 } from "../../shared/canvas/rpc";
@@ -36,6 +36,14 @@ import {
   sendStarterDraftRequest, startDesignImplementation, startRevisionRpc, syncDesignToDev,
   undoDesignReconcile, type WorkflowTranslate,
 } from "./use-design-workflow";
+import {
+  invalidateDesignLibraryForHost,
+  invalidateDesignReportsForHost,
+  resolveCanvasHostId,
+  useDesignSession,
+} from "./use-design-session";
+
+const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as object) : {};
 
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
 type Mode =
@@ -49,6 +57,7 @@ type ConfirmKind = "approve" | "sync" | "discard";
 
 export interface DesktopWorkspaceProps {
   theme: PluginTheme;
+  hostId?: string;
   workspaceId: string;
   entry: DesignLibraryEntryView;
   callRpc: CallRpc;
@@ -87,11 +96,12 @@ export interface DesktopWorkspaceProps {
 
 /** Desktop three-column design workbench: catalogue, dual-mode stage and on-demand drawer over the live canvas. */
 export function DesktopWorkspace({
-  theme, workspaceId, entry, callRpc, translate, hostRef, readOnly, agentId, sendDisabledReason,
+  theme, hostId, workspaceId, entry, callRpc, translate, hostRef, readOnly, agentId, sendDisabledReason,
   openAgent, onClose, initialReportId, initialArtboardId, onStartImplementation, onRenameDesign,
   fullscreen = false, onToggleFullscreen, sendToAgent, canvasStatus, onRetryCanvas,
   onCanvasActiveChange, canvasHandleRef,
 }: DesktopWorkspaceProps) {
+  const resolvedHostId = resolveCanvasHostId(hostId);
   const colors = theme.colors;
   const paseo = usePaseo();
   const queryClient = useQueryClient();
@@ -217,40 +227,18 @@ export function DesktopWorkspace({
   }, [drawerOpen, mode]);
 
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
-  const loadDesign = useCallback(
-    (version?: string) => callRpc(getDesign, { workspaceId, slug: entry.slug, ...(version ? { baselineVersion: version } : {}) }) as Promise<DesignView>,
-    [callRpc, workspaceId, entry.slug],
-  );
-  const loadVersion = useCallback(
-    () => callRpc(getDesignVersion, { workspaceId, slug: entry.slug }) as Promise<{ version: string }>,
-    [callRpc, workspaceId, entry.slug],
-  );
-  const designKey = useMemo(() => ["project-notes", "canvas-design", workspaceId, entry.slug] as const, [workspaceId, entry.slug]);
-  const query = useQuery({ queryKey: designKey, queryFn: () => loadDesign(), enabled: Boolean(entry.slug), gcTime: 3 * 60 * 1000, retry: false, refetchOnWindowFocus: false });
-  const versionQuery = useQuery({
-    queryKey: [...designKey, "version"], queryFn: loadVersion,
-    enabled: Boolean(entry.slug) && !isReadOnly, retry: false, refetchInterval: isReadOnly ? false : 4000, refetchOnWindowFocus: false,
-  });
-  const appliedVersion = useRef<string | null>(null);
-  useEffect(() => {
-    if (!entry.slug) return;
-    const remote = versionQuery.data?.version;
-    if (!remote) return;
-    const token = `${workspaceId}:${entry.slug}:${remote}`;
-    if (query.data?.version === remote) { appliedVersion.current = token; return; }
-    if (query.isPending || query.isFetching) return;
-    if (appliedVersion.current === token && !query.isError) return;
-    appliedVersion.current = token;
-    void query.refetch().then(result => { if (result.isError && appliedVersion.current === token) appliedVersion.current = null; });
-  }, [workspaceId, entry.slug, versionQuery.data?.version, versionQuery.dataUpdatedAt, query.data?.version, query.isPending, query.isFetching, query.isError, query.refetch]);
-
-  const baselineQuery = useQuery({
-    queryKey: [...designKey, "baseline", baselineVersion], queryFn: () => loadDesign(baselineVersion ?? undefined),
-    enabled: Boolean(entry.slug && baselineVersion), retry: false, staleTime: 5 * 60 * 1000, gcTime: 3 * 60 * 1000, refetchOnWindowFocus: false,
+  const session = useDesignSession({
+    hostId: resolvedHostId,
+    workspaceId,
+    slug: entry.slug,
+    callRpc,
+    enabled: Boolean(entry.slug),
+    version: baselineVersion,
+    poll: !isReadOnly,
   });
 
-  const view = query.data ?? null;
-  const displayedView = baselineVersion ? baselineQuery.data ?? null : view;
+  const view = session.view;
+  const displayedView = session.displayedView;
   const workflow = view?.workflow ?? null;
   const manifest = view?.manifest ?? null;
   const starter = isStarterPlaceholderDesign(view);
@@ -333,15 +321,12 @@ export function DesktopWorkspace({
   }, [view, mode, selectedArtboard]);
 
   const refreshCaches = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library"] });
-    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] });
-    void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
-    void queryClient.invalidateQueries({ queryKey: designKey });
-  }, [queryClient, designKey]);
+    void session.invalidate({ includeLibrary: true, includeReports: true });
+  }, [session.invalidate]);
 
   const updateCachedWorkflow = useCallback((slug: string, workflowNext: DesignWorkflowFile) => {
-    queryClient.setQueryData<DesignView>([...designKey], prev => prev && prev.slug === slug ? { ...prev, workflow: workflowNext } : prev);
-  }, [queryClient, designKey]);
+    session.updateWorkflow(workflowNext, slug);
+  }, [session.updateWorkflow]);
 
   const runAction = useCallback(async (key: string, work: () => Promise<void>) => {
     if (actionBusy) return;
@@ -362,18 +347,18 @@ export function DesktopWorkspace({
     if (!entry.slug) return;
     await runAction(`reopen:${decisionId}`, async () => {
       await reopenDesignDecision(callRpc, workspaceId, entry.slug, decisionId);
-      await query.refetch();
+      await session.refetch();
     });
-  }, [callRpc, entry.slug, query, workspaceId, runAction]);
+  }, [callRpc, entry.slug, session.refetch, workspaceId, runAction]);
 
   const undoReconcileAction = useCallback(async () => {
     if (!entry.slug) return;
     await runAction("undo-reconcile", async () => {
       const res = await undoDesignReconcile(callRpc, workspaceId, entry.slug);
-      await query.refetch();
+      await session.refetch();
       toast?.show(t("overviewUndoSuccess", { state: res.restoredState }), { variant: "success" });
     });
-  }, [callRpc, entry.slug, query, workspaceId, runAction, toast, t]);
+  }, [callRpc, entry.slug, session.refetch, workspaceId, runAction, toast, t]);
 
   const approveAction = useCallback(async (acceptRecommended: boolean) => {
     if (!entry.slug) return;
@@ -398,14 +383,14 @@ export function DesktopWorkspace({
     if (!entry.slug || !activeBaseline) return;
     await runAction("sync", async () => {
       const result = await syncDesignToDev({ callRpc, workspaceId, slug: entry.slug, baselineVersion: activeBaseline, agentId });
-      queryClient.setQueryData<DesignView>([...designKey], prev => prev && prev.slug === entry.slug
+      session.setLiveData(prev => prev && prev.slug === entry.slug
         ? { ...prev, workflow: result.workflow, devAgents: prev.devAgents.map(a => a.agentId === result.syncedAgentId ? { ...a, syncedVersion: activeBaseline } : a) }
-        : prev);
+        : prev, entry.slug);
       setConfirm(null);
       setNotice(t("syncedToast"));
       if (onClose) onClose();
     });
-  }, [activeBaseline, agentId, callRpc, designKey, entry.slug, onClose, queryClient, runAction, t, workspaceId]);
+  }, [activeBaseline, agentId, callRpc, entry.slug, onClose, runAction, session.setLiveData, t, workspaceId]);
 
   const startRevisionAction = useCallback(async () => {
     if (!entry.slug) return;
@@ -433,20 +418,20 @@ export function DesktopWorkspace({
     if (!entry.slug || !manifest) return;
     await runAction("publish", async () => {
       const result = await publishDesignRpc(callRpc, { workspaceId, slug: entry.slug, title: manifest.title });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      void invalidateDesignReportsForHost(queryClient, resolvedHostId);
       const copied = await copyLinkToClipboard(result.url);
       setPublishedUrl(result.url);
       setPublishedDemoUrl(result.demoUrl ?? null);
       setNotice(copied ? t("publishedCopied", { url: result.url }) : t("published", { url: result.url }));
       toast?.show(copied ? t("publishedCopiedToast") : t("published", { url: result.url }), { variant: "success" });
     });
-  }, [callRpc, entry.slug, manifest, queryClient, runAction, t, toast, workspaceId]);
+  }, [callRpc, entry.slug, manifest, queryClient, resolvedHostId, runAction, t, toast, workspaceId]);
 
   const publishDemoLinkAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
     await runAction("publish-demo", async () => {
       const result = await publishDesignRpc(callRpc, { workspaceId, slug: entry.slug, title: manifest.title });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      void invalidateDesignReportsForHost(queryClient, resolvedHostId);
       const demoLink = result.demoUrl ?? result.url;
       const copied = await copyLinkToClipboard(demoLink);
       setPublishedUrl(result.url);
@@ -454,7 +439,7 @@ export function DesktopWorkspace({
       setNotice(copied ? t("demoLinkCopied", { url: demoLink }) : t("published", { url: demoLink }));
       toast?.show(copied ? t("demoLinkCopiedToast") : t("published", { url: demoLink }), { variant: "success" });
     });
-  }, [callRpc, entry.slug, manifest, queryClient, runAction, t, toast, workspaceId]);
+  }, [callRpc, entry.slug, manifest, queryClient, resolvedHostId, runAction, t, toast, workspaceId]);
 
   const runGateAction = useCallback(async (attachReport = false) => {
     if (!entry.slug || !manifest) return;
@@ -464,11 +449,11 @@ export function DesktopWorkspace({
       const result = await callRpc(runDesignGate, { workspaceId, slug: entry.slug, includeExternalUiGate: true, attachReport }) as RunDesignGateOutput;
       setGateResult(result);
       if (attachReport && result.reportId) {
-        await query.refetch();
+        await session.refetch();
         toast?.show(t("gateReportAttached"), { variant: "success" });
       }
     });
-  }, [callRpc, entry.slug, manifest, query, runAction, t, toast, workspaceId]);
+  }, [callRpc, entry.slug, manifest, session.refetch, runAction, t, toast, workspaceId]);
 
   const startImplementationAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
@@ -481,16 +466,10 @@ export function DesktopWorkspace({
   }, [agentId, callRpc, entry.slug, manifest, onClose, onStartImplementation, openAgent, runAction, t, workspaceId]);
 
   const syncCommentCache = useCallback((transform: (list: DesignView["comments"]) => DesignView["comments"]) => {
-    let nextComments: DesignView["comments"] | null = null;
-    queryClient.setQueryData<DesignView>([...designKey], prev => {
-      if (!prev) return prev;
-      nextComments = transform(prev.comments);
-      return { ...prev, comments: nextComments };
-    });
+    const nextComments = session.updateComments(transform);
     if (nextComments) canvasHandleRef?.current?.syncComments?.(nextComments);
-    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library"] });
-    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] });
-  }, [canvasHandleRef, designKey, queryClient]);
+    void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+  }, [canvasHandleRef, queryClient, resolvedHostId, session.updateComments]);
 
   const addCommentInPlace = useCallback(async (_artboardId: string, body: string, anchor: Anchor): Promise<Comment> => {
     const result = await callRpc(addComment, { workspaceId, slug: entry.slug, body, anchor }) as { comment: Comment };
@@ -533,7 +512,7 @@ export function DesktopWorkspace({
         pendingTweaks.current = null;
         try {
           const result = await callRpc(saveTweaks, { workspaceId, slug: entry.slug, values: nextValues });
-          queryClient.setQueryData<DesignView>([...designKey], prev => prev ? { ...prev, tweakValues: result.values } : prev);
+          session.setLiveData(prev => prev ? { ...prev, tweakValues: result.values } : prev, entry.slug);
         } catch (failure) {
           setActionError(t("actionFailed", { error: describeError(failure) }));
           break;
@@ -541,7 +520,7 @@ export function DesktopWorkspace({
       }
       refreshCaches();
     } finally { tweakInFlight.current = false; }
-  }, [callRpc, designKey, entry.slug, queryClient, refreshCaches, t, workspaceId]);
+  }, [callRpc, entry.slug, refreshCaches, session.setLiveData, t, workspaceId]);
 
   const saveTweakValues = useCallback((values: TweakValues) => {
     if (!entry.slug) return;
@@ -674,7 +653,7 @@ export function DesktopWorkspace({
   };
 
   const moreItems: DesktopMoreItem[] = [
-    { key: "refresh", label: t("menuRefresh"), icon: "RefreshCw", danger: false, disabled: actionBusy !== null, onPress: () => { refreshCaches(); void query.refetch(); } },
+    { key: "refresh", label: t("menuRefresh"), icon: "RefreshCw", danger: false, disabled: actionBusy !== null, onPress: () => { refreshCaches(); void session.refetch(); } },
     ...(!isReadOnly && workflow?.state === "drafting" && starter
       ? [{ key: "confirm-design", label: t("actionConfirmDesign"), icon: "CheckCircle2" as const, danger: false, disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } }] : []),
     ...(manifest && canPickFiles ? [{ key: "export-zip", label: t("deliverExportZip"), icon: "Download" as const, danger: false, disabled: actionBusy !== null, onPress: () => void exportZipAction() }] : []),
@@ -916,8 +895,8 @@ export function DesktopWorkspace({
                 </Text>
                 {canvasStatus.state === "error" && onRetryCanvas ? (
                   <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetryCanvas}
-                    style={{ minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-                    <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
+                    style={{ flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
                   </Pressable>
                 ) : null}
               </View>
@@ -925,25 +904,25 @@ export function DesktopWorkspace({
             {!showCanvas ? (
               <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0 }}>
                 {baselineVersion ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-                    <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: FONT.small, fontWeight: "600" }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+                    <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 120, color: accentText, fontSize: FONT.small, fontWeight: "600" }}>
                       {isRevisionSnapshotId(baselineVersion) && activeRevisionRound
                         ? t("desktopRevisionBanner", { round: activeRevisionRound.round, time: formatShortTime(activeRevisionRound.at) })
                         : t("desktopBaselineBanner", { version: baselineVersion })}
                     </Text>
-                    <View style={{ flexDirection: "row", gap: 2, padding: 2, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                    <View style={{ flexShrink: 0, flexDirection: "row", gap: 2, padding: 2, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
                       <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSnapshotViewOverview")} onPress={() => setMode({ kind: "overview" })}
-                        style={{ minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind !== "present" ? colors.surface2 : "transparent" }}>
-                        <Text style={{ color: mode.kind !== "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind !== "present" ? "600" : "400" }}>{t("desktopSnapshotViewOverview")}</Text>
+                        style={{ flexShrink: 0, minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind !== "present" ? colors.surface2 : "transparent" }}>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: mode.kind !== "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind !== "present" ? "600" : "400" }}>{t("desktopSnapshotViewOverview")}</Text>
                       </Pressable>
                       <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSnapshotViewPresent")} onPress={() => setMode({ kind: "present" })}
-                        style={{ minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind === "present" ? colors.surface2 : "transparent" }}>
-                        <Text style={{ color: mode.kind === "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind === "present" ? "600" : "400" }}>{t("desktopSnapshotViewPresent")}</Text>
+                        style={{ flexShrink: 0, minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind === "present" ? colors.surface2 : "transparent" }}>
+                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: mode.kind === "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind === "present" ? "600" : "400" }}>{t("desktopSnapshotViewPresent")}</Text>
                       </Pressable>
                     </View>
                     <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBackToWorking")} onPress={() => setBaselineVersion(null)}
-                      style={{ minHeight: 28, justifyContent: "center", paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                      <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</Text>
+                      style={{ flexShrink: 0, minHeight: 28, justifyContent: "center", paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</Text>
                     </Pressable>
                   </View>
                 ) : null}
@@ -951,6 +930,7 @@ export function DesktopWorkspace({
                   <DesktopCompare
                     theme={theme}
                     t={t}
+                    hostId={resolvedHostId}
                     workspaceId={workspaceId}
                     slug={entry.slug}
                     baselineVersion={mode.baselineVersion}
@@ -976,10 +956,10 @@ export function DesktopWorkspace({
                     <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, ...webScrollY }}>
                       {!displayedView ? (
                         <View style={{ padding: 24 }}>
-                          <Text style={{ color: baselineQuery.isError ? danger : muted, fontSize: FONT.small }}>
-                            {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describeError(baselineQuery.error) })
-                              : query.isError ? t("error", { error: describeError(query.error) })
-                                : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
+                          <Text style={{ color: session.isVersionError ? danger : muted, fontSize: FONT.small }}>
+                            {session.isVersionError ? t("desktopBaselineLoadFailed", { error: describeError(session.versionError) })
+                              : session.isError ? t("error", { error: describeError(session.error) })
+                                : session.isPending || session.isVersionPending ? t("loading") : t("desktopNoDesign")}
                           </Text>
                         </View>
                       ) : view && mode.kind === "report" && selectedReport && !baselineVersion ? (

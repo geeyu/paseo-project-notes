@@ -14,6 +14,20 @@ export const queryKeys = {
   designs: (hostId: string, scope?: string) =>
     ["project-notes", "designs", hostId, scope ?? "__all__"] as const,
   prompts: (hostId: string) => ["project-notes", "prompts", hostId] as const,
+  launchOptions: (hostId: string, lang: string, scope = "") =>
+    ["project-notes", "launch-options", hostId, lang, scope] as const,
+  workflows: (hostId: string, lang: string) =>
+    ["project-notes", "workflows", hostId, lang] as const,
+  reportExports: (hostId: string) =>
+    ["project-notes", "report", "exports", hostId] as const,
+  designStatus: (hostId: string, idsKey: string) =>
+    ["project-notes", "design", hostId, idsKey] as const,
+  designLibrary: (hostId: string, scope = "__all__") =>
+    ["project-notes", "designs", hostId, scope] as const,
+  canvasDesign: (hostId: string, workspaceId: string, slug: string) =>
+    ["project-notes", "canvas-design", hostId, workspaceId, slug] as const,
+  canvasDesignVersion: (hostId: string, workspaceId: string, slug: string, version: string) =>
+    ["project-notes", "canvas-design-version", hostId, workspaceId, slug, version] as const,
 } as const;
 
 /** Invalidates all affected project-notes queries for `hostId` after a write or push event. */
@@ -34,7 +48,8 @@ export async function invalidateProjectNotesQueries(
   if (opts?.includeDesigns) {
     tasks.push(
       queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", hostId] }),
-      queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "design", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", hostId] }),
     );
   }
   if (opts?.includeTaxonomy) {

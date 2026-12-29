@@ -222,7 +222,7 @@ describe("phone detail footer", () => {
     const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
-    const detail = () => root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!;
+    const detail = () => root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
     expect(labels(detail())).toEqual(expect.arrayContaining(["置顶", "标为重点"]));
     await press(root, "置顶");
     await advance(0);
@@ -267,12 +267,12 @@ describe("phone detail footer", () => {
     const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
-    const detail = root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!;
+    const detail = root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
     expect(labels(detail)).toContain("开始处理");
     const tab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "设计")[0];
     expect(tab).toBeDefined();
     await act(async () => { tab!.props.onPress(); });
-    const footerLabels = labels(root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!);
+    const footerLabels = labels(root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!);
     expect(footerLabels).not.toContain("开始处理");
     expect(footerLabels).not.toContain("标记完成");
   });

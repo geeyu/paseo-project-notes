@@ -1,4 +1,3 @@
-import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { InferResult } from "./infer";
 import { kindSchema, workTypeSchema } from "./schema";
@@ -36,12 +35,6 @@ export const analyzeResultSchema = z.object({
   suggestion: inferResultSchema.nullable(),
   source: z.enum(["local", "ai"]),
   error: z.string().optional(),
-});
-
-export const analyzeRpc = defineRpc({
-  name: "project-notes.analyze",
-  input: analyzeInputSchema,
-  output: analyzeResultSchema,
 });
 
 export type AnalyzeAgent = z.infer<typeof analyzeAgentSchema>;

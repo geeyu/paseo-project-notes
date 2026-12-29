@@ -7,14 +7,13 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, Vie
 import { INBOX_PROJECT_ID, readDashboardRpc, readTaskContextRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
 import { watchWorkspaceStateSub } from "../shared/reconcile";
-import type { PagePeekParams } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { workTypeSchema } from "../shared/schema";
 import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
 import type { NotesServices } from "./board-controller";
 import { useI18n } from "./i18n-client";
-import { Badge, Banner, Button, InlineInput, SearchField, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { Badge, Banner, Button, InlineInput, NO_WRAP_LABEL, SearchField, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor } from "./kit";
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openLatestDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 import { statusColorToken, statusLabel } from "./primitives/task-status";
@@ -25,7 +24,7 @@ export type ChatFooterProps = PluginChatFooterItemProps;
 type WorkType = (typeof workTypeSchema.options)[number];
 type FooterNote = ChatNote & { lastActor?: BoardItem["lastActor"] };
 type FooterServices = NotesServices & {
-  openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
 };
 
@@ -137,7 +136,6 @@ export function ChatNoteFooter({
   layout,
   client,
   directory,
-  services,
 }: ChatFooterProps & { client: PluginClientContext; directory: AgentDirectory; services?: FooterServices }) {
   useI18n();
   useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
@@ -349,11 +347,9 @@ export function ChatNoteFooter({
   }, [client, activeNote?.itemId, designRefreshTick, stateRevision]);
 
   const { colors } = theme;
+  const compact = layout.compact === true;
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
-  const sized = theme.fontSize;
-  const small = Math.max(12, sized?.sm ?? 12);
-  const base = Math.max(13, sized?.base ?? 13);
   if (!workspaceId) return null;
 
   const dialogView = dialog ? (
@@ -407,13 +403,10 @@ export function ChatNoteFooter({
   };
 
   const openTaskPrimary = (target: FooterNote) => {
-    if (services?.openPagePeek?.(workspaceId, { entityType: "task", entityId: target.itemId, projectId: target.projectId })) {
-      return;
-    }
     openTaskDialog(target.itemId, agentId);
   };
 
-  const shell = { paddingHorizontal: 12, paddingBottom: 4 };
+  const shell = { paddingHorizontal: space.md, paddingBottom: space.xs };
   const spaceDesignPill = formatDesignPill(spaceDesign, spaceDesignCount);
 
   // Unbound state: ultra-light 1-line whisper (no duplicate Cockpit button).
@@ -421,7 +414,7 @@ export function ChatNoteFooter({
     return (
       <>
         <View style={shell}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, minHeight: control.sm }}>
             {spaceDesignPill ? (
               <Pressable
                 testID="space-design-pill"
@@ -429,20 +422,25 @@ export function ChatNoteFooter({
                 accessibilityLabel={spaceDesignPill}
                 onPress={() => openLatestDesignDialog(workspaceId, agentId)}
                 hitSlop={FOOTER_HIT_SLOP}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingHorizontal: 8,
-                  paddingVertical: 3,
-                  borderRadius: radius.full,
-                  borderWidth: hairline,
-                  borderColor: colors.border,
-                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
-                })}
+                style={state => {
+                  const { pressed, hovered } = hoverable(state);
+                  return {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    flexShrink: 0,
+                    gap: space.xs,
+                    minHeight: control.sm - 2,
+                    maxWidth: "100%",
+                    paddingHorizontal: space.sm,
+                    borderRadius: radius.full,
+                    borderWidth: hairline,
+                    borderColor: colors.border,
+                    backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                  };
+                }}
               >
-                <Icon name="Palette" size={11} color={accentMark} />
-                <Text style={{ fontSize: small, fontWeight: "500", color: accentText }}>{spaceDesignPill}</Text>
+                <Icon name="Palette" size={iconSize.sm} color={accentMark} />
+                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 160 : 220), fontSize: fontSize.meta, fontWeight: "500", color: accentText }}>{spaceDesignPill}</Text>
               </Pressable>
             ) : null}
 
@@ -451,18 +449,22 @@ export function ChatNoteFooter({
               accessibilityLabel={t("boot.chatFooterBind")}
               onPress={() => setPicker(true)}
               hitSlop={FOOTER_HIT_SLOP}
-              style={({ pressed }) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                paddingHorizontal: 6,
-                paddingVertical: 3,
-                borderRadius: radius.sm,
-                backgroundColor: pressed ? colors.surface1 : "transparent",
-              })}
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  flexShrink: 0,
+                  gap: space.xs,
+                  minHeight: control.sm - 2,
+                  paddingHorizontal: space.xs + 2,
+                  borderRadius: radius.md,
+                  backgroundColor: pressed || hovered ? colors.surface1 : "transparent",
+                };
+              }}
             >
-              <Icon name="Link2" size={11} color={colors.foregroundMuted} />
-              <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t("boot.chatFooterBind")}</Text>
+              <Icon name="Link2" size={iconSize.sm} color={colors.foregroundMuted} />
+              <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{t("boot.chatFooterBind")}</Text>
             </Pressable>
           </View>
         </View>
@@ -471,7 +473,7 @@ export function ChatNoteFooter({
           client={client}
           agentId={agentId}
           workspaceId={workspaceId}
-          compact={layout.compact}
+          compact={compact}
           spaceDesignCount={spaceDesignCount}
           open={picker}
           onOpenChange={setPicker}
@@ -488,7 +490,7 @@ export function ChatNoteFooter({
   }
 
   const type = activeNote.workType ?? "requirement";
-  const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : accentText;
+  const typeColor = type === "bug" ? toneColor(theme, "warning", "text") : type === "chore" ? colors.foregroundMuted : accentText;
   const statusDotColor = statusColorToken(activeNote.status, theme);
   const effectiveDesign = designStatus ?? spaceDesign;
   const designPill = formatDesignPill(effectiveDesign, designStatus ? 1 : spaceDesignCount);
@@ -501,17 +503,18 @@ export function ChatNoteFooter({
     if (next) setSelectedNoteId(next.itemId);
   };
 
-  // Bound state: clean 1-line Backlinks bar (task pill -> PagePeek/TaskDialog + optional design pill).
+  // Bound state: clean 1-line Backlinks bar (task pill -> centered TaskDialog + optional design pill).
+  // In compact mode (390px), secondary type/status/auto badges hide so the title always keeps >= 55% width.
   return (
     <View style={shell}>
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 6,
-          minHeight: 28,
-          paddingHorizontal: 8,
-          borderRadius: 8,
+          gap: space.xs + 2,
+          minHeight: compact ? control.compactSm : control.sm,
+          paddingHorizontal: space.sm,
+          borderRadius: radius.md,
           borderWidth: hairline,
           borderColor: colors.border,
           backgroundColor: colors.surface1,
@@ -527,22 +530,26 @@ export function ChatNoteFooter({
             minWidth: 0,
             flexDirection: "row",
             alignItems: "center",
-            gap: 6,
-            paddingVertical: 3,
+            gap: space.xs + 2,
+            paddingVertical: space.xs,
             opacity: pressed ? 0.7 : 1,
           })}
         >
-          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDotColor }} />
-          <Text style={{ fontSize: small, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
-          {(activeNote.origin === "auto" || activeNote.lastActor === "reconciler") ? (
-            <View testID="chat-footer-auto-badge" style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
-              <Text style={{ fontSize: small - 1, fontWeight: "600", color: colors.foregroundMuted }}>{t("boot.chatFooterAutoBadge")}</Text>
+          <View style={{ width: 7, height: 7, borderRadius: radius.full, backgroundColor: statusDotColor, flexShrink: 0 }} />
+          {!compact ? (
+            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
+          ) : null}
+          {!compact && (activeNote.origin === "auto" || activeNote.lastActor === "reconciler") ? (
+            <View testID="chat-footer-auto-badge" style={{ paddingHorizontal: space.xs + 1, paddingVertical: 1, borderRadius: radius.md, backgroundColor: colors.surface2, flexShrink: 0 }}>
+              <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "500", color: colors.foregroundMuted }}>{t("boot.chatFooterAutoBadge")}</Text>
             </View>
           ) : null}
-          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>
+          <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: fontSize.small, fontWeight: "500", color: colors.foreground }}>
             {activeNote.title}
           </Text>
-          <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{statusLabel(activeNote.status)}</Text>
+          {!compact ? (
+            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{statusLabel(activeNote.status)}</Text>
+          ) : null}
         </Pressable>
 
         {extraNotesCount > 0 ? (
@@ -553,7 +560,8 @@ export function ChatNoteFooter({
             hitSlop={FOOTER_HIT_SLOP}
             onPress={cycleNextNote}
             style={({ pressed }) => ({
-              paddingHorizontal: 6,
+              flexShrink: 0,
+              paddingHorizontal: space.xs + 2,
               paddingVertical: 2,
               borderRadius: radius.full,
               borderWidth: hairline,
@@ -562,7 +570,7 @@ export function ChatNoteFooter({
               opacity: pressed ? 0.7 : 1,
             })}
           >
-            <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>
+            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: accentText, fontVariant: ["tabular-nums"] }}>
               {t("boot.chatFooterMoreTasks", { count: extraNotesCount })}
             </Text>
           </Pressable>
@@ -578,10 +586,12 @@ export function ChatNoteFooter({
               else openLatestDesignDialog(workspaceId, agentId, activeNote.itemId);
             }}
             style={({ pressed }) => ({
+              flexShrink: 0,
+              maxWidth: compact ? 132 : 200,
               flexDirection: "row",
               alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 7,
+              gap: space.xs,
+              paddingHorizontal: space.sm - 1,
               paddingVertical: 2,
               borderRadius: radius.full,
               borderWidth: hairline,
@@ -590,8 +600,8 @@ export function ChatNoteFooter({
               opacity: pressed ? 0.7 : 1,
             })}
           >
-            <Icon name="Palette" size={11} color={accentMark} />
-            <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{designPill}</Text>
+            <Icon name="Palette" size={iconSize.sm} color={accentMark} />
+            <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 104 : 168), fontSize: fontSize.meta, fontWeight: "600", color: accentText }}>{designPill}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -610,12 +620,15 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
 }) {
   useI18n({ full: open });
   const { colors } = theme;
-  const sized = theme.fontSize;
-  const meta = Math.max(12, sized?.sm ?? 12), base = Math.max(13, sized?.base ?? 14);
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");
   const accentLine = toneColor(theme, "accent", "line");
+  const chipHeight = compact ? control.compactSm : control.sm;
+  const chipHitSlop = { top: Math.max(6, Math.ceil((44 - chipHeight) / 2)), bottom: Math.max(6, Math.ceil((44 - chipHeight) / 2)), left: 4, right: 4 };
+  const tabHeight = compact ? control.compactMd : control.md;
+  const tabHitSlop = { top: Math.max(4, Math.ceil((44 - tabHeight) / 2)), bottom: Math.max(4, Math.ceil((44 - tabHeight) / 2)), left: 4, right: 4 };
+
   const [tab, setTab] = useState<"new" | "existing">("new");
   const [items, setItems] = useState<BoardItem[] | null>(null);
   const [loadingItems, setLoadingItems] = useState(false);
@@ -669,7 +682,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
         .filter(item => item.kind === "task" && item.deletedAt === null)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     }, failure => {
-      if (live) setError(failure instanceof Error ? failure.message : String(failure));
+      if (live) setError(errorMessage(failure));
     }).finally(() => {
       if (live) setLoadingItems(false);
     });
@@ -750,7 +763,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
       onBound({ projectId: item.projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null });
       onOpenChange(false);
     } catch (failure) {
-      if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure));
+      if (mountedRef.current) setError(errorMessage(failure));
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -778,7 +791,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
       onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "doing", workType });
       onOpenChange(false);
     } catch (failure) {
-      if (mountedRef.current) setError(failure instanceof Error ? failure.message : String(failure));
+      if (mountedRef.current) setError(errorMessage(failure));
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -792,7 +805,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     borderColor: colors.border,
     backgroundColor: colors.surface2,
     color: colors.foreground,
-    fontSize: Math.max(16, base),
+    fontSize: 16,
     lineHeight: 20,
   };
 
@@ -800,7 +813,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}>
       <Modal.Content>
         <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md, paddingBottom: space.sm }}>
-          <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xs, borderRadius: radius.lg, backgroundColor: colors.surface2 }}>
+          <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
             {([
               { id: "new", label: t("boot.chatFooterTabNew"), icon: "Sparkles", count: null },
               { id: "existing", label: t("boot.chatFooterTabExisting"), icon: "Link2", count: items ? items.length : null },
@@ -813,22 +826,26 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                   accessibilityLabel={option.label}
                   accessibilityState={{ selected: active }}
                   onPress={() => setTab(option.id)}
-                  style={({ pressed }) => ({
-                    flex: 1,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 6,
-                    minHeight: compact ? 44 : 36,
-                    paddingHorizontal: space.sm,
-                    borderRadius: radius.md,
-                    backgroundColor: active ? colors.surface0 : pressed ? colors.surface1 : "transparent",
-                    borderWidth: active ? hairline : 0,
-                    borderColor: colors.border,
-                  })}
+                  hitSlop={tabHitSlop}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    return {
+                      flex: 1,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      minHeight: tabHeight,
+                      paddingHorizontal: space.sm,
+                      borderRadius: radius.sm,
+                      backgroundColor: active ? colors.surface0 : pressed || hovered ? colors.surface1 : "transparent",
+                      borderWidth: active ? hairline : 0,
+                      borderColor: colors.border,
+                    };
+                  }}
                 >
-                  <Icon name={option.icon} size={13} color={active ? accentMark : colors.foregroundMuted} />
-                  <Text numberOfLines={1} style={{ fontSize: meta, fontWeight: active ? "600" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>
+                  <Icon name={option.icon} size={iconSize.md} color={active ? accentMark : colors.foregroundMuted} />
+                  <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: active ? "600" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>
                     {option.count !== null ? `${option.label} (${option.count})` : option.label}
                   </Text>
                 </Pressable>
@@ -839,8 +856,8 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
           {spaceDesignCount > 0 ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: accentLine, backgroundColor: accentSoft }}>
-              <Icon name="Palette" size={13} color={accentMark} />
-              <Text style={{ color: accentText, fontSize: meta, fontWeight: "500", flex: 1 }}>{t("boot.chatFooterSyncDesigns", { count: spaceDesignCount })}</Text>
+              <Icon name="Palette" size={iconSize.md} color={accentMark} />
+              <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "500", flex: 1, minWidth: 0 }}>{t("boot.chatFooterSyncDesigns", { count: spaceDesignCount })}</Text>
             </View>
           ) : null}
 
@@ -849,28 +866,28 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
               {loadingDraft ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
                   <ActivityIndicator size="small" color={accentMark} />
-                  <Text style={{ color: colors.foregroundMuted, fontSize: meta, flex: 1 }}>{t("boot.chatFooterNewDrafting")}</Text>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, flex: 1, minWidth: 0 }}>{t("boot.chatFooterNewDrafting")}</Text>
                 </View>
               ) : refiningDraft ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: accentLine, backgroundColor: accentSoft }}>
                   <ActivityIndicator size="small" color={accentMark} />
-                  <Text style={{ color: accentText, fontSize: meta, fontWeight: "500", flex: 1 }}>{t("boot.chatFooterNewRefining")}</Text>
+                  <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "500", flex: 1, minWidth: 0 }}>{t("boot.chatFooterNewRefining")}</Text>
                 </View>
               ) : draftReady ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2 }}>
-                  <Icon name="Sparkles" size={13} color={accentMark} />
-                  <Text style={{ color: colors.foregroundMuted, fontSize: meta, flex: 1 }}>{t("boot.chatFooterNewHint")}</Text>
+                  <Icon name="Sparkles" size={iconSize.md} color={accentMark} />
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, flex: 1, minWidth: 0 }}>{t("boot.chatFooterNewHint")}</Text>
                 </View>
               ) : null}
 
               <View style={{ gap: 6 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: meta, fontWeight: "600" }}>{t("editor.title")}</Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editor.title")}</Text>
                 <InlineInput theme={theme} value={draftTitle} onChangeText={value => { dirtyRef.current.title = true; setDraftTitle(value); }}
                   accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} minHeight={40} style={fieldStyle} />
               </View>
 
               <View style={{ gap: 6 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: meta, fontWeight: "600" }}>{t("editor.body")}</Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editor.body")}</Text>
                 <InlineInput theme={theme} value={draftBody} onChangeText={value => { dirtyRef.current.body = true; setDraftBody(value); }}
                   accessibilityLabel={t("boot.chatFooterNewBody")} multiline maxHeight={200} minHeight={104}
                   placeholder={t("boot.chatFooterNewBodyPlaceholder")} style={fieldStyle} />
@@ -879,9 +896,9 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
               <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
                 <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm }}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                    <Icon name="FolderTree" size={14} color={colors.foregroundMuted} />
-                    <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterNewPool")}</Text>
-                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, textAlign: "right", color: colors.foreground, fontSize: meta, fontWeight: "600" }}>{selectedPoolName}</Text>
+                    <Icon name="Folder" size={iconSize.md} color={colors.foregroundMuted} />
+                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterNewPool")}</Text>
+                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, textAlign: "right", color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{selectedPoolName}</Text>
                   </View>
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                     {poolOptions.map(option => {
@@ -893,20 +910,25 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                           accessibilityLabel={option.name}
                           accessibilityState={{ selected }}
                           onPress={() => { dirtyRef.current.pool = true; setPoolId(option.id); }}
-                          style={({ pressed }) => ({
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 5,
-                            minHeight: compact ? 44 : 30,
-                            paddingHorizontal: 10,
-                            borderRadius: radius.md,
-                            borderWidth: hairline,
-                            borderColor: selected ? accentLine : colors.border,
-                            backgroundColor: selected ? accentSoft : pressed ? colors.surface2 : colors.surface0,
-                          })}
+                          hitSlop={chipHitSlop}
+                          style={state => {
+                            const { pressed, hovered } = hoverable(state);
+                            return {
+                              flexDirection: "row",
+                              alignItems: "center",
+                              flexShrink: 0,
+                              gap: 5,
+                              minHeight: chipHeight,
+                              paddingHorizontal: 10,
+                              borderRadius: radius.md,
+                              borderWidth: hairline,
+                              borderColor: selected ? accentLine : colors.border,
+                              backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface0,
+                            };
+                          }}
                         >
-                          {selected ? <Icon name="Check" size={12} color={accentMark} /> : null}
-                          <Text style={{ fontSize: meta, fontWeight: selected ? "600" : "400", color: selected ? accentText : colors.foregroundMuted }}>{option.name}</Text>
+                          {selected ? <Icon name="Check" size={iconSize.sm} color={accentMark} /> : null}
+                          <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: selected ? "600" : "400", color: selected ? accentText : colors.foregroundMuted }}>{option.name}</Text>
                         </Pressable>
                       );
                     })}
@@ -917,8 +939,8 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
 
                 <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm }}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                    <Icon name="Tag" size={14} color={colors.foregroundMuted} />
-                    <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterNewType")}</Text>
+                    <Icon name="Tag" size={iconSize.md} color={colors.foregroundMuted} />
+                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterNewType")}</Text>
                   </View>
                   <View style={{ flexDirection: "row", gap: 6 }}>
                     {workTypeSchema.options.map(option => {
@@ -935,22 +957,26 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                           accessibilityLabel={t(TYPE_LABEL[option])}
                           accessibilityState={{ selected }}
                           onPress={() => { dirtyRef.current.type = true; setWorkType(option); }}
-                          style={({ pressed }) => ({
-                            flex: 1,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            gap: 5,
-                            minHeight: compact ? 44 : 34,
-                            paddingHorizontal: space.sm,
-                            borderRadius: radius.md,
-                            borderWidth: hairline,
-                            borderColor: selected ? activeLine : colors.border,
-                            backgroundColor: selected ? activeBg : pressed ? colors.surface2 : colors.surface0,
-                          })}
+                          hitSlop={chipHitSlop}
+                          style={state => {
+                            const { pressed, hovered } = hoverable(state);
+                            return {
+                              flex: 1,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 5,
+                              minHeight: chipHeight,
+                              paddingHorizontal: space.sm,
+                              borderRadius: radius.md,
+                              borderWidth: hairline,
+                              borderColor: selected ? activeLine : colors.border,
+                              backgroundColor: selected ? activeBg : pressed || hovered ? colors.surface2 : colors.surface0,
+                            };
+                          }}
                         >
-                          <Icon name={TYPE_ICON[option]} size={13} color={selected ? activeMark : colors.foregroundMuted} />
-                          <Text style={{ fontSize: meta, fontWeight: selected ? "600" : "400", color: selected ? activeFg : colors.foregroundMuted }}>{t(TYPE_LABEL[option])}</Text>
+                          <Icon name={TYPE_ICON[option]} size={iconSize.md} color={selected ? activeMark : colors.foregroundMuted} />
+                          <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: selected ? "600" : "400", color: selected ? activeFg : colors.foregroundMuted }}>{t(TYPE_LABEL[option])}</Text>
                         </Pressable>
                       );
                     })}
@@ -958,8 +984,8 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                 </View>
               </View>
 
-              <View style={{ paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border }}>
-                <Button theme={theme} label={t("boot.chatFooterNewAction")} icon="Link2" variant="primary" size="lg" grow busy={busy} disabled={!draftTitle.trim()} onPress={() => void create()} />
+              <View style={{ flexDirection: "row", paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border }}>
+                <Button theme={theme} compact={compact} label={t("boot.chatFooterNewAction")} icon="Link2" variant="primary" size="lg" grow busy={busy} disabled={!draftTitle.trim()} onPress={() => void create()} />
               </View>
             </View>
           ) : (
@@ -969,14 +995,14 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                 {loadingItems && items === null && !error ? (
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, paddingVertical: space.xl }}>
                     <ActivityIndicator size="small" color={colors.foregroundMuted} />
-                    <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterBindLoading")}</Text>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterBindLoading")}</Text>
                   </View>
                 ) : null}
                 {items !== null && !rows.length ? (
                   <View style={{ alignItems: "center", gap: space.md, paddingVertical: space.xl, paddingHorizontal: space.md, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
                     <Icon name="NotebookPen" size={20} color={colors.foregroundMuted} />
-                    <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterBindEmpty")}</Text>
-                    <Button theme={theme} label={t("boot.chatFooterTabNew")} icon="Sparkles" tone="accent" size="sm" onPress={() => setTab("new")} />
+                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterBindEmpty")}</Text>
+                    <Button theme={theme} compact={compact} label={t("boot.chatFooterTabNew")} icon="Sparkles" tone="accent" size="sm" onPress={() => setTab("new")} />
                   </View>
                 ) : null}
                 {rows.map(item => {
@@ -991,32 +1017,37 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                       accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })}
                       disabled={busy}
                       onPress={() => void bind(item)}
-                      style={state => ({
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: space.sm + 2,
-                        paddingHorizontal: space.md,
-                        paddingVertical: 11,
-                        borderRadius: radius.lg,
-                        borderWidth: hairline,
-                        borderColor: colors.border,
-                        backgroundColor: state.pressed ? colors.surface2 : colors.surface1,
-                        opacity: busy ? 0.55 : 1,
-                      })}
+                      style={state => {
+                        const { pressed, hovered } = hoverable(state);
+                        return {
+                          width: "100%",
+                          alignSelf: "stretch",
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: space.sm + 2,
+                          paddingHorizontal: space.md,
+                          paddingVertical: space.sm + 2,
+                          borderRadius: radius.lg,
+                          borderWidth: hairline,
+                          borderColor: colors.border,
+                          backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                          opacity: busy ? 0.55 : 1,
+                        };
+                      }}
                     >
                       <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
-                        <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: base, fontWeight: "600", lineHeight: 20 }}>{item.title}</Text>
+                        <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }}>{item.title}</Text>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                           <Badge theme={theme} label={t(TYPE_LABEL[itemType])} tone={TYPE_TONE[itemType]} />
-                          {poolLabel ? <Text numberOfLines={1} style={{ fontSize: meta, color: colors.foregroundMuted, flexShrink: 1 }}>{poolLabel}</Text> : null}
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDot }} />
-                            <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{statusLabel(item.status)}</Text>
+                          {poolLabel ? <Text numberOfLines={1} style={{ fontSize: fontSize.meta, color: colors.foregroundMuted, flexShrink: 1, minWidth: 0 }}>{poolLabel}</Text> : null}
+                          <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 4 }}>
+                            <View style={{ width: 6, height: 6, flexShrink: 0, borderRadius: radius.full, backgroundColor: statusDot }} />
+                            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{statusLabel(item.status)}</Text>
                           </View>
-                          {updated ? <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{`· ${updated}`}</Text> : null}
+                          {updated ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{`· ${updated}`}</Text> : null}
                         </View>
                       </View>
-                      <Icon name="Link2" size={15} color={accentMark} />
+                      <Icon name="Link2" size={iconSize.lg} color={accentMark} />
                     </Pressable>
                   );
                 })}

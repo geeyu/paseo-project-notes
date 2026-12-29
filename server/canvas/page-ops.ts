@@ -4,7 +4,6 @@ import pLimit from "p-limit";
 import {
   artboardKind,
   type Artboard,
-  MANIFEST_FILE,
   type Manifest,
   type MoveStyle,
   type TextTarget,
@@ -28,7 +27,6 @@ import {
   isMissing,
   readManifest,
   renderArtboard,
-  serialize,
   writeFileAtomic,
   writeManifest,
 } from "./store-core";
@@ -51,21 +49,19 @@ export function patchPage(
   env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string }> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, `#artboard:${artboardId}`), () =>
-    withPathLock(externalLockFile(dir, `artboard-${artboardId}`, env), async () => {
-      const read = await readManifest(root, slug, designKey, env);
-      if (!read.manifest) throw new Error(read.error);
-      const artboard = read.manifest.artboards.find((candidate) => candidate.id === artboardId);
-      if (!artboard) throw new Error(`No artboard ${artboardId}`);
-      if (artboardKind(artboard) !== "html") throw new Error(`${artboard.file} is an image, not an editable page`);
-      const file = await resolveInside(dir, dir, artboard.file);
-      const text = await readFile(file, "utf8");
-      if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
-      await writeFileAtomic(file, patch(text, artboard));
-      const view = await renderArtboard(root, slug, artboard, designKey, env);
-      return { source: view.source, version: view.version };
-    }),
-  ).then(async (result) => {
+  return withPathLock(externalLockFile(dir, `artboard-${artboardId}`, env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
+    if (!read.manifest) throw new Error(read.error);
+    const artboard = read.manifest.artboards.find((candidate) => candidate.id === artboardId);
+    if (!artboard) throw new Error(`No artboard ${artboardId}`);
+    if (artboardKind(artboard) !== "html") throw new Error(`${artboard.file} is an image, not an editable page`);
+    const file = await resolveInside(dir, dir, artboard.file);
+    const text = await readFile(file, "utf8");
+    if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
+    await writeFileAtomic(file, patch(text, artboard));
+    const view = await renderArtboard(root, slug, artboard, designKey, env);
+    return { source: view.source, version: view.version };
+  }).then(async (result) => {
     await enterRevisingIfApproved(root, slug, designKey, env);
     return result;
   });
@@ -116,7 +112,7 @@ export function moveArtboard(
   env?: Record<string, string | undefined>,
 ): Promise<void> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     if (!read.manifest.artboards.some((artboard) => artboard.id === artboardId)) throw new Error(`No artboard ${artboardId}`);
@@ -126,7 +122,7 @@ export function moveArtboard(
       return position ? { ...rest, x: Math.round(position.x), y: Math.round(position.y) } : rest;
     });
     await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
-  }));
+  });
 }
 
 // ---- Tweaks ------------------------------------------------------------------------------
@@ -174,7 +170,7 @@ export function saveTweaks(
   env?: Record<string, string | undefined>,
 ): Promise<{ values: TweakValues; versions: Record<string, string> }> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     const manifest = read.manifest;
@@ -185,7 +181,7 @@ export function saveTweaks(
       manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey, env))),
     );
     return { values: saved, versions: Object.fromEntries(views.map((view) => [view.id, view.version])) };
-  })).then(async (result) => {
+  }).then(async (result) => {
     await enterRevisingIfApproved(root, slug, designKey, env);
     return result;
   });
@@ -200,7 +196,7 @@ export function setTweaks(
   env?: Record<string, string | undefined>,
 ): Promise<{ unused: string[] }> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     const { tweaks: _old, ...rest } = read.manifest;
@@ -215,7 +211,7 @@ export function setTweaks(
       env,
     );
     return { unused: await unusedVariables(root, slug, manifest, designKey, env) };
-  }));
+  });
 }
 
 /** Tweak variables that no artboard page (or a stylesheet it pulls in) refers to. */
@@ -243,10 +239,10 @@ export function renameDesign(
   env?: Record<string, string | undefined>,
 ): Promise<{ title: string }> {
   const dir = designDir(root, slug, designKey, env);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     await writeManifest(root, slug, { ...read.manifest, title }, designKey, env);
     return { title };
-  }));
+  });
 }

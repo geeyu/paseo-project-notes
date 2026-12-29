@@ -258,14 +258,6 @@ async function unifiedSpaceTaskIds(
   return [...new Set([...fromLinks, ...fromLaunches])];
 }
 
-export async function findItem(runtime: AdminRuntime, id: string): Promise<BoardItem | null> {
-  const resolved = await resolveTaskId(runtime.boards, id, { includeDeleted: true }).catch(err => {
-    if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
-    return null;
-  });
-  return resolved?.item ?? null;
-}
-
 export function assertWritableActor(ctx: AdminContext, domain = "project state"): void {
   if (ctx.background || ctx.parentAgentId) {
     throw new AdminError("FORBIDDEN_AGENT_ACTION", `Subagents and background helpers have read-only access to ${domain}`);

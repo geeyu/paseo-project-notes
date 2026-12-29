@@ -8,7 +8,7 @@ import { Pressable, Text, View } from "react-native";
 import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { repoOptionsOf } from "./board-selectors";
-import { Banner, Button, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, Skeleton, errorMessage, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
 import { readPref, writePref } from "./prefs";
 
 const ONBOARDED_KEY = "project-notes.onboarded";
@@ -23,10 +23,6 @@ function markOnboarded(): void {
   writePref(ONBOARDED_KEY, "1");
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
 interface CheckLine {
   ok: boolean;
   text: string;
@@ -34,16 +30,19 @@ interface CheckLine {
 }
 
 /** Repository binding checklist in the first-run guide: shows readiness and direct entry to project management (or projectless start on 0-repo hosts). */
-export function ConfigChecklist({ theme, onManage, hasRepos = true, onStartSpace }: {
+export function ConfigChecklist({ theme, hostId = "default", compact = false, onManage, hasRepos = true, onStartSpace }: {
   theme: PluginTheme;
+  hostId?: string;
+  compact?: boolean;
   onManage?(): void;
   hasRepos?: boolean;
   onStartSpace?(): void;
 }) {
   const { colors } = theme;
+  const resolvedHostId = hostId || "default";
   const readTaxonomy = useRpc(readTaxonomyRpc);
   const taxonomyQuery = useQuery({
-    queryKey: ["project-notes", "onboarding", "taxonomy"],
+    queryKey: ["project-notes", "onboarding", "taxonomy", resolvedHostId],
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -88,9 +87,9 @@ export function ConfigChecklist({ theme, onManage, hasRepos = true, onStartSpace
         return <View key={line.text} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm,
           borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, tone, "line"),
           backgroundColor: toneColor(theme, tone, "soft") }}>
-          <Icon name={line.ok ? "CircleCheck" : "Info"} size={15} color={toneColor(theme, tone, "mark")} />
+          <Icon name={line.ok ? "CircleCheck" : "Info"} size={iconSize.md} color={toneColor(theme, tone, "mark")} />
           <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{line.text}</Text>
-          {line.action ? <Pressable accessibilityRole="button" accessibilityLabel={line.action.label} onPress={line.action.onPress} hitSlop={6}>
+          {line.action ? <Pressable accessibilityRole="button" accessibilityLabel={line.action.label} onPress={line.action.onPress} hitSlop={compact ? 12 : 6}>
             <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{line.action.label}</Text>
           </Pressable> : null}
         </View>;
@@ -102,8 +101,10 @@ export function ConfigChecklist({ theme, onManage, hasRepos = true, onStartSpace
  * First-run guide aligned with the Notion × Paseo unified WorkNode + Space Cockpit workflow.
  * Shows once on a fresh install; dismissing remembers the choice under `project-notes.onboarded`.
  */
-export function OnboardingGuide({ theme, onManage, onNewTask, onStartSpace, repos, manualOpen = false, onManualClose }: {
+export function OnboardingGuide({ theme, hostId = "default", compact = false, onManage, onNewTask, onStartSpace, repos, manualOpen = false, onManualClose }: {
   theme: PluginTheme;
+  hostId?: string;
+  compact?: boolean;
   onManage?(): void;
   onNewTask?(): void;
   onStartSpace?(): void;
@@ -112,6 +113,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask, onStartSpace, repo
   onManualClose?(): void;
 }) {
   const { colors } = theme;
+  const resolvedHostId = hostId || "default";
   const [open, setOpen] = useState(() => !readOnboarded());
   const dismiss = () => { markOnboarded(); setOpen(false); onManualClose?.(); };
   const manage = () => { dismiss(); onManage?.(); };
@@ -120,7 +122,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask, onStartSpace, repo
   const readTaxonomy = useRpc(readTaxonomyRpc);
   const active = open || manualOpen;
   const dashboardQuery = useQuery({
-    queryKey: ["project-notes", "onboarding", "tasks"],
+    queryKey: ["project-notes", "onboarding", "tasks", resolvedHostId],
     enabled: active,
     retry: false,
     staleTime: 30_000,
@@ -128,7 +130,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask, onStartSpace, repo
     queryFn: () => readDashboard({}),
   });
   const taxonomyQuery = useQuery({
-    queryKey: ["project-notes", "onboarding", "taxonomy"],
+    queryKey: ["project-notes", "onboarding", "taxonomy", resolvedHostId],
     enabled: active,
     retry: false,
     staleTime: 30_000,
@@ -189,21 +191,21 @@ export function OnboardingGuide({ theme, onManage, onNewTask, onStartSpace, repo
       <View style={{ gap: space.xs }}>
         {steps.map((step, index) => <View key={step.title} style={{ flexDirection: "row", gap: space.sm, paddingVertical: space.xs + 2, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
           <View style={{ width: 24, height: 24, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "accent", "soft") }}>
-            <Icon name={step.icon} size={13} color={toneColor(theme, "accent", "mark")} />
+            <Icon name={step.icon} size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
           </View>
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{step.title}</Text>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{step.body}</Text>
             {step.actions?.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, marginTop: space.xs }}>
-              {step.actions.map(action => <Button key={action.label} theme={theme} size="sm" variant="secondary" label={action.label} onPress={action.onPress} />)}
+              {step.actions.map(action => <Button key={action.label} theme={theme} size="sm" compact={compact} variant="secondary" label={action.label} onPress={action.onPress} />)}
             </View> : null}
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} onManage={onManage ? manage : undefined} hasRepos={hasRepos} onStartSpace={startSpace} />
+      <ConfigChecklist theme={theme} hostId={resolvedHostId} compact={compact} onManage={onManage ? manage : undefined} hasRepos={hasRepos} onStartSpace={startSpace} />
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
-        <Button theme={theme} label={t("onboarding.finish")} variant="primary" grow onPress={onManage ? manage : dismiss} />
-        <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" onPress={dismiss} />
+        <Button theme={theme} label={t("onboarding.finish")} variant="primary" compact={compact} grow onPress={onManage ? manage : dismiss} />
+        <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" compact={compact} onPress={dismiss} />
       </View>
     </Modal.Content>
   </Modal>;

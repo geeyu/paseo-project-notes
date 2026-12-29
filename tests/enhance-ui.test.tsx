@@ -10,7 +10,18 @@ const host = vi.hoisted(() => ({ probe: vi.fn() }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => host.probe }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ ScrollView: "ScrollView", Icon: "Icon" }));
 vi.mock("react-native", () => ({ View: "View", Text: "Text", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" } }));
-vi.mock("../client/kit", () => ({ Banner: "Banner", Button: "Button", Chip: "Chip", IconButton: "IconButton", Segmented: "Segmented", Spacer: "Spacer", hairline: 1, radius: { md: 8, sm: 4 }, fontSize: { meta: 11, small: 12, body: 14 }, space: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20 } }));
+vi.mock("../client/kit", () => ({
+  Banner: "Banner", Button: "Button", Chip: "Chip", IconButton: "IconButton", Segmented: "Segmented", Spacer: "Spacer",
+  hairline: 1,
+  radius: { sm: 6, md: 8, lg: 12, full: 999 },
+  fontSize: { meta: 12, small: 13, body: 14, content: 15, title: 16, heading: 18 },
+  iconSize: { sm: 12, md: 14, lg: 16 },
+  control: { sm: 28, md: 32, lg: 38, compactSm: 32, compactMd: 36, compactLg: 42 },
+  space: { xxs: 2, xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 },
+  toneColor: () => "#20744A",
+  hoverable: (state: unknown) => state,
+  errorMessage: (error: unknown, fallback = "") => error instanceof Error ? error.message : fallback,
+}));
 vi.mock("../client/ui", () => ({ FieldLabel: "FieldLabel", FormField: "FormField", PickerButton: "PickerButton", ScopeMark: "ScopeMark", StatusSegmented: "StatusSegmented", KINDS: ["prompt"], KIND_LABELS: { prompt: "提示词" }, KIND_ICONS: {}, KIND_TONES: {}, MARK_HUES: {}, WORK_TYPES: ["requirement", "bug", "chore"], WORK_TYPE_LABELS: { requirement: "需求", bug: "缺陷", chore: "杂项" }, WORK_TYPE_TONES: { requirement: "accent", bug: "danger", chore: "muted" } }));
 const { EditorForm } = await import("../client/editor");
 let renderer: ReactTestRenderer | undefined;
