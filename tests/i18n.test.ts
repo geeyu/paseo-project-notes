@@ -6,6 +6,9 @@ import { defineTranslations } from "@getpaseo/plugin/client";
 import { auditCatalogs, findMessageIds, findUntranslated, sourceFiles } from "./i18n-audit";
 import { bindTranslator, catalogIds, checkCatalog, createTranslator, lookup, mergeCatalogs, placeholdersOf } from "../shared/i18n";
 import { BOOT_RESOURCES } from "../client/boot-translations";
+import { FULL_RESOURCES } from "../client/full-translations";
+// @ts-expect-error - plain ESM build script, no type declarations.
+import { SERVER_ONLY_LOCALE_NAMESPACES, collectChunkLocaleUsage, pruneLocaleCatalogForChunk } from "../scripts/build-client-chunks.mjs";
 import { loadLocaleFromDisk } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { BoardStore } from "../server/store";
@@ -96,6 +99,39 @@ describe("message catalogs", () => {
     const missingEn = [...usedIds].filter(id => lookup(BOOT_RESOURCES.en, id) === undefined);
     expect(missingZh).toEqual([]);
     expect(missingEn).toEqual([]);
+  });
+
+  it("excludes all server/CLI-only namespaces from FULL_RESOURCES while keeping every client namespace intact", () => {
+    const enSections = new Set(Object.keys(FULL_RESOURCES.en));
+    const zhSections = new Set(Object.keys(FULL_RESOURCES["zh-CN"]));
+    expect([...enSections].sort()).toEqual([...zhSections].sort());
+    for (const serverNs of SERVER_ONLY_LOCALE_NAMESPACES as Set<string>) {
+      expect(enSections.has(serverNs), `FULL_RESOURCES.en must not bundle server-only namespace "${serverNs}"`).toBe(false);
+      expect(zhSections.has(serverNs), `FULL_RESOURCES["zh-CN"] must not bundle server-only namespace "${serverNs}"`).toBe(false);
+    }
+    expect(enSections.has("board")).toBe(true);
+    expect(enSections.has("composer")).toBe(true);
+    expect(enSections.has("designGallery")).toBe(true);
+  });
+
+  it("retains whole client locale namespaces referenced via template expressions in collectChunkLocaleUsage", async () => {
+    const dir = await temporary();
+    await writeFile(
+      join(dir, "sample.ts"),
+      [
+        "export function label(k: string, t: (id: string) => string) {",
+        "  return `${t(`status.${k}`)}:${t('board.cancel')}`;",
+        "}",
+      ].join("\n"),
+    );
+    const known = new Set(Object.keys(en).filter(key => key !== "$meta"));
+    const { usedIds, usedSections, dynamicSections } = await collectChunkLocaleUsage(dir, ["sample.ts"], known);
+    expect(usedSections.has("status")).toBe(true);
+    expect(dynamicSections.has("status")).toBe(true);
+    expect(usedIds.has("board.cancel")).toBe(true);
+    const pruned = pruneLocaleCatalogForChunk(en, usedIds, usedSections, dynamicSections) as Record<string, Record<string, string>>;
+    expect(pruned.status).toEqual(en.status);
+    expect(pruned.board).toEqual({ cancel: en.board.cancel });
   });
 
   it("validates boot, full, and canvas resources natively with Paseo 0.22 defineTranslations", () => {

@@ -10,7 +10,7 @@ import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
 import { Button, IconButton, NO_WRAP_LABEL, ProjectMark, StatusDot, Tabs, cardElevation, clampedPillLabel, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
-import { LaunchChip, type LaunchLinks } from "./launch-ui";
+import { LaunchChip, useVisibleLaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
 import { StatusGlyph, StatusSegmented } from "./primitives/task-status";
@@ -146,7 +146,7 @@ export function RollupPill({ theme, rollup, showPercent = false, compact = false
     : t("treeView.subtaskCount", { done: rollup.doneDescendants, total: rollup.totalDescendants });
   return <View testID="rollup-pill" style={{
     flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start", flexShrink: 0,
-    minHeight: 20, paddingHorizontal: 7, borderRadius: radius.full,
+    minHeight: 24, paddingHorizontal: 8, borderRadius: radius.full,
     borderWidth: hairline,
     borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"),
     backgroundColor: tone === "neutral" ? colors.surface2 : toneColor(theme, tone, "soft"),
@@ -253,18 +253,18 @@ export function AutoFlowUndoPill({ theme, item, busy, compact = false, onUndo }:
 }) {
   const { colors } = theme;
   return <View testID={`note-auto-flow-${item.id}`}
-    style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", flexShrink: 0, minHeight: compact ? 26 : 22, paddingLeft: 7, paddingRight: onUndo ? 2 : 7,
+    style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", flexShrink: 0, minHeight: 24, paddingLeft: 8, paddingRight: onUndo ? 3 : 8,
       borderRadius: radius.full, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
-    <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
-    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.autoFlowBadge")}</Text>
+    <Icon name="Sparkles" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.autoFlowBadge")}</Text>
     {onUndo ? <Pressable testID={`note-undo-auto-${item.id}`} accessibilityRole="button"
       accessibilityLabel={`${t("cockpit.undoAutoFlow")}: ${item.title}`} disabled={busy}
       onPress={event => { event?.stopPropagation?.(); onUndo(item); }}
       hitSlop={compact ? { top: 10, bottom: 10, left: 6, right: 8 } : { top: 6, bottom: 6, left: 4, right: 6 }}
-      style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 3, minHeight: compact ? 22 : 18, paddingHorizontal: compact ? 8 : 6, borderRadius: radius.full,
+      style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 3, minHeight: 18, paddingHorizontal: 6, borderRadius: radius.full,
         backgroundColor: hoverable(state).pressed ? colors.surface2 : colors.surface0, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), opacity: busy ? 0.5 : 1 })}>
       <Icon name="RotateCcw" size={iconSize.sm} color={toneColor(theme, "accent", "text")} />
-      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.undoAutoFlow")}</Text>
+      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.undoAutoFlow")}</Text>
     </Pressable> : null}
   </View>;
 }
@@ -278,6 +278,40 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
       {selected ? <Icon name="Check" size={iconSize.sm} color={theme.colors.surface0} /> : null}
     </View>
   </Pressable>;
+}
+
+/** Renders a card/row's meta badge strip only when at least one badge is visible, avoiding empty gap wrappers. */
+function CardMetaBadges({ theme, item, rollup, pagePill, launches, design, onOpenDesign, showAutoUndo, busy, compact, onUndo }: {
+  theme: PluginTheme;
+  item: BoardItem;
+  rollup?: WorkTreeRollup | null;
+  pagePill?: { stage: string; status: string; queuedPosition?: number } | null;
+  launches?: LaunchLinks;
+  design?: DesignStatus | null;
+  onOpenDesign?: (itemId: string) => void;
+  showAutoUndo: boolean;
+  busy: boolean;
+  compact: boolean;
+  onUndo?: (item: BoardItem) => void;
+}) {
+  const showRollup = Boolean(rollup && rollup.totalDescendants > 0);
+  const showPagePill = Boolean(pagePill);
+  const showDesign = Boolean(design);
+  const visibleLaunch = useVisibleLaunchChip(showPagePill ? undefined : launches, item.id, item.status, showDesign);
+  const hasMetaBadges = showRollup || showPagePill || Boolean(visibleLaunch) || showDesign || showAutoUndo;
+  if (!hasMetaBadges) return null;
+  return (
+    <View testID={`note-meta-badges-${item.id}`} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+      {showRollup ? <RollupPill theme={theme} rollup={rollup!} compact={compact} /> : null}
+      {showPagePill ? (
+        <PagePill theme={theme} stage={pagePill!.stage} status={pagePill!.status} queuedPosition={pagePill!.queuedPosition} />
+      ) : visibleLaunch && launches ? (
+        <LaunchChip theme={theme} links={launches} itemId={item.id} itemStatus={item.status} hasDesign={showDesign} />
+      ) : null}
+      {showDesign ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+      {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={onUndo} /> : null}
+    </View>
+  );
 }
 
 /**
@@ -310,15 +344,21 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
       <View style={[touch.through, { paddingTop: space.md - 2, paddingLeft: space.md - 2 }]}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: onMore ? 40 : space.md }]}>
         <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} parentTitle={parentTitle} />
-        {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-          {rollup && rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={rollup} compact={compact} /> : null}
-          {pagePill ? <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
-            : launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
-          <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
-          {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={undoAuto} /> : null}
-          {compact && !selectable && item.kind === "task" && item.status !== "done" && !hasLaunch
-            ? <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" compact={compact} variant="secondary" busy={busy} onPress={() => actions.start(item)} /> : null}
-        </View> : null}
+        {!trashed ? (
+          <CardMetaBadges
+            theme={theme}
+            item={item}
+            rollup={rollup}
+            pagePill={pagePill}
+            launches={launches}
+            design={design}
+            onOpenDesign={onOpenDesign}
+            showAutoUndo={showAutoUndo}
+            busy={busy}
+            compact={compact}
+            onUndo={undoAuto}
+          />
+        ) : null}
       </View>
       {quick}
     </PressableFrame>
@@ -343,12 +383,20 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} parentTitle={parentTitle} />
-      {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-        {rollup && rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={rollup} compact={compact} /> : null}
-        {launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
-        {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
-        {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={undoAuto} /> : null}
-      </View> : null}
+      {!trashed ? (
+        <CardMetaBadges
+          theme={theme}
+          item={item}
+          rollup={rollup}
+          launches={launches}
+          design={design}
+          onOpenDesign={onOpenDesign}
+          showAutoUndo={showAutoUndo}
+          busy={busy}
+          compact={compact}
+          onUndo={undoAuto}
+        />
+      ) : null}
     </View>
     {trailing ? <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{trailing}</View> : null}
   </PressableFrame>;
@@ -458,7 +506,7 @@ export function PagePill({ theme, stage, status, queuedPosition }: { theme: Plug
   const label = pagePillLabel(state, status, queuedPosition);
   const text = stage ? `${stage}${t("ui.metaSeparator")}${label}` : label;
   return <View testID="page-pill" accessible accessibilityLabel={text}
-    style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, alignSelf: "flex-start", flexShrink: 0, maxWidth: "100%", minHeight: 20, paddingHorizontal: space.xs + 3, borderRadius: radius.full,
+    style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, alignSelf: "flex-start", flexShrink: 0, maxWidth: "100%", minHeight: 24, paddingHorizontal: 8, borderRadius: radius.full,
       borderWidth: hairline, borderColor: tinted ? toneColor(theme, tone, "line") : theme.colors.border, backgroundColor: tinted ? toneColor(theme, tone, "soft") : theme.colors.surface2 }}>
     {state === "running" ? <StatusDot theme={theme} tone="info" size={6} /> : null}
     <Text style={{ ...NO_WRAP_LABEL, color: tinted ? toneColor(theme, tone, "text") : theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, fontWeight: tinted ? "600" : "400" }}>{text}</Text>

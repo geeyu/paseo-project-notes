@@ -9,7 +9,7 @@ import { designStatusRpc, type DesignStatus } from "../shared/launch";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { NO_WRAP_LABEL, cardElevation, clampedPillLabel, fontSize, hairline, hoverable, iconSize, radius, space, toneColor, type Tone } from "./kit";
 import { queryKeys } from "./queries/keys";
-import { useForeground } from "./visibility";
+import { useForeground } from "./use-foreground";
 
 /** The list never asks for more than this at once; a note outside it keeps its line until the next list shows it. */
 export const DESIGN_BATCH = 50;
@@ -101,7 +101,7 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
   const tone = badge?.tone ?? "info";
   const color = pillColor(theme, tone);
   const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, flexShrink: 0, maxWidth: "100%" as const, minHeight: 24,
-    paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, tone) };
+    paddingHorizontal: 8, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, tone) };
   const content = <>
     <Icon name="Palette" size={iconSize.sm} color={color} />
     {badge
@@ -145,17 +145,26 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
     <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug)}
       style={state => {
         const { pressed, hovered } = hoverable(state);
-        return { width: "100%", flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md, backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface2 : "transparent" };
+        return { width: "100%", gap: space.xs + 2, padding: space.md, backgroundColor: pressed || hovered ? colors.surface2 : "transparent" };
       }}>
-      <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
-        {stats.length ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+        {onOpen ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}>
+            <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>{t("designs.viewCanvas")}</Text>
+            <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+          </View>
+        ) : (
+          <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />
+        )}
       </View>
-      <View style={{ flexShrink: 0, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
-        <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "600" }}>{badge.label}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+        <View style={{ flexShrink: 0, minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
+          <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>{badge.label}</Text>
+        </View>
+        {stats.length ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
       </View>
-      <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />
     </Pressable>
     {status.reports?.length ? <View style={{ borderTopWidth: hairline, borderTopColor: colors.border }}>
       {status.reports.map(report => {

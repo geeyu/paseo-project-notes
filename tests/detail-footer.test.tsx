@@ -48,6 +48,8 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 
 const { NotesSurface } = await import("../client/board");
 const { resolveDetailActions } = await import("../client/detail");
+const { TaskSnapshotCard, cleanSummaryDisplay, parseAuthorityRefRow } = await import("../client/primitives/task-snapshot-card");
+const { LaunchChip, LaunchHistory } = await import("../client/launch-ui");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#000000"])) } as never;
 const now = "2026-10-15T08:00:00.000Z";
@@ -142,7 +144,7 @@ afterEach(async () => {
 describe("detail action state machine", () => {
   it("opens the session while running instead of starting another one, and handles queued, done and failed states", () => {
     const running = resolveDetailActions({ item: task(), phase: "running", hasSession: true, hasChooseAgent: true, hasDesignAction: true });
-    expect(running.actions[0]).toMatchObject({ id: "session", label: "打开会话", variant: "primary" });
+    expect(running.actions[0]).toMatchObject({ id: "session", label: "进入会话", variant: "primary" });
     expect(running.actions.some(action => action.id === "start")).toBe(false);
 
     const queued = resolveDetailActions({
@@ -161,7 +163,7 @@ describe("detail action state machine", () => {
     }
 
     const idle = resolveDetailActions({ item: task(), phase: "idle", hasSession: true });
-    expect(idle.actions[0]).toMatchObject({ id: "session", label: "打开会话" });
+    expect(idle.actions[0]).toMatchObject({ id: "session", label: "进入会话" });
     const fresh = resolveDetailActions({ item: task(), phase: null, hasChooseAgent: true });
     expect(fresh.actions.find(action => action.id === "choose")).toMatchObject({ icon: "Bot" });
   });
@@ -213,7 +215,7 @@ describe("phone detail footer", () => {
     expect(calls("project-notes.orchestrate")[0]).toMatchObject({ profileId: "review" });
   });
 
-  it("exposes pin and priority in the compact detail header and keeps them out of the more menu", async () => {
+  it("moves low-frequency pin and priority into the more menu on compact phone headers to keep the title bar roomy", async () => {
     host.handlers.set("project-notes.write", async (input: { operation: { type: string; id: string; fields?: Record<string, unknown> } }) => {
       serverBoard = { ...serverBoard, revision: serverBoard.revision + 1,
         items: serverBoard.items.map(item => item.id === input.operation.id ? { ...item, ...(input.operation.fields ?? {}), revision: item.revision + 1 } : item) };
@@ -223,31 +225,68 @@ describe("phone detail footer", () => {
     await press(root, "修复登录超时");
     await advance(0);
     const detail = () => root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
-    expect(labels(detail())).toEqual(expect.arrayContaining(["置顶", "标为重点"]));
-    await press(root, "置顶");
+    // Pin and Flag stay out of the compact top header so the task title has room.
+    expect(labels(detail())).not.toContain("置顶");
+    expect(labels(detail())).not.toContain("标为重点");
+    expect(labels(detail())).toEqual(expect.arrayContaining(["编辑", "更多", "关闭"]));
+    // Both actions remain completely accessible from the More menu.
+    await press(root, "更多");
+    let modal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    let menuLabels = modal.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "置顶", "标为重点", "移入回收站"]));
+    await press(modal, "置顶");
     await advance(0);
     expect(calls("project-notes.write").at(-1)).toMatchObject({ operation: { type: "update", fields: { pinned: true } } });
-    expect(labels(detail())).toContain("取消置顶");
-    await press(root, "标为重点");
+    await press(root, "更多");
+    modal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    await press(modal, "标为重点");
     await advance(0);
     expect(calls("project-notes.write").at(-1)).toMatchObject({ operation: { type: "update", fields: { priority: "high" } } });
-    expect(labels(detail())).toContain("取消重点");
     await press(root, "更多");
-    const modal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
-    const menuLabels = modal.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移入回收站"]));
-    expect(menuLabels).not.toContain("取消置顶");
-    expect(menuLabels).not.toContain("取消重点");
+    modal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    menuLabels = modal.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(menuLabels).toEqual(expect.arrayContaining(["取消置顶", "取消重点"]));
   });
 
-  it("shows 打开会话 for a running task, opens the existing agent and never starts a duplicate session", async () => {
+  it("wraps compact detail footer cleanly on 390px when 3 actions appear and keeps 2 actions on one row", async () => {
+    // 2 actions: primary ("开始处理") + "标记完成" -> single row without full-width primary wrapper.
+    host.handlers.set("project-notes.launches", async () => ({ revision: "r-empty", records: [] }));
+    const twoRoot = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    await press(twoRoot, "修复登录超时");
+    await advance(0);
+    const twoFooter = twoRoot.find(node => node.props.testID === "compact-detail-footer");
+    expect(twoFooter.props.style).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
+    expect(twoFooter.findAll(node => node.props.testID === "compact-detail-footer-primary-row")).toHaveLength(0);
+    expect(labels(twoFooter)).toEqual(["开始处理", "标记完成"]);
+    await act(async () => renderer.unmount());
+
+    // 3 actions: design review primary + "标记完成" + "进入会话" -> primary gets its own 100% row so nothing squishes.
+    host.handlers.set("project-notes.launches", launchesHandler);
+    host.handlers.set("project-notes.design-status", async () => ({
+      [taskId]: {
+        branch: "main", commit: "abcdef1", updatedAt: now, key: "dsn-dcac466a", slug: "review-flow",
+        title: "审阅设计", lifecycleState: "in_review", activeBaseline: null, workingVersion: "v1.0",
+        openDecisions: 1, openComments: 0, reportCount: 0, needsDevSync: false,
+      },
+    }));
+    const threeRoot = await mount({ compact: true, services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
+    await press(threeRoot, "修复登录超时");
+    await advance(0);
+    const threeFooter = threeRoot.find(node => node.props.testID === "compact-detail-footer");
+    expect(threeFooter.props.style).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
+    const primaryRow = threeFooter.find(node => node.props.testID === "compact-detail-footer-primary-row");
+    expect(primaryRow.props.style).toMatchObject({ flexBasis: "100%" });
+    expect(labels(threeFooter)).toEqual(["审阅并确认设计", "标记完成", "进入会话"]);
+  });
+
+  it("shows 进入会话 for a running task, opens the existing agent and never starts a duplicate session", async () => {
     const root = await mount({ compact: true, services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
     const footerLabels = labels(root);
-    expect(footerLabels).toContain("打开会话");
+    expect(footerLabels).toContain("进入会话");
     expect(footerLabels).not.toContain("开始处理");
-    await press(root, "打开会话");
+    await press(root, "进入会话");
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
     expect(calls("project-notes.orchestrate")).toHaveLength(0);
   });
@@ -256,25 +295,75 @@ describe("phone detail footer", () => {
     const root = await mount({ services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
-    await press(root, "新建会话");
+    const history = root.find(node => node.props.testID === "launch-history");
+    await press(history, "新建会话");
     await advance(0);
     expect(calls("project-notes.orchestrate")).toHaveLength(0);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
   });
 
-  it("hides task launch and complete controls in the phone footer while the designs tab is showing", async () => {
+  it("removes redundant overview/design tabs, hides empty designs block, and renders inline linked designs when present", async () => {
     host.handlers.set("project-notes.launches", async () => ({ revision: "r-1", records: [] }));
     const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
     const detail = root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
-    expect(labels(detail)).toContain("开始处理");
-    const tab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "设计")[0];
-    expect(tab).toBeDefined();
-    await act(async () => { tab!.props.onPress(); });
-    const footerLabels = labels(root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!);
-    expect(footerLabels).not.toContain("开始处理");
-    expect(footerLabels).not.toContain("标记完成");
+    expect(detail.findAll(node => node.props.testID === "detail-tabs")).toHaveLength(0);
+    expect(detail.findAll(node => node.props.testID === "detail-designs")).toHaveLength(0);
+    expect(labels(detail)).toEqual(expect.arrayContaining(["开始处理", "标记完成"]));
+    await act(async () => renderer.unmount());
+
+    host.handlers.set("project-notes.design-status", async () => ({
+      [taskId]: {
+        branch: "main", commit: "abcdef1", updatedAt: now, key: "dsn-dcac466a", slug: "can-word-admin-design",
+        title: "词啃啃管理后台设计", lifecycleState: "in_review", activeBaseline: null, workingVersion: "v1.0",
+        openDecisions: 1, openComments: 0, reportCount: 0, needsDevSync: false,
+      },
+    }));
+    serverBoard = {
+      projectId: "prj_git",
+      revision: 1,
+      items: [task({
+        body: "",
+        autoSummary: "已完成 dsn-dcac466a/can-word-admin-design 审校与验收",
+        snapshot: {
+          goal: "完成管理后台改造",
+          completed: ["落地接口", "完成单测", "完成真机截图"],
+          verified: "vitest 全部 80 项用例通过，且桌面与 390px 手机端零溢出、对比度达标，已经过完整联调验证。",
+          nextSteps: ["合并主干并发布", "观察线上错误率"],
+          authorityRefs: ["can-word-admin/00-总览.md", "spec/ir/apis/openapi.yaml", "design:dsn-dcac466a/can-word-admin-design"],
+          updatedAt: now,
+        },
+      })],
+    };
+    const richRoot = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    await press(richRoot, "修复登录超时");
+    await advance(0);
+    const richDetail = richRoot.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
+    expect(richDetail.findAll(node => node.props.testID === "detail-tabs")).toHaveLength(0);
+    expect(richDetail.findAll(node => node.props.testID === "detail-designs")).toHaveLength(1);
+    const shown = texts(richDetail);
+    expect(shown).toContain("关联设计 · 1");
+    expect(shown).toContain("词啃啃管理后台设计");
+    expect(shown).toContain("查看画布");
+    // Meaningless "没有正文" placeholder stays hidden when snapshot/designs exist.
+    expect(shown).not.toContain("没有正文");
+    // Internal dsn-xxxxxxxx/ prefix is cleaned out of displayed autoSummary.
+    expect(shown.some(text => text.includes("dsn-dcac466a/"))).toBe(false);
+    expect(shown.some(text => text.includes("已完成 词啃啃管理后台设计 审校与验收"))).toBe(true);
+    // Long engineering log defaults to collapsed, while primary next step and grouped artifact list stay visible.
+    expect(richDetail.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(0);
+    expect(shown).toContain("合并主干并发布");
+    expect(shown).toContain("+1 项后续");
+    expect(shown).toContain("已完成 3 项");
+    expect(shown).toContain("已通过验收");
+    expect(shown).toContain("关联产物");
+    const refsList = richDetail.find(node => node.props.testID === "snapshot-refs-list");
+    expect(texts(refsList)).toEqual(expect.arrayContaining(["00-总览.md", "can-word-admin/", "openapi.yaml", "spec/ir/apis/", "词啃啃管理后台设计"]));
+    // Expanding the execution log reveals the full engineering details.
+    await act(async () => { richDetail.find(node => is(node, "Pressable") && node.props.testID === "snapshot-log-toggle").props.onPress(); });
+    expect(richDetail.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(1);
+    expect(texts(richDetail)).toEqual(expect.arrayContaining(["完成管理后台改造", "落地接口", "观察线上错误率"]));
   });
 
   it("keeps multi-select delete and exit reachable in the compact layout and opts the pager into nested scrolling", async () => {
@@ -407,5 +496,70 @@ describe("detail ancestor breadcrumbs and subtask tree", () => {
     await advance(0);
     const parentBanner = root.find(node => node.props.testID === "editor-parent-banner");
     expect(texts(parentBanner)).toEqual(expect.arrayContaining(["上级任务", "认证体系升级"]));
+  });
+});
+
+describe("snapshot card & launch ui refinements", () => {
+  it("cleans internal prefixes, parses grouped artifact rows, and keeps short log-only cards expanded by default", async () => {
+    expect(cleanSummaryDisplay("  已定稿 dsn-dcac466a/can-word-admin-design  ")).toBe("已定稿 can-word-admin-design");
+    expect(parseAuthorityRefRow("spec/ir/apis/openapi.yaml", undefined, "设计")).toMatchObject({
+      icon: "FileCode2", title: "openapi.yaml", subtitle: "spec/ir/apis/", local: true,
+    });
+    expect(parseAuthorityRefRow("can-word-admin/00-总览.md", undefined, "设计")).toMatchObject({
+      icon: "FileText", title: "00-总览.md", subtitle: "can-word-admin/", local: true,
+    });
+    expect(parseAuthorityRefRow("https://example.com/docs/arch.html", undefined, "设计")).toMatchObject({
+      icon: "ExternalLink", title: "arch.html", subtitle: "example.com/docs", local: false,
+    });
+
+    await act(async () => {
+      renderer = create(createElement(TaskSnapshotCard, {
+        theme,
+        snapshot: { completed: ["短记录 1"], verified: "测试通过", updatedAt: now },
+      }));
+    });
+    expect(renderer.root.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(1);
+    expect(texts(renderer.root)).toContain("短记录 1");
+  });
+
+  it("suppresses ended LaunchChip on completed or design-bearing cards and caps LaunchHistory header to 2 actions", async () => {
+    const endedLinks = {
+      directory: fakeDirectory([]),
+      records: () => [{ launchId: "launch-ended", itemId: taskId, stage: "started" as const, workspaceId: "ws-1", agentId: "agent-gone", error: null, at: now }],
+      open: vi.fn(),
+    };
+    await act(async () => {
+      renderer = create(createElement(LaunchChip, { theme, links: endedLinks, itemId: taskId, itemStatus: "done", hasDesign: false }));
+    });
+    expect(renderer.toJSON()).toBeNull();
+    await act(async () => renderer.unmount());
+
+    await act(async () => {
+      renderer = create(createElement(LaunchChip, { theme, links: endedLinks, itemId: taskId, itemStatus: "doing", hasDesign: true }));
+    });
+    expect(renderer.toJSON()).toBeNull();
+    await act(async () => renderer.unmount());
+
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(LaunchHistory, {
+          theme, links: endedLinks, itemId: taskId, hostId: "srv-1", sourceProjectId: "prj_git", compact: true,
+          onOpenSpace: vi.fn(), onBind: vi.fn(), onNewSession: vi.fn(),
+        })));
+    });
+    await advance(0);
+    const header = renderer.root.find(node => node.props.testID === "launch-history-header");
+    const headerButtons = header.findAll(node => is(node, "Pressable"));
+    expect(headerButtons.length).toBeLessThanOrEqual(2);
+    expect(headerButtons.map(btn => btn.props.accessibilityLabel)).toEqual(["进入会话", "新建会话"]);
+    expect(texts(header)).toContain("关联会话 · 1");
+    // Secondary bind action remains reachable without crowding the header row.
+    expect(labels(renderer.root)).toContain("绑定会话");
+  });
+
+  it("omits empty meta-badge container on NoteCard when all badge slots are empty", async () => {
+    host.handlers.set("project-notes.launches", async () => ({ revision: "r-empty", records: [] }));
+    const root = await mount({ services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    expect(root.findAll(node => node.props.testID === `note-meta-badges-${taskId}`)).toHaveLength(0);
   });
 });

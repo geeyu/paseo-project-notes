@@ -9,13 +9,13 @@ import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-nat
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
-import { Banner, Button, Chip, EmptyState, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
+import { Banner, Button, Chip, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
-import { AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
+import { ALL_STATUSES, AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
-import { TaskSnapshotCard } from "./primitives/task-snapshot-card";
-import { StatusGlyph, StatusSegmented, nextTaskStatus } from "./primitives/task-status";
+import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
+import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
 import { queryKeys } from "./queries/keys";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
@@ -32,6 +32,7 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 
 const AvoidView = KeyboardAvoidingView ?? View;
 const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
+const DETAIL_STATUS_TONES = { inbox: "warning", todo: "neutral", doing: "info", done: "success" } as const;
 
 /** A note's launches from the shared directory and records; the detail and the phone footer read the same phase. */
 export function detailLaunchInfo(launches: LaunchLinks | undefined, itemId: string): { entries: LaunchEntry[]; primary: LaunchEntry | null; phase: LaunchPhase | null; launchId: string | null; agentId: string | null } {
@@ -182,7 +183,7 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", compact = fa
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -211,8 +212,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   spaceInfo?: { workspaceId: string } | null; spacePages?: readonly SpacePage[]; onOpenSpace?: (workspaceId?: string) => void;
   /** Phone detail renders outside the board modal and keeps its own pinned primary bar; desktop renders inline. */
   primaryFooter?: boolean;
-  /** The board may own the tab so the phone footer can hide task controls while 设计稿 is showing. */
-  tab?: "overview" | "designs"; onTabChange?: (tab: "overview" | "designs") => void;
   /** Full item list for Notion-style breadcrumbs, ReparentPicker, and nested sub-item tree rendering. */
   allItems?: readonly BoardItem[];
   /** Opens another item (e.g. an ancestor breadcrumb or a nested subtask) in place. */
@@ -233,21 +232,20 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [reparentOpen, setReparentOpen] = useState(false);
+  const [statusPickerOpen, setStatusPickerOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [newDesignOpen, setNewDesignOpen] = useState(false);
   const [newDesignBrief, setNewDesignBrief] = useState("");
   const [designSending, setDesignSending] = useState(false);
   const [designError, setDesignError] = useState<string | null>(null);
-  const [innerTab, setInnerTab] = useState<"overview" | "designs">("overview");
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
-  const tab = controlledTab ?? innerTab;
-  const setTab = (next: "overview" | "designs") => { if (controlledTab === undefined) setInnerTab(next); onTabChange?.(next); };
-  useEffect(() => { setRepairRevision(null); setActionError(null); if (controlledTab === undefined) setInnerTab("overview"); }, [item.id, item.revision, controlledTab]);
+  useEffect(() => { setRepairRevision(null); setActionError(null); }, [item.id, item.revision]);
   useEffect(() => {
     setSelectedProfileId(null);
     setAgentMenuOpen(false);
+    setStatusPickerOpen(false);
     setNewDesignOpen(false);
     setNewDesignBrief("");
     setDesignError(null);
@@ -271,9 +269,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const preview = versions.find(version => version.revision === previewRevision);
   const designs = designStatusList(design);
   const canCreateDesign = item.kind === "task" && !trashed;
-  const showTabs = item.kind === "task" && !trashed;
   const isWorkNode = item.kind === "task" || item.kind === "idea";
   const isInboxNode = !trashed && isWorkNode && (item.status === "inbox" || item.kind === "idea");
+  const currentStatus = item.kind === "idea" && item.status === "todo" ? "inbox" : item.status;
 
   const activeAll = useMemo(() => (allItems ?? []).filter(entry => entry.deletedAt === null), [allItems]);
   const ancestors = useMemo(() => (allItems ? ancestorChain(allItems, item.id) : []), [allItems, item.id]);
@@ -367,22 +365,27 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const agentPickerError = agentOptions.isError ? errorMessage(agentOptions.error, t("launchUi.requestFailed")) : null;
   const agentTrigger = <Pressable key="agent" testID="detail-agent-trigger" accessibilityRole="button" accessibilityLabel={t("detail.chooseAgent")}
     accessibilityState={{ expanded: agentMenuOpen }} {...aria({ expanded: agentMenuOpen })} disabled={busy}
-    hitSlop={compact ? { top: 4, bottom: 4, left: 4, right: 4 } : undefined}
+    hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
     onPress={() => { if (!busy) setAgentMenuOpen(value => !value); }}
     style={state => {
       const { pressed, hovered } = hoverable(state);
-      return {
-        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2,
-        ...(primaryFooter ? { width: "100%", alignSelf: "stretch" } : { flexShrink: 0 }),
-        minHeight: compact ? control.compactMd : control.md, paddingHorizontal: space.md, borderRadius: radius.md,
+      return primaryFooter ? {
+        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, flexShrink: 0,
+        minHeight: control.compactSm, paddingHorizontal: 10, borderRadius: radius.full,
+        borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border,
+        backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+        opacity: busy ? 0.5 : 1,
+      } : {
+        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, flexShrink: 0,
+        minHeight: control.md, paddingHorizontal: space.md, borderRadius: radius.md,
         borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border,
         backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
         opacity: busy ? 0.5 : 1,
       };
     }}>
-    <Icon name="Bot" size={iconSize.lg} color={colors.foreground} />
-    <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(180), color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgentLabel}</Text>
-    <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
+    {primaryFooter ? null : <Icon name="Bot" size={iconSize.lg} color={colors.foreground} />}
+    <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(primaryFooter ? 160 : 180), color: colors.foreground, fontSize: primaryFooter ? fontSize.meta : fontSize.body, fontWeight: "500" }}>{selectedAgentLabel}</Text>
+    <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={primaryFooter ? iconSize.sm : iconSize.md} color={colors.foregroundMuted} />
   </Pressable>;
   const agentPicker = <AgentPickerList theme={theme} agents={agents} selectedId={selectedProfileId} onSelect={selectAgent}
     loading={agentOptions.isPending} error={agentPickerError} onRetry={() => void agentOptions.refetch()} maxHeight={320} disabled={busy} elevated testID="detail-agent-list" />;
@@ -467,6 +470,11 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   }
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
+  const hasBody = Boolean(item.body?.trim());
+  const hasSnapshotContent = hasTaskSnapshotContent(item.snapshot, item.autoSummary);
+  const hasRichContent = hasSnapshotContent || designs.length > 0 || subNodes.length > 0;
+  const metaPillHeight = compact ? control.compactSm : 26;
+  const currentStatusTone = DETAIL_STATUS_TONES[currentStatus];
 
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.sm }}>
@@ -486,18 +494,50 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View>
         {!trashed && triggerPromote && item.parentId ? <IconButton theme={theme} icon="ArrowUpLeft" size="sm" compact={compact} label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(item)} /> : null}
       </View> : null}
-      <View style={{ gap: space.xs }}>
+      <View style={{ gap: space.xs + 2 }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
           <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
         </View>
         <View testID="detail-meta" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: space.xs + 2, rowGap: space.xs }}>
+          {isWorkNode && !trashed ? (
+            <Pressable
+              testID="detail-status-trigger"
+              accessibilityRole="button"
+              accessibilityLabel={t("detail.changeStatus", { status: STATUS_LABELS[currentStatus] })}
+              accessibilityState={{ expanded: statusPickerOpen, disabled: busy }}
+              {...aria({ expanded: statusPickerOpen })}
+              disabled={busy}
+              hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8}
+              onPress={() => { if (!busy) setStatusPickerOpen(value => !value); }}
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                const neutral = currentStatusTone === "neutral";
+                return {
+                  flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 5,
+                  minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full,
+                  borderWidth: hairline,
+                  borderColor: statusPickerOpen ? colors.accent : neutral ? colors.border : toneColor(theme, currentStatusTone, "line"),
+                  backgroundColor: neutral
+                    ? (pressed || hovered ? colors.surface2 : colors.surface1)
+                    : toneColor(theme, currentStatusTone, "soft"),
+                  opacity: busy ? 0.5 : pressed ? 0.8 : 1,
+                };
+              }}
+            >
+              <StatusGlyph status={currentStatus} theme={theme} size={iconSize.md} />
+              <Text style={{ ...NO_WRAP_LABEL, color: currentStatusTone === "neutral" ? colors.foreground : toneColor(theme, currentStatusTone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+                {STATUS_LABELS[currentStatus]}
+              </Text>
+              <Icon name={statusPickerOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.sm} color={colors.foregroundMuted} />
+            </Pressable>
+          ) : null}
           {canMove
             ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8} onPress={() => { if (!busy) setMoveOpen(true); }}
-                style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: compact ? control.compactSm : 26, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: hoverable(state).hovered || hoverable(state).pressed ? colors.surface2 : colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: hoverable(state).pressed ? 0.8 : 1 })}>
+                style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: hoverable(state).hovered || hoverable(state).pressed ? colors.surface2 : colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: hoverable(state).pressed ? 0.8 : 1 })}>
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
                 <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </Pressable>
-            : <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: compact ? control.compactSm : 26, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
+            : <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
                 <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </View>}
@@ -511,7 +551,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
               onPress={() => { if (!busy) setReparentOpen(true); }}
               style={state => ({
                 flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 4, maxWidth: "100%",
-                minHeight: compact ? control.compactSm : 26,
+                minHeight: metaPillHeight,
                 paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full,
                 borderWidth: hairline, borderColor: currentParent ? toneColor(theme, "accent", "line") : colors.border,
                 backgroundColor: currentParent ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1,
@@ -539,18 +579,77 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           {!trashed && quick && item.kind === "prompt" ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} compact={compact} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} /> : null}
         </View>
       </View>
-      {isWorkNode && !trashed ? <View style={{ gap: space.xs + 2 }}>
-        <StatusSegmented theme={theme} value={item.kind === "idea" && item.status === "todo" ? "inbox" : item.status} disabled={busy} compact={compact}
-          onChange={status => {
-            if (busy) return;
-            if (item.kind === "idea" && status !== "inbox") {
-              actions.update(item, { kind: "task", status, workType: item.workType ?? "requirement" });
-              return;
-            }
-            if (status !== item.status) actions.status(item, status);
-          }} />
-        {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={actions.undoAutoTransition} /> : null}
-      </View> : null}
+      {isWorkNode && !trashed && statusPickerOpen ? (
+        <View
+          testID="detail-status-picker"
+          accessibilityRole="tablist"
+          style={{
+            borderRadius: radius.md,
+            borderWidth: hairline,
+            borderColor: colors.border,
+            backgroundColor: colors.surface0,
+            overflow: "hidden",
+          }}
+        >
+          {ALL_STATUSES.map((status, idx) => {
+            const selected = currentStatus === status;
+            const tone = DETAIL_STATUS_TONES[status];
+            const label = STATUS_LABELS[status];
+            return (
+              <Pressable
+                key={status}
+                testID={`detail-status-option-${status}`}
+                accessibilityRole="tab"
+                accessibilityLabel={label}
+                accessibilityState={{ selected, disabled: busy }}
+                aria-selected={selected}
+                disabled={busy}
+                onPress={() => {
+                  if (busy) return;
+                  setStatusPickerOpen(false);
+                  if (item.kind === "idea" && status !== "inbox") {
+                    actions.update(item, { kind: "task", status, workType: item.workType ?? "requirement" });
+                    return;
+                  }
+                  if (status !== item.status) actions.status(item, status);
+                }}
+                style={state => {
+                  const { pressed, hovered } = hoverable(state);
+                  return {
+                    width: "100%",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.sm,
+                    minHeight: compact ? control.compactMd : 36,
+                    paddingHorizontal: space.md,
+                    borderTopWidth: idx > 0 ? hairline : 0,
+                    borderTopColor: colors.border,
+                    backgroundColor: selected
+                      ? (tone === "neutral" ? colors.surface2 : toneColor(theme, tone, "soft"))
+                      : pressed || hovered ? colors.surface1 : "transparent",
+                    opacity: busy ? 0.5 : 1,
+                  };
+                }}
+              >
+                <StatusGlyph status={status} theme={theme} size={iconSize.md} />
+                <Text style={{
+                  flex: 1,
+                  minWidth: 0,
+                  color: selected && tone !== "neutral" ? toneColor(theme, tone, "text") : colors.foreground,
+                  fontSize: fontSize.small,
+                  fontWeight: selected ? "600" : "400",
+                }}>
+                  {label}
+                </Text>
+                {selected ? (
+                  <Icon name="Check" size={iconSize.md} color={tone === "neutral" ? colors.foreground : toneColor(theme, tone, "mark")} />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+      {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={actions.undoAutoTransition} /> : null}
       {isInboxNode ? <View testID="detail-inbox-shortcut" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
         <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
         <Text style={{ flex: 1, minWidth: 140, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("detail.inboxBannerHint")}</Text>
@@ -558,21 +657,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" compact={compact} variant="primary" disabled={busy} onPress={moveFromInboxToTodo} />
           {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
         </View>
-      </View> : null}
-      {showTabs ? <View accessibilityRole="tablist" accessibilityLabel={t("detail.tabsLabel")} testID="detail-tabs" style={{ flexDirection: "row", padding: 3, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
-        {([
-          { key: "overview" as const, label: t("detail.tabOverview") },
-          { key: "designs" as const, label: designs.length ? t("detail.tabDesignsCount", { count: designs.length }) : t("detail.tabDesigns") },
-        ]).map(entry => {
-          const selected = tab === entry.key;
-          return <Pressable key={entry.key} accessibilityRole="tab" accessibilityLabel={entry.label} aria-selected={selected} accessibilityState={{ selected }}
-            hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
-            onPress={() => setTab(entry.key)}
-            style={state => ({ flex: 1, minHeight: compact ? control.compactSm : control.sm, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
-              backgroundColor: selected ? colors.surface0 : hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
-            <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{entry.label}</Text>
-          </Pressable>;
-        })}
       </View> : null}
       {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
         <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected />
@@ -582,29 +666,24 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
         action={onManage ? { label: t("board.managePools"), onPress: onManage } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-      {tab === "overview" && inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
-        <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", flexWrap: "wrap", gap: space.sm, minHeight: 42 }}>
+      {inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
+        <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", flexWrap: "wrap", gap: space.sm, minHeight: control.md }}>
           {rowEntries.map((entry, index) => entry.custom ? entry.node
             : cloneElement(entry.node as ReactElement<{ grow?: boolean; variant?: string }>, index === 0 ? { grow: true } : { grow: false, variant: "secondary" }))}
         </View>
         {showAgentPicker && agentMenuOpen ? agentPicker : null}
       </View> : null}
-      {tab === "overview" && primaryFooter && showAgentPicker ? <View testID="detail-agent-picker" style={{ gap: space.sm }}>
-        {agentTrigger}
-        {agentMenuOpen ? agentPicker : null}
-      </View> : null}
     </View>
-    {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+    {canCreateDesign && designs.length > 0 ? <View testID="detail-designs" style={{ gap: space.sm }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+        <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
         <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
-        {canCreateDesign && designs.length ? <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} onPress={() => { setDesignError(null); setNewDesignOpen(true); }} /> : null}
+        <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={() => { setDesignError(null); setNewDesignOpen(true); }} />
       </View>
-      {designs.length ? designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
-        onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)
-        : <EmptyState theme={theme} icon="LayoutGrid" tone="accent" title={t("detail.noDesigns")} message={t("detail.noDesignsHint")}
-          action={canCreateDesign ? { label: t("detail.newDesign"), icon: "Plus", onPress: () => { setDesignError(null); setNewDesignOpen(true); } } : undefined} />}
-    </View> : <>
-    {item.snapshot || item.autoSummary?.trim() ? <View testID="detail-snapshot">
+      {designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
+        onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)}
+    </View> : null}
+    {hasSnapshotContent ? <View testID="detail-snapshot">
       <TaskSnapshotCard
         snapshot={item.snapshot ?? null}
         autoSummary={item.autoSummary}
@@ -616,11 +695,11 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         }}
       />
     </View> : null}
-    <View style={{ gap: space.sm }}>
-      {item.body ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />
+    {hasBody || !hasRichContent ? <View style={{ gap: space.sm }}>
+      {hasBody ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
-      <NoteFiles theme={theme} body={item.body} hostId={hostId} />
-    </View>
+      {hasBody ? <NoteFiles theme={theme} body={item.body} hostId={hostId} /> : null}
+    </View> : null}
     {!trashed && isWorkNode && (allItems !== undefined || triggerCreateSubtask) ? <View testID="detail-subtasks" style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
         <Icon name="ListTree" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
@@ -705,16 +784,25 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         {preview ? <View style={{ padding: space.md, gap: space.sm, borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.lg }}>
           <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{preview.title}</Text>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{new Date(preview.updatedAt).toLocaleString(currentLanguage())}</Text>
-          <Text selectable style={{ color: colors.foreground, fontSize: fontSize.content }}>{preview.body || t("detail.noBody")}</Text>
+          <Text selectable style={{ color: colors.foreground, fontSize: fontSize.content }}>{preview.body?.trim() ? preview.body : t("detail.noBody")}</Text>
           {!trashed && onRestoreVersion ? <Button theme={theme} compact={compact} label={t("detail.restoreRevision", { revision: preview.revision })} icon="RotateCcw" tone="success" busy={busy} disabled={history.data?.missing} onPress={() => onRestoreVersion(preview.revision)} /> : null}
         </View> : null}
       </> : null}
     </View> : null}
     {/* 启动记录: the single list of this task's launches, sessions and retries. */}
-    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} sourceProjectId={item.projectId} repoId={item.repoId ?? null} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
+    {primaryFooter && showAgentPicker ? <View testID="detail-agent-picker" style={{ gap: space.sm }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}>
+          <Icon name="Bot" size={iconSize.md} color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editor.execAgent")}</Text>
+        </View>
+        {agentTrigger}
+      </View>
+      {agentMenuOpen ? agentPicker : null}
+    </View> : null}
+    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} sourceProjectId={item.projectId} repoId={item.repoId ?? null} compact={compact} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
       designCount={designs.length} designSlug={designs[0]?.slug ?? null} designBadgeLabel={t("launchStatus.design")}
       onOpenDesign={onOpenDesign ? (slug) => onOpenDesign(slug ?? designs[0]?.slug ?? null) : undefined} /> : null}
-    </>}
     <Modal title={t("detail.move")} open={moveOpen && canMove} onOpenChange={open => { if (!open) setMoveOpen(false); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>

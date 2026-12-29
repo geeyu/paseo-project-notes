@@ -31,7 +31,6 @@ import {
   reportExport as reportExportEn,
   schema as schemaEn,
   spacePanelUi as spacePanelUiEn,
-  spaces as spacesEn,
   status as statusEn,
   taskPages as taskPagesEn,
   taxonomyUi as taxonomyUiEn,
@@ -72,7 +71,6 @@ import {
   reportExport as reportExportZh,
   schema as schemaZh,
   spacePanelUi as spacePanelUiZh,
-  spaces as spacesZh,
   status as statusZh,
   taskPages as taskPagesZh,
   taxonomyUi as taxonomyUiZh,
@@ -104,7 +102,7 @@ import { bindTranslator, createTranslator, type Catalog, type TextSource } from 
 /**
  * Client-only translation catalog bundled into lazy UI chunks.
  * Uses explicit named JSON imports so esbuild tree-shakes server & CLI namespaces (`cli`, `server*`, `reconciler`,
- * `analyze`, `media`, `tree`, `projectAction`, `kitDeferredServer`) completely out of client bundles.
+ * `analyze`, `media`, `tree`, `projectAction`, `spaces`, `kitDeferredServer`) completely out of client bundles.
  */
 export const FULL_RESOURCES = {
   en: {
@@ -139,7 +137,6 @@ export const FULL_RESOURCES = {
     reportExport: reportExportEn,
     schema: schemaEn,
     spacePanelUi: spacePanelUiEn,
-    spaces: spacesEn,
     status: statusEn,
     taskPages: taskPagesEn,
     taxonomyUi: taxonomyUiEn,
@@ -186,7 +183,6 @@ export const FULL_RESOURCES = {
     reportExport: reportExportZh,
     schema: schemaZh,
     spacePanelUi: spacePanelUiZh,
-    spaces: spacesZh,
     status: statusZh,
     taskPages: taskPagesZh,
     taxonomyUi: taxonomyUiZh,

@@ -150,9 +150,10 @@ describe("task cards follow the agents their notes started", () => {
     // Done but not looked at yet: green 完成未读.
     await live.change(lite({ status: "idle", requiresAttention: true, attentionReason: "finished" }));
     expect(texts(root)).toContain("完成未读");
-    // Archived: the directory drops it, the record still names it.
+    // Archived: the directory drops it; board cards stay noise-free by omitting the static "已结束" pill and open-agent button.
     await live.change({ remove: "agent-1" });
-    expect(texts(root)).toContain("已结束");
+    expect(texts(root)).not.toContain("运行中");
+    expect(texts(root)).not.toContain("已结束");
     expect(labels(root).some(label => label.startsWith("打开 Agent"))).toBe(false);
   });
 
@@ -193,7 +194,7 @@ describe("task cards follow the agents their notes started", () => {
     await press(root, "修复登录超时");
     await advance(0);
     expect(calls("project-notes.launches")).toContainEqual({ itemId: taskId });
-    expect(texts(root)).toContain("会话记录 · 1");
+    expect(texts(root)).toContain("关联会话 · 1");
     await press(root, "打开 Agent（运行中）");
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
   });

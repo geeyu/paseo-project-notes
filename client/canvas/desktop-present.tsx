@@ -1,29 +1,26 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 import { effectiveDesignArchetype, type Anchor, type Comment, type CommentStatus } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
 import type { LinkTitle, Picked, Pin } from "../../shared/canvas/runtime-protocol";
-import { changeMarkKey, groupArtboardsByStage, pendingChangeOf } from "../../shared/canvas/view";
-import { toneColor } from "../kit";
+import { groupArtboardsByStage, pendingChangeOf } from "../../shared/canvas/view";
+import {
+  DesktopPresentHeader,
+  PresentBackToTopButton,
+  PresentSlideCard,
+  PresentStatusPill,
+  usePresentKeyboard,
+  VIEWPORT_PRESETS,
+  type PresentSlide,
+  type ViewportPreset,
+} from "./desktop-present-chrome";
 import { FONT } from "./desktop-report";
 import { DiagramLightbox } from "./diagram-lightbox";
 import { PresentCommentPopover, type PresentPopover } from "./present-popover";
-import {
-  SlideFrame,
-  type ArtboardItem,
-  type PresentTranslate,
-  type ScreenBox,
-  type SlideFrameBridge,
-} from "./present-slide";
+import { type PresentTranslate, type ScreenBox, type SlideFrameBridge } from "./present-slide";
+import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError } from "./types";
-
-interface PresentSlide {
-  artboard: ArtboardItem;
-  stageTitle: string | null;
-  index: number;
-}
 
 export interface DesktopPresentProps {
   theme: PluginTheme;
@@ -54,14 +51,6 @@ export interface DesktopPresentProps {
 }
 
 const PRESENT_WINDOW_RADIUS = 2;
-
-type ViewportPreset = "native" | "desktop" | "tablet" | "mobile";
-const VIEWPORT_PRESETS: ReadonlyArray<{ key: ViewportPreset; width: number | null; labelKey: string }> = [
-  { key: "native", width: null, labelKey: "viewportNative" },
-  { key: "desktop", width: 1440, labelKey: "viewportDesktop" },
-  { key: "tablet", width: 768, labelKey: "viewportTablet" },
-  { key: "mobile", width: 390, labelKey: "viewportMobile" },
-];
 
 function toPin(comment: Comment): Pin {
   return {
@@ -107,12 +96,6 @@ export function DesktopPresent({
 }: DesktopPresentProps) {
   const { colors } = theme;
   const muted = colors.foregroundMuted;
-  const accentText = toneColor(theme, "accent", "text");
-  const accentSoft = toneColor(theme, "accent", "soft");
-  const accentLine = toneColor(theme, "accent", "line");
-  const warningText = toneColor(theme, "warning", "text");
-  const warningSoft = toneColor(theme, "warning", "soft");
-  const warningLine = toneColor(theme, "warning", "line");
   const canAnnotate = !readOnly && Boolean(onAddComment);
 
   const [zoom, setZoom] = useState<"fit" | "actual">("fit");
@@ -246,10 +229,9 @@ export function DesktopPresent({
   );
   const slidesKey = useMemo(() => slides.map((slide) => slide.artboard.id).join("\0"), [slides]);
 
-  // Windowed viewport lazy-mounting: keep iframes mounted only for visible slides plus ±2 neighbors,
-  // collapsing off-screen slides to equal-height placeholders so scrolling never jumps.
+  // Windowed viewport lazy-mounting: keep iframes mounted only for visible slides plus +/-2 neighbors.
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof IntersectionObserver !== "function" || slides.length === 0) {
+    if (Platform?.OS !== "web" || typeof IntersectionObserver !== "function" || slides.length === 0) {
       setVisibleIndices(new Set());
       return;
     }
@@ -305,7 +287,7 @@ export function DesktopPresent({
     (artboardId: string) => {
       const idx = slideIndexById.get(artboardId);
       if (idx !== undefined) setAnchorIndex(idx);
-      if (Platform.OS !== "web") return;
+      if (Platform?.OS !== "web") return;
       const node = cardRefs.current.get(artboardId);
       if (!node || typeof node.scrollIntoView !== "function") return;
       suppressSpyUntil.current = Date.now() + 650;
@@ -327,7 +309,7 @@ export function DesktopPresent({
   }, [focusArtboardId, focusSeq, scrollToSlide]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || !onActiveArtboardChange || slides.length === 0) return;
+    if (Platform?.OS !== "web" || !onActiveArtboardChange || slides.length === 0) return;
     const container = scrollRef.current;
     if (!container) return;
     let raf = 0;
@@ -372,93 +354,22 @@ export function DesktopPresent({
     [focusArtboardId, onActiveArtboardChange, scrollToSlide, slides],
   );
 
-  // Keyboard: Cmd/Ctrl hold flips browse <-> annotate, Space enables drag-scroll, Esc closes popover/annotate, ←/→ steps slides.
-  useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
-    const isInputTarget = (target: EventTarget | null) => {
-      const el = target as HTMLElement | null;
-      const tag = el?.tagName ?? "";
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || lightboxIndex !== null) return;
-      const key = event.key;
-      if (key === "Escape") {
-        // When hosted inside DesktopWorkspace, unified Escape ordering runs via registerStageEscape.
-        if (registerStageEscape) return;
-        if (
-          typeof document !== "undefined" &&
-          document.querySelector?.(
-            '[data-testid="confirm-backdrop"], [data-testid="command-palette"], [data-testid="topbar-menu-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]',
-          )
-        ) {
-          return;
-        }
-        if (popover) {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation?.();
-          closePopover();
-          return;
-        }
-        if (presentTool === "comment") {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation?.();
-          setPresentTool("preview");
-          return;
-        }
-        return;
-      }
-      if ((key === "Meta" || key === "Control") && canAnnotate && !popover && !isInputTarget(event.target)) {
-        setModHeld(true);
-        return;
-      }
-      if (key === " " && !popover && !isInputTarget(event.target)) {
-        event.preventDefault();
-        setSpaceHeld(true);
-        return;
-      }
-      if (
-        (key === "ArrowLeft" || key === "ArrowRight") &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !popover &&
-        !isInputTarget(event.target)
-      ) {
-        event.preventDefault();
-        stepSlide(key === "ArrowRight" ? 1 : -1);
-      }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) {
-        setModHeld(false);
-      }
-      if (event.key === " ") {
-        setSpaceHeld(false);
-        spaceDragRef.current = null;
-      }
-    };
-    const onBlur = () => {
-      setModHeld(false);
-      setSpaceHeld(false);
-      spaceDragRef.current = null;
-    };
-    const keyTarget =
-      typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : window;
-    keyTarget.addEventListener("keydown", onKeyDown as EventListener, false);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      keyTarget.removeEventListener("keydown", onKeyDown as EventListener, false);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", onBlur);
-    };
-  }, [canAnnotate, closePopover, lightboxIndex, popover, presentTool, registerStageEscape, stepSlide]);
+  usePresentKeyboard({
+    canAnnotate,
+    lightboxOpen: lightboxIndex !== null,
+    popoverOpen: popover !== null,
+    presentTool,
+    hasHostEscape: Boolean(registerStageEscape),
+    spaceDragRef,
+    onClosePopover: closePopover,
+    onExitAnnotate: () => setPresentTool("preview"),
+    onSetModHeld: setModHeld,
+    onSetSpaceHeld: setSpaceHeld,
+    onStepSlide: stepSlide,
+  });
 
   useEffect(() => {
-    if (Platform.OS !== "web") return;
+    if (Platform?.OS !== "web") return;
     if (popover && (popover.kind === "new" || popover.editing)) {
       const id = window.setTimeout(() => textareaRef.current?.focus(), 0);
       return () => window.clearTimeout(id);
@@ -618,28 +529,6 @@ export function DesktopPresent({
     [closePopover, onDeleteComment, submitting, t],
   );
 
-  const markBadge = (kind: "added" | "modified" | "deprecated") => {
-    const tone = kind === "added" ? "success" : kind === "deprecated" ? "danger" : "info";
-    return (
-      <View
-        style={{
-          height: 20,
-          paddingHorizontal: 6,
-          borderRadius: 5,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: toneColor(theme, tone, "soft"),
-          borderWidth: 1,
-          borderColor: toneColor(theme, tone, "line"),
-        }}
-      >
-        <Text style={{ color: toneColor(theme, tone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>
-          {t(changeMarkKey(kind))}
-        </Text>
-      </View>
-    );
-  };
-
   const goal = view.manifest?.overview?.goal ?? view.manifest?.overview?.summary ?? view.manifest?.description ?? "";
   const activeExistingComment =
     popover?.kind === "existing" ? view.comments.find((comment) => comment.id === popover.commentId) ?? null : null;
@@ -647,184 +536,23 @@ export function DesktopPresent({
 
   const content = (
     <View style={{ width: "100%", paddingHorizontal: 24, paddingTop: 20, paddingBottom: 64, gap: 24 }}>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 12,
-          paddingHorizontal: 18,
-          paddingVertical: 14,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: colors.border,
-          backgroundColor: colors.surface1,
+      <DesktopPresentHeader
+        theme={theme}
+        t={t}
+        title={view.manifest?.title ?? view.slug}
+        slideCount={slides.length}
+        goal={goal}
+        viewportPreset={viewportPreset}
+        canAnnotate={canAnnotate}
+        presentTool={presentTool}
+        zoom={zoom}
+        onSelectViewport={setViewportPreset}
+        onSelectTool={(nextTool) => {
+          setPresentTool(nextTool);
+          if (nextTool === "preview") closePopover();
         }}
-      >
-        <View style={{ flex: 1, minWidth: 220, gap: 4 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Text style={{ color: colors.foreground, fontSize: FONT.title, fontWeight: "700" }}>
-              {view.manifest?.title ?? view.slug}
-            </Text>
-            <View
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 2,
-                borderRadius: 999,
-                backgroundColor: accentSoft,
-                borderWidth: 1,
-                borderColor: accentLine,
-              }}
-            >
-              <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-                {t("desktopPresentCount", { count: slides.length })}
-              </Text>
-            </View>
-          </View>
-          {goal ? (
-            <Text numberOfLines={2} style={{ color: muted, fontSize: FONT.small, lineHeight: 19 }}>
-              {goal}
-            </Text>
-          ) : null}
-          <Text style={{ color: muted, fontSize: FONT.meta }}>{t("desktopPresentHint")}</Text>
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <View
-            testID="present-viewport-switcher"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 2,
-              padding: 3,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface0,
-            }}
-          >
-            {VIEWPORT_PRESETS.map((preset) => {
-              const selected = viewportPreset === preset.key;
-              const label = t(preset.labelKey);
-              return (
-                <Pressable
-                  key={preset.key}
-                  accessibilityRole="button"
-                  accessibilityLabel={label}
-                  accessibilityState={{ selected }}
-                  onPress={() => setViewportPreset(preset.key)}
-                  style={{
-                    minHeight: 26,
-                    paddingHorizontal: 8,
-                    borderRadius: 6,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    backgroundColor: selected ? accentSoft : "transparent",
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: selected ? accentText : muted,
-                      fontSize: FONT.meta,
-                      fontWeight: selected ? "600" : "500",
-                      fontVariant: ["tabular-nums"],
-                    }}
-                  >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          {canAnnotate ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                padding: 3,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: presentTool === "comment" ? warningLine : colors.border,
-                backgroundColor: colors.surface0,
-              }}
-            >
-              {(
-                [
-                  { key: "preview" as const, label: t("desktopPresentInteract") },
-                  { key: "comment" as const, label: t("desktopPresentAnnotateToggle") },
-                ]
-              ).map((option) => {
-                const selected = presentTool === option.key;
-                const activeBg = option.key === "comment" ? warningSoft : accentSoft;
-                const activeFg = option.key === "comment" ? warningText : accentText;
-                return (
-                  <Pressable
-                    key={option.key}
-                    accessibilityRole="button"
-                    accessibilityLabel={option.label}
-                    accessibilityState={{ selected }}
-                    onPress={() => {
-                      setPresentTool(option.key);
-                      if (option.key === "preview") closePopover();
-                    }}
-                    style={{
-                      minHeight: 26,
-                      paddingHorizontal: 10,
-                      borderRadius: 6,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: selected ? activeBg : "transparent",
-                    }}
-                  >
-                    <Text style={{ color: selected ? activeFg : muted, fontSize: FONT.meta, fontWeight: selected ? "600" : "500" }}>
-                      {option.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              padding: 3,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface0,
-            }}
-          >
-            {(["fit", "actual"] as const).map((option) => {
-              const selected = zoom === option;
-              const label = option === "fit" ? t("desktopPresentFit") : t("desktopPresentActual");
-              return (
-                <Pressable
-                  key={option}
-                  accessibilityRole="button"
-                  accessibilityLabel={label}
-                  accessibilityState={{ selected }}
-                  onPress={() => setZoom(option)}
-                  style={{
-                    minHeight: 26,
-                    paddingHorizontal: 10,
-                    borderRadius: 6,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    backgroundColor: selected ? accentSoft : "transparent",
-                  }}
-                >
-                  <Text style={{ color: selected ? accentText : muted, fontSize: FONT.meta, fontWeight: selected ? "600" : "500" }}>
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      </View>
+        onSelectZoom={setZoom}
+      />
 
       {slides.length === 0 ? (
         <View
@@ -840,154 +568,41 @@ export function DesktopPresent({
           <Text style={{ color: muted, fontSize: FONT.small }}>{t("overviewNoStages")}</Text>
         </View>
       ) : (
-        slides.map(({ artboard, stageTitle, index }) => {
+        slides.map((slide) => {
+          const { artboard, index } = slide;
           const change = view.workflow ? pendingChangeOf(artboard.id, view.workflow.pendingChanges) : undefined;
-          const comments = openByArtboard.get(artboard.id) ?? 0;
-          const pageNum = `${String(index + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`;
-          const boardPins = pinsByArtboard.get(artboard.id) ?? [];
           const card = (
-            <View
-              testID={`present-card-${artboard.id}`}
-              style={
-                {
-                  borderRadius: 14,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface1,
-                  overflow: Platform.OS === "web" ? ("visible" as never) : "hidden",
-                  ...(Platform.OS === "web" ? { boxShadow: "0px 8px 28px rgba(15, 23, 42, 0.08)" } : {}),
-                } as object
-              }
-            >
-              <View
-                style={
-                  {
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 8,
-                    minHeight: 40,
-                    paddingHorizontal: 14,
-                    paddingVertical: 6,
-                    borderBottomWidth: 1,
-                    borderBottomColor: colors.border,
-                    borderTopLeftRadius: 13,
-                    borderTopRightRadius: 13,
-                    backgroundColor: colors.surface1,
-                    ...(Platform.OS === "web" ? { position: "sticky", top: 0, zIndex: 8 } : {}),
-                  } as object
-                }
-              >
-                <View
-                  style={{
-                    paddingHorizontal: 7,
-                    paddingVertical: 2,
-                    borderRadius: 6,
-                    backgroundColor: accentSoft,
-                    borderWidth: 1,
-                    borderColor: accentLine,
-                  }}
-                >
-                  <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
-                    {pageNum}
-                  </Text>
-                </View>
-                <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                  <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
-                    {artboard.title}
-                  </Text>
-                  {stageTitle ? (
-                    <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>
-                      {stageTitle}
-                    </Text>
-                  ) : null}
-                </View>
-                {change ? markBadge(change.kind) : null}
-                {comments > 0 ? (
-                  <View
-                    style={{
-                      height: 20,
-                      paddingHorizontal: 6,
-                      borderRadius: 5,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: warningSoft,
-                    }}
-                  >
-                    <Text style={{ color: warningText, fontSize: FONT.meta, fontWeight: "600" }}>
-                      {t("desktopCommentBadge", { count: comments })}
-                    </Text>
-                  </View>
-                ) : null}
-                <Pressable
-                  testID={`present-lightbox-${artboard.id}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${t("lightboxOpen")} · ${artboard.title}`}
-                  onPress={() => {
-                    closePopover();
-                    setLightboxIndex(index);
-                  }}
-                  style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                    minHeight: 26,
-                    paddingHorizontal: 8,
-                    borderRadius: 7,
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                  })}
-                >
-                  <Icon name="ZoomIn" size={13} color={colors.foregroundMuted} />
-                  <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-                    {t("lightboxOpen")}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("desktopPresentAnnotateFor", { title: artboard.title })}
-                  onPress={() => onAnnotateArtboard(artboard.id)}
-                  style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 5,
-                    minHeight: 26,
-                    paddingHorizontal: 8,
-                    borderRadius: 7,
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                  })}
-                >
-                  <Icon name="LayoutGrid" size={13} color={colors.foregroundMuted} />
-                  <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-                    {t("desktopPresentAnnotate")}
-                  </Text>
-                </Pressable>
-              </View>
-              <SlideFrame
-                theme={theme}
-                artboard={artboard}
-                mounted={isSlideMounted(index, artboard.id)}
-                zoom={zoom}
-                viewportOverride={viewportOverride}
-                hideProtoNav={hideProtoNav}
-                readOnly={!canAnnotate}
-                toolMode={presentTool}
-                modHeld={modHeld}
-                pins={boardPins}
-                selectedPinId={popover?.artboardId === artboard.id ? selectedPinId : null}
-                linkTitles={linkTitles}
-                registerFrame={registerFrame}
-                onPick={handleSlidePick}
-                onPin={handleSlidePin}
-                onInteractHold={setModHeld}
-                onNavigate={handleSlideNavigate}
-                onKey={handleSlideKey}
-              />
-            </View>
+            <PresentSlideCard
+              theme={theme}
+              t={t}
+              slide={slide}
+              totalSlides={slides.length}
+              changeKind={change?.kind}
+              openCommentCount={openByArtboard.get(artboard.id) ?? 0}
+              mounted={isSlideMounted(index, artboard.id)}
+              zoom={zoom}
+              viewportOverride={viewportOverride}
+              hideProtoNav={hideProtoNav}
+              canAnnotate={canAnnotate}
+              presentTool={presentTool}
+              modHeld={modHeld}
+              pins={pinsByArtboard.get(artboard.id) ?? []}
+              selectedPinId={popover?.artboardId === artboard.id ? selectedPinId : null}
+              linkTitles={linkTitles}
+              registerFrame={registerFrame}
+              onOpenLightbox={() => {
+                closePopover();
+                setLightboxIndex(index);
+              }}
+              onAnnotateArtboard={onAnnotateArtboard}
+              onPick={handleSlidePick}
+              onPin={handleSlidePin}
+              onInteractHold={setModHeld}
+              onNavigate={handleSlideNavigate}
+              onKey={handleSlideKey}
+            />
           );
-          if (Platform.OS === "web" && typeof document !== "undefined") {
+          if (Platform?.OS === "web" && typeof document !== "undefined") {
             return createElement(
               "div",
               {
@@ -1008,70 +623,6 @@ export function DesktopPresent({
       )}
     </View>
   );
-
-  const statusPill = (() => {
-    if (!canAnnotate || Platform.OS !== "web" || typeof document === "undefined") return null;
-    const isTempAnnotate = presentTool === "preview" && modHeld;
-    const isTempInteract = presentTool === "comment" && modHeld;
-    const isLockedAnnotate = presentTool === "comment" && !modHeld;
-    if (!isTempAnnotate && !isTempInteract && !isLockedAnnotate) return null;
-    const isInteractTone = isTempInteract;
-    const text = isTempAnnotate
-      ? t("presentAnnotatePill")
-      : isTempInteract
-        ? t("interactPill")
-        : t("presentAnnotateLockedPill");
-    return createElement(
-      "div",
-      {
-        "data-testid": "present-mode-pill",
-        style: {
-          position: "absolute",
-          left: "50%",
-          bottom: "20px",
-          transform: "translateX(-50%)",
-          zIndex: 35,
-          display: "flex",
-          alignItems: "center",
-          gap: "10px",
-          padding: "7px 14px",
-          borderRadius: "999px",
-          border: `1.5px solid ${isInteractTone ? accentLine : warningLine}`,
-          backgroundColor: colors.surface1,
-          color: isInteractTone ? accentText : warningText,
-          fontSize: "12.5px",
-          fontWeight: 600,
-          boxShadow: "0 10px 28px rgba(15, 23, 42, 0.18)",
-          whiteSpace: "nowrap",
-          pointerEvents: isLockedAnnotate ? "auto" : "none",
-        },
-      },
-      createElement("span", null, text),
-      isLockedAnnotate
-        ? createElement(
-            "button",
-            {
-              type: "button",
-              onClick: () => {
-                setPresentTool("preview");
-                closePopover();
-              },
-              style: {
-                padding: "2px 8px",
-                borderRadius: "999px",
-                border: `1px solid ${colors.border}`,
-                backgroundColor: colors.surface0,
-                color: colors.foreground,
-                fontSize: "12px",
-                fontWeight: 600,
-                cursor: "pointer",
-              },
-            },
-            t("presentExitAnnotate"),
-          )
-        : null,
-    );
-  })();
 
   const popoverOverlay = (
     <PresentCommentPopover
@@ -1099,7 +650,24 @@ export function DesktopPresent({
     />
   );
 
-  if (Platform.OS === "web" && typeof document !== "undefined") {
+  const lightboxNode =
+    lightboxIndex !== null ? (
+      <DiagramLightbox
+        theme={theme}
+        t={t}
+        slides={slides}
+        activeIndex={lightboxIndex}
+        hideProtoNav={hideProtoNav}
+        onChangeIndex={(next) => {
+          setLightboxIndex(next);
+          const target = slides[next];
+          if (target) onActiveArtboardChange?.(target.artboard.id);
+        }}
+        onClose={() => setLightboxIndex(null)}
+      />
+    ) : null;
+
+  if (Platform?.OS === "web" && typeof document !== "undefined") {
     return createElement(
       "div",
       {
@@ -1165,52 +733,29 @@ export function DesktopPresent({
             },
           })
         : null,
-      statusPill,
-      showBackTop
-        ? createElement(
-            "button",
-            {
-              type: "button",
-              "aria-label": t("desktopPresentBackTop"),
-              onClick: () => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }),
-              style: {
-                position: "absolute",
-                right: "22px",
-                bottom: "22px",
-                zIndex: 20,
-                height: "34px",
-                padding: "0 13px",
-                borderRadius: "999px",
-                border: `1px solid ${colors.border}`,
-                backgroundColor: colors.surface1,
-                color: colors.foreground,
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-                boxShadow: "0 8px 24px rgba(15, 23, 42, 0.14)",
-              },
-            },
-            t("desktopPresentBackTop"),
-          )
-        : null,
-      popoverOverlay,
-      lightboxIndex !== null ? (
-        <DiagramLightbox
+      <PresentStatusPill
+        theme={theme}
+        t={t}
+        canAnnotate={canAnnotate}
+        presentTool={presentTool}
+        modHeld={modHeld}
+        onExitAnnotate={() => {
+          setPresentTool("preview");
+          closePopover();
+        }}
+      />,
+      showBackTop ? (
+        <PresentBackToTopButton
           theme={theme}
-          t={t}
-          slides={slides}
-          activeIndex={lightboxIndex}
-          hideProtoNav={hideProtoNav}
-          onChangeIndex={(next) => {
-            setLightboxIndex(next);
-            const target = slides[next];
-            if (target) onActiveArtboardChange?.(target.artboard.id);
-          }}
-          onClose={() => setLightboxIndex(null)}
+          label={t("desktopPresentBackTop")}
+          onPress={() => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
         />
       ) : null,
+      popoverOverlay,
+      lightboxNode,
     );
   }
+
   return (
     <View
       style={{
@@ -1218,25 +763,11 @@ export function DesktopPresent({
         minHeight: 0,
         alignItems: "center",
         backgroundColor: colors.surface0,
-        ...({ overflowY: "auto", overflowX: "hidden" } as object),
+        ...WEB_SCROLL_Y,
       }}
     >
       <View style={{ width: "100%", maxWidth: 1680 }}>{content}</View>
-      {lightboxIndex !== null ? (
-        <DiagramLightbox
-          theme={theme}
-          t={t}
-          slides={slides}
-          activeIndex={lightboxIndex}
-          hideProtoNav={hideProtoNav}
-          onChangeIndex={(next) => {
-            setLightboxIndex(next);
-            const target = slides[next];
-            if (target) onActiveArtboardChange?.(target.artboard.id);
-          }}
-          onClose={() => setLightboxIndex(null)}
-        />
-      ) : null}
+      {lightboxNode}
     </View>
   );
 }

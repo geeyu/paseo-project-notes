@@ -820,13 +820,13 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(en.wf3.stateHistory?.at(-1)?.reason).toBe("Linked task “Build Cart UI” is in progress");
 
     expect(en.wsRep1.actions.find((a) => a.id === en.ids.tWs1)?.reason).toBe(
-      "Workspace has code changes (1 file); automatically moved to in progress",
+      "Current session has code changes (1 file); automatically moved to in progress",
     );
     expect(en.wsRep1.actions.find((a) => a.id === en.ids.dWs)?.reason).toBe(
-      "Coding started in linked workspace (1 file changed)",
+      "Coding started in linked session (1 file changed)",
     );
     expect(en.wsRep2.actions.find((a) => a.id === en.ids.tWs2)?.reason).toBe(
-      "Workspace has code changes (3 files / new commit); automatically moved to in progress",
+      "Current session has code changes (3 files / new commit); automatically moved to in progress",
     );
     expect(en.autoDry.actions).toEqual([]);
     expect(en.autoApplied.actions).toEqual([]);
@@ -872,13 +872,13 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(zh.wf3.stateHistory?.at(-1)?.reason).toBe("关联任务「Build Cart UI」正在施工中");
 
     expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.tWs1)?.reason).toBe(
-      "工作区已有代码改动（1 个文件），自动推进为进行中",
+      "当前会话已有代码改动（1 个文件），自动推进为进行中",
     );
     expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.dWs)?.reason).toBe(
-      "关联工作区已开始编码（1 个文件变更）",
+      "关联会话已开始编码（1 个文件变更）",
     );
     expect(zh.wsRep2.actions.find((a) => a.id === zh.ids.tWs2)?.reason).toBe(
-      "工作区已有代码改动（3 个文件 / 新提交），自动推进为进行中",
+      "当前会话已有代码改动（3 个文件 / 新提交），自动推进为进行中",
     );
     expect(zh.autoDry.actions).toEqual([]);
     expect(zh.autoApplied.actions).toEqual([]);

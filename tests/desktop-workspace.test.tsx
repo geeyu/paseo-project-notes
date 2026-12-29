@@ -4,6 +4,9 @@ import { create, type ReactTestInstance, type ReactTestRenderer } from "react-te
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { DesignLibraryEntryView } from "../shared/report";
+import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
+import { createCanvasHistory } from "../client/canvas/canvas-history";
+import { createNotesUiStore, createWorkbenchStore } from "../client/store";
 
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
@@ -753,5 +756,110 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "实现还原验收报告");
     expect(destroys).toBe(3);
     await act(async () => renderer.unmount());
+  });
+});
+
+describe("presentation ink (perfect-freehand) and converged workbench/notes store", () => {
+  it("generates smooth variable-width polygon outlines and closed SVG paths via perfect-freehand", () => {
+    const penStroke = {
+      tool: "pen" as const,
+      color: INK_PALETTE[0],
+      width: 3.2,
+      points: [
+        { x: 10, y: 10, pressure: 0.4 },
+        { x: 24, y: 18, pressure: 0.6 },
+        { x: 48, y: 26, pressure: 0.7 },
+        { x: 76, y: 30, pressure: 0.5 },
+      ],
+    };
+    const outline = buildInkOutline(penStroke, true);
+    expect(outline.length).toBeGreaterThan(8);
+    const svgPath = getSvgPathFromStroke(outline);
+    expect(svgPath.startsWith("M ")).toBe(true);
+    expect(svgPath).toContain(" Q ");
+    expect(svgPath.endsWith(" Z")).toBe(true);
+
+    const hlPath = buildInkSvgPath({
+      tool: "highlighter",
+      color: INK_PALETTE[1],
+      width: 16,
+      points: [{ x: 0, y: 0 }, { x: 80, y: 0 }],
+    });
+    expect(hlPath.startsWith("M ")).toBe(true);
+    expect(hlPath.endsWith(" Z")).toBe(true);
+    expect(buildInkSvgPath({ tool: "pen", color: INK_PALETTE[0], width: 3, points: [] })).toBe("");
+  });
+
+  it("backs NotesUiStore on WorkbenchStateStore with stable snapshots and zero persistence for ephemeral stores", () => {
+    const wb = createWorkbenchStore("host-converged-test", undefined, { persist: false });
+    const ui = createNotesUiStore(wb);
+    const initial = ui.getState();
+    expect(ui.getState()).toBe(initial); // referentially stable for useSyncExternalStore
+
+    const notifications: number[] = [];
+    const unsubscribe = ui.subscribe(() => notifications.push(1));
+
+    ui.setFilters({ poolId: "pool-1", workType: "bug", priority: "high", kind: "task", includeTrash: true });
+    expect(notifications).toHaveLength(1);
+    expect(wb.getState()).toMatchObject({
+      poolId: "pool-1",
+      workType: "bug",
+      priority: "high",
+      kind: "task",
+      includeTrash: true,
+    });
+    expect(ui.getState().filters).toEqual({
+      poolId: "pool-1",
+      workType: "bug",
+      priority: "high",
+      kind: "task",
+      includeTrash: true,
+    });
+
+    ui.setSearch("alpha");
+    expect(wb.getState().search).toBe("alpha");
+    expect(ui.getState().search).toBe("alpha");
+
+    ui.clearFilters();
+    expect(ui.getState().filters).toEqual({
+      kind: "all",
+      poolId: null,
+      workType: "all",
+      priority: "all",
+      includeTrash: false,
+    });
+    expect(ui.getState().search).toBe("alpha");
+    unsubscribe();
+  });
+
+  it("cancels debounced pendingMoves timers on history.clear() so design switches never cross-write", async () => {
+    vi.useFakeTimers();
+    try {
+      const moveElement = vi.fn(async () => ({ source: "next", version: "v2" }));
+      let currentSlug: string | null = "design-a";
+      const board = {
+        view: { id: "ab-1", file: "ab-1.html", source: "orig" },
+        writing: Promise.resolve(),
+        selfVersion: null,
+      } as never;
+      const history = createCanvasHistory({
+        api: { moveElement } as never,
+        t: (key: string) => key,
+        boards: new Map([["ab-1", board]]),
+        getSlug: () => currentSlug,
+        post: () => undefined,
+        toast: () => undefined,
+        loadDesign: async () => undefined,
+        setBoardPosition: () => undefined,
+      });
+
+      history.queueMove(board, "dc-1", { left: "0px" }, { left: "16px" });
+      currentSlug = "design-b";
+      history.clear();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(moveElement).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

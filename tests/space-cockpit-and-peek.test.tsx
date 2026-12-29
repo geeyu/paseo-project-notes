@@ -567,7 +567,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect(shown).toContain("已完成核心树形模型与设计稿双向关联，正在补齐侧栏与单测");
     expect(shown).toContain("已拆离 designRefreshTick，准备验证前景恢复");
     // Bidirectional design pills: Space design section ("系统架构图" + linked task pill) and task row design micro-pill.
-    expect(shown).toContain("本窗设计稿");
+    expect(shown).toContain("会话设计稿");
     expect(shown).toContain("系统架构图");
     expect(shown).toContain("1 待拍板");
 
@@ -663,13 +663,13 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
       rootRowBtn.props.onPress();
     });
 
-    await pressByLabel(tree.root, "摘出到新窗口");
+    await pressByLabel(tree.root, "摘出到新会话");
     await flush();
 
     const modal = tree.root.findByType("Modal" as never);
     expect(modal.props.title).toBe("摘出独立任务");
     const modalText = collectText(modal);
-    expect(modalText).toContain("已预填原任务 AI 摘要、交接快照、正文与关联设计稿上下文，默认不硬绑旧窗口。");
+    expect(modalText).toContain("已预填原任务 AI 摘要、交接快照、正文与关联设计稿上下文，默认不硬绑旧会话。");
     expect(modalText).toContain("系统架构图");
 
     const inputs = modal.findAllByType("TextInput" as never);
@@ -695,7 +695,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
 
     // Header shows Current Space title + needs-you badge + direct jump to fullscreen Global Workbench.
     const shown = collectText(tree.root);
-    expect(shown).toContain("当前窗口");
+    expect(shown).toContain("当前会话");
     expect(shown).toContain("全局工作台");
     expect(tree.root.findAll(node => node.props.testID === "cockpit-needs-you-badge")).toHaveLength(1);
     expect(tree.root.findAll(node => node.props.testID === "cockpit-tab-global")).toHaveLength(0);

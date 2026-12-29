@@ -17,7 +17,7 @@ import { collectTags } from "../shared/organize";
 import type { Editor } from "./editor";
 import { editorFor } from "./editor";
 import { KIND_LABELS, STATUS_LABELS, itemKey, type ArchiveTab, type NoteActions } from "./ui";
-import { useForeground } from "./visibility";
+import { useForeground } from "./use-foreground";
 import { useBoardQuickPrompts } from "./board-quick";
 import { runBulkBoardOperations } from "./board-bulk";
 import { createBoardActions } from "./board-actions";

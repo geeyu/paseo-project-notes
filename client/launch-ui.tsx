@@ -6,6 +6,7 @@ import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
+import type { TaskStatus } from "../shared/board";
 import { bindWorkspaceRpc, bindableWorkspacesRpc, cancelQueuedRpc, launchesRpc, restoreLaunchRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
 import { resolveSpaceDisplayTitle, sanitizeDisplayTitle } from "../shared/display-labels";
 import { stageKind, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
@@ -225,25 +226,60 @@ export function WorkspaceBinder({ theme, hostId, item, open, compact = false, on
   </Modal>;
 }
 
+const EMPTY_LAUNCH_ENTRIES: LaunchEntry[] = [];
+
+/**
+ * Resolves the primary visible launch entry for a card/row chip, applying the same
+ * suppression rules as `LaunchChip` so callers can avoid rendering empty badge containers.
+ */
+export function useVisibleLaunchChip(
+  links: LaunchLinks | undefined,
+  itemId: string,
+  itemStatus?: TaskStatus,
+  hasDesign = false,
+): LaunchEntry | null {
+  const foreground = useForeground();
+  const directory = links?.directory;
+  const records = links?.records(itemId);
+  const named = useMemo(() => (records ?? []).flatMap(record => record.agentId ? [record.agentId] : []), [records]);
+  const subscribe = useCallback((listener: () => void) => directory && foreground ? directory.subscribe(listener) : () => undefined, [directory, foreground]);
+  const snapshot = () => directory ? itemSignature(directory, itemId, named) : "";
+  const signature = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const entries = useMemo(() => directory ? launchEntries(directory, itemId, records) : EMPTY_LAUNCH_ENTRIES, [signature, directory, itemId, records]);
+  const primary = primaryLaunch(entries);
+  if (!primary) return null;
+  // Suppress static "ended" noise on completed cards or cards already carrying a design pill.
+  if (primary.phase === "ended" && (itemStatus === "done" || hasDesign)) return null;
+  return primary;
+}
+
 /**
  * The task card's line for what its launches are doing: a colored dot and the most urgent state (blue running, amber
  * needs you, green done unread, red failed, grey idle or ended), how many more, sub-agents, last activity. Pressing it
  * opens that agent. Nothing shows for a note that never launched.
  */
-export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links: LaunchLinks; itemId: string }) {
-  const entries = useItemLaunches(links.directory, itemId, links.records(itemId));
-  const primary = primaryLaunch(entries);
+export function LaunchChip({ theme, links, itemId, itemStatus, hasDesign = false }: {
+  theme: PluginTheme; links: LaunchLinks; itemId: string; itemStatus?: TaskStatus; hasDesign?: boolean;
+}) {
+  const primary = useVisibleLaunchChip(links, itemId, itemStatus, hasDesign);
   if (!primary) return null;
   const tone = PHASE_TONES[primary.phase], muted = theme.colors.foregroundMuted;
   const label = phaseLabel(primary.phase);
   const openable = !!(primary.agentId && links.open && primary.phase !== "ended");
+  const quietEnded = primary.phase === "ended";
   const body = <>
     <PhaseDot theme={theme} phase={primary.phase} />
-    <Text style={{ ...NO_WRAP_LABEL, color: tone === "neutral" ? muted : toneColor(theme, tone), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{label}</Text>
+    <Text style={{ ...NO_WRAP_LABEL, color: tone === "neutral" ? muted : toneColor(theme, tone), fontSize: fontSize.meta, lineHeight: 16, fontWeight: quietEnded ? "500" : "600" }}>{label}</Text>
     {openable ? <View style={{ flexShrink: 0 }}><Icon name="ArrowUpRight" size={iconSize.sm} color={muted} /></View> : null}
   </>;
-  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, flexShrink: 0, maxWidth: "100%" as const, minHeight: 24, paddingHorizontal: 8, borderRadius: radius.full,
-    borderWidth: hairline, borderColor: tone === "neutral" ? theme.colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? theme.colors.surface2 : toneColor(theme, tone, "soft") };
+  const frame = {
+    flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, flexShrink: 0, maxWidth: "100%" as const,
+    minHeight: 24, paddingHorizontal: 8, borderRadius: radius.full,
+    borderWidth: hairline,
+    borderColor: tone === "neutral" ? theme.colors.border : toneColor(theme, tone, "line"),
+    backgroundColor: quietEnded ? "transparent" : tone === "neutral" ? theme.colors.surface2 : toneColor(theme, tone, "soft"),
+    ...(quietEnded ? { opacity: 0.72 } : {}),
+  };
   if (!openable) return <View accessible accessibilityLabel={t("launchStatus.chipLabel", { status: label })} style={frame}>{body}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={t("launchStatus.openAgent", { status: label })} hitSlop={{ top: 6, bottom: 6 }} onPress={() => links.open!(primary.agentId!)}
     style={state => [frame, hoverable(state).pressed ? { opacity: 0.75 } : null]}>{body}</Pressable>;
@@ -347,12 +383,18 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
     } finally { setRestoring(null); }
   };
   const visible = entries.filter(entry => !entry.launchId || !abandoned.has(entry.launchId));
+  const showBindInHeader = Boolean(onBind && (!onOpenSpace || !onNewSession));
+  const showBindBelow = Boolean(onBind && onOpenSpace && onNewSession);
   return <View testID="launch-history" style={{ gap: space.sm }}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-      <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{entries.length ? t("launchStatus.historyTitle", { count: entries.length }) : t("launchStatus.workspacesTitle")}</Text>
-      {onOpenSpace ? <Button theme={theme} label={t("launchStatus.openSpace")} icon="ArrowUpRight" size="sm" compact={compact} variant="ghost" onPress={onOpenSpace} /> : null}
-      {onBind ? <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" compact={compact} variant="ghost" onPress={onBind} /> : null}
-      {onNewSession ? <Button theme={theme} label={t("launchStatus.newSession")} icon="Plus" size="sm" compact={compact} onPress={onNewSession} /> : null}
+    <View testID="launch-history-header" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+        {entries.length ? t("launchStatus.historyTitle", { count: entries.length }) : t("launchStatus.workspacesTitle")}
+      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs + 2 }}>
+        {onOpenSpace ? <Button theme={theme} label={t("launchStatus.openSpace")} icon="ArrowUpRight" size="sm" compact={compact} variant="secondary" onPress={onOpenSpace} /> : null}
+        {showBindInHeader && onBind ? <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" compact={compact} variant="secondary" onPress={onBind} /> : null}
+        {onNewSession ? <Button theme={theme} label={t("launchStatus.newSession")} icon="Plus" size="sm" compact={compact} variant="secondary" onPress={onNewSession} /> : null}
+      </View>
     </View>
     {cancelError ? <Banner theme={theme} tone="danger" message={cancelError} onDismiss={() => setCancelError(null)} /> : null}
     {[...visible].sort(byRecent).map(entry => {
@@ -365,30 +407,35 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
         entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : ""].filter(Boolean).join(t("ui.metaSeparator"));
       return <View key={entry.key} style={[{ gap: space.xs, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }, cardElevation(theme)]}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-          <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 120, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{sessionTitle(entry)}</Text>
+          <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 120, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{sessionTitle(entry)}</Text>
           <Badge theme={theme} label={state.label} tone={state.tone} />
         </View>
         {meta ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{meta}</Text> : null}
         {entry.phase === "queued" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("launchStatus.waitingIdle")}</Text> : null}
         {entry.error ? <Text selectable numberOfLines={3} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{entry.error}</Text> : null}
         {uncertain ? <Banner theme={theme} tone="warning" message={t("launchStatus.uncertainHint")} /> : null}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.xs }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingTop: space.xs }}>
           {uncertain && entry.launchId ? <Button theme={theme} label={t("launchStatus.uncertainRetry")} icon="RefreshCw" size="sm" compact={compact} variant="primary" busy={retrying === entry.launchId} disabled={retrying !== null} onPress={() => void retryLaunch(entry.launchId!)} /> : null}
-          {uncertain ? <Button theme={theme} label={t("launchStatus.uncertainAbandon")} size="sm" compact={compact} onPress={() => abandonLaunch(entry)} /> : null}
-          {!uncertain && entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" compact={compact} busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
+          {uncertain ? <Button theme={theme} label={t("launchStatus.uncertainAbandon")} size="sm" compact={compact} variant="secondary" onPress={() => abandonLaunch(entry)} /> : null}
+          {!uncertain && entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" compact={compact} variant="secondary" busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
           {!uncertain && entry.phase !== "queued" ? (archived
             ? <Button theme={theme} label={restoring === entry.key ? t("launchStatus.restoring") : t("launchStatus.restore")} icon="RotateCcw" size="sm" compact={compact} variant="primary" busy={restoring === entry.key} disabled={restoring !== null} onPress={() => void restoreArchived(entry)} />
             : ended
               ? (onNewSession ? <Button theme={theme} label={t("launchStatus.restart")} icon="RotateCcw" size="sm" compact={compact} variant="primary" onPress={onNewSession} /> : null)
               : (openHistory ? <Button theme={theme} label={t("launchStatus.openSession")} icon="ArrowUpRight" size="sm" compact={compact} variant="primary" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={openHistory} /> : null)) : null}
-          {designCount > 0 && onOpenDesign ? <Button theme={theme} label={designBadgeLabel ?? t("launchStatus.design")} icon="Palette" size="sm" compact={compact}
+          {designCount > 0 && onOpenDesign ? <Button theme={theme} label={designBadgeLabel ?? t("launchStatus.design")} icon="Palette" size="sm" compact={compact} variant="secondary"
             accessibilityLabel={designCount > 1 ? t("launchStatus.designMultiple", { count: designCount }) : designBadgeLabel ?? t("launchStatus.design")}
             onPress={() => onOpenDesign(designSlug ?? null)} /> : null}
-          {archived && openHistory ? <Button theme={theme} label={t("launchStatus.view")} icon="ArrowUpRight" size="sm" compact={compact} onPress={openHistory} /> : null}
-          {ended && !archived && openHistory ? <Button theme={theme} label={t("launchStatus.viewConversation")} icon="ArrowUpRight" size="sm" compact={compact} onPress={openHistory} /> : null}
+          {archived && openHistory ? <Button theme={theme} label={t("launchStatus.view")} icon="ArrowUpRight" size="sm" compact={compact} variant="secondary" onPress={openHistory} /> : null}
+          {ended && !archived && openHistory ? <Button theme={theme} label={t("launchStatus.viewConversation")} icon="ArrowUpRight" size="sm" compact={compact} variant="secondary" onPress={openHistory} /> : null}
           {entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" compact={compact} variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
         </View>
       </View>;
     })}
+    {showBindBelow && onBind ? (
+      <View style={{ alignSelf: "flex-start" }}>
+        <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" compact={compact} variant="secondary" onPress={onBind} />
+      </View>
+    ) : null}
   </View>;
 }

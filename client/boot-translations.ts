@@ -37,7 +37,7 @@ export const BOOT_RESOURCES = {
     board: {
       cancel: "Cancel",
       confirmDoneAction: "Mark as done",
-      confirmDoneWarning: "Mark \"{{title}}\" as done? The workflow will automatically close and archive its linked Space and session (you can reopen it from Completed).",
+      confirmDoneWarning: "Mark \"{{title}}\" as done? The workflow will automatically close and archive its linked session (you can reopen it from Completed).",
       detail: "{{kind}} details",
       operationFailed: "The operation did not finish. Try again.",
       readFailed: "Records are temporarily unavailable",
@@ -53,8 +53,8 @@ export const BOOT_RESOURCES = {
     designLibrary: {
       close: "Close",
       loadFailed: "Could not load the design library: {{message}}",
-      noSpaceDesignBody: "Ask an agent in this Space to create a design canvas, or link a task first; designs from other Spaces are never mixed in.",
-      noSpaceDesignTitle: "No design in this Space yet",
+      noSpaceDesignBody: "Ask an agent in this session to create a design canvas, or link a task first; designs from other sessions are never mixed in.",
+      noSpaceDesignTitle: "No design in this session yet",
       noTaskDesignBody: "Once the design agent draws artboards in this task's session, they open here directly; other tasks' designs are never mixed in.",
       noTaskDesignTitle: "No design for this task yet",
       openLibrary: "Open design library",
@@ -64,10 +64,18 @@ export const BOOT_RESOURCES = {
       breadcrumbsLabel: "Task hierarchy breadcrumbs",
       noBody: "No body",
       snapshotCompleted: "Done",
+      snapshotCompletedCount: "{{count}} completed",
+      snapshotLogHide: "Hide execution log",
+      snapshotLogShow: "Show execution log",
+      snapshotLogTitle: "Execution log",
       snapshotNext: "Next",
-      snapshotPitfalls: "Pitfalls",
-      snapshotRefs: "Authoritative refs",
+      snapshotNextMore: "+{{count}} more",
+      snapshotPitfalls: "Risks & notes",
+      snapshotRefs: "Linked artifacts",
+      snapshotSummaryLess: "Show less",
+      snapshotSummaryMore: "Show more",
       snapshotVerified: "Verified",
+      snapshotVerifiedBadge: "Verified",
     },
     editor: {
       body: "Body",
@@ -80,7 +88,7 @@ export const BOOT_RESOURCES = {
     peek: {
       commitOpenDiff: "View commit {{sha}} diff",
       openFileRef: "Open file {{path}}",
-      telemetryTitle: "AI Live Telemetry",
+      telemetryTitle: "Progress summary",
     },
     schema: schemaEn,
     status: {
@@ -107,7 +115,7 @@ export const BOOT_RESOURCES = {
     board: {
       cancel: "取消", // i18n-ignore
       confirmDoneAction: "确认完成", // i18n-ignore
-      confirmDoneWarning: "将「{{title}}」标记为已完成？按流程会自动结束并归档关联的 Space 与会话（可在「已完成」中重新打开）。", // i18n-ignore
+      confirmDoneWarning: "将「{{title}}」标记为已完成？按流程会自动结束并归档关联会话（可在「已完成」中重新打开）。", // i18n-ignore
       detail: "{{kind}}详情", // i18n-ignore
       operationFailed: "操作没有完成，请重试。", // i18n-ignore
       readFailed: "暂时无法读取记录", // i18n-ignore
@@ -123,8 +131,8 @@ export const BOOT_RESOURCES = {
     designLibrary: {
       close: "关闭", // i18n-ignore
       loadFailed: "加载设计库失败：{{message}}", // i18n-ignore
-      noSpaceDesignBody: "在这个 Space 里让 Agent 创建设计画板，或先绑定已有任务，设计稿会直接在这里打开；不会混入其他 Space 的设计。", // i18n-ignore
-      noSpaceDesignTitle: "当前 Space 还没有设计", // i18n-ignore
+      noSpaceDesignBody: "在当前会话里让 Agent 创建设计画板，或先绑定已有任务，设计稿会直接在这里打开；不会混入其他会话的设计。", // i18n-ignore
+      noSpaceDesignTitle: "当前会话还没有设计", // i18n-ignore
       noTaskDesignBody: "在设计会话里让 Agent 画出画板后，会直接在这里打开；不会显示其他任务的设计。", // i18n-ignore
       noTaskDesignTitle: "这个任务还没有设计", // i18n-ignore
       openLibrary: "打开设计库", // i18n-ignore
@@ -134,10 +142,18 @@ export const BOOT_RESOURCES = {
       breadcrumbsLabel: "任务层级路径", // i18n-ignore
       noBody: "没有正文", // i18n-ignore
       snapshotCompleted: "已完成", // i18n-ignore
+      snapshotCompletedCount: "已完成 {{count}} 项", // i18n-ignore
+      snapshotLogHide: "收起执行记录", // i18n-ignore
+      snapshotLogShow: "展开执行记录", // i18n-ignore
+      snapshotLogTitle: "执行记录", // i18n-ignore
       snapshotNext: "下一步", // i18n-ignore
-      snapshotPitfalls: "临时避坑", // i18n-ignore
-      snapshotRefs: "权威源指针", // i18n-ignore
+      snapshotNextMore: "+{{count}} 项后续", // i18n-ignore
+      snapshotPitfalls: "风险提醒", // i18n-ignore
+      snapshotRefs: "关联产物", // i18n-ignore
+      snapshotSummaryLess: "收起", // i18n-ignore
+      snapshotSummaryMore: "展开全文", // i18n-ignore
       snapshotVerified: "验证结论", // i18n-ignore
+      snapshotVerifiedBadge: "已通过验收", // i18n-ignore
     },
     editor: {
       body: "正文", // i18n-ignore
@@ -150,7 +166,7 @@ export const BOOT_RESOURCES = {
     peek: {
       commitOpenDiff: "查看提交 {{sha}} 变更", // i18n-ignore
       openFileRef: "打开文件 {{path}}", // i18n-ignore
-      telemetryTitle: "AI 实时遥测", // i18n-ignore
+      telemetryTitle: "进展摘要", // i18n-ignore
     },
     schema: schemaZh,
     status: {

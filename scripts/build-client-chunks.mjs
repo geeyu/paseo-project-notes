@@ -2,14 +2,17 @@ import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 /**
  * 1. Compiles the desktop, mobile, and offline-share iframe runtimes from strict TypeScript
  *    into self-contained minified IIFE strings with zero external bundler helpers.
  * 2. Bundles the client chunks the plugin serves over RPC (`client-chunks.json`) as CJS with Paseo host modules left
- *    external and pure-JS plugin helpers (e.g. fuse.js) bundled inline.
+ *    external and pure-JS plugin helpers (e.g. fuse.js, perfect-freehand) bundled inline.
+ * 3. Prunes server/CLI-only and unreferenced translation keys per client chunk at build time so each lazy chunk
+ *    ships only the locale sections and messages its own module graph uses.
  */
 export const root = join(import.meta.dirname, "..");
 
@@ -23,6 +26,40 @@ export const HOST_EXTERNALS = [
   "react-native",
   "zod",
 ];
+
+/**
+ * Top-level locale namespaces proven by source audit to be used exclusively on the server / CLI
+ * (never referenced by client UI or client-bundled shared helpers). Always stripped from client chunks.
+ */
+export const SERVER_ONLY_LOCALE_NAMESPACES = new Set([
+  "analyze",
+  "cli",
+  "kitDeferredServer",
+  "media",
+  "projectAction",
+  "reconciler",
+  "serverCanvas",
+  "serverComposer",
+  "serverDesign",
+  "serverEnhance",
+  "serverFiles",
+  "serverLaunch",
+  "serverQuick",
+  "serverReport",
+  "serverStore",
+  "spaces",
+  "tree",
+]);
+
+/**
+ * Client-eligible namespaces that may resolve keys dynamically at runtime: kept whole whenever the chunk references
+ * the namespace at all, and stripped completely when the chunk never references it.
+ */
+export const DYNAMIC_CLIENT_LOCALE_NAMESPACES = new Set(["kitSend"]);
+
+const LOCALE_JSON_PATH = /(?:^|[\\/])shared[\\/]locales[\\/](?:kit[\\/])?(?:en|zh-CN)\.json$/;
+const PLURAL_SUFFIX = /_(zero|one|two|few|many|other)$/;
+const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 const UNFIXED_COPY_PROPS_GETTER = /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/gm;
 const MINIFIED_UNFIXED_COPY_PROPS_GETTER = /for\(let (\w+) of [^)]+\)[^;]*get:\(\)=>\w+\[\1\]/;
@@ -41,6 +78,103 @@ export function fixHermesInteropLoopBinding(code) {
     throw new Error("Failed to rewrite esbuild __copyProps loop getter for Hermes compatibility");
   }
   return fixed;
+}
+
+/**
+ * Filters a raw locale JSON catalog down to only the namespaces and message keys actually referenced by a chunk.
+ * Preserves empty object shells `{}` for pruned sections so static named JSON imports keep compiling cleanly while
+ * stripping all unused copy from the bundle.
+ */
+export function pruneLocaleCatalogForChunk(rawCatalog, usedIds, usedSections, dynamicSections = DYNAMIC_CLIENT_LOCALE_NAMESPACES) {
+  const pruned = {};
+  for (const [section, entries] of Object.entries(rawCatalog)) {
+    if (section === "$meta") continue;
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) continue;
+    if (SERVER_ONLY_LOCALE_NAMESPACES.has(section) || !usedSections.has(section)) {
+      pruned[section] = {};
+      continue;
+    }
+    if (DYNAMIC_CLIENT_LOCALE_NAMESPACES.has(section) || dynamicSections.has(section)) {
+      pruned[section] = entries;
+      continue;
+    }
+    const kept = {};
+    for (const [key, value] of Object.entries(entries)) {
+      if (typeof value !== "string") continue;
+      const base = key.replace(PLURAL_SUFFIX, "");
+      if (usedIds.has(`${section}.${base}`) || usedIds.has(`${section}.${key}`)) {
+        kept[key] = value;
+      }
+    }
+    pruned[section] = kept;
+  }
+  return pruned;
+}
+
+/** Collects every `"section.key"` string literal and dynamic `` `section.${...}` `` template namespace referenced across a chunk's bundled non-JSON source inputs. */
+export async function collectChunkLocaleUsage(base, inputFiles, knownSections) {
+  const usedIds = new Set();
+  const usedSections = new Set();
+  const dynamicSections = new Set(DYNAMIC_CLIENT_LOCALE_NAMESPACES);
+  const skipFile = (rel) =>
+    rel.startsWith("node_modules/")
+    || rel.endsWith(".json")
+    || rel === "client/full-translations.ts"
+    || rel === "client/boot-translations.ts";
+
+  const sourceInputs = inputFiles.filter((rel) => !skipFile(rel));
+  await Promise.all(sourceInputs.map(async (rel) => {
+    const abs = resolve(base, rel);
+    let text;
+    try {
+      text = await readFile(abs, "utf8");
+    } catch {
+      return;
+    }
+    const kind = rel.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, false, kind);
+    const visit = (node) => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        const value = node.text;
+        const at = value.indexOf(".");
+        if (at > 0) {
+          const section = value.slice(0, at);
+          const name = value.slice(at + 1);
+          if (knownSections.has(section) && IDENTIFIER.test(name)) {
+            usedSections.add(section);
+            usedIds.add(`${section}.${name.replace(PLURAL_SUFFIX, "")}`);
+          }
+        }
+      } else if (ts.isTemplateExpression(node)) {
+        const head = node.head.text;
+        const at = head.indexOf(".");
+        if (at > 0) {
+          const section = head.slice(0, at);
+          const rest = head.slice(at + 1);
+          if (knownSections.has(section) && (rest === "" || IDENTIFIER.test(rest))) {
+            usedSections.add(section);
+            dynamicSections.add(section);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }));
+  return { usedIds, usedSections, dynamicSections };
+}
+
+function createLocalePrunePlugin(usedIds, usedSections, dynamicSections) {
+  return {
+    name: "prune-chunk-locales",
+    setup(pluginBuild) {
+      pluginBuild.onLoad({ filter: LOCALE_JSON_PATH }, async (args) => {
+        const raw = JSON.parse(await readFile(args.path, "utf8"));
+        const pruned = pruneLocaleCatalogForChunk(raw, usedIds, usedSections, dynamicSections);
+        return { contents: JSON.stringify(pruned), loader: "json" };
+      });
+    },
+  };
 }
 
 export const IFRAME_RUNTIMES = [
@@ -78,7 +212,7 @@ export async function buildIframeRuntimes(base = root) {
 
 /** Bundles one manifest entry and returns the exact text the host serves plus its manifest. */
 export async function renderChunk(chunk, base = root) {
-  const result = await build({
+  const buildOptions = {
     absWorkingDir: base,
     entryPoints: [chunk.entry],
     bundle: true,
@@ -92,8 +226,30 @@ export async function renderChunk(chunk, base = root) {
     jsx: "automatic",
     charset: "utf8",
     external: HOST_EXTERNALS,
+    metafile: true,
     logLevel: "warning",
-  });
+  };
+
+  let result = await build(buildOptions);
+  const inputFiles = Object.keys(result.metafile.inputs);
+  const localeInputs = inputFiles.filter((rel) => LOCALE_JSON_PATH.test(rel));
+
+  if (localeInputs.length > 0) {
+    const knownSections = new Set();
+    for (const rel of localeInputs) {
+      const parsed = JSON.parse(await readFile(resolve(base, rel), "utf8"));
+      for (const section of Object.keys(parsed)) {
+        if (section !== "$meta") knownSections.add(section);
+      }
+    }
+    const { usedIds, usedSections, dynamicSections } = await collectChunkLocaleUsage(base, inputFiles, knownSections);
+    result = await build({
+      ...buildOptions,
+      metafile: false,
+      plugins: [createLocalePrunePlugin(usedIds, usedSections, dynamicSections)],
+    });
+  }
+
   const hermesSafe = fixHermesInteropLoopBinding(result.outputFiles[0].text);
   const minified = await transform(hermesSafe, {
     minify: true,

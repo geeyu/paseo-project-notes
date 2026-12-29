@@ -1,18 +1,30 @@
+import { getStroke, type StrokeOptions } from "perfect-freehand";
+
 /**
- * Zero-dependency presentation Laser Pointer & ephemeral Drawing Ink overlay.
- * Attaches a DPR-scaled transparent <canvas> over any viewport (Whiteboard or Demo stage):
+ * Presentation Laser Pointer & ephemeral Freehand Ink overlay powered by `perfect-freehand`.
+ * Attaches a DPR-scaled transparent <canvas> over any viewport (Whiteboard, Demo stage, or Offline Share):
  * - "off": pointer-events: none (zero interference with underlying artboards/panning)
- * - "laser": glowing crimson laser dot + smooth fading trail (~900ms decay)
- * - "pen" / "highlighter": smooth ephemeral freehand strokes with undo & clear
+ * - "laser": glowing crimson laser dot + smooth fading trail (~880ms decay)
+ * - "pen" / "highlighter": smooth variable-width `perfect-freehand` strokes with undo & clear
  */
 
 export type PresentationInkTool = "off" | "laser" | "pen" | "highlighter";
+
+export interface InkStrokePoint {
+  x: number;
+  y: number;
+  pressure?: number;
+}
 
 export interface InkStroke {
   tool: "pen" | "highlighter";
   color: string;
   width: number;
-  points: Array<{ x: number; y: number }>;
+  points: InkStrokePoint[];
+  /** True when captured from a stylus supplying real pressure values. */
+  realPressure?: boolean;
+  /** Cached polygon outline for finalized strokes so RAF frames skip re-tessellation. */
+  outline?: number[][];
 }
 
 interface LaserPoint {
@@ -33,6 +45,88 @@ export interface PresentationInkController {
 }
 
 export const INK_PALETTE = ["#ef4444", "#f59e0b", "#2563eb", "#16a34a"] as const;
+
+function strokeOptionsFor(stroke: Pick<InkStroke, "tool" | "width" | "realPressure">, last: boolean): StrokeOptions {
+  if (stroke.tool === "highlighter") {
+    return {
+      size: stroke.width,
+      thinning: 0,
+      smoothing: 0.5,
+      streamline: 0.5,
+      simulatePressure: false,
+      start: { cap: true, taper: 0 },
+      end: { cap: true, taper: 0 },
+      last,
+    };
+  }
+  return {
+    size: stroke.width * 1.9,
+    thinning: 0.55,
+    smoothing: 0.55,
+    streamline: 0.5,
+    simulatePressure: !stroke.realPressure,
+    last,
+  };
+}
+
+/** Computes a smooth closed polygon outline for an ink stroke using `perfect-freehand`. */
+export function buildInkOutline(stroke: InkStroke, last = true): number[][] {
+  if (stroke.points.length === 0) return [];
+  return getStroke(stroke.points, strokeOptionsFor(stroke, last));
+}
+
+/** Converts a `perfect-freehand` polygon outline into a smooth closed SVG path string. */
+export function getSvgPathFromStroke(outline: ReadonlyArray<ReadonlyArray<number>>): string {
+  const len = outline.length;
+  if (len === 0) return "";
+  if (len < 3) {
+    const first = outline[0]!;
+    return `M ${first[0]!.toFixed(2)} ${first[1]!.toFixed(2)} Z`;
+  }
+  const parts: string[] = [];
+  const first = outline[0]!;
+  const second = outline[1]!;
+  parts.push(`M ${first[0]!.toFixed(2)} ${first[1]!.toFixed(2)} Q`);
+  for (let i = 0; i < len; i += 1) {
+    const cur = outline[i]!;
+    const next = outline[(i + 1) % len]!;
+    const mx = ((cur[0]! + next[0]!) / 2).toFixed(2);
+    const my = ((cur[1]! + next[1]!) / 2).toFixed(2);
+    parts.push(`${cur[0]!.toFixed(2)} ${cur[1]!.toFixed(2)} ${mx} ${my}`);
+  }
+  // Ensure closed continuity back to the first control midpoint.
+  const midFirstX = ((first[0]! + second[0]!) / 2).toFixed(2);
+  const midFirstY = ((first[1]! + second[1]!) / 2).toFixed(2);
+  parts.push(`${first[0]!.toFixed(2)} ${first[1]!.toFixed(2)} ${midFirstX} ${midFirstY} Z`);
+  return parts.join(" ");
+}
+
+/** Convenience helper returning both the outline polygon and SVG path for an `InkStroke`. */
+export function buildInkSvgPath(stroke: InkStroke, last = true): string {
+  return getSvgPathFromStroke(buildInkOutline(stroke, last));
+}
+
+function fillStrokeOutline(ctx: CanvasRenderingContext2D, outline: ReadonlyArray<ReadonlyArray<number>>): void {
+  const len = outline.length;
+  if (len === 0) return;
+  ctx.beginPath();
+  if (len < 3) {
+    const pt = outline[0]!;
+    ctx.arc(pt[0]!, pt[1]!, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  const first = outline[0]!;
+  const last = outline[len - 1]!;
+  ctx.moveTo((last[0]! + first[0]!) / 2, (last[1]! + first[1]!) / 2);
+  for (let i = 0; i < len; i += 1) {
+    const cur = outline[i]!;
+    const next = outline[(i + 1) % len]!;
+    ctx.quadraticCurveTo(cur[0]!, cur[1]!, (cur[0]! + next[0]!) / 2, (cur[1]! + next[1]!) / 2);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
 
 export function createPresentationInk(
   viewport: HTMLElement,
@@ -81,29 +175,14 @@ export function createPresentationInk(
     draw();
   }
 
-  function drawStroke(c: CanvasRenderingContext2D, s: InkStroke): void {
+  function drawStroke(c: CanvasRenderingContext2D, s: InkStroke, finalized: boolean): void {
     if (s.points.length === 0) return;
+    const outline = finalized && s.outline ? s.outline : buildInkOutline(s, finalized);
+    if (outline.length === 0) return;
     c.save();
-    c.lineCap = "round";
-    c.lineJoin = "round";
-    c.strokeStyle = s.color;
-    c.lineWidth = s.width;
+    c.fillStyle = s.color;
     c.globalAlpha = s.tool === "highlighter" ? 0.34 : 0.94;
-    c.beginPath();
-    const first = s.points[0]!;
-    c.moveTo(first.x, first.y);
-    if (s.points.length === 1) {
-      c.lineTo(first.x + 0.1, first.y + 0.1);
-    } else {
-      for (let i = 1; i < s.points.length - 1; i += 1) {
-        const cur = s.points[i]!;
-        const next = s.points[i + 1]!;
-        c.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) / 2, (cur.y + next.y) / 2);
-      }
-      const last = s.points[s.points.length - 1]!;
-      c.lineTo(last.x, last.y);
-    }
-    c.stroke();
+    fillStrokeOutline(c, outline);
     c.restore();
   }
 
@@ -112,8 +191,8 @@ export function createPresentationInk(
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    for (const s of strokes) drawStroke(ctx, s);
-    if (activeStroke) drawStroke(ctx, activeStroke);
+    for (const s of strokes) drawStroke(ctx, s, true);
+    if (activeStroke) drawStroke(ctx, activeStroke, false);
 
     const now = performance.now();
     const ttl = 880;
@@ -171,9 +250,13 @@ export function createPresentationInk(
     if (!rafId && win) rafId = win.requestAnimationFrame(draw);
   }
 
-  function pointOf(ev: PointerEvent): { x: number; y: number } {
+  function pointOf(ev: PointerEvent): InkStrokePoint {
     const rect = canvas.getBoundingClientRect();
-    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    return {
+      x: ev.clientX - rect.left,
+      y: ev.clientY - rect.top,
+      pressure: ev.pressure > 0 ? ev.pressure : 0.5,
+    };
   }
 
   function onPointerDown(ev: PointerEvent): void {
@@ -193,6 +276,7 @@ export function createPresentationInk(
       color,
       width: tool === "highlighter" ? 16 : 3.2,
       points: [pt],
+      realPressure: ev.pointerType === "pen" && ev.pressure > 0 && ev.pressure !== 0.5,
     };
     draw();
   }
@@ -211,7 +295,7 @@ export function createPresentationInk(
     }
     if (!activeStroke) return;
     const last = activeStroke.points[activeStroke.points.length - 1];
-    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 2) {
+    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
       activeStroke.points.push(pt);
       draw();
     }
@@ -225,6 +309,7 @@ export function createPresentationInk(
     }
     if (!activeStroke) return;
     try { canvas.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+    activeStroke.outline = buildInkOutline(activeStroke, true);
     strokes.push(activeStroke);
     activeStroke = null;
     draw();

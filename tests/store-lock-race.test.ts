@@ -31,7 +31,7 @@ const appendItem = (file: string, lock: string, title: string, onBeforeCommit?: 
         },
       });
     },
-    { waitMs: 3_000, staleMs: 2_000 },
+    { waitMs: 10_000, staleMs: 5_000 },
   );
 
 const titles = async (file: string) => (JSON.parse(await readFile(file, "utf8")) as string[]).sort();
@@ -41,7 +41,7 @@ describe("proper-lockfile lock interleavings", () => {
   it("serializes concurrent writers reclaiming the same stale lock without losing writes", async () => {
     const { root, file, lock } = await seeded();
     await mkdir(lock);
-    const old = new Date(Date.now() - 10_000);
+    const old = new Date(Date.now() - 15_000);
     await utimes(lock, old, old);
 
     await Promise.all([

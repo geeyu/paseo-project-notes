@@ -186,28 +186,24 @@ describe("board card design pill and detail design list", () => {
     await act(async () => ready.renderer.unmount());
   });
 
-  it("splits the detail into 概览 and 设计稿 tabs: overview has no design cards, the designs tab lists them cleanly", async () => {
+  it("shows linked designs inline in the detail without redundant overview/designs tabs", async () => {
     const { renderer, onOpenDesign, onOpenDesignReport } = await mountDetail(statusBase);
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计 (1)"]));
-    // Overview keeps the body and the minimal action row, but no design card or artboard pills.
+    expect(labels(renderer)).not.toContain("概览");
+    expect(labels(renderer)).not.toContain("设计 (1)");
+    // Inline section renders clean design summary cards while avoiding artboard/property clutter.
     const overview = textOf(renderer);
     expect(overview).toContain("项目插件设计稿重构");
-    expect(overview).not.toContain("2 张画板");
+    expect(overview).toContain("关联设计 · 1");
+    expect(overview).toContain("项目插件重设计");
+    expect(overview).toContain("2 张画板");
+    expect(overview).toContain("实现还原验收报告");
     expect(overview).not.toContain("01 概念与边界");
     expect(overview).not.toContain("概念图");
     expect(overview).not.toContain("截止");
     expect(overview).not.toContain("没有标签");
-    // The old mixed action box is gone: ownership and time sit in the meta line, secondary actions live in the board's ⋯ menu.
     expect(renderer.root.findAll(node => node.props.testID === "detail-properties")).toHaveLength(0);
     expect(textOf(renderer)).toContain("项目");
 
-    await press(renderer, "设计 (1)");
-    expect(textOf(renderer)).toContain("本任务设计 · 1 份");
-    expect(textOf(renderer)).toContain("项目插件重设计");
-    expect(textOf(renderer)).toContain("2 张画板");
-    expect(textOf(renderer)).toContain("实现还原验收报告");
-    expect(textOf(renderer)).not.toContain("01 概念与边界");
-    expect(textOf(renderer)).not.toContain("概念图");
     await press(renderer, "打开设计（项目插件重设计）");
     expect(onOpenDesign).toHaveBeenLastCalledWith("project-ui");
     await press(renderer, "打开报告：实现还原验收报告");
@@ -228,16 +224,11 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("shows a clean empty state on the designs tab when the task has none", async () => {
+  it("omits the inline designs section when the task has no linked designs", async () => {
     const { renderer } = await mountDetail(null);
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计"]));
-    await press(renderer, "设计");
-    expect(textOf(renderer)).toContain("还没有设计");
-    await press(renderer, "新建设计");
-    expect(renderer.root.findAll(node => is(node, "Modal"))).toHaveLength(1);
-    expect(textOf(renderer)).toContain("让 Agent 开始设计");
-    await press(renderer, "取消");
-    expect(renderer.root.findAll(node => is(node, "Modal"))).toHaveLength(0);
+    expect(labels(renderer)).not.toContain("概览");
+    expect(labels(renderer)).not.toContain("设计");
+    expect(renderer.root.findAll(node => node.props.testID === "detail-designs")).toHaveLength(0);
     await act(async () => renderer.unmount());
   });
 
@@ -250,7 +241,6 @@ describe("board card design pill and detail design list", () => {
       open,
     };
     const { renderer } = await mountDetail(statusBase, vi.fn(), vi.fn(), links, onOpenSession);
-    await press(renderer, "设计 (1)");
     await press(renderer, "新建设计");
     const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
     await act(async () => { briefInput.props.onChangeText("改版后的筛选抽屉"); });
@@ -279,7 +269,7 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("lists every design of a task in the designs tab and opens the chosen one", async () => {
+  it("lists every design of a task inline and opens the chosen one", async () => {
     const second = { slug: "second-design", title: "第二份设计", lifecycleState: "drafting" as const, openDecisions: 0, openComments: 0, reportCount: 0, needsDevSync: false };
     const { renderer, onOpenDesign } = await mountDetail({
       ...statusBase,
@@ -288,9 +278,7 @@ describe("board card design pill and detail design list", () => {
         second,
       ],
     });
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["设计 (2)"]));
-    await press(renderer, "设计 (2)");
-    expect(textOf(renderer)).toContain("本任务设计 · 2 份");
+    expect(textOf(renderer)).toContain("关联设计 · 2");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["打开设计（项目插件重设计）", "打开设计（第二份设计）"]));
     await press(renderer, "打开设计（第二份设计）");
     expect(onOpenDesign).toHaveBeenLastCalledWith("second-design");

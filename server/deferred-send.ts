@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import PQueue from "p-queue";
 import { canSteer, consentFor, coversConsent, permissionIds, sendPlan, type SendTarget } from "../shared/send-plan";
+import { openUnifiedDb, writeStateDocument } from "./unified-db";
 import { addDefaults, t, type Params } from "../shared/i18n";
 import { kitDeferredServer } from "../shared/locales/kit/zh-CN.json";
 import {
@@ -193,16 +195,18 @@ export class DeferredSend {
 
   private paseo: DeferredPaseo | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly notifyTimers = new Set<ReturnType<typeof setTimeout>>();
   /** Exact one-shot segmented wake timer for the earliest pending `notBefore` schedule. */
   private scheduledJob: { at: number; cancel: () => void } | null = null;
-  private readonly inflight = new Map<string, Promise<void>>();
+  private readonly agentQueues = new Map<string, PQueue>();
   private readonly sendingIds = new Set<string>();
   private readonly lockErrors = new Map<string, number>();
   private readonly lookedAt = new Map<string, number>();
   private readonly claims = new Map<string, { messageId: string; done: Promise<unknown> }>();
   /** Live Paseo 0.22 native `AgentQueue` subscriptions keyed by agentId. */
   private readonly hostQueueSubs = new Map<string, () => void>();
-  private looking: Promise<void> = Promise.resolve();
+  private readonly lookQueue = new PQueue({ concurrency: 1 });
+  private readonly ledgerFile: string;
   private stopped = false;
 
   constructor(options: DeferredSendOptions) {
@@ -214,9 +218,34 @@ export class DeferredSend {
     this.now = options.now ?? Date.now;
     this.log = options.log ?? ((message, detail) => console.warn(`deferred-send: ${message}`, detail ?? ""));
     this.guardCheck = options.guard ?? null;
+    this.ledgerFile = options.file;
     this.ledger = new DeferredLedger(options.file, this.now, this.log, () => note("tooManyQueued"));
     const lockDir = options.lockDirectory ?? join(dirname(dirname(options.file)), ".deferred-send-locks");
     this.locks = new AgentLockPool(lockDir, RECEIPT_MS, this.now, this.log, () => note("lockUnusable"));
+  }
+
+  private mirrorLedgerToUnifiedDb(store: DeferredStore): void {
+    if (this.stopped) return;
+    try {
+      const rootDir = dirname(this.ledgerFile);
+      const base = basename(this.ledgerFile);
+      const namespace = base === "deferred-send.json" ? "deferred_send" : `deferred_send:${base}`;
+      const db = openUnifiedDb(rootDir);
+      writeStateDocument(db, namespace, store);
+    } catch {
+      /* Mirroring to unified SQLite WAL is best-effort and must never fail an already-committed ledger write. */
+    }
+  }
+
+  private async changeLedger<T>(update: (store: DeferredStore) => T): Promise<T> {
+    let snapshot: DeferredStore | null = null;
+    const result = await this.ledger.change((store) => {
+      const value = update(store);
+      snapshot = store;
+      return value;
+    });
+    if (snapshot) this.mirrorLedgerToUnifiedDb(snapshot);
+    return result;
   }
 
   /** Remember an API handle from any RPC or hook context: after a reload the queue has none until one arrives. */
@@ -231,20 +260,31 @@ export class DeferredSend {
   notify(agentId: string, paseo?: DeferredPaseo | null): void {
     this.use(paseo);
     if (this.stopped || this.ledger.hasMessages === false) return;
-    const timer = setTimeout(() => void this.flush(agentId).catch((error) => this.log("delivery failed", error)), 400);
+    const timer = setTimeout(() => {
+      this.notifyTimers.delete(timer);
+      if (this.stopped) return;
+      void this.flush(agentId).catch((error) => this.log("delivery failed", error));
+    }, 400);
+    this.notifyTimers.add(timer);
     (timer as { unref?: () => void }).unref?.();
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    for (const timer of this.notifyTimers) clearTimeout(timer);
+    this.notifyTimers.clear();
     this.clearScheduledJob();
     for (const off of this.hostQueueSubs.values()) {
       try { off(); } catch { /* already unsubscribed */ }
     }
     this.hostQueueSubs.clear();
     this.locks.stop();
+    await Promise.allSettled([
+      ...[...this.agentQueues.values()].map((queue) => queue.onIdle()),
+      this.lookQueue.onIdle(),
+    ]);
   }
 
   async send(input: DeferredSendInput, paseo?: DeferredPaseo | null): Promise<DeferredSendResult> {
@@ -336,7 +376,7 @@ export class DeferredSend {
       }
     }
     const unknown = verdict && "unknown" in verdict ? NOTES.guardHeld(verdict.unknown) : null;
-    const queued = await this.ledger.change((store): DeferredMessage | DeferredView => {
+    const queued = await this.changeLedger((store): DeferredMessage | DeferredView => {
       const again = store.messages.find((entry) => entry.messageId === input.messageId);
       if (again) return again;
       const existing = this.sameContent(store, input.agentId, key) ?? this.sameGroup(store, input.agentId, group);
@@ -382,7 +422,7 @@ export class DeferredSend {
     const at = this.now();
     this.sendingIds.add(message.messageId);
     try {
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
         if (!entry || entry.held || entry.hostQueued) return;
         entry.firstAttemptAt ??= at;
@@ -392,12 +432,12 @@ export class DeferredSend {
       const result = await enqueueToHostQueue(api, message.agentId, message.text, message.sendId, SEND_TIMEOUT_MS);
       this.sendingIds.delete(message.messageId);
       if (result.status === "dispatched") {
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
           if (entry) this.settle(store, entry, "sent");
         });
       } else {
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
           if (entry && !entry.held) entry.hostQueued = true;
         });
@@ -407,7 +447,7 @@ export class DeferredSend {
       this.sendingIds.delete(message.messageId);
       if (requestOutcome(error)) {
         this.log("native queue handoff outcome unknown; held for the user", { agentId: message.agentId, messageId: message.messageId });
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
           if (entry) Object.assign(entry, { held: NOTES.unknown, heldAt: this.now(), outcome: "unknown" });
         });
@@ -460,7 +500,7 @@ export class DeferredSend {
     if (missing.length > 0) {
       const agent = await this.snapshot(api, agentId).catch(() => null);
       const outcome: DeferredReceipt["state"] = agent && agent.archivedAt ? "discarded" : "sent";
-      await this.ledger.change((current) => {
+      await this.changeLedger((current) => {
         for (const candidate of missing) {
           const entry = current.messages.find((item) => item.messageId === candidate.messageId);
           if (entry && entry.hostQueued && !entry.held && !this.sendingIds.has(entry.messageId)) {
@@ -510,7 +550,7 @@ export class DeferredSend {
       }
     }
 
-    await this.ledger.change((store) => {
+    await this.changeLedger((store) => {
       const message = store.messages.find((entry) => entry.messageId === messageId);
       if (!message) return;
       if (this.sendingIds.has(messageId)) throw new Error(note("tooLateToCancel"));
@@ -533,7 +573,7 @@ export class DeferredSend {
     const message = (await this.ledger.read()).messages.find((entry) => entry.messageId === messageId);
     if (!message || this.sendingIds.has(messageId)) return this.view(messageId);
     if (this.now() - waitsFrom(message) > DAY) {
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const current = store.messages.find((entry) => entry.messageId === messageId);
         if (current) this.settle(store, current, current.outcome === "unknown" ? "maybe-sent" : "expired", current.outcome === "unknown" ? NOTES["maybe-sent"] : expiryNote(current));
       });
@@ -554,7 +594,7 @@ export class DeferredSend {
         const behavior: "steer" | "interrupt" = canSteer(this.target(agent), capabilities.steerable, { ...capabilities, text: message.text }) ? "steer" : "interrupt";
         const promoted = await promoteInHostQueue(api, message.agentId, message.sendId, behavior);
         if (promoted === "promoted" || promoted === "already_dispatching" || promoted === "not_found") {
-          await this.ledger.change((store) => {
+          await this.changeLedger((store) => {
             const current = store.messages.find((entry) => entry.messageId === messageId);
             if (current && !this.sendingIds.has(messageId)) this.settle(store, current, "sent");
           });
@@ -572,7 +612,7 @@ export class DeferredSend {
         return "unreadable" as const;
       });
       if (arrived === "found" || arrived === "same") {
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const current = store.messages.find((entry) => entry.messageId === messageId);
           if (current && !this.sendingIds.has(messageId)) this.settle(store, current, "sent", arrived === "found" ? NOTES.found : NOTES.foundSame);
         });
@@ -585,7 +625,7 @@ export class DeferredSend {
         : this.now() - message.lastAttemptAt < SETTLE_MS ? NOTES.settling
         : null;
       if (wait) {
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const current = store.messages.find((entry) => entry.messageId === messageId);
           if (current?.held && !this.sendingIds.has(messageId)) Object.assign(current, { held: wait, heldAt: this.now() });
         });
@@ -593,7 +633,7 @@ export class DeferredSend {
       }
       sendId = randomUUID();
     }
-    await this.ledger.change((store) => {
+    await this.changeLedger((store) => {
       const current = store.messages.find((entry) => entry.messageId === messageId);
       if (!current || this.sendingIds.has(messageId)) return;
       const fresh = sendId !== current.sendId ? { sendId, priorIds: [...current.priorIds, current.sendId].slice(-MAX_PRIOR_IDS) } : {};
@@ -612,7 +652,7 @@ export class DeferredSend {
     const now = this.now();
     let store = await this.ledger.read();
     if (store.messages.some((entry) => now - waitsFrom(entry) > DAY)) {
-      store = await this.ledger.change((current) => {
+      store = await this.changeLedger((current) => {
         for (const message of [...current.messages]) {
           if (now - waitsFrom(message) <= DAY || this.sendingIds.has(message.messageId)) continue;
           this.settle(current, message, message.outcome === "unknown" ? "maybe-sent" : "expired", message.outcome === "unknown" ? NOTES["maybe-sent"] : expiryNote(message));
@@ -628,28 +668,43 @@ export class DeferredSend {
     for (const id of agents) await this.deliver(id);
   }
 
+  private queueForAgent(agentId: string): PQueue {
+    let queue = this.agentQueues.get(agentId);
+    if (!queue) {
+      queue = new PQueue({ concurrency: 1 });
+      this.agentQueues.set(agentId, queue);
+    }
+    return queue;
+  }
+
+  private cleanupAgentQueue(agentId: string, queue: PQueue): void {
+    if (queue.size === 0 && queue.pending === 0 && this.agentQueues.get(agentId) === queue) {
+      this.agentQueues.delete(agentId);
+    }
+  }
+
   private deliver(agentId: string): Promise<void> {
-    const previous = this.inflight.get(agentId) ?? Promise.resolve();
-    const work: Promise<void> = previous.catch(() => undefined).then(() => this.deliverNow(agentId)).finally(() => {
-      if (this.inflight.get(agentId) === work) this.inflight.delete(agentId);
+    const queue = this.queueForAgent(agentId);
+    return queue.add(() => this.deliverNow(agentId)).finally(() => {
+      this.cleanupAgentQueue(agentId, queue);
     });
-    this.inflight.set(agentId, work);
-    return work;
   }
 
   private async exclusive<T>(agentId: string, work: () => Promise<T>): Promise<T | "busy"> {
     const until = Date.now() + SEND_QUEUE_WAIT_MS;
-    for (let previous = this.inflight.get(agentId); previous; previous = this.inflight.get(agentId)) {
+    for (;;) {
+      const existing = this.agentQueues.get(agentId);
+      if (!existing || (existing.pending === 0 && existing.size === 0)) break;
       const left = until - Date.now();
       if (left <= 0) return "busy";
-      await within(previous.catch(() => undefined), left, () => new Error("busy")).catch(() => undefined);
+      const idle = await within(existing.onIdle().then(() => true), left, () => new Error("busy")).catch(() => false);
+      if (!idle) return "busy";
     }
-    const run = work();
-    const tracked: Promise<void> = run.then(() => undefined, () => undefined).finally(() => {
-      if (this.inflight.get(agentId) === tracked) this.inflight.delete(agentId);
+    const queue = this.queueForAgent(agentId);
+    if (queue.pending > 0 || queue.size > 0) return "busy";
+    return queue.add(work).finally(() => {
+      this.cleanupAgentQueue(agentId, queue);
     });
-    this.inflight.set(agentId, tracked);
-    return run;
   }
 
   private async sendNow(paseo: DeferredPaseo, input: DeferredSendInput, key: string, commit: (view: DeferredView) => void, deadline: number): Promise<DeferredSendResult> {
@@ -685,7 +740,7 @@ export class DeferredSend {
       const behavior = plan.options?.activeTurnBehavior ?? "interrupt";
       const at = this.now();
       let mine = false;
-      const message = await this.ledger.change((store): DeferredMessage | DeferredView | null => {
+      const message = await this.changeLedger((store): DeferredMessage | DeferredView | null => {
         const again = store.messages.find((entry) => entry.messageId === messageId);
         if (again) return again;
         if (store.receipts.some((entry) => entry.messageId === messageId)) return null;
@@ -706,7 +761,7 @@ export class DeferredSend {
         return view ? { status: view.messageId === messageId ? answerFor(view) : "existing", view } : { status: "busy", message: NOTES.busy };
       }
       if (Date.now() > deadline) {
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           store.messages = store.messages.filter((entry) => entry.messageId !== messageId);
         });
         return { status: "busy", message: NOTES.late };
@@ -717,7 +772,7 @@ export class DeferredSend {
       if (this.stopped) throw Object.assign(new Error(NOTES.stopped), { pluginStopped: true });
       await within(paseo.agents.ref(agentId).send(input.text, { activeTurnBehavior: behavior, messageId }), SEND_TIMEOUT_MS, () => new OutcomeUnknown("send did not answer in time"));
       this.sendingIds.delete(messageId);
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const entry = store.messages.find((candidate) => candidate.messageId === messageId);
         if (entry) this.settle(store, entry, "sent");
       });
@@ -729,7 +784,7 @@ export class DeferredSend {
       const unknown = requestOutcome(error);
       const stopped = (error as { pluginStopped?: unknown } | null)?.pluginStopped === true;
       this.log(unknown ? "send outcome unknown; held for the user" : "send failed; held for the user", { agentId, messageId, error: errorText(error) });
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const entry = store.messages.find((candidate) => candidate.messageId === messageId);
         if (!entry) return;
         Object.assign(entry, { held: unknown ? NOTES.unknown : stopped ? NOTES.stopped : NOTES.failed(failureText(error)), heldAt: this.now(), sendingAt: null, outcome: unknown ? "unknown" : "failed" });
@@ -751,7 +806,7 @@ export class DeferredSend {
     const head = (await this.ledger.read()).messages.find((entry) => entry.agentId === agentId && !entry.held && !entry.hostQueued && !waiting(entry, this.now()));
     if (!head || head.nextAt > this.now()) return;
     if (head.direct) {
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const message = store.messages.find((entry) => entry.messageId === head.messageId);
         if (message && message.direct && !message.held && !this.sendingIds.has(message.messageId)) Object.assign(message, { held: NOTES.unknown, heldAt: this.now(), sendingAt: null, outcome: "unknown" });
       });
@@ -764,7 +819,7 @@ export class DeferredSend {
       this.lockErrors.set(agentId, failures);
       if (failures >= MAX_LOCK_ERRORS) {
         this.lockErrors.delete(agentId);
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const message = store.messages.find((entry) => entry.messageId === head.messageId);
           if (message && !message.held) Object.assign(message, { held: NOTES.lockHeld, heldAt: this.now() });
         });
@@ -802,7 +857,7 @@ export class DeferredSend {
         if (this.stopped) return;
       }
       const claimedAt = this.now();
-      claimed = await this.ledger.change((store) => {
+      claimed = await this.changeLedger((store) => {
         const message = store.messages.find((entry) => entry.messageId === head.messageId);
         if (!message || message.held || message.direct || message.hostQueued || waiting(message, claimedAt)) return null;
         if (message.sendingAt === null && current !== message.baseline) {
@@ -829,7 +884,7 @@ export class DeferredSend {
       if (this.stopped) {
         const { messageId } = claimed;
         const before = undo;
-        if (before) await this.ledger.change((store) => {
+        if (before) await this.changeLedger((store) => {
           const message = store.messages.find((entry) => entry.messageId === messageId);
           if (message) Object.assign(message, before);
         });
@@ -842,7 +897,7 @@ export class DeferredSend {
       );
       const messageId = claimed.messageId;
       this.sendingIds.delete(messageId);
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const message = store.messages.find((entry) => entry.messageId === messageId);
         if (message) this.settle(store, message, "sent");
       });
@@ -851,7 +906,7 @@ export class DeferredSend {
       if (claimed && requestOutcome(error)) {
         const messageId = claimed.messageId;
         this.log("delivery outcome unknown; held for the user", { agentId, messageId });
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const message = store.messages.find((entry) => entry.messageId === messageId);
           if (message) Object.assign(message, { held: NOTES.unknown, heldAt: this.now(), outcome: "unknown" });
         });
@@ -859,7 +914,7 @@ export class DeferredSend {
       }
       if (!claimed) return void this.log("could not read the agent; will retry", error);
       const messageId = claimed.messageId;
-      await this.ledger.change((store) => {
+      await this.changeLedger((store) => {
         const message = store.messages.find((entry) => entry.messageId === messageId);
         if (!message) return;
         message.attempts += 1;
@@ -874,9 +929,7 @@ export class DeferredSend {
   }
 
   private lookForSent(): Promise<void> {
-    const look = this.looking.then(() => this.lookForSentNow());
-    this.looking = look.catch(() => undefined);
-    return look;
+    return this.lookQueue.add(() => this.lookForSentNow());
   }
 
   private async lookForSentNow(): Promise<void> {
@@ -896,7 +949,7 @@ export class DeferredSend {
         if (!agent || agent.archivedAt || agent.status === "closed") continue;
         const arrived = await arrivedInTimeline(paseo, message, TIMELINE_PAGES, Number.POSITIVE_INFINITY, note("readTimelineTimeout"));
         if (arrived !== "found" && arrived !== "same") continue;
-        await this.ledger.change((store) => {
+        await this.changeLedger((store) => {
           const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
           if (entry?.held && entry.outcome !== null && !this.sendingIds.has(entry.messageId)) this.settle(store, entry, "sent", arrived === "found" ? NOTES.found : NOTES.foundSame);
         });
@@ -976,7 +1029,7 @@ export class DeferredSend {
     }
     if (!verdict) return true;
     const found = verdict;
-    await this.ledger.change((store) => {
+    await this.changeLedger((store) => {
       const message = store.messages.find((entry) => entry.messageId === head.messageId);
       if (!message || message.held || message.direct || this.sendingIds.has(message.messageId)) return;
       if ("unknown" in found) Object.assign(message, { held: NOTES.guardHeld(found.unknown), heldAt: this.now() });
@@ -1000,7 +1053,7 @@ export class DeferredSend {
   }
 
   private settleAgent(agentId: string, state: DeferredReceipt["state"]): Promise<void> {
-    return this.ledger.change((store) => {
+    return this.changeLedger((store) => {
       for (const message of store.messages.filter((entry) => entry.agentId === agentId && !this.sendingIds.has(entry.messageId))) this.settle(store, message, state);
     });
   }
@@ -1072,6 +1125,7 @@ export class DeferredSend {
     } catch (error) {
       this.log("delivery failed", error);
     }
+    if (this.stopped) return;
     const store = await this.ledger.read().catch(() => null), now = this.now();
     // Only poll aggressively while plugin-owned (non-host-queued) unscheduled messages are waiting;
     // daemon-owned `hostQueued` messages with active subscriptions only need the slow safety-net sweep.

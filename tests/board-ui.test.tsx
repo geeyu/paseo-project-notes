@@ -226,6 +226,7 @@ describe("NotesSurface polling", () => {
     });
     const callsBefore = dashboardCalls().length;
     await press(root, "上线检查");
+    await press(root, "切换状态：待办");
     await press(root, "进行中");
     expect(host.calls.find(call => call.method === "project-notes.write")!.input).toMatchObject({ projectId: "prj_git", operation: { type: "update", id: itemId, expectedRevision: 1, fields: { status: "doing" } } });
     expect(dashboardCalls()).toHaveLength(callsBefore);
@@ -297,6 +298,7 @@ describe("NotesSurface actions", () => {
     expect(root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").includes("移到"))).toHaveLength(0);
 
     await press(root, "上线检查");
+    await press(root, "切换状态：待办");
     const doingTab = root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "进行中");
     await act(async () => { doingTab.props.onPress(); doingTab.props.onPress(); });
     expect(writes()).toHaveLength(1);
@@ -348,12 +350,13 @@ describe("NotesSurface actions", () => {
       totals: { needsYouCount: 0, activeSpaces: 1, activeTasks: 1, inboxTasks: 0, todoTasks: 1, doingTasks: 0, doneTasks: 0 },
     }));
     const root = await mount();
-    // 1) Detail StatusSegmented -> 已完成 requires confirmation warning that Space will end.
+    // 1) Detail status picker -> 已完成 requires confirmation warning that linked session will end.
     await press(root, "上线检查");
+    await press(root, "切换状态：待办");
     const doneTab = () => root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
     await act(async () => doneTab().props.onPress());
     expect(writes()).toHaveLength(0);
-    expect(texts(root).some(text => text.includes("会自动结束并归档关联的 Space"))).toBe(true);
+    expect(texts(root).some(text => text.includes("会自动结束并归档关联会话"))).toBe(true);
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-cancel").props.onPress());
     expect(writes()).toHaveLength(0);
 
@@ -363,7 +366,7 @@ describe("NotesSurface actions", () => {
     await act(async () => editorDoneTab.props.onPress());
     await press(root, "保存");
     expect(writes()).toHaveLength(0);
-    expect(texts(root).some(text => text.includes("会自动结束并归档关联的 Space"))).toBe(true);
+    expect(texts(root).some(text => text.includes("会自动结束并归档关联会话"))).toBe(true);
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-cancel").props.onPress());
     await press(root, "取消");
     await press(root, "关闭");
@@ -564,7 +567,9 @@ describe("NotesSurface actions", () => {
     applyWrites();
     const root = await mount();
     await press(root, "上线检查");
+    await press(root, "切换状态：待办");
     await press(root, "进行中"); await advance(0);
+    await press(root, "切换状态：进行中");
     const doneTab = root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
     await act(async () => doneTab.props.onPress());
     await advance(0);
@@ -793,7 +798,7 @@ describe("desktop primary actions", () => {
     expect(editButtons).toHaveLength(1);
     expect(editButtons[0]!.findAll(node => is(node, "Icon")).map(node => node.props.name)).toContain("Pencil");
     const row = root.find(node => is(node, "View") && node.props.testID === "detail-action-row");
-    expect(row.props.style).toMatchObject({ flexDirection: "row", alignItems: "stretch", minHeight: 42 });
+    expect(row.props.style).toMatchObject({ flexDirection: "row", alignItems: "stretch", minHeight: 32 });
     const rowLabels = row.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
     expect(rowLabels).toEqual(["开始处理", "选 Agent"]);
     const chooseIcon = pressables(root, "选 Agent")[0]!.findAll(node => is(node, "Icon")).map(node => node.props.name);
@@ -1106,7 +1111,9 @@ describe("Notion multi-view workbench", () => {
     host.handlers.set("project-notes.design-library.list", async () => ({ designs: [], attachedReports: [] }));
     const root = await mount(false, { openScreen });
 
-    expect(root.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(1);
+    expect(root.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(0);
+    expect(root.findAll(node => node.props.testID === "board-layout-toggle")).toHaveLength(1);
+    expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "filter-include-subtasks")).toHaveLength(1);
     await press(root, "大纲树");
     await advance(0);
     expect(root.findAll(node => node.props.testID === "work-tree-view")).toHaveLength(1);
@@ -1118,13 +1125,13 @@ describe("Notion multi-view workbench", () => {
     expect(root.findAll(node => node.props.testID === "inbox-view")).toHaveLength(0);
     await press(root, "看板");
     await advance(0);
-    expect(root.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(1);
+    expect(root.findAll(node => node.props.testID === "board-layout-toggle")).toHaveLength(1);
 
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "prompt-library-button").props.onPress());
     expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
   });
 
-  it("toggles board dual-mode between 仅顶层 (with Rollup) and 打平全部 (with parent breadcrumb)", async () => {
+  it("toggles board subtasks via 包含子任务 filter chip (main-only with Rollup vs with parent breadcrumb)", async () => {
     const parentId = "11111111-1111-4111-8111-111111111111";
     const childDoneId = "22222222-2222-4222-8222-222222222222";
     const childTodoId = "33333333-3333-4333-8333-333333333333";
@@ -1141,23 +1148,23 @@ describe("Notion multi-view workbench", () => {
     const root = await mount();
     await layoutRootTo(root, 1200);
 
-    // Default 仅顶层: only parent card shows on board, carrying Rollup subtask progress pill.
+    // Default main-tasks-only: only parent card shows on board, carrying Rollup subtask progress pill.
     expect(texts(root)).toContain("支付改造");
     expect(texts(root)).not.toContain("弱网重试条");
     expect(texts(root)).not.toContain("幂等键校验");
     const rollup = root.find(node => node.props.testID === "rollup-pill");
     expect(texts(rollup)).toContain("1/2 子任务");
 
-    // Switch to 打平全部: child tasks surface on board with "上级：支付改造" breadcrumb.
-    await press(root, "打平全部");
+    // Toggle 包含子任务 on: child tasks surface on board with "上级：支付改造" breadcrumb.
+    await press(root, "包含子任务");
     await advance(0);
     expect(texts(root)).toContain("弱网重试条");
     expect(texts(root)).toContain("幂等键校验");
     const crumb = root.find(node => node.props.testID === `note-parent-crumb-${childTodoId}`);
     expect(texts(crumb)).toContain("上级：支付改造");
 
-    // Switching back to 仅顶层 hides children again.
-    await press(root, "仅顶层");
+    // Toggle 包含子任务 off: hides children again.
+    await press(root, "包含子任务");
     await advance(0);
     expect(texts(root)).not.toContain("幂等键校验");
   });
@@ -1216,14 +1223,20 @@ describe("Notion multi-view workbench", () => {
     expect(root.findAll(node => is(node, "View") && node.props.testID === "task-detail-modal")).toHaveLength(0);
     await act(async () => renderer.unmount());
 
-    // Compact phone layout keeps project + quick filter chips intact and opens fullscreen compact-detail instead of Side Peek.
+    // Compact phone layout keeps project + quick filter chips intact, omits BoardModeSubBar & card Start button,
+    // exposes 包含子任务 chip, balanced 新建会话 + 新建任务 bottom bar, and opens fullscreen compact-detail.
     const phone = await mount(true);
     await layoutRootTo(phone, 390, 844);
+    expect(phone.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(0);
     expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all")).toBeDefined();
     expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git")).toBeDefined();
     expect(phone.find(node => node.props.testID === "quick-needs")).toBeDefined();
     expect(phone.find(node => node.props.testID === "filter-worktype-bug")).toBeDefined();
     expect(phone.find(node => node.props.testID === "filter-priority-high")).toBeDefined();
+    expect(phone.find(node => node.props.testID === "filter-include-subtasks")).toBeDefined();
+    expect(phone.find(node => is(node, "Pressable") && node.props.testID === "instant-start-space").props.accessibilityLabel).toBe("新建会话");
+    expect(pressables(phone, "新建任务")).toHaveLength(1);
+    expect(pressables(phone, "开始处理")).toHaveLength(0);
     await press(phone, "待办");
     await press(phone, "上线检查");
     await advance(0);

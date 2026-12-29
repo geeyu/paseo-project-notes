@@ -103,9 +103,9 @@ describe("English views", () => {
     await mount(createElement(NotesSurface, props));
     expect(buttons()).toEqual(expect.arrayContaining([
       "Outline", "Board", "Inbox", "Designs", "Spaces", "Prompt library",
-      "Top-level", "Flatten all", "List",
+      "List", "New session",
       "New task", "More actions", "All projects 1",
-      "Requirement", "Bug", "Chore", "Important",
+      "Requirement", "Bug", "Chore", "Important", "Include subtasks",
     ]));
     expect(buttons()).not.toContain("用户原始标题: Move to In progress");
     expect(buttons()).not.toContain("Project settings");

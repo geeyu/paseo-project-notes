@@ -269,6 +269,42 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => tree.unmount());
   });
 
+  it("hides meaningless no-body placeholder in TaskDialog when snapshot, autoSummary, or linkedDesigns exist", async () => {
+    probe.platform = "web";
+    probe.designs = [];
+    const external = vi.fn(async (contract: PluginRpcContract) => {
+      if (contract.name === "project-notes.dashboard") {
+        return {
+          unchanged: false,
+          projects: [],
+          boards: [{
+            projectId: "prj_x",
+            revision: 1,
+            items: [{
+              id: "task-1", projectId: "prj_x", kind: "task", title: "仅含快照的任务", body: "   \n ",
+              status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null,
+              parentId: null, poolId: null, repoId: null, workType: "requirement", completedAt: null,
+              autoSummary: "已完成关键验收", revision: 1,
+              createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null,
+            }],
+          }],
+        };
+      }
+      if (contract.name === "project-notes.design-library.list") return { designs: probe.designs };
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(TaskDialog, { ...props, layout: { compact: false, platform: "web" as const }, rpc: external as unknown as CallRpc }))));
+    await vi.waitFor(() => {
+      const shown = tree.root.findAllByType("Text" as never).map(node => node.props.children).join("|");
+      expect(shown).toContain("仅含快照的任务");
+      expect(shown).toContain("已完成关键验收");
+      expect(shown).not.toContain("没有正文");
+    });
+    await act(async () => tree.unmount());
+  });
+
   it("stays strictly scoped to the current task or Space in latest mode and never crosses Spaces", async () => {
     probe.workspaceDesignKey = null;
     probe.designs = [
@@ -297,7 +333,7 @@ describe("DesignPopover RPC routing", () => {
     // A Space with no design of its own shows an honest empty state instead of opening another Space's design.
     const emptySpace = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-empty", itemId: undefined }));
     expect(probe.views).toHaveLength(0);
-    expect(JSON.stringify(emptySpace.toJSON())).toContain("当前 Space 还没有设计");
+    expect(JSON.stringify(emptySpace.toJSON())).toContain("当前会话还没有设计");
     await act(async () => emptySpace.unmount());
   });
 
@@ -338,7 +374,7 @@ describe("DesignPopover RPC routing", () => {
     const unboundJson = JSON.stringify(unboundTree.toJSON());
     expect(unboundJson).toContain("绑定任务");
     expect(unboundJson).not.toContain("项目舱");
-    expect(unboundJson).toContain("当前 Space 还没有设计");
+    expect(unboundJson).toContain("当前会话还没有设计");
     expect(probe.views).toHaveLength(0);
     expect(unboundTree.root.findAllByType("RNModal" as never)).toHaveLength(1);
     await act(async () => unboundTree.unmount());

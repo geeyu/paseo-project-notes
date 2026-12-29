@@ -18,7 +18,7 @@ import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, IconButton, Spacer, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
-import { TaskSnapshotCard } from "./primitives/task-snapshot-card";
+import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
 import { StatusSegmented, type Status } from "./primitives/task-status";
 import { queryKeys } from "./queries/keys";
 import { resolveHostId } from "./primitives/host-bridge";
@@ -694,15 +694,15 @@ function TaskDialogBody({
             </View>
           ) : null}
 
-          {item.body ? (
+          {item.body?.trim() ? (
             <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} />
-          ) : (
+          ) : !hasTaskSnapshotContent(item.snapshot, item.autoSummary) && linkedDesigns.length === 0 ? (
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>
               {t("detail.noBody")}
             </Text>
-          )}
+          ) : null}
 
-          {fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
+          {item.body?.trim() && fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
         </View>
       )}
     </OverlayModalShell>

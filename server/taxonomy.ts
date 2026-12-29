@@ -1,10 +1,21 @@
 import { randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
+import { existsSync, type BigIntStats } from "node:fs";
 import { readFile, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
+import PQueue from "p-queue";
 import { atomicWriteJson, statKey } from "./atomic-io";
 import { pluginDataRoot } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
+import {
+  getStateDocumentMeta,
+  openUnifiedDb,
+  readStateDocument,
+  readStateDocumentVersion,
+  setStateDocumentMeta,
+  unifiedDbPath,
+  withUnifiedTx,
+  writeStateDocument,
+} from "./unified-db";
 import { t } from "../shared/text";
 import { poolColorSchema, taxonomySchema, type Pool, type Taxonomy } from "../shared/taxonomy-schema";
 import type { z } from "zod";
@@ -12,13 +23,14 @@ import type { taxonomyOperationSchema } from "../shared/taxonomy-schema";
 
 const COLORS = poolColorSchema.options;
 const EMPTY: Taxonomy = { revision: 0, pools: [], filters: [] };
+const NAMESPACE = "taxonomy";
 
 /**
- * Pools are one small JSON file for the whole plugin. Every access holds a cross-process lock; writes are serialized
- * in-process as well and land with a temp-file rename, so a reload mid-write never leaves half a tree.
+ * Pools & custom views backed by unified SQLite WAL (`unified-state.sqlite`, namespace `taxonomy`)
+ * with `p-queue` (`concurrency: 1`) serialization, cross-process locking, and compatibility JSON mirroring.
  */
 export class TaxonomyStore {
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new PQueue({ concurrency: 1 });
   private cache: { key: string; value: Taxonomy } | null = null;
   constructor(private readonly root = pluginDataRoot(), private readonly lockOptions: FileLockOptions = {}) {}
 
@@ -50,33 +62,69 @@ export class TaxonomyStore {
   }
 
   write(expectedRevision: number, change: (taxonomy: Taxonomy) => Taxonomy): Promise<Taxonomy> {
-    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async owned => {
+    return this.queue.add(() => withFileLock(this.lock, async owned => {
       const { value: stored } = await this.load(true, owned);
       if (stored.revision !== expectedRevision) throw new Error(t("tree.revision"));
       return this.commit(change(stored), expectedRevision, owned);
     }, this.lockOptions));
-    this.queue = run;
-    return run;
   }
 
   private async load(quarantine: boolean, owned?: () => Promise<void>): Promise<{ value: Taxonomy; exists: boolean; corrupt?: boolean }> {
     let info: BigIntStats | null = null;
     try {
       info = await stat(this.file, { bigint: true });
+      if (!info.isFile()) info = null;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        this.cache = null;
-        return { value: EMPTY, exists: false };
-      }
-      throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    if (!info.isFile()) {
+
+    const dbExists = existsSync(unifiedDbPath(this.root));
+
+    if (!info) {
+      if (dbExists) {
+        const db = openUnifiedDb(this.root);
+        const versionMeta = readStateDocumentVersion(db, NAMESPACE);
+        if (versionMeta) {
+          const dbKey = `db:v${versionMeta.version}:${versionMeta.updatedAt}`;
+          if (!quarantine && this.cache?.key === dbKey) {
+            return { value: structuredClone(this.cache.value), exists: true };
+          }
+          const stored = readStateDocument<unknown>(db, NAMESPACE);
+          if (stored) {
+            try {
+              const parsed = taxonomySchema.parse(stored.payload);
+              this.cache = { key: dbKey, value: parsed };
+              return { value: structuredClone(parsed), exists: true };
+            } catch {
+              this.cache = null;
+            }
+          }
+        }
+      }
       this.cache = null;
       return { value: EMPTY, exists: false };
     }
+
     const key = statKey(info);
     if (!quarantine && this.cache?.key === key) {
       return { value: structuredClone(this.cache.value), exists: true };
+    }
+
+    if (dbExists) {
+      const db = openUnifiedDb(this.root);
+      const docMeta = getStateDocumentMeta(db, NAMESPACE);
+      if (docMeta?.lastStatKey === key) {
+        const stored = readStateDocument<unknown>(db, NAMESPACE);
+        if (stored) {
+          try {
+            const parsed = taxonomySchema.parse(stored.payload);
+            this.cache = { key, value: parsed };
+            return { value: structuredClone(parsed), exists: true };
+          } catch {
+            this.cache = null;
+          }
+        }
+      }
     }
 
     const raw = await readFile(this.file, "utf8").catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
@@ -86,6 +134,12 @@ export class TaxonomyStore {
     }
     try {
       const parsed = taxonomySchema.parse(JSON.parse(raw));
+      const db = openUnifiedDb(this.root);
+      const nowIso = new Date().toISOString();
+      withUnifiedTx(db, () => {
+        writeStateDocument(db, NAMESPACE, parsed, { updatedAt: nowIso });
+        setStateDocumentMeta(db, NAMESPACE, this.file, key, nowIso);
+      });
       this.cache = { key, value: parsed };
       return { value: structuredClone(parsed), exists: true };
     } catch {
@@ -103,7 +157,17 @@ export class TaxonomyStore {
     const value = taxonomySchema.parse({ ...next, revision });
     await atomicWriteJson(this.file, value, { beforeRename: owned });
     const info = await stat(this.file, { bigint: true }).catch(() => null);
-    this.cache = info?.isFile() ? { key: statKey(info), value: structuredClone(value) } : null;
+    const fileKey = info?.isFile() ? statKey(info) : null;
+    const db = openUnifiedDb(this.root);
+    const nowIso = new Date().toISOString();
+    const written = withUnifiedTx(db, () => {
+      const res = writeStateDocument(db, NAMESPACE, value, { updatedAt: nowIso });
+      setStateDocumentMeta(db, NAMESPACE, this.file, fileKey, nowIso);
+      return res;
+    });
+    this.cache = fileKey
+      ? { key: fileKey, value: structuredClone(value) }
+      : { key: `db:v${written.version}:${written.updatedAt}`, value: structuredClone(value) };
     return value;
   }
 

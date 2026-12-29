@@ -16,6 +16,7 @@ import {
 import { t } from "../../shared/text";
 import * as canvasStore from "../canvas/store";
 import { paseoHostGateway, type PaseoHostGateway } from "../paseo-host-gateway";
+import { transitionTaskState, type TaskLifecycleEvent } from "../statechart";
 import { syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata } from "../workspace-sync";
 import {
   lockedSetOf,
@@ -30,6 +31,19 @@ import {
 import type { VerificationGuard } from "./verification";
 
 const MAX_TURN_DIGEST_BYTES = 60_000;
+
+function toReconcilerTaskEvent(target: TaskStatus): TaskLifecycleEvent {
+  switch (target) {
+    case "doing":
+      return { type: "START_WORK", actor: "reconciler" };
+    case "done":
+      return { type: "COMPLETE", actor: "reconciler" };
+    case "todo":
+      return { type: "REOPEN", target: "todo", actor: "reconciler" };
+    case "inbox":
+      return { type: "MOVE_INBOX", actor: "reconciler" };
+  }
+}
 
 /**
  * Applies validated reconciliation plans atomically with optimistic concurrency control,
@@ -183,25 +197,37 @@ export class PlanApplier {
         }
       }
       let blockReason: string | null = null;
-      if (upd.status && upd.status !== task.status && !locked.has("status")) {
+      if (upd.status && upd.status !== task.status) {
         // P0-4: For bot-managed workers (`paseo-bot` / `trigger-bus`), leave final `done` ownership
         // to TriggerBus while still allowing `doing` transitions, `autoSummary`, and `snapshot` updates.
         if (upd.status === "done" && deferTaskDoneToBot) {
           // Skip automatic `done` transition; TriggerBus remains sole owner of task completion.
         } else {
-          if (upd.status === "done") {
-            blockReason = this.guard.getAutoDoneBlockReason(task, probe);
-          }
-          if (blockReason) {
-            if (task.status !== "doing") {
-              patch.status = "doing";
-              changes.push(`status:${task.status}->doing (blocked auto-done)`);
-            } else {
-              changes.push("blocked auto-done (kept doing)");
+          const requestedTransition = transitionTaskState(
+            task.status,
+            toReconcilerTaskEvent(upd.status),
+            { userLockedStatus: locked.has("status") },
+          );
+          if (requestedTransition.allowed && requestedTransition.changed) {
+            if (requestedTransition.to === "done") {
+              blockReason = this.guard.getAutoDoneBlockReason(task, probe);
             }
-          } else {
-            patch.status = upd.status;
-            changes.push(`status:${task.status}->${upd.status}`);
+            if (blockReason) {
+              const fallback = transitionTaskState(
+                task.status,
+                toReconcilerTaskEvent("doing"),
+                { userLockedStatus: locked.has("status") },
+              );
+              if (fallback.allowed && fallback.changed) {
+                patch.status = fallback.to;
+                changes.push(`status:${task.status}->${fallback.to} (blocked auto-done)`);
+              } else {
+                changes.push("blocked auto-done (kept doing)");
+              }
+            } else {
+              patch.status = requestedTransition.to;
+              changes.push(`status:${task.status}->${requestedTransition.to}`);
+            }
           }
         }
       }
@@ -236,8 +262,19 @@ export class PlanApplier {
         const latestBoard = await this.deps.boards.read(task.projectId).catch(() => null);
         const fresh = latestBoard?.items.find(i => i.id === task.id && !i.deletedAt);
         if (!fresh) continue;
-        // Re-check locks on the latest revision so concurrent human edits always win.
+        // Re-check locks and statechart invariants on the latest revision so concurrent human edits always win.
         this.guard.stripLockedTaskFields(fresh, patch);
+        const candidateStatus = patch.status as TaskStatus | undefined;
+        if (candidateStatus && candidateStatus !== fresh.status) {
+          const freshTransition = transitionTaskState(
+            fresh.status,
+            toReconcilerTaskEvent(candidateStatus),
+            { userLockedStatus: lockedSetOf(fresh).has("status") },
+          );
+          if (!freshTransition.allowed || !freshTransition.changed) {
+            delete patch.status;
+          }
+        }
         if (!Object.keys(patch).length) continue;
         const nextStatus = patch.status as TaskStatus | undefined;
         if (nextStatus && nextStatus !== fresh.status) {

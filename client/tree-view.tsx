@@ -318,7 +318,7 @@ const TreeRowItem = memo(function TreeRowItem({
               {pagePill ? (
                 <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
               ) : launches ? (
-                <LaunchChip theme={theme} links={launches} itemId={item.id} />
+                <LaunchChip theme={theme} links={launches} itemId={item.id} itemStatus={item.status} hasDesign={Boolean(design)} />
               ) : null}
               {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? handleOpenDesign : undefined} /> : null}
               {showAutoUndo ? (

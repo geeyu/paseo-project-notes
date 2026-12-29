@@ -11,7 +11,7 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
-import { HOST_EXTERNALS, renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
 import { BOOT_RESOURCES } from "../client/boot-translations";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
@@ -206,6 +206,43 @@ describe("client chunks", () => {
     expect(bootInputs).not.toContain("shared/report.ts");
     expect(uiCode).not.toContain("design-share-frame/1");
     expect(uiCode).not.toContain("design-share-boot/1");
+  });
+
+  it("prunes server/CLI and cross-chunk unused translation namespaces from ui and prompt chunks", async () => {
+    const prunedSample = pruneLocaleCatalogForChunk(
+      en,
+      new Set(["board.cancel", "composer.noteContext"]),
+      new Set(["board", "composer", "cli", "spaces"]),
+    ) as Record<string, Record<string, string>>;
+    expect(prunedSample.cli).toEqual({});
+    expect(prunedSample.spaces).toEqual({});
+    expect(prunedSample.board).toEqual({ cancel: en.board.cancel });
+    expect(prunedSample.composer).toEqual({ noteContext: en.composer.noteContext });
+    expect(prunedSample.deferred).toEqual({});
+
+    const uiChunk = chunks.find(c => c.name === "ui")!;
+    const promptChunk = chunks.find(c => c.name === "prompt")!;
+    const [{ code: uiCode }, { code: promptCode }] = await Promise.all([
+      renderChunk(uiChunk),
+      renderChunk(promptChunk),
+    ]);
+
+    const allEn = { ...en, ...kitEn } as Record<string, Record<string, string>>;
+    for (const serverNs of SERVER_ONLY_LOCALE_NAMESPACES as Set<string>) {
+      const sample = Object.values(allEn[serverNs] ?? {}).find(v => typeof v === "string" && v.length > 22);
+      if (!sample) continue;
+      expect(uiCode, `ui-chunk leaked server namespace ${serverNs}`).not.toContain(sample);
+      expect(promptCode, `prompt-chunk leaked server namespace ${serverNs}`).not.toContain(sample);
+    }
+
+    // Prompt-only namespaces stay out of ui-chunk; UI-only namespaces stay out of prompt-chunk.
+    expect(uiCode).not.toContain(kitEn.kitSend.slashBlockedNote);
+    expect(uiCode).not.toContain(en.deferred.heldState);
+    expect(uiCode).toContain(en.composer.noteContext);
+    expect(promptCode).not.toContain(en.designGallery.searchPlaceholder);
+    expect(promptCode).not.toContain(en.cockpit.needsYouTitle);
+    expect(promptCode).toContain(en.composer.sendAgent);
+    expect(promptCode).toContain(kitEn.kitSend.slashBlockedNote);
   });
 
   it("keeps compact BOOT_RESOURCES strictly synchronized with canonical en and zh-CN catalogs", () => {

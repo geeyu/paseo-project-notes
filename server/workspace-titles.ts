@@ -1,14 +1,22 @@
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
+import PQueue from "p-queue";
 import { sanitizeDisplayTitle } from "../shared/display-labels";
-import { atomicWriteJson } from "./atomic-io";
-import { withFileLock } from "./file-lock";
 import { pluginDataRoot } from "./store";
+import {
+  migrateJsonDocumentIfNeeded,
+  openUnifiedDb,
+  readStateDocument,
+  unifiedDbPath,
+  withUnifiedTx,
+  writeStateDocument,
+} from "./unified-db";
 
 const DEFAULT_MAX_ENTRIES = 1_000;
 const DEFAULT_DEBOUNCE_MS = 1_500;
 const FILE_NAME = "workspace-titles.json";
+const NAMESPACE = "workspace_titles";
 
 interface StoredTitleEntry {
   title: string;
@@ -40,13 +48,38 @@ function isNewerTimestamp(candidate: string, current: string): boolean {
   return candidate > current;
 }
 
+function parseTitleEntries(parsed: unknown): Map<string, StoredTitleEntry> {
+  const out = new Map<string, StoredTitleEntry>();
+  if (!isPlainRecord(parsed) || !isPlainRecord(parsed.entries)) return out;
+  for (const [wsId, value] of Object.entries(parsed.entries)) {
+    const id = wsId.trim();
+    if (!id || !isPlainRecord(value)) continue;
+    const clean = sanitizeDisplayTitle(typeof value.title === "string" ? value.title : null, { allowPlaceholder: false });
+    if (!clean) continue;
+    const updatedAt = typeof value.updatedAt === "string" && value.updatedAt.trim()
+      ? value.updatedAt.trim()
+      : "1970-01-01T00:00:00.000Z";
+    out.set(id, { title: clean, updatedAt });
+  }
+  return out;
+}
+
+function sanitizeTitlesDocument(raw: unknown): WorkspaceTitlesFile {
+  const parsed = parseTitleEntries(raw);
+  return {
+    version: 1,
+    entries: Object.fromEntries(parsed.entries()),
+  };
+}
+
 /**
- * Lightweight persistent cache of human-friendly workspace titles (`workspace-titles.json`).
- * Keeps real titles available across daemon restarts, Space archival, or missing plugin SDK
- * workspace descriptors without ever blocking hot request paths.
+ * Persistent cache of human-friendly workspace titles backed by unified SQLite WAL
+ * (`unified-state.sqlite`, namespace `workspace_titles`), serialized with `p-queue` (`concurrency: 1`)
+ * and automatic lossless migration from legacy `workspace-titles.json`.
  */
 export class WorkspaceTitleCache {
   readonly file: string;
+  private readonly root: string;
   private readonly debounceMs: number;
   private readonly maxEntries: number;
   private readonly entries = new Map<string, StoredTitleEntry>();
@@ -56,16 +89,17 @@ export class WorkspaceTitleCache {
   private dirtyVersion = 0;
   private disposed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly writeQueue = new PQueue({ concurrency: 1 });
 
   constructor(rootOrOptions?: string | WorkspaceTitleCacheOptions) {
     if (typeof rootOrOptions === "string") {
-      this.file = path.join(rootOrOptions, FILE_NAME);
+      this.root = path.resolve(rootOrOptions);
+      this.file = path.join(this.root, FILE_NAME);
       this.debounceMs = DEFAULT_DEBOUNCE_MS;
       this.maxEntries = DEFAULT_MAX_ENTRIES;
     } else {
-      const root = rootOrOptions?.root ?? pluginDataRoot(rootOrOptions?.env);
-      this.file = path.join(root, FILE_NAME);
+      this.root = path.resolve(rootOrOptions?.root ?? pluginDataRoot(rootOrOptions?.env));
+      this.file = path.join(this.root, FILE_NAME);
       this.debounceMs = rootOrOptions?.debounceMs ?? DEFAULT_DEBOUNCE_MS;
       this.maxEntries = Math.max(1, rootOrOptions?.maxEntries ?? DEFAULT_MAX_ENTRIES);
     }
@@ -73,7 +107,7 @@ export class WorkspaceTitleCache {
 
   /**
    * Synchronously records the first non-placeholder, non-ID friendly title from `candidates`.
-   * Schedules a 1.5s debounced atomic disk write only when the stored title actually changes.
+   * Schedules a 1.5s debounced atomic SQLite flush only when the stored title actually changes.
    */
   remember(workspaceId: string, ...candidates: Array<string | null | undefined>): boolean {
     const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
@@ -119,14 +153,20 @@ export class WorkspaceTitleCache {
     return out;
   }
 
-  /** Immediately cancels any pending debounce timer and atomically flushes pending changes to disk. */
+  /** Immediately cancels any pending debounce timer and atomically flushes pending changes to SQLite WAL. */
   async flush(): Promise<void> {
     this.clearTimer();
-    const run = this.writeQueue.catch(() => undefined).then(async () => {
+    await this.writeQueue.add(async () => {
       while (this.dirty) {
         const snapshotVersion = this.dirtyVersion;
-        await withFileLock(`${this.file}.lock`, async owned => {
-          const diskEntries = await this.readDiskEntries();
+        const db = openUnifiedDb(this.root);
+        if (existsSync(this.file)) {
+          await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
+            .catch(() => undefined);
+        }
+        withUnifiedTx(db, () => {
+          const persisted = readStateDocument<unknown>(db, NAMESPACE);
+          const diskEntries = persisted ? parseTitleEntries(persisted.payload) : new Map<string, StoredTitleEntry>();
           this.loaded = true;
           this.mergeEntries(diskEntries);
           this.prune();
@@ -134,15 +174,13 @@ export class WorkspaceTitleCache {
             version: 1,
             entries: Object.fromEntries(this.entries.entries()),
           };
-          await atomicWriteJson(this.file, payload, { beforeRename: owned });
+          writeStateDocument(db, NAMESPACE, payload);
         });
         if (this.dirtyVersion === snapshotVersion) {
           this.dirty = false;
         }
       }
     });
-    this.writeQueue = run.catch(() => undefined);
-    await run;
   }
 
   /** Returns true after `dispose()` has been called on this instance. */
@@ -189,7 +227,7 @@ export class WorkspaceTitleCache {
   private ensureLoaded(): Promise<boolean> {
     if (this.loaded) return Promise.resolve(true);
     if (!this.loadPromise) {
-      this.loadPromise = this.loadFromDisk()
+      this.loadPromise = this.loadFromStorage()
         .then(() => {
           this.loaded = true;
           return true;
@@ -214,40 +252,19 @@ export class WorkspaceTitleCache {
     }
   }
 
-  private async readDiskEntries(): Promise<Map<string, StoredTitleEntry>> {
-    let raw: string;
-    try {
-      raw = await readFile(this.file, "utf8");
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === "ENOENT") return new Map();
-      throw error;
-    }
-    if (!raw.trim()) return new Map();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return new Map();
-    }
-    const out = new Map<string, StoredTitleEntry>();
-    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.entries)) return out;
-    for (const [wsId, value] of Object.entries(parsed.entries)) {
-      const id = wsId.trim();
-      if (!id || !isPlainRecord(value)) continue;
-      const clean = sanitizeDisplayTitle(typeof value.title === "string" ? value.title : null, { allowPlaceholder: false });
-      if (!clean) continue;
-      const updatedAt = typeof value.updatedAt === "string" && value.updatedAt.trim()
-        ? value.updatedAt.trim()
-        : "1970-01-01T00:00:00.000Z";
-      out.set(id, { title: clean, updatedAt });
-    }
-    return out;
-  }
+  private async loadFromStorage(): Promise<void> {
+    const hasLegacy = existsSync(this.file);
+    const hasDb = existsSync(unifiedDbPath(this.root));
+    if (!hasLegacy && !hasDb) return;
 
-  private async loadFromDisk(): Promise<void> {
-    const diskEntries = await this.readDiskEntries();
-    this.mergeEntries(diskEntries);
+    const db = openUnifiedDb(this.root);
+    if (hasLegacy) {
+      await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
+        .catch(() => undefined);
+    }
+    const stored = readStateDocument<unknown>(db, NAMESPACE);
+    if (!stored) return;
+    this.mergeEntries(parseTitleEntries(stored.payload));
     this.prune();
   }
 }

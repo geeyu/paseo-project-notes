@@ -226,9 +226,19 @@ export interface WorkbenchStateStore {
   reset(): void;
 }
 
-export function createWorkbenchStore(hostId: string, initial?: Partial<WorkbenchState>): WorkbenchStateStore {
+export interface CreateWorkbenchStoreOptions {
+  /** Set false for pure in-memory session stores (used by legacy `createNotesUiStore` adapters). Defaults to true. */
+  persist?: boolean;
+}
+
+export function createWorkbenchStore(
+  hostId: string,
+  initial?: Partial<WorkbenchState>,
+  options?: CreateWorkbenchStoreOptions,
+): WorkbenchStateStore {
+  const persist = options?.persist !== false;
   const key = hostId || "default";
-  let lastRaw: string | null = readPref(workbenchStorageKey(key)).value;
+  let lastRaw: string | null = persist ? readPref(workbenchStorageKey(key)).value : null;
   let state: WorkbenchState = initial
     ? {
         ...defaultWorkbenchState(),
@@ -236,7 +246,9 @@ export function createWorkbenchStore(hostId: string, initial?: Partial<Workbench
         treeCollapsedIds: capUniqueIds(initial.treeCollapsedIds ?? [], MAX_COLLAPSED_NODE_IDS),
         treeCollapsedGroupIds: capUniqueIds(initial.treeCollapsedGroupIds ?? [], MAX_COLLAPSED_GROUP_IDS),
       }
-    : readPersistedWorkbench(key);
+    : persist
+      ? readPersistedWorkbench(key)
+      : defaultWorkbenchState();
   const listeners = new Set<() => void>();
 
   const commit = (next: WorkbenchState) => {
@@ -246,7 +258,7 @@ export function createWorkbenchStore(hostId: string, initial?: Partial<Workbench
       treeCollapsedGroupIds: capUniqueIds(next.treeCollapsedGroupIds, MAX_COLLAPSED_GROUP_IDS),
     };
     if (sameWorkbenchState(state, normalized)) return;
-    const persistedChanged = !samePersistedState(state, normalized);
+    const persistedChanged = persist && !samePersistedState(state, normalized);
     state = normalized;
     if (persistedChanged) {
       persistWorkbench(key, state);
@@ -330,6 +342,11 @@ export function clearWorkbenchStoreCache(hostId?: string): void {
 }
 
 const WorkbenchContext = createContext<WorkbenchStateStore | null>(null);
+
+/** Reads the nearest `WorkbenchStateProvider` store when present, without creating a singleton store. */
+export function useOptionalWorkbenchStore(): WorkbenchStateStore | null {
+  return useContext(WorkbenchContext);
+}
 
 export function WorkbenchStateProvider({ hostId, store, children }: { hostId?: string; store?: WorkbenchStateStore; children: ReactNode }) {
   const value = useMemo(() => store ?? getWorkbenchStore(hostId ?? "default"), [store, hostId]);

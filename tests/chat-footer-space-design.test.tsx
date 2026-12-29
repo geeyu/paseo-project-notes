@@ -117,7 +117,7 @@ describe("chat footer Space-anchored design UX", () => {
     // Open bind picker -> informs user that the 2 Space designs will be linked to the task
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); });
-    expect(texts(tree)).toContain("同时将本 Space 的 2 份设计稿关联到该任务");
+    expect(texts(tree)).toContain("同时将当前会话的 2 份设计稿关联到该任务");
 
     // Switch to existing task tab and bind -> syncDesigns: true is passed
     await press(tree, "绑定已有任务");

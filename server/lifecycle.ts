@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import PQueue from "p-queue";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/board";
 import type { LaunchRecord } from "../shared/launch";
@@ -18,6 +19,12 @@ import {
   paseoHostGateway,
   type HostAgentSnapshot,
 } from "./paseo-host-gateway";
+import {
+  deriveTaskLifecycleAction,
+  isLifecycleManagedLaunch,
+  type TaskLifecycleAction,
+  type TaskLifecycleState,
+} from "./statechart";
 import { enqueueWorkspaceOp, type PaseoWorkspaceSyncHost } from "./workspace-sync";
 import { t } from "../shared/text";
 
@@ -93,7 +100,7 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
  * when the daemon confirms. Failures are logged and leave the record unarchived, so the next status change retries.
  */
 export class TaskLifecycle {
-  private queues = new Map<string, Promise<void>>();
+  private queues = new Map<string, PQueue>();
   /** Non-bot tasks whose `done` auto-archive was deferred because their agent was mid-turn. */
   private deferredDoneByAgent = new Map<string, Set<string>>();
   constructor(
@@ -103,11 +110,13 @@ export class TaskLifecycle {
   ) {}
 
   /** Serial per task: a quick done → doing → done must not interleave archive and restore. */
-  schedule(itemId: string, status: "inbox" | "todo" | "doing" | "done", paseo: LifecyclePaseo): void {
-    if (status !== "done") {
+  schedule(itemId: string, status: TaskLifecycleState, paseo: LifecyclePaseo): void {
+    const action = deriveTaskLifecycleAction({ nextStatus: status });
+    if (!action) return;
+    if (action !== "done") {
       this.clearDeferredItem(itemId);
     }
-    this.enqueue(itemId, status === "done" ? "done" : "reopen", paseo as Paseo);
+    this.enqueue(itemId, action, paseo as Paseo);
   }
 
   /** Re-runs any `done` auto-archive deferred while this agent was still mid-turn. */
@@ -161,16 +170,25 @@ export class TaskLifecycle {
     return (this.deps.unarchiveAgent ?? unarchiveAgent)(agentId);
   }
 
-  private enqueue(itemId: string, action: Action, paseo: Paseo): void {
-    const previous = this.queues.get(itemId) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(() => this.settle(itemId, action, paseo));
-    this.queues.set(itemId, next);
-    void next.catch(error => console.error(`[project-notes] lifecycle for ${itemId} failed:`, error)).finally(() => { if (this.queues.get(itemId) === next) this.queues.delete(itemId); });
+  private enqueue(itemId: string, action: TaskLifecycleAction, paseo: Paseo): void {
+    let queue = this.queues.get(itemId);
+    if (!queue) {
+      queue = new PQueue({ concurrency: 1 });
+      this.queues.set(itemId, queue);
+    }
+    void queue
+      .add(() => this.settle(itemId, action, paseo))
+      .catch(error => console.error(`[project-notes] lifecycle for ${itemId} failed:`, error))
+      .finally(() => {
+        if (queue!.size === 0 && queue!.pending === 0 && this.queues.get(itemId) === queue) {
+          this.queues.delete(itemId);
+        }
+      });
   }
 
   /** Finishes scheduled archive/restore work, so a plugin reload or a test teardown leaves no writer behind. */
   async stop(): Promise<void> {
-    await Promise.allSettled([...this.queues.values()]);
+    await Promise.allSettled([...this.queues.values()].map(queue => queue.onIdle()));
   }
 
   /** Loads only the requested task IDs via indexed lookup, with safe fallbacks for minimal test mocks. */
@@ -200,7 +218,7 @@ export class TaskLifecycle {
     return out;
   }
 
-  private async settle(itemId: string, action: Action, paseo: Paseo): Promise<void> {
+  private async settle(itemId: string, action: TaskLifecycleAction, paseo: Paseo): Promise<void> {
     const settings = await this.settings().catch(() => defaults);
     const archiving = action === "done" || action === "delete";
     const restoring = action === "reopen" || action === "restore";
@@ -256,7 +274,7 @@ export class TaskLifecycle {
       : new Set<string>();
     const preserveWorkspaces = new Set<string>();
     for (const record of taskRecords) {
-      if (record.stage !== "started" || record.bound) continue;
+      if (!isLifecycleManagedLaunch(record)) continue;
       if (archiving) {
         if (record.archivedAt) continue;
         if (action === "done") {
@@ -555,5 +573,3 @@ export class TaskLifecycle {
     if (record.agentId) await this.unarchiveAgent(record.agentId).catch(error => { if (!workspaceBack) throw error; });
   }
 }
-
-type Action = "done" | "reopen" | "delete" | "restore";

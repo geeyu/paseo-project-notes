@@ -86,11 +86,11 @@ describe("LaunchHistory session states", () => {
     ];
     const { renderer, open, onNewSession, onUnbind } = await mount({ records });
     const body = texts(renderer);
-    expect(body).toContain("会话记录 · 2");
+    expect(body).toContain("关联会话 · 2");
     expect(body).toContain("已归档");
     expect(body).toContain("已结束");
     expect(body).not.toContain("Space wks-");
-    expect(buttonLabels(renderer)).toEqual(expect.arrayContaining(["重启会话", "查看对话", "恢复归档", "查看", "解除关联"]));
+    expect(buttonLabels(renderer)).toEqual(expect.arrayContaining(["重启会话", "查看对话", "恢复归档", "查看", "解绑"]));
     await press(renderer, "重启会话");
     expect(onNewSession).toHaveBeenCalledTimes(1);
     await press(renderer, "恢复归档");
@@ -100,7 +100,7 @@ describe("LaunchHistory session states", () => {
     });
     expect(host.toasts).toContain("已恢复归档会话");
     expect(open).toHaveBeenCalledWith("agent-archived");
-    await press(renderer, "解除关联");
+    await press(renderer, "解绑");
     expect(onUnbind).toHaveBeenCalled();
     await act(async () => renderer.unmount());
   });

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
+import { existsSync, type BigIntStats } from "node:fs";
 import { readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
+import PQueue from "p-queue";
 import { z } from "zod";
 import {
   promptItemSchema,
@@ -12,12 +13,24 @@ import {
   type PromptsWriteInput,
 } from "../shared/prompts-schema";
 import { t } from "../shared/text";
-import { atomicWriteFile, statKey } from "./atomic-io";
+import { statKey } from "./atomic-io";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 import { BoardStore, pluginDataRoot } from "./store";
+import {
+  getStateDocumentMeta,
+  migrateJsonDocumentIfNeeded,
+  openUnifiedDb,
+  readStateDocument,
+  readStateDocumentVersion,
+  setStateDocumentMeta,
+  unifiedDbPath,
+  withUnifiedTx,
+  writeStateDocument,
+} from "./unified-db";
 
 const MAX_PROMPTS = 4000;
 const MAX_RECEIPTS = 100;
+const NAMESPACE = "prompts";
 
 const receiptSchema = z.object({
   requestId: z.string(),
@@ -61,11 +74,12 @@ function comparePrompts(a: PromptItem, b: PromptItem): number {
 }
 
 /**
- * Decoupled global Prompt Library (`prompts.json`) backed by cross-process file locking and atomic renames.
+ * Decoupled global Prompt Library backed by unified SQLite WAL (`unified-state.sqlite`, namespace `prompts`),
+ * serialized with `p-queue` (`concurrency: 1`) and lossless auto-migration from legacy `prompts.json` & `boards.sqlite`.
  * Zero runtime dependency on `@getpaseo/plugin` so the standalone CLI (`bin/notes.mjs`) bundles cleanly.
  */
 export class PromptStore {
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new PQueue({ concurrency: 1 });
   private cache: { key: string; value: StoredPromptsFile } | null = null;
   private readonly root: string;
 
@@ -86,66 +100,126 @@ export class PromptStore {
   }
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.catch(() => undefined).then(fn);
-    this.queue = run;
-    return run;
+    return this.queue.add(fn);
+  }
+
+  private async statLegacy(): Promise<BigIntStats | null> {
+    try {
+      const info = await stat(this.filePath, { bigint: true });
+      return info.isFile() ? info : null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
   }
 
   private async loadRaw(
     quarantine: boolean,
     owned?: () => Promise<void>,
   ): Promise<{ value: StoredPromptsFile; exists: boolean; corrupt?: boolean }> {
-    let info: BigIntStats | null = null;
-    try {
-      info = await stat(this.filePath, { bigint: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        this.cache = null;
-        return { value: emptyStoredFile(), exists: false };
+    const legacyInfo = await this.statLegacy();
+    const dbExists = existsSync(unifiedDbPath(this.root));
+
+    if (legacyInfo) {
+      const db = openUnifiedDb(this.root);
+      const existingVersion = readStateDocumentVersion(db, NAMESPACE);
+      if (!existingVersion) {
+        try {
+          const res = await migrateJsonDocumentIfNeeded(
+            db,
+            NAMESPACE,
+            this.filePath,
+            raw => storedPromptsFileSchema.parse(raw),
+            { backupLegacy: true },
+          );
+          if (res.value) {
+            const ver = readStateDocumentVersion(db, NAMESPACE);
+            const cacheKey = ver ? `v${ver.version}:${ver.updatedAt}` : "migrated";
+            this.cache = { key: cacheKey, value: res.value };
+            return { value: res.value, exists: true };
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            this.cache = null;
+            if (!quarantine) return { value: emptyStoredFile(), exists: false, corrupt: true };
+            await owned?.();
+            await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+            return { value: emptyStoredFile(), exists: false };
+          }
+        }
+      } else {
+        const key = statKey(legacyInfo);
+        const meta = getStateDocumentMeta(db, NAMESPACE);
+        if (meta?.lastStatKey !== key) {
+          const raw = await readFile(this.filePath, "utf8").catch(error => {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+            throw error;
+          });
+          if (raw !== null) {
+            try {
+              const parsed = storedPromptsFileSchema.parse(JSON.parse(raw));
+              const nowIso = new Date().toISOString();
+              const written = withUnifiedTx(db, () => {
+                if (getStateDocumentMeta(db, NAMESPACE)?.lastStatKey === key) return null;
+                const w = writeStateDocument(db, NAMESPACE, parsed, { updatedAt: nowIso });
+                setStateDocumentMeta(db, NAMESPACE, this.filePath, key, nowIso);
+                return w;
+              });
+              if (written) {
+                this.cache = { key: `v${written.version}:${written.updatedAt}`, value: parsed };
+                return { value: parsed, exists: true };
+              }
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                this.cache = null;
+                if (!quarantine) return { value: emptyStoredFile(), exists: false, corrupt: true };
+                await owned?.();
+                await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+              }
+            }
+          }
+        }
       }
-      throw error;
     }
-    if (!info.isFile()) {
+
+    if (!dbExists && !existsSync(unifiedDbPath(this.root))) {
       this.cache = null;
       return { value: emptyStoredFile(), exists: false };
     }
-    const key = statKey(info);
-    if (!quarantine && this.cache?.key === key) {
+
+    const db = openUnifiedDb(this.root);
+    const versionMeta = readStateDocumentVersion(db, NAMESPACE);
+    if (!versionMeta) {
+      this.cache = null;
+      return { value: emptyStoredFile(), exists: false };
+    }
+
+    const cacheKey = `v${versionMeta.version}:${versionMeta.updatedAt}`;
+    if (!quarantine && this.cache?.key === cacheKey) {
       return { value: this.cache.value, exists: true };
     }
 
-    const raw = await readFile(this.filePath, "utf8").catch(error => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    });
-    if (raw === null) {
+    const stored = readStateDocument<unknown>(db, NAMESPACE);
+    if (!stored) {
       this.cache = null;
       return { value: emptyStoredFile(), exists: false };
     }
     try {
-      const parsed = storedPromptsFileSchema.parse(JSON.parse(raw));
-      this.cache = { key, value: parsed };
+      const parsed = storedPromptsFileSchema.parse(stored.payload);
+      this.cache = { key: `v${stored.version}:${stored.updatedAt}`, value: parsed };
       return { value: parsed, exists: true };
     } catch {
       this.cache = null;
-      if (!quarantine) return { value: emptyStoredFile(), exists: false, corrupt: true };
-      await owned?.();
-      await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
-      return { value: emptyStoredFile(), exists: false };
+      return { value: emptyStoredFile(), exists: false, corrupt: true };
     }
   }
 
   private async persist(stored: StoredPromptsFile, owned?: () => Promise<void>): Promise<StoredPromptsFile> {
     const validated = storedPromptsFileSchema.parse(stored);
-    await atomicWriteFile(this.filePath, `${JSON.stringify(validated, null, 2)}\n`, {
-      fsync: true,
-      fsyncDir: true,
-      mode: 0o600,
-      dirMode: 0o700,
-      beforeRename: owned,
-    });
-    const info = await stat(this.filePath, { bigint: true }).catch(() => null);
-    this.cache = info?.isFile() ? { key: statKey(info), value: validated } : null;
+    await owned?.();
+    const db = openUnifiedDb(this.root);
+    const written = writeStateDocument(db, NAMESPACE, validated);
+    this.cache = { key: `v${written.version}:${written.updatedAt}`, value: validated };
     return validated;
   }
 

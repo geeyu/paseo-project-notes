@@ -28,6 +28,7 @@ import { LinkStore } from "../links";
 import { BUILTIN_CATALOGS } from "../locales";
 import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "../orchestrate";
 import type { OrchestrateNoteServerOptions } from "../orchestration-tools";
+import { TransactionalOutbox } from "../outbox";
 import {
   PaseoHostGateway,
   captureAgentIdentityFromLabels,
@@ -47,6 +48,7 @@ import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
 import { BoardStore, PLUGIN_ID, pluginDataRoot } from "../store";
 import { TaxonomyStore } from "../taxonomy";
 import { createTaxonomyHelpers } from "../taxonomy-helpers";
+import { closeUnifiedDb } from "../unified-db";
 import { WorkflowStore } from "../workflows";
 import {
   clearPendingActionFlushCache,
@@ -118,6 +120,7 @@ export interface PluginContainer {
   readonly spaces: SpacesService;
   readonly links: LinkStore;
   readonly promptStore: PromptStore;
+  readonly outbox: TransactionalOutbox;
   readonly stateBus: WorkspaceStateBus;
   readonly launches: LaunchService;
   readonly designs: DesignStatusService;
@@ -180,6 +183,8 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
   const spaces = new SpacesService();
   const links = new LinkStore();
   const promptStore = new PromptStore(undefined, store);
+  const dataRoot = pluginDataRoot();
+  const outbox = new TransactionalOutbox({ rootDir: dataRoot });
   const stateBus = new WorkspaceStateBus();
 
   const analysisAgent = (paseo: Paseo, projectId: string) =>
@@ -278,6 +283,18 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
       }),
     );
   };
+  outbox.registerHandler<{
+    workspaceIds?: string[];
+    kind?: "board" | "launch" | "design" | "link" | "checklist" | "attention" | "reconciled";
+  }>(
+    "state_bus.emit",
+    payload => {
+      if (unloading) return;
+      const targets = Array.isArray(payload.workspaceIds) && payload.workspaceIds.length > 0 ? payload.workspaceIds : ["*"];
+      stateBus.emit(targets, payload.kind ?? "board");
+    },
+  );
+  outbox.start();
   const resolveUniquePoolForRepo = async (repoId: string | null | undefined) => {
     if (!repoId) return null;
     const library = await taxonomy.read().catch(() => null);
@@ -536,11 +553,13 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
     locales.dispose();
     activeAgents.stop();
     await lifecycle.stop();
-    deferred.stop();
+    await deferred.stop();
     await organizer.stop();
     await launches.stop();
+    await outbox.stop();
     projects.stop();
     store.close();
+    closeUnifiedDb(dataRoot);
     await stopReportHubIfIdle();
   };
 
@@ -557,6 +576,7 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
     spaces,
     links,
     promptStore,
+    outbox,
     stateBus,
     launches,
     designs,

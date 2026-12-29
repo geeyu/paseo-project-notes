@@ -296,9 +296,13 @@ export function DesktopCompare({
     if (!from || !to) return;
     syncingScrollRef.current = source;
     to.scrollTop = from.scrollTop;
-    window.requestAnimationFrame(() => {
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        syncingScrollRef.current = null;
+      });
+    } else {
       syncingScrollRef.current = null;
-    });
+    }
   };
 
   const sharedWidth = Math.max(

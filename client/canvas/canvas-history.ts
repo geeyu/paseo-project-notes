@@ -147,6 +147,8 @@ export function createCanvasHistory(deps: HistoryDeps): CanvasHistoryController 
       if (await applyEntry(entry, "after")) undoStack.push(entry);
     },
     clear() {
+      for (const entry of pendingMoves.values()) clearTimeout(entry.timer);
+      pendingMoves.clear();
       undoStack.length = 0;
       redoStack.length = 0;
     },

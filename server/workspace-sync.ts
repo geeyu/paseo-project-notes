@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
+import PQueue from "p-queue";
 import { z } from "zod";
 import { t } from "../shared/i18n";
 import type { BoardItem } from "../shared/schema";
@@ -67,8 +68,8 @@ const pendingProjectActionSchema = z.object({
   migratedTasks: z.number().int().nonnegative().optional(),
 });
 
-/** Per-workspace in-process serialization queue preventing races across concurrent hooks. */
-const workspaceOpQueues = new Map<string, Promise<unknown>>();
+/** Per-workspace in-process serialization queue (`p-queue`, `concurrency: 1`) preventing races across concurrent hooks. */
+const workspaceOpQueues = new Map<string, PQueue>();
 /** Bounded in-memory cache of workspaces whose pending project action outbox was confirmed empty or flushed. */
 const MAX_FLUSHED_PENDING_CACHE = 512;
 const flushedPendingActionWorkspaces = new LRUCache<string, true>({ max: MAX_FLUSHED_PENDING_CACHE });
@@ -107,12 +108,15 @@ export function clearPendingActionFlushCache(): void {
 export function enqueueWorkspaceOp<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
   const key = workspaceId.trim();
   if (!key) return fn();
-  const prev = workspaceOpQueues.get(key) ?? Promise.resolve();
-  const run = prev.then(fn);
-  const settled = run.then(() => undefined, () => undefined);
-  workspaceOpQueues.set(key, settled);
-  return run.finally(() => {
-    if (workspaceOpQueues.get(key) === settled) workspaceOpQueues.delete(key);
+  let queue = workspaceOpQueues.get(key);
+  if (!queue) {
+    queue = new PQueue({ concurrency: 1 });
+    workspaceOpQueues.set(key, queue);
+  }
+  return queue.add(fn).finally(() => {
+    if (queue!.size === 0 && queue!.pending === 0 && workspaceOpQueues.get(key) === queue) {
+      workspaceOpQueues.delete(key);
+    }
   });
 }
 

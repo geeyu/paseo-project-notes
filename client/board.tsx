@@ -21,7 +21,7 @@ import { activeFilterList, GroupHeader, KIND_ICONS, KIND_LABELS, NeedsYouStrip, 
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph } from "./primitives/task-status";
 import { queryKeys } from "./queries/keys";
-import { useForeground } from "./visibility";
+import { useForeground } from "./use-foreground";
 import { WorkspaceBinder } from "./launch-ui";
 import { QuickManager, quickChanges } from "./quick-ui";
 import { quickRef } from "../shared/quick";
@@ -35,7 +35,7 @@ import { ArchivePanel } from "./archive";
 import { WorkTreeView } from "./tree-view";
 import { SpacesGlobalView } from "./spaces-global-view";
 import { InboxView, MoveDialog } from "./board-inbox-view";
-import { BoardActiveFilterBar, BoardFilterBar, BoardModeSubBar, BoardToolbar } from "./board-toolbar";
+import { BoardActiveFilterBar, BoardFilterBar, BoardToolbar } from "./board-toolbar";
 import { COMPACT_BELOW, useBoardController, useBoardDashboard, type HostProps, type NotesServices } from "./board-controller";
 import { isInboxItem, isWorkItem } from "./board-selectors";
 import type { DashboardData } from "./sync";
@@ -106,7 +106,6 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const [mobileStatus, setMobileStatus] = useState<TaskStatus>("doing");
   const [pagerWidth, setPagerWidth] = useState(0);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
-  const [detailTab, setDetailTab] = useState<"overview" | "designs">("overview");
   const [detailProfileId, setDetailProfileId] = useState<string | null>(null);
   const [cancellingDetail, setCancellingDetail] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -144,7 +143,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   }, []);
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
-  useEffect(() => { setDetailTab("overview"); setDetailProfileId(null); }, [sheetItem?.id]);
+  useEffect(() => { setDetailProfileId(null); }, [sheetItem?.id]);
   useEffect(() => { setSelectedIds(null); }, [view, setSelectedIds]);
 
   const handleTreeMore = useCallback((item: BoardItem) => setCardMenu(item), [setCardMenu]);
@@ -413,8 +412,12 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     ? filters.poolId !== null
     : view === "inbox"
       ? filters.poolId !== null || filters.priority === "high"
-      : filters.poolId !== null || filters.workType !== "all" || filters.priority === "high" || needsOnly || activeFilter !== null;
-  const hasCollapsedActiveBar = !isSpacesView && !filterBarOpen && (activeFilters.length > 0 || scopeActiveChip !== null);
+      : filters.poolId !== null || filters.workType !== "all" || filters.priority === "high" || needsOnly || activeFilter !== null || (view === "board" && boardFlatMode);
+  const hasCollapsedActiveBar = !isSpacesView && !filterBarOpen && (activeFilters.length > 0 || scopeActiveChip !== null || (view === "board" && boardFlatMode));
+  const resetAllBoardFilters = useCallback(() => {
+    resetViewFilters();
+    setBoardFlatMode(false);
+  }, [resetViewFilters, setBoardFlatMode]);
   const createDisabled = view === "designs" ? designLibrary.isPending : !board.data;
   const handleCreate = view === "designs" ? () => openDesignCreate() : () => openCreate(view === "inbox" ? "inbox" : "todo");
 
@@ -532,7 +535,6 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     action.id !== "edit" && action.id !== "copy" && action.id !== "choose" && action.id !== "delete"
     && !(action.id === "queued" && compactFooterActions.some(entry => entry.id === "cancelQueued")))[0] ?? compactFooterActions[0];
   const compactSession = compactPrimary?.id === "session" ? undefined : compactFooterActions.find(action => action.id === "session");
-  const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
 
   let content: ReactNode;
   if (isSpacesView) {
@@ -660,8 +662,6 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(item.id, artboardId, slug ?? null)}
       onOpenDesignReport={(reportId, slug) => openDesignReport(item.id, reportId, slug ?? null)}
       {...filing(item)}
-      tab={isCompactDetail ? detailTab : undefined}
-      onTabChange={isCompactDetail ? setDetailTab : undefined}
       onManage={() => setManageOpen(true)}
       onPromoteToTask={isInboxItem(item) && !item.deletedAt ? () => void moveInboxToTodo(item) : undefined}
       onPromoteToDesign={isInboxItem(item) && !item.deletedAt ? () => promoteToDesign(item) : undefined}
@@ -714,6 +714,8 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       createDisabled={createDisabled}
       onCreate={handleCreate}
       onOpenMore={openMenu}
+      boardLayout={boardLayout}
+      onChangeBoardLayout={setBoardLayout}
     />
     <BoardFilterBar
       theme={theme}
@@ -731,16 +733,9 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       onManagePools={() => setManageOpen(true)}
       onToggleNeedsOnly={toggleNeedsOnly}
       onUpdateFilters={setFilters}
-      onResetFilters={resetViewFilters}
-    />
-    <BoardModeSubBar
-      theme={theme}
-      compact={compact}
-      visible={view === "board"}
+      onResetFilters={resetAllBoardFilters}
       boardFlatMode={boardFlatMode}
-      onChangeFlatMode={setBoardFlatMode}
-      boardLayout={boardLayout}
-      onChangeBoardLayout={setBoardLayout}
+      onToggleBoardFlatMode={() => setBoardFlatMode(!boardFlatMode)}
     />
     {!isSpacesView && spaceInbox && spaceInbox.needsYou.length > 0
       ? <NeedsYouStrip theme={theme} items={spaceInbox.needsYou} compact={compact} onJump={openNeedsYou} onDismiss={dismissNeedsYou} onClearAll={dismissAllNeedsYou} />
@@ -751,7 +746,9 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       scopeActiveChip={scopeActiveChip}
       activeFilters={activeFilters}
       onClearFilter={setFilters}
-      onResetAll={resetViewFilters}
+      flatModeActive={view === "board" && boardFlatMode}
+      onClearFlatMode={() => setBoardFlatMode(false)}
+      onResetAll={resetAllBoardFilters}
     />
     {mobileTabs}
     {selectedIds ? (compact
@@ -797,7 +794,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
           icon="TerminalSquare"
           variant={isSpacesView ? "primary" : "secondary"}
           compact={compact}
-          grow={isSpacesView}
+          grow
           busy={startingSpace}
           disabled={startingSpace}
           onPress={() => void instantStartSpace()}
@@ -862,7 +859,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
               onPress={() => openDesign(sheetItem.id, null, designs[sheetItem.id]?.slug ?? null)}
             />
           ) : null}
-          {!sheetItem.deletedAt ? (
+          {!compact && !sheetItem.deletedAt ? (
             <DetailMarkButtons
               theme={theme}
               item={sheetItem}
@@ -890,17 +887,26 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
             {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
             {renderDetailNode(sheetItem, true)}
           </ScrollView>
-          {!compactTaskControlsHidden && compactPrimary ? (
-            <View style={{ flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
+          {compactPrimary ? (() => {
+            const showCompactDone = isWorkItem(sheetItem) && !sheetItem.deletedAt && sheetItem.status !== "done";
+            const hasThreeFooterActions = showCompactDone && Boolean(compactSession);
+            const primaryButton = (
               <Button theme={theme} label={compactPrimary.label} icon={compactPrimary.icon} variant={compactPrimary.variant} tone={compactPrimary.tone} compact={compact} grow busy={compactPrimary.busy} disabled={compactPrimary.disabled} onPress={compactActionPress(compactPrimary.id) ?? (() => undefined)} />
-              {isWorkItem(sheetItem) && !sheetItem.deletedAt && sheetItem.status !== "done" ? (
-                <Button theme={theme} label={t("library.archiveDone")} icon="Check" compact={compact} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.status(sheetItem, "done")} />
-              ) : null}
-              {compactSession ? (
-                <Button theme={theme} label={compactSession.label} icon={compactSession.icon} compact={compact} onPress={compactActionPress(compactSession.id) ?? (() => undefined)} />
-              ) : null}
-            </View>
-          ) : null}
+            );
+            return (
+              <View testID="compact-detail-footer" style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
+                {hasThreeFooterActions ? (
+                  <View testID="compact-detail-footer-primary-row" style={{ flexDirection: "row", flexBasis: "100%", minWidth: 0 }}>{primaryButton}</View>
+                ) : primaryButton}
+                {showCompactDone ? (
+                  <Button theme={theme} label={t("library.archiveDone")} icon="Check" compact={compact} grow={hasThreeFooterActions} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.status(sheetItem, "done")} />
+                ) : null}
+                {compactSession ? (
+                  <Button theme={theme} label={compactSession.label} icon={compactSession.icon} compact={compact} grow={hasThreeFooterActions} onPress={compactActionPress(compactSession.id) ?? (() => undefined)} />
+                ) : null}
+              </View>
+            );
+          })() : null}
         </View>
       ) : (
         <>
@@ -937,9 +943,16 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
         { key: "restore", label: t("detail.restore"), icon: "RotateCcw", onPress: () => actions.restore(sheetItem) },
         { key: "purge", label: t("detail.purge"), icon: "Trash2", tone: "danger" as const, divider: true, onPress: () => setPurgeItem(sheetItem) },
       ] : [
+        ...(compact ? [
+          { key: "pin", label: sheetItem.pinned ? t("detail.unpin") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(sheetItem, { pinned: !sheetItem.pinned }) },
+          { key: "priority", label: sheetItem.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(sheetItem, { priority: sheetItem.priority === "high" ? "normal" : "high" }) },
+        ] : []),
         ...(isWorkItem(sheetItem) ? [
           { key: "subtask", label: t("treeView.addSubtask"), icon: "Plus", onPress: () => createSubtask(sheetItem) },
           { key: "reparent", label: t("reparent.action"), icon: "GitBranch", onPress: () => setReparentMenuTarget(sheetItem) },
+        ] : []),
+        ...(sheetItem.kind === "task" ? [
+          { key: "new-design", label: t("detail.newDesign"), icon: "Palette", onPress: () => openDesignCreate([sheetItem.title, sheetItem.body].filter(Boolean).join("\n\n")) },
         ] : []),
         ...(sheetItem.parentId ? [{ key: "promote", label: t("treeView.promote"), icon: "ArrowLeftToLine", onPress: () => void promoteItem(sheetItem) }] : []),
         ...(pools.length > 0 || effectiveItemPoolId(sheetItem) !== null ? [{ key: "move", label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([sheetItem]) }] : []),

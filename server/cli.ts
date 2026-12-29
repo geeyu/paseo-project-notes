@@ -37,34 +37,17 @@ import {
   ADMIN_COMMANDS, adminSubcommandUsage, adminUsage, registerAdminCommands, runAdminCli,
   type CliSubcommandSpec,
 } from "./cli-admin";
+import {
+  CliError,
+  type BoardWorkspace,
+  type CliDeps,
+  type ParsedArgs,
+  type ReportCliDeps,
+} from "./cli-admin/formatters";
 
-export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
+export { CliError };
+export type { BoardWorkspace, CliDeps, ParsedArgs, ReportCliDeps };
 class CwdProjectUnmatchedError extends CliError { constructor(message: string) { super(message); } }
-
-export interface ReportCliDeps {
-  /** 数据根，默认 `$PASEO_HOME/plugin-data/paseo-project-notes`。 */
-  root?: string;
-  /** 测试用：替代真实的子进程启动，返回实际监听的 host/port。 */
-  ensureHub?: (options: { root: string; host: string; port?: number }) => Promise<{ host: string; port: number; reused?: boolean }>;
-  stopHub?: (root: string) => Promise<void>;
-}
-
-export interface CliDeps {
-  store: BoardStore;
-  /** Paseo 项目列表（不含随手记）。 */
-  loadProjects: () => Promise<BoardProject[]>;
-  /** Paseo 的持久工作区归属；命令行无需连接 daemon。 */
-  loadWorkspaces?: () => Promise<BoardWorkspace[]>;
-  stdout: (text: string) => void;
-  /** Standard input as text, refused once it passes `maxBytes`. */
-  readStdin: (maxBytes: number) => Promise<string>;
-  cwd: string;
-  env: Record<string, string | undefined>;
-  /** report 子命令的测试注入点；生产不传。 */
-  report?: ReportCliDeps;
-}
-
-export interface BoardWorkspace { workspaceId?: string; projectId: string | null; cwd: string }
 
 const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.inbox"), path: "" });
 /** UTF-8 takes at most 3 bytes per UTF-16 unit, so a larger body file or stdin can never pass the body limit. */
@@ -134,14 +117,6 @@ const LEGACY_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
     ],
   },
 ];
-
-export interface ParsedArgs {
-  command: string;
-  positionals: string[];
-  values: Map<string, string>;
-  multiValues: Map<string, string[]>;
-  flags: Set<string>;
-}
 
 interface CommandMeta {
   valueOptions: Set<string>;

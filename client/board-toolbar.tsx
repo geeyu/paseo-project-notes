@@ -82,6 +82,8 @@ export interface BoardToolbarProps {
   createDisabled: boolean;
   onCreate: () => void;
   onOpenMore: () => void;
+  boardLayout?: boolean;
+  onChangeBoardLayout?: (board: boolean) => void;
 }
 
 /**
@@ -120,6 +122,8 @@ export function BoardToolbar({
   createDisabled,
   onCreate,
   onOpenMore,
+  boardLayout,
+  onChangeBoardLayout,
 }: BoardToolbarProps) {
   const { colors } = theme;
   const searchField = <SearchField theme={theme} value={search} onChangeText={onChangeSearch} placeholder={searchPlaceholder} />;
@@ -239,7 +243,7 @@ export function BoardToolbar({
       testID="instant-start-space"
       label={t("cockpit.instantStartSpace")}
       icon="TerminalSquare"
-      size="sm"
+      size="md"
       variant={isSpacesView ? "primary" : "secondary"}
       busy={startingSpace}
       onPress={onStartSpace}
@@ -251,11 +255,60 @@ export function BoardToolbar({
       theme={theme}
       label={createLabel}
       icon="Plus"
+      size="md"
       variant="primary"
       disabled={createDisabled}
       onPress={onCreate}
     />
   );
+
+  const boardLayoutToggle = view === "board" && onChangeBoardLayout ? (
+    <View
+      testID="board-layout-toggle"
+      accessibilityRole="tablist"
+      accessibilityLabel={t("boardShell.viewLabel")}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        flexShrink: 0,
+        padding: 2,
+        gap: 2,
+        minHeight: control.md,
+        borderRadius: radius.md,
+        backgroundColor: colors.surface2,
+      }}
+    >
+      {([
+        { value: true, icon: "Columns3", label: t("boardShell.viewBoard") },
+        { value: false, icon: "List", label: t("boardShell.viewList") },
+      ] as const).map(option => {
+        const selected = Boolean(boardLayout) === option.value;
+        return (
+          <Pressable
+            key={option.label}
+            accessibilityRole="tab"
+            accessibilityLabel={option.label}
+            accessibilityState={{ selected }}
+            aria-selected={selected}
+            onPress={() => onChangeBoardLayout(option.value)}
+            hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+            style={state => ({
+              width: control.sm,
+              height: control.sm,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.sm,
+              backgroundColor: selected ? colors.surface0 : hoverable(state).hovered ? colors.surface1 : "transparent",
+              borderWidth: selected ? hairline : 0,
+              borderColor: colors.border,
+            })}
+          >
+            <Icon name={option.icon} size={iconSize.md} color={selected ? colors.foreground : colors.foregroundMuted} />
+          </Pressable>
+        );
+      })}
+    </View>
+  ) : null;
 
   return (
     <Toolbar
@@ -273,6 +326,7 @@ export function BoardToolbar({
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, flexShrink: 0, marginLeft: "auto" as never }}>
         {promptLibraryButton}
+        {boardLayoutToggle}
         {isSpacesView ? null : filterButton}
         {view === "designs" || isSpacesView ? null : (
           <IconButton
@@ -311,6 +365,8 @@ export interface BoardFilterBarProps {
   onToggleNeedsOnly: () => void;
   onUpdateFilters: (patch: Partial<NotesFilters>) => void;
   onResetFilters: () => void;
+  boardFlatMode?: boolean;
+  onToggleBoardFlatMode?: () => void;
 }
 
 /** Collapsible filter strip: horizontally scrollable rows on phones, clean wrapped rows on desktop. */
@@ -331,6 +387,8 @@ export function BoardFilterBar({
   onToggleNeedsOnly,
   onUpdateFilters,
   onResetFilters,
+  boardFlatMode,
+  onToggleBoardFlatMode,
 }: BoardFilterBarProps) {
   if (!open || isSpacesView) return null;
   const { colors } = theme;
@@ -409,6 +467,18 @@ export function BoardFilterBar({
         onPress={() => onUpdateFilters({ priority: filters.priority === "high" ? "all" : "high" })}
         testID="filter-priority-high"
       />
+      {view === "board" && onToggleBoardFlatMode ? (
+        <Chip
+          theme={theme}
+          compact={compact}
+          label={t("board.boardModeFlat")}
+          icon="ListTree"
+          tone="accent"
+          selected={Boolean(boardFlatMode)}
+          onPress={onToggleBoardFlatMode}
+          testID="filter-include-subtasks"
+        />
+      ) : null}
       {filterActive ? clearChip : null}
     </>
   ) : view === "inbox" ? (
@@ -482,6 +552,8 @@ export function BoardActiveFilterBar({
   scopeActiveChip,
   activeFilters,
   onClearFilter,
+  flatModeActive = false,
+  onClearFlatMode,
   onResetAll,
 }: {
   theme: PluginTheme;
@@ -489,6 +561,8 @@ export function BoardActiveFilterBar({
   scopeActiveChip: { key: string; label: string; onRemove: () => void } | null;
   activeFilters: readonly { key: string; label: string; clear: Partial<NotesFilters> }[];
   onClearFilter: (clear: Partial<NotesFilters>) => void;
+  flatModeActive?: boolean;
+  onClearFlatMode?: () => void;
   onResetAll: () => void;
 }) {
   if (!visible) return null;
@@ -500,12 +574,15 @@ export function BoardActiveFilterBar({
       {activeFilters.map(entry => (
         <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => onClearFilter(entry.clear)} testID={`active-filter-${entry.key}`} />
       ))}
+      {flatModeActive && onClearFlatMode ? (
+        <Chip key="flat-mode" theme={theme} label={t("board.boardModeFlat")} selected onRemove={onClearFlatMode} testID="active-filter-subtasks" />
+      ) : null}
       <Chip theme={theme} label={t("filters.clearAll")} onPress={onResetAll} testID="quick-clear" />
     </ChipBar>
   );
 }
 
-/** Secondary mode bar for the Board view: hierarchy depth toggle + desktop board/list layout switcher. */
+/** Legacy secondary mode bar (kept exported for compatibility; hidden on mobile). */
 export function BoardModeSubBar({
   theme,
   compact,
@@ -523,7 +600,7 @@ export function BoardModeSubBar({
   boardLayout: boolean;
   onChangeBoardLayout: (board: boolean) => void;
 }) {
-  if (!visible) return null;
+  if (!visible || compact) return null;
   const { colors } = theme;
   return (
     <View

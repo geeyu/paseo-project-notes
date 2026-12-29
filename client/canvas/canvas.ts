@@ -683,12 +683,13 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
 
   async function selectDesign(next: string | null): Promise<void> {
     if (next === slug && design) return;
+    history.clear();
+    ink?.clear?.();
     slug = next;
     options.onSlugChange(next);
     design = null;
     comments = [];
     sentTweakVars.clear();
-    history.clear();
     clearBoards();
     viewportCtrl.resetForDesignSwitch();
     storyCtrl.resetForDesignSwitch();

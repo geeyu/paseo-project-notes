@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
+import { existsSync, type BigIntStats } from "node:fs";
 import { readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
+import PQueue from "p-queue";
 import {
   EMPTY_LINKS,
   isValidLinkEndpoints,
@@ -14,9 +15,19 @@ import {
   type LinkRole,
   type LinksFile,
 } from "../shared/links";
-import { atomicWriteJson, statKey } from "./atomic-io";
-import { withFileLock } from "./file-lock";
+import { statKey } from "./atomic-io";
 import { pluginDataRoot } from "./store";
+import {
+  getStateDocumentMeta,
+  migrateJsonDocumentIfNeeded,
+  openUnifiedDb,
+  readStateDocument,
+  readStateDocumentVersion,
+  setStateDocumentMeta,
+  unifiedDbPath,
+  withUnifiedTx,
+  writeStateDocument,
+} from "./unified-db";
 
 const cachedLinks = new LRUCache<string, { key: string; file: LinksFile; index: LinkIndex }>({ max: 32 });
 
@@ -47,52 +58,142 @@ export interface UpsertLinkInput {
   agentId?: string;
 }
 
+function isEnoent(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+
+function linksNamespaceFor(filePath: string): string {
+  const base = path.basename(filePath);
+  return base === "links.json" ? "links" : `links:${base}`;
+}
+
 /**
- * Cross-process locked first-class relation graph (`links.json`).
- * Decouples design/task/project/space/idea ownership from physical directory paths.
+ * First-class relation graph backed by unified SQLite WAL (`unified-state.sqlite`, namespace `links`),
+ * serialized in-process with `p-queue` (`concurrency: 1`) and lossless auto-migration from legacy `links.json`.
  */
 export class LinkStore {
   readonly file: string;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly rootDir: string;
+  private readonly namespace: string;
+  private readonly queue = new PQueue({ concurrency: 1 });
 
   constructor(options: { file?: string; env?: Record<string, string | undefined> } = {}) {
     this.file = path.resolve(options.file ?? linksFilePath(options.env));
+    this.rootDir = path.dirname(this.file);
+    this.namespace = linksNamespaceFor(this.file);
   }
 
-  private get lockFile(): string {
-    return `${this.file}.lock`;
+  private cacheKeyPrefix(): string {
+    return `${this.rootDir}\0${this.namespace}`;
+  }
+
+  private async statLegacyFile(): Promise<BigIntStats | null> {
+    try {
+      const info = await stat(this.file, { bigint: true });
+      return info.isFile() ? info : null;
+    } catch (error) {
+      if (isEnoent(error)) return null;
+      throw error;
+    }
+  }
+
+  private async importExternalJsonIfNeeded(quarantineCorrupt: boolean): Promise<void> {
+    const legacyInfo = await this.statLegacyFile();
+    if (!legacyInfo) return;
+
+    const db = openUnifiedDb(this.rootDir);
+    const existingVersion = readStateDocumentVersion(db, this.namespace);
+    if (!existingVersion) {
+      try {
+        await migrateJsonDocumentIfNeeded(
+          db,
+          this.namespace,
+          this.file,
+          raw => linksFileSchema.parse(raw),
+          { backupLegacy: true },
+        );
+        cachedLinks.delete(this.cacheKeyPrefix());
+        return;
+      } catch (error) {
+        if (isEnoent(error)) return;
+        if (quarantineCorrupt) {
+          await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+          cachedLinks.delete(this.cacheKeyPrefix());
+        }
+        return;
+      }
+    }
+
+    // If a hand-edited or externally written `links.json` appeared after migration, re-import it atomically.
+    const meta = getStateDocumentMeta(db, this.namespace);
+    const key = statKey(legacyInfo);
+    if (meta?.lastStatKey === key) return;
+    try {
+      const raw = await readFile(this.file, "utf8");
+      const parsed = linksFileSchema.parse(JSON.parse(raw));
+      const nowIso = new Date().toISOString();
+      const updated = withUnifiedTx(db, () => {
+        if (getStateDocumentMeta(db, this.namespace)?.lastStatKey === key) return false;
+        writeStateDocument(db, this.namespace, parsed, { updatedAt: nowIso });
+        setStateDocumentMeta(db, this.namespace, this.file, key, nowIso);
+        return true;
+      });
+      if (updated) cachedLinks.delete(this.cacheKeyPrefix());
+    } catch (error) {
+      if (isEnoent(error)) return;
+      if (quarantineCorrupt) {
+        await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+        cachedLinks.delete(this.cacheKeyPrefix());
+      }
+    }
   }
 
   private async loadCached(): Promise<{ file: LinksFile; index: LinkIndex }> {
-    let info: BigIntStats;
-    try {
-      info = await stat(this.file, { bigint: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        const cached = cachedLinks.get(this.file);
-        if (cached?.key === "missing") return cached;
-        const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-        cachedLinks.set(this.file, entry);
-        return entry;
-      }
-      throw error;
-    }
-    if (!info.isFile()) {
+    const cacheId = this.cacheKeyPrefix();
+    const dbExists = existsSync(unifiedDbPath(this.rootDir));
+    const legacyInfo = await this.statLegacyFile();
+
+    if (!dbExists && !legacyInfo) {
+      const cached = cachedLinks.get(cacheId);
+      if (cached?.key === "missing") return cached;
       const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-      cachedLinks.set(this.file, entry);
+      cachedLinks.set(cacheId, entry);
       return entry;
     }
-    const key = statKey(info);
-    const cached = cachedLinks.get(this.file);
-    if (cached?.key === key) return cached;
-    const raw = await readFile(this.file, "utf8");
+
+    if (legacyInfo) {
+      await this.importExternalJsonIfNeeded(false);
+    }
+
+    if (!existsSync(unifiedDbPath(this.rootDir))) {
+      return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+    }
+
+    const db = openUnifiedDb(this.rootDir);
+    const meta = readStateDocumentVersion(db, this.namespace);
+    if (!meta) {
+      const entry = { key: "empty", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      cachedLinks.set(cacheId, entry);
+      return entry;
+    }
+
+    const versionKey = `v${meta.version}:${meta.updatedAt}`;
+    const cached = cachedLinks.get(cacheId);
+    if (cached?.key === versionKey) return cached;
+
+    const doc = readStateDocument<unknown>(db, this.namespace);
+    if (!doc) {
+      const entry = { key: "empty", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      cachedLinks.set(cacheId, entry);
+      return entry;
+    }
     try {
-      const parsed = linksFileSchema.parse(JSON.parse(raw));
-      const entry = { key, file: parsed, index: buildLinkIndex(parsed) };
-      cachedLinks.set(this.file, entry);
+      const parsed = linksFileSchema.parse(doc.payload);
+      const entry = { key: `v${doc.version}:${doc.updatedAt}`, file: parsed, index: buildLinkIndex(parsed) };
+      cachedLinks.set(cacheId, entry);
       return entry;
     } catch {
-      cachedLinks.delete(this.file);
+      cachedLinks.delete(cacheId);
       return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
     }
   }
@@ -102,46 +203,39 @@ export class LinkStore {
     return structuredClone(loaded.file);
   }
 
-  private async readLocked(): Promise<LinksFile> {
-    let raw: string;
+  private readFromDbLocked(): LinksFile {
+    const db = openUnifiedDb(this.rootDir);
+    const doc = readStateDocument<unknown>(db, this.namespace);
+    if (!doc) return structuredClone(EMPTY_LINKS);
     try {
-      raw = await readFile(this.file, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(EMPTY_LINKS);
-      throw error;
-    }
-    try {
-      return linksFileSchema.parse(JSON.parse(raw));
+      return linksFileSchema.parse(doc.payload);
     } catch {
-      await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
-      cachedLinks.delete(this.file);
       return structuredClone(EMPTY_LINKS);
     }
   }
 
   private mutate<T>(fn: (file: LinksFile, nowIso: string) => { changed: boolean; result: T }): Promise<T> {
-    const run = this.queue.catch(() => undefined).then(() =>
-      withFileLock(this.lockFile, async owned => {
-        const current = await this.readLocked();
+    return this.queue.add(async () => {
+      await this.importExternalJsonIfNeeded(true);
+      const db = openUnifiedDb(this.rootDir);
+      return withUnifiedTx(db, () => {
+        const current = this.readFromDbLocked();
         const nowIso = new Date().toISOString();
         const { changed, result } = fn(current, nowIso);
         if (changed) {
           current.revision += 1;
           current.updatedAt = nowIso;
           const validated = linksFileSchema.parse(current);
-          await atomicWriteJson(this.file, validated, { beforeRename: owned });
-          const info = await stat(this.file, { bigint: true }).catch(() => null);
-          if (info?.isFile()) {
-            cachedLinks.set(this.file, { key: statKey(info), file: validated, index: buildLinkIndex(validated) });
-          } else {
-            cachedLinks.delete(this.file);
-          }
+          const written = writeStateDocument(db, this.namespace, validated, { updatedAt: nowIso });
+          cachedLinks.set(this.cacheKeyPrefix(), {
+            key: `v${written.version}:${written.updatedAt}`,
+            file: validated,
+            index: buildLinkIndex(validated),
+          });
         }
         return result;
-      }),
-    );
-    this.queue = run;
-    return run;
+      });
+    });
   }
 
   async list(filter: LinkFilter = {}): Promise<LinkEdge[]> {
@@ -428,7 +522,7 @@ export class LinkStore {
   }
 
   /**
-   * Convenience query helpers cached by `statKey` so repeated reads on unchanged `links.json` are O(1).
+   * Convenience query helpers cached by SQLite document version so repeated reads on unchanged state are O(1).
    * Treat the returned `LinkIndex` as a readonly view (do not mutate its maps).
    */
   async snapshotIndex(): Promise<LinkIndex> {

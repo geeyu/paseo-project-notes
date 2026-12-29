@@ -2,6 +2,11 @@ import { createContext, createElement, useCallback, useContext, useMemo, useSync
 import { workTypeOf } from "../shared/organize";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
+import {
+  createWorkbenchStore,
+  type WorkbenchState,
+  type WorkbenchStateStore,
+} from "./workbench-state";
 
 /** The one shared filter state of the board, list and search results. */
 export interface NotesFilters {
@@ -102,30 +107,56 @@ export interface NotesUiStore {
   setSearch(value: string): void;
 }
 
-/**
- * Pure in-memory session store for ephemeral search / kind / trash state (compatible with `preview/index.jsx` and legacy callers).
- * Persisted workbench filters live exclusively in `WorkbenchStateStore` (`client/workbench-state.ts`).
- */
-export function createNotesUiStore(): NotesUiStore {
-  let state: NotesUiState = { filters: defaultNotesFilters(), search: "" };
-  const listeners = new Set<() => void>();
-  const emit = (next: NotesUiState) => { state = next; for (const listener of listeners) listener(); };
+function projectNotesUiState(wb: WorkbenchState): NotesUiState {
   return {
-    getState: () => state,
-    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    setFilters(patch) {
-      const next = { ...state.filters, ...patch };
-      if (
-        next.kind === state.filters.kind
-        && next.poolId === state.filters.poolId
-        && next.workType === state.filters.workType
-        && next.priority === state.filters.priority
-        && next.includeTrash === state.filters.includeTrash
-      ) return;
-      emit({ ...state, filters: next });
+    filters: {
+      kind: wb.kind,
+      poolId: wb.poolId,
+      workType: wb.workType ?? "all",
+      priority: wb.priority ?? "all",
+      includeTrash: wb.includeTrash,
     },
-    clearFilters() { emit({ ...state, filters: defaultNotesFilters() }); },
-    setSearch(value) { if (value !== state.search) emit({ ...state, search: value }); },
+    search: wb.search,
+  };
+}
+
+/**
+ * Thin `NotesUiStore` adapter backed by the unified `WorkbenchStateStore` engine in `client/workbench-state.ts`.
+ * When called without an explicit backing store, creates a pure in-memory session workbench store (`persist: false`)
+ * so legacy callers and `preview/index.jsx` share one state engine without touching persisted per-host preferences.
+ */
+export function createNotesUiStore(backing?: WorkbenchStateStore): NotesUiStore {
+  const workbench = backing ?? createWorkbenchStore("__notes-ui__", undefined, { persist: false });
+  let cachedWb = workbench.getState();
+  let cachedSnapshot = projectNotesUiState(cachedWb);
+
+  const getState = (): NotesUiState => {
+    const nextWb = workbench.getState();
+    if (nextWb !== cachedWb) {
+      cachedWb = nextWb;
+      cachedSnapshot = projectNotesUiState(nextWb);
+    }
+    return cachedSnapshot;
+  };
+
+  return {
+    getState,
+    subscribe: workbench.subscribe,
+    setFilters(patch) {
+      const next: Partial<WorkbenchState> = {};
+      if (patch.kind !== undefined) next.kind = patch.kind;
+      if (patch.poolId !== undefined) next.poolId = patch.poolId;
+      if (patch.workType !== undefined) next.workType = patch.workType === "all" ? null : patch.workType;
+      if (patch.priority !== undefined) next.priority = patch.priority === "all" ? null : patch.priority;
+      if (patch.includeTrash !== undefined) next.includeTrash = patch.includeTrash;
+      workbench.patch(next);
+    },
+    clearFilters() {
+      workbench.resetFilters();
+    },
+    setSearch(value) {
+      workbench.setSearch(value);
+    },
   };
 }
 
@@ -166,8 +197,10 @@ export {
   defaultWorkbenchState,
   getWorkbenchStore,
   normalizeWorkbenchView,
+  useOptionalWorkbenchStore,
   useWorkbenchState,
   workbenchStorageKey,
+  type CreateWorkbenchStoreOptions,
   type WorkbenchBoardLayout,
   type WorkbenchState,
   type WorkbenchStateStore,
