@@ -1,10 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { effectiveDesignArchetype, type Anchor, type Comment, type CommentStatus } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
 import type { LinkTitle, Picked, Pin } from "../../shared/canvas/runtime-protocol";
 import { groupArtboardsByStage, pendingChangeOf } from "../../shared/canvas/view";
+import { fontSize, radius } from "../kit";
+import { hasWebDocument, isWeb } from "../platform/capabilities";
+import { useOptionalCanvasUi } from "./canvas-context";
 import {
   DesktopPresentHeader,
   PresentBackToTopButton,
@@ -15,7 +18,6 @@ import {
   type PresentSlide,
   type ViewportPreset,
 } from "./desktop-present-chrome";
-import { FONT } from "./desktop-report";
 import { DiagramLightbox } from "./diagram-lightbox";
 import { PresentCommentPopover, type PresentPopover } from "./present-popover";
 import { type PresentTranslate, type ScreenBox, type SlideFrameBridge } from "./present-slide";
@@ -113,10 +115,10 @@ function IsolatedPresentPopover({
   }, [popover]);
 
   useEffect(() => {
-    if (Platform?.OS !== "web") return;
+    if (!isWeb()) return;
     if (popover && (popover.kind === "new" || popover.editing)) {
-      const id = window.setTimeout(() => textareaRef.current?.focus(), 0);
-      return () => window.clearTimeout(id);
+      const id = setTimeout(() => textareaRef.current?.focus(), 0);
+      return () => clearTimeout(id);
     }
   }, [popover]);
 
@@ -189,6 +191,8 @@ export function DesktopPresent({
   registerStageEscape,
   onOpenCommandPalette,
 }: DesktopPresentProps) {
+  const uiCtx = useOptionalCanvasUi();
+  const handleTopEscape = uiCtx?.desktop?.handleTopEscape;
   const { colors } = theme;
   const muted = colors.foregroundMuted;
   const canAnnotate = !readOnly && Boolean(onAddComment);
@@ -323,7 +327,7 @@ export function DesktopPresent({
 
   // Windowed viewport lazy-mounting: keep iframes mounted only for visible slides plus +/-2 neighbors.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof IntersectionObserver !== "function" || slides.length === 0) {
+    if (!isWeb() || typeof IntersectionObserver !== "function" || slides.length === 0) {
       setVisibleIndices(new Set());
       return;
     }
@@ -379,7 +383,7 @@ export function DesktopPresent({
     (artboardId: string) => {
       const idx = slideIndexById.get(artboardId);
       if (idx !== undefined) setAnchorIndex(idx);
-      if (Platform?.OS !== "web") return;
+      if (!isWeb()) return;
       const node = cardRefs.current.get(artboardId);
       if (!node || typeof node.scrollIntoView !== "function") return;
       suppressSpyUntil.current = Date.now() + 650;
@@ -401,7 +405,7 @@ export function DesktopPresent({
   }, [focusArtboardId, focusSeq, scrollToSlide]);
 
   useEffect(() => {
-    if (Platform?.OS !== "web" || !onActiveArtboardChange || slides.length === 0) return;
+    if (!isWeb() || !onActiveArtboardChange || slides.length === 0) return;
     const container = scrollRef.current;
     if (!container) return;
     let raf = 0;
@@ -451,7 +455,6 @@ export function DesktopPresent({
     lightboxOpen: lightboxIndex !== null,
     popoverOpen: popover !== null,
     presentTool,
-    hasHostEscape: Boolean(registerStageEscape),
     spaceDragRef,
     onClosePopover: closePopover,
     onExitAnnotate: () => setPresentTool("preview"),
@@ -519,14 +522,7 @@ export function DesktopPresent({
         return;
       }
       if (key === "Escape") {
-        if (
-          typeof document !== "undefined" &&
-          typeof KeyboardEvent === "function" &&
-          document.querySelector?.('[data-testid="topbar-menu-backdrop"], [data-testid="command-palette"], [data-testid="confirm-backdrop"]')
-        ) {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-          return;
-        }
+        if (handleTopEscape?.()) return;
         if (lightboxIndex !== null) setLightboxIndex(null);
         else if (popover) closePopover();
         else if (presentTool === "comment") setPresentTool("preview");
@@ -536,7 +532,7 @@ export function DesktopPresent({
         stepSlide(1);
       }
     },
-    [closePopover, lightboxIndex, onOpenCommandPalette, popover, presentTool, stepSlide],
+    [closePopover, handleTopEscape, lightboxIndex, onOpenCommandPalette, popover, presentTool, stepSlide],
   );
 
   const handleStepPick = useCallback(
@@ -649,13 +645,13 @@ export function DesktopPresent({
           style={{
             padding: 40,
             alignItems: "center",
-            borderRadius: 12,
+            borderRadius: radius.lg,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface1,
           }}
         >
-          <Text style={{ color: muted, fontSize: FONT.small }}>{t("overviewNoStages")}</Text>
+          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("overviewNoStages")}</Text>
         </View>
       ) : (
         slides.map((slide) => {
@@ -689,7 +685,7 @@ export function DesktopPresent({
               onKey={handleSlideKey}
             />
           );
-          if (Platform?.OS === "web" && typeof document !== "undefined") {
+          if (hasWebDocument()) {
             return createElement(
               "div",
               {
@@ -750,7 +746,7 @@ export function DesktopPresent({
       />
     ) : null;
 
-  if (Platform?.OS === "web" && typeof document !== "undefined") {
+  if (hasWebDocument()) {
     return createElement(
       "div",
       {

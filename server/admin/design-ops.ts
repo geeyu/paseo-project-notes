@@ -6,7 +6,6 @@ import {
   adminDesignCreateInputSchema,
   adminDesignMutateInputSchema,
   adminDesignShareInputSchema,
-  adminDesignTransitionInputSchema,
   type AdminDesignCheckInput,
   type AdminDesignCreateInput,
   type AdminDesignMutateInput,
@@ -41,11 +40,11 @@ import { renameLibraryDesign, updateDesignMeta } from "../design-library";
 import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
 import { generateDesignKey } from "../links";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "../report";
+import { DesignWorkflowService } from "../services/design-workflow-service";
 import {
   AdminError,
   assertWritableActor,
   designsRoot,
-  isShortUuidPrefix,
   resolveDesign,
   resolveTaskId,
   triggerTaskStatsSync,
@@ -507,91 +506,14 @@ export async function checkDesign(runtime: AdminRuntime, raw: AdminDesignCheckIn
 // ---- 11. design_transition ---------------------------------------------------------
 
 export async function transitionDesign(runtime: AdminRuntime, raw: AdminDesignTransitionInput, ctx: AdminContext = {}) {
-  assertWritableActor(ctx, "designs");
-  const input = adminDesignTransitionInputSchema.parse(raw);
-  const resolved = await resolveDesign(runtime, input.designId, ctx);
-  const ts = runtime.now();
-  const nowIso = new Date(ts).toISOString();
-
-  let resolvedTaskId = input.taskId;
-  if (resolvedTaskId && isShortUuidPrefix(resolvedTaskId)) {
-    const hit = await resolveTaskId(runtime.boards, resolvedTaskId, { includeDeleted: false }).catch(err => {
-      if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
-      return null;
-    });
-    if (hit) resolvedTaskId = hit.item.id;
-  }
-
-  if (input.action === "submit_review") {
-    const workflow = await canvasStore.submitReview(resolved.dir, resolved.slug, nowIso, resolved.key, runtime.env);
-    const snap = await canvasStore.captureRevisionSnapshot(resolved.dir, resolved.slug, { trigger: "review", now: ts }, resolved.key, runtime.env).catch(() => null);
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, state: workflow.state, workflow, ...(snap ? { revisionSnapshotId: snap.id } : {}) };
-  }
-  if (input.action === "start_revision") {
-    const workflow = await canvasStore.startRevision(resolved.dir, resolved.slug, input.reason, nowIso, resolved.key, runtime.env);
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, state: workflow.state, workflow };
-  }
-  if (input.action === "start_implementing") {
-    const res = await canvasStore.reconcileDesignWorkflow(
-      resolved.dir,
-      resolved.slug,
-      {
-        targetState: "implementing",
-        actor: "agent",
-        reason: input.reason || input.summary || "Started implementation",
-        evidence: {
-          ...(input.commit ? { commit: input.commit } : {}),
-          ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
-        },
-        ...(input.force ? { force: true } : {}),
-      },
-      nowIso,
-      resolved.key,
-      runtime.env,
-    );
-    if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "implementing") {
-      throw new AdminError("FORBIDDEN_AGENT_ACTION", `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`);
-    }
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow };
-  }
-  if (input.action === "mark_delivered") {
-    const res = await canvasStore.reconcileDesignWorkflow(
-      resolved.dir,
-      resolved.slug,
-      {
-        targetState: "delivered",
-        actor: "agent",
-        reason: input.summary || input.reason || "Design implemented and verified",
-        evidence: {
-          ...(input.commit ? { commit: input.commit } : {}),
-          ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
-        },
-        delivery: {
-          ...(input.commit ? { commit: input.commit } : {}),
-          ...(input.branch ? { branch: input.branch } : {}),
-          ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
-          summary: input.summary || input.reason || "Design implemented and delivered",
-        },
-        convergeRemainingOpen: input.convergeOpenDecisions !== false,
-        ...(input.force ? { force: true } : {}),
-      },
-      nowIso,
-      resolved.key,
-      runtime.env,
-    );
-    if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "delivered") {
-      throw new AdminError("FORBIDDEN_AGENT_ACTION", `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`);
-    }
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow, settledDecisionIds: res.settledDecisionIds };
-  }
-  const archived = input.action === "archive";
-  const meta = await updateDesignMeta(resolved.key, resolved.slug, { archived }, runtime.env);
-  await notifyDesignChanged(runtime, resolved.designId, ctx);
-  return { designId: resolved.designId, archived: Boolean(meta.archived) };
+  const workflowService = new DesignWorkflowService({
+    links: runtime.links,
+    stateBus: runtime.stateBus,
+    outbox: runtime.outbox,
+    env: runtime.env,
+    onHostObserved: runtime.onHostObserved,
+  });
+  return workflowService.transitionAdminDesign(runtime, raw, ctx);
 }
 
 // ---- 12. design_share --------------------------------------------------------------

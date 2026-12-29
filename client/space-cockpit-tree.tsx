@@ -3,7 +3,7 @@ import type { PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { basename, type FileReference } from "../shared/files";
 import { t as translateKey } from "../shared/i18n";
@@ -14,6 +14,7 @@ import { t } from "../shared/text";
 import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tree";
 import { designStatusBadge } from "./design";
 import { FilePreviewDialog } from "./files";
+import { isWeb } from "./platform/capabilities";
 import {
   Badge,
   Button,
@@ -260,7 +261,7 @@ export function SpaceDetailView({
           }}
         >
           <Icon name="Folder" size={iconSize.md} color={currentPoolName ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-          <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 200), color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
+          <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 200), color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
             {currentPoolName ?? t("cockpit.projectUnassigned")}
           </Text>
           <Icon name={poolMenuOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.sm} color={colors.foregroundMuted} />
@@ -555,7 +556,7 @@ export function SpaceDetailView({
                                     }}
                                   >
                                     <Icon name="Palette" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
-                                    <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
+                                    <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
                                   </Pressable>
                                 );
                               })}

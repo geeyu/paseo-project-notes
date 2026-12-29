@@ -4,10 +4,11 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { designStatusRpc, type DesignStatus } from "../shared/launch";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { NO_WRAP_LABEL, cardElevation, clampedPillLabel, fontSize, hairline, hoverable, iconSize, radius, space, toneColor, type Tone } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { queryKeys } from "./queries/keys";
 import { useForeground } from "./use-foreground";
 
@@ -140,7 +141,7 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
     <Icon name="Palette" size={iconSize.sm} color={color} />
     {badge
       ? <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>
-      : <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(220), color, fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>}
+      : <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(220), color, fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>}
     {archived ? <Text testID="design-archived" style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, opacity: 0.85 }}>{t("designs.archived")}</Text> : null}
     {onOpen ? <Icon name="ArrowUpRight" size={iconSize.sm} color={color} /> : null}
   </>;

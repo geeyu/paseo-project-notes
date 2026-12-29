@@ -2,8 +2,8 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { CANVAS_FILE } from "../../shared/canvas/design";
-import { designLibraryRoot } from "../design-library";
-import { withTimeout } from "../timeout";
+import { designLibraryRoot } from "../design-library/paths";
+import { paseoHostGateway } from "../paseo-host-gateway";
 import { designKeyFor, isValidDesignKey } from "./paths";
 
 /** The label paseo-project-notes puts on the agents it launches for a note. */
@@ -49,64 +49,26 @@ export async function agentLabels(
 ): Promise<Record<string, string>> {
   if (!paseo) return {};
   const cleanAgentId = typeof agentId === "string" ? agentId.trim() : "";
-  const agents = (paseo as unknown as {
-    agents?: {
-      ref?: (id: string) => {
-        refresh?: () => Promise<unknown> | unknown;
-        get?: () => Promise<unknown> | unknown;
-        current?: () => unknown;
-      } | null | undefined;
-      list?: (options: unknown) => Promise<{
-        entries?: Array<{ agent: { id: string; workspaceId?: string | null; labels?: Record<string, string> | null } }>;
-      }>;
-    };
-  }).agents;
+  if (!cleanAgentId) return {};
 
-  // Prefer direct `agents.ref(agentId).refresh()` so projectless agents omitted from plugin `agents.list()` still resolve labels.
-  if (cleanAgentId && typeof agents?.ref === "function") {
-    try {
-      const handle = agents.ref(cleanAgentId);
-      const read = typeof handle?.refresh === "function"
-        ? handle.refresh
-        : typeof handle?.get === "function"
-          ? handle.get
-          : null;
-      const res = read
-        ? await withTimeout(Promise.resolve(read.call(handle)), 1_500).catch(() => null)
-        : (typeof handle?.current === "function" ? handle.current() : null);
-      if (res && typeof res === "object") {
-        const record = res as Record<string, unknown>;
-        const agent = (record.agent && typeof record.agent === "object" ? record.agent : record) as {
-          workspaceId?: string | null;
-          labels?: Record<string, unknown> | null;
-        };
-        if (!workspaceId || !agent.workspaceId || agent.workspaceId === workspaceId) {
-          if (agent.labels && typeof agent.labels === "object") {
-            const labels: Record<string, string> = {};
-            for (const [k, v] of Object.entries(agent.labels)) {
-              if (typeof v === "string") labels[k] = v;
-            }
-            return labels;
-          }
-        }
-      }
-    } catch {
-      // Direct refresh failed; fall back to agents.list({}) below.
-    }
+  // Prefer direct `agents.ref(agentId).refresh()` via PaseoHostGateway so projectless agents omitted from plugin `agents.list()` still resolve labels.
+  const direct = await paseoHostGateway.inspectAgent(paseo, cleanAgentId, {
+    timeoutMs: 1_500,
+    fallbackToList: false,
+  });
+  if (direct && (!workspaceId || !direct.workspaceId || direct.workspaceId === workspaceId) && direct.labels) {
+    return { ...direct.labels };
   }
 
-  if (!workspaceId || typeof agents?.list !== "function") return {};
-  try {
-    const result = await agents.list({});
-    for (const entry of result.entries ?? []) {
-      if (entry.agent.id !== cleanAgentId) continue;
-      if (entry.agent.workspaceId && entry.agent.workspaceId !== workspaceId) continue;
-      return { ...(entry.agent.labels ?? {}) };
-    }
-  } catch {
-    // The agent list is unavailable; fall back to the folder key.
-  }
-  return {};
+  if (!workspaceId) return {};
+  const listed = await paseoHostGateway.listAgents(paseo, {
+    includeArchived: true,
+    timeoutMs: 1_500,
+  });
+  const match = listed.agents.find(
+    entry => entry.id === cleanAgentId && (!entry.workspaceId || entry.workspaceId === workspaceId),
+  );
+  return match?.labels ? { ...match.labels } : {};
 }
 
 /** `note-<id>` from the labels of the agents in the workspace, only when they all agree. */

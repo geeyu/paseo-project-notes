@@ -1,8 +1,11 @@
 /**
- * Explicit Harel (1987) Statecharts for Task and Launch lifecycles.
+ * Explicit Harel (1987) Statecharts for Task, Launch, and Design lifecycles.
  * Pure TypeScript discriminated unions + immutable transition tables with zero runtime dependencies,
- * enforcing human-ownership guards (`userLockedStatus`) and eliminating scattered boolean checks.
+ * enforcing human-ownership guards (`userLockedStatus`, baseline locking) and eliminating scattered boolean checks.
  */
+import type { DesignLifecycleState } from "../shared/canvas/design";
+
+export type { DesignLifecycleState };
 
 // ---------------------------------------------------------------------------
 // 1. Task Lifecycle Statechart
@@ -291,25 +294,91 @@ export function canTransitionLaunch(
 }
 
 export type LaunchStateTransitionResult =
-  | { allowed: true; from: LaunchLifecycleState; to: LaunchLifecycleState }
   | {
+      ok: true;
+      allowed: true;
+      from: LaunchLifecycleState;
+      to: LaunchLifecycleState;
+      next: LaunchLifecycleState;
+    }
+  | {
+      ok: false;
       allowed: false;
       from: LaunchLifecycleState;
       to: LaunchLifecycleState;
       reason: "terminal_state" | "invalid_transition";
     };
 
+export type LaunchStageTransitionResult =
+  | {
+      ok: true;
+      allowed: true;
+      from: LaunchJournalStage;
+      to: LaunchJournalStage;
+      next: LaunchJournalStage;
+    }
+  | {
+      ok: false;
+      allowed: false;
+      from: LaunchJournalStage;
+      to: LaunchJournalStage;
+      reason: "terminal_state" | "invalid_transition";
+    };
+
+const LAUNCH_LIFECYCLE_STATE_SET: ReadonlySet<string> = new Set(LAUNCH_LIFECYCLE_STATES);
+
+export function transitionLaunchState(
+  current: LaunchJournalStage,
+  next: LaunchJournalStage,
+  options?: { force?: boolean },
+): LaunchStageTransitionResult;
 export function transitionLaunchState(
   from: LaunchLifecycleState,
   to: LaunchLifecycleState,
-): LaunchStateTransitionResult {
-  if (isTerminalLaunchState(from)) {
-    return { allowed: false, from, to, reason: "terminal_state" };
+  options?: { force?: boolean },
+): LaunchStateTransitionResult;
+export function transitionLaunchState(
+  current: LaunchJournalStage | LaunchLifecycleState,
+  next: LaunchJournalStage | LaunchLifecycleState,
+  options?: { force?: boolean },
+): LaunchStageTransitionResult | LaunchStateTransitionResult {
+  if (options?.force === true) {
+    return { ok: true, allowed: true, from: current as never, to: next as never, next: next as never };
   }
-  if (!LAUNCH_TRANSITION_TABLE[from].includes(to)) {
-    return { allowed: false, from, to, reason: "invalid_transition" };
+
+  const currentIsStage = Object.prototype.hasOwnProperty.call(LAUNCH_STAGE_TRANSITION_TABLE, current);
+  const nextIsStage = Object.prototype.hasOwnProperty.call(LAUNCH_STAGE_TRANSITION_TABLE, next);
+  const currentIsLifecycle = LAUNCH_LIFECYCLE_STATE_SET.has(current);
+  const nextIsLifecycle = LAUNCH_LIFECYCLE_STATE_SET.has(next);
+
+  // Use the high-level lifecycle matrix whenever either endpoint is exclusively a LaunchLifecycleState.
+  if (currentIsLifecycle && nextIsLifecycle && (!currentIsStage || !nextIsStage)) {
+    const from = current as LaunchLifecycleState;
+    const to = next as LaunchLifecycleState;
+    if (isTerminalLaunchState(from)) {
+      return { ok: false, allowed: false, from, to, reason: "terminal_state" };
+    }
+    if (!LAUNCH_TRANSITION_TABLE[from].includes(to)) {
+      return { ok: false, allowed: false, from, to, reason: "invalid_transition" };
+    }
+    return { ok: true, allowed: true, from, to, next: to };
   }
-  return { allowed: true, from, to };
+
+  // Otherwise evaluate the persisted LaunchJournalStage matrix (and cross-check terminal lifecycle rules).
+  const from = current as LaunchJournalStage;
+  const to = next as LaunchJournalStage;
+  if (from === "started" || from === "rejected") {
+    return { ok: false, allowed: false, from, to, reason: "terminal_state" };
+  }
+  const allowedTargets = LAUNCH_STAGE_TRANSITION_TABLE[from];
+  if (!allowedTargets || !allowedTargets.includes(to)) {
+    return { ok: false, allowed: false, from, to, reason: "invalid_transition" };
+  }
+  // Cross-validate against LAUNCH_TRANSITION_TABLE when both endpoints overlap (`queued`, `rejected`).
+  if (currentIsLifecycle && nextIsLifecycle && !LAUNCH_TRANSITION_TABLE[from as LaunchLifecycleState].includes(to as LaunchLifecycleState)) {
+    return { ok: false, allowed: false, from, to, reason: "invalid_transition" };
+  }
+  return { ok: true, allowed: true, from, to, next: to };
 }
 
 // ---------------------------------------------------------------------------
@@ -423,4 +492,126 @@ export function isLifecycleManagedLaunch(record: {
   bound?: boolean;
 }): boolean {
   return record.stage === "started" && !record.bound;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Design Lifecycle Statechart
+// ---------------------------------------------------------------------------
+
+export const DESIGN_LIFECYCLE_STATES = [
+  "drafting",
+  "in_review",
+  "approved",
+  "implementing",
+  "delivered",
+  "revising",
+] as const;
+
+export type DesignTransitionActor = "user" | "agent" | "reconciler";
+
+export type DesignTransitionEvent =
+  | "SUBMIT_REVIEW"
+  | "APPROVE"
+  | "START_REVISION"
+  | "DISCARD_REVISION"
+  | "COMMENTS_SENT"
+  | "START_IMPLEMENTING"
+  | "MARK_DELIVERED"
+  | "UNDO_RECONCILE"
+  | "MANUAL_OVERRIDE";
+
+/** Immutable legal transition matrix for Design Canvas lifecycle states. */
+export const DESIGN_TRANSITION_TABLE: Readonly<
+  Record<DesignLifecycleState, readonly DesignLifecycleState[]>
+> = Object.freeze({
+  drafting: Object.freeze(["in_review", "approved", "implementing", "delivered"] as const),
+  in_review: Object.freeze(["drafting", "approved", "implementing", "delivered"] as const),
+  approved: Object.freeze(["revising", "implementing", "delivered"] as const),
+  implementing: Object.freeze(["approved", "delivered", "revising"] as const),
+  delivered: Object.freeze(["approved", "revising"] as const),
+  revising: Object.freeze(["approved", "implementing", "delivered"] as const),
+});
+
+export interface DesignTransitionOptions {
+  actor?: DesignTransitionActor;
+  hasBaseline?: boolean;
+  force?: boolean;
+}
+
+export type DesignTransitionResult =
+  | { ok: true; next: DesignLifecycleState }
+  | { ok: false; reason: string };
+
+/**
+ * Evaluates a Design lifecycle transition against `DESIGN_TRANSITION_TABLE` and hard invariants:
+ * - Entering `"approved"` from any non-approved state ALWAYS requires `hasBaseline: true` and `actor: "user"`
+ *   (cannot be bypassed even with `force: true` so baselines are never forged without a locked snapshot).
+ * - `actor: "reconciler"` may only advance to `"implementing"` or `"delivered"` (or remain on the same state).
+ * - Entering `"revising"` from `"approved"` requires `hasBaseline: true` unless `force: true`.
+ * - Non-forced transitions outside `DESIGN_TRANSITION_TABLE[current]` are rejected; `actor: "user"` with
+ *   `force: true` permits manual rollbacks/overrides to any non-`approved` state (or undo of a prior reconcile).
+ */
+export function transitionDesignState(
+  current: DesignLifecycleState,
+  target: DesignLifecycleState,
+  options: DesignTransitionOptions = {},
+): DesignTransitionResult {
+  const actor: DesignTransitionActor = options.actor ?? "user";
+  const hasBaseline = options.hasBaseline === true;
+  const force = options.force === true;
+
+  if (current === target) {
+    return { ok: true, next: current };
+  }
+
+  if (target === "approved") {
+    if (!hasBaseline) {
+      return {
+        ok: false,
+        reason: "Cannot transition design state to approved without locking a baseline snapshot; use approveDesign instead",
+      };
+    }
+    if (actor !== "user") {
+      return {
+        ok: false,
+        reason: `Actor "${actor}" cannot approve a design; only the user may lock or restore an approved baseline`,
+      };
+    }
+  }
+
+  if (actor === "reconciler" && target !== "implementing" && target !== "delivered") {
+    return {
+      ok: false,
+      reason: `Reconciler only allows transitioning design state to implementing or delivered, not ${target}`,
+    };
+  }
+
+  if (current === "approved" && target === "revising" && !hasBaseline && !force) {
+    return {
+      ok: false,
+      reason: "Cannot enter revising from approved without an active baseline",
+    };
+  }
+
+  if (force && actor === "user") {
+    return { ok: true, next: target };
+  }
+
+  const allowed = DESIGN_TRANSITION_TABLE[current];
+  if (!allowed || !allowed.includes(target)) {
+    return {
+      ok: false,
+      reason: `Invalid design state transition: ${current} -> ${target}`,
+    };
+  }
+
+  return { ok: true, next: target };
+}
+
+export function canTransitionDesign(
+  current: DesignLifecycleState,
+  target: DesignLifecycleState,
+  options?: DesignTransitionOptions,
+): boolean {
+  return transitionDesignState(current, target, options).ok;
 }

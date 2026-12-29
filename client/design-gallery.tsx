@@ -4,12 +4,13 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, useCallback, useMemo, useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report-schema";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { reportListRpc } from "../shared/report-rpc";
 import { reconcileNowRpc } from "../shared/reconcile";
 import { EmptyState, IconButton, NO_WRAP_LABEL, ProjectMark, Skeleton, Spacer, StatusDot, VirtualFlatList, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";
+import { webHoverProps } from "./platform/capabilities";
 import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 
 export type DesignGalleryStatus = "all" | "in_review" | "approved" | "implementing" | "delivered" | "revising" | "drafting" | "archived" | "report";
@@ -317,7 +318,7 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
     label={t("ui.moreTitle", { title })}
     onPress={() => onMore(design)}
   />;
-  const webHover = Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {};
+  const webHover = webHoverProps(setHovered);
 
   if (horizontal) {
     return <View {...webHover} style={[{

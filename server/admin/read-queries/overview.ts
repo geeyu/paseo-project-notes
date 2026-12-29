@@ -1,16 +1,15 @@
 import { pmOverviewInputSchema, type PmOverviewInput } from "../../../shared/admin-contract";
-import { resolvePoolDisplayName } from "../../../shared/display-labels";
-import { parseDesignRef } from "../../../shared/links";
+import { effectiveItemPoolId } from "../../../shared/display-labels";
 import { INBOX_PROJECT_ID, type BoardItem } from "../../../shared/schema";
 import { keyFromDirectory } from "../../canvas/paths";
-import { readDesignMeta, type DesignMeta } from "../../design-library";
 import { buildLinkIndex, type LinkSnapshotIndex } from "../../links";
+import { spaceContextProjection } from "../../projections/space-context-projection";
 import { listExportRecords, reportRoot } from "../../report";
 import {
   allItems,
+  designsRoot,
   isInboxIdeaNode,
   listEnrichedDesigns,
-  unifiedSpaceTaskIds,
   type AdminContext,
   type AdminRuntime,
   type EnrichedDesignRecord,
@@ -64,100 +63,77 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
 
   if (include.has("currentSpace")) {
     const cwdKey = ctx.cwd ? keyFromDirectory(ctx.cwd) : null;
-    const spaceTaskIds = workspaceId ? await unifiedSpaceTaskIds(runtime, index, workspaceId) : [];
-    const spaceTaskSet = new Set(spaceTaskIds);
-    const spaceDesignIds = new Set(workspaceId ? (index.designsBySpace.get(workspaceId) ?? []) : []);
-
-    let spaceTasks: BoardItem[];
-    if (needAllItems) {
-      spaceTasks = tasks.filter(t => spaceTaskSet.has(t.id));
-    } else if (spaceTaskSet.size === 0) {
-      spaceTasks = [];
-    } else if (typeof runtime.boards.getItemsByIds === "function") {
-      const fetched = await runtime.boards.getItemsByIds(spaceTaskSet, { includeDeleted: false }).catch(() => new Map());
-      spaceTasks = [...fetched.values()]
-        .map(entry => entry.item)
-        .filter((t: BoardItem) => t.deletedAt === null && t.kind === "task");
+    if (workspaceId) {
+      const spaceCtx = await spaceContextProjection.loadSpaceContext({
+        workspaceId,
+        cwd: ctx.cwd ?? null,
+        boards: runtime.boards,
+        linkIndex: index,
+        prefetchedTaxonomy: tax,
+        launches: runtime.launches,
+        ...(needAllItems ? { prefetchedItems: tasks } : {}),
+        includeTaskAncestors: false,
+        includeArchivedDesigns: false,
+        env: runtime.env,
+        root: designsRoot(runtime),
+      });
+      out.currentSpace = {
+        workspaceId,
+        projectId: spaceCtx.projectId,
+        projectName: spaceCtx.projectName,
+        cwdDesignKey: spaceCtx.cwdDesignKey,
+        linkedTasks: spaceCtx.tasks.map(t => ({
+          id: t.id,
+          parentId: t.parentId ?? null,
+          title: t.title,
+          status: t.status,
+          workType: t.workType ?? "requirement",
+          projectId: effectiveItemPoolId(t),
+          revision: t.revision,
+          ...(t.autoSummary ? { autoSummary: t.autoSummary } : {}),
+          ...(t.lastActor ? { lastActor: t.lastActor } : {}),
+          ...(t.origin ? { origin: t.origin } : {}),
+          ...(t.lockedFields?.length ? { lockedFields: t.lockedFields } : {}),
+          ...(t.snapshot ? { snapshot: t.snapshot } : {}),
+        })),
+        linkedDesigns: spaceCtx.designs.map(d => ({
+          designId: d.designId,
+          title: d.title,
+          archetype: d.archetype,
+          lifecycleState: d.lifecycleState,
+          openDecisions: d.openDecisions,
+          openComments: d.openComments,
+        })),
+      };
     } else {
-      const fallbackAll = await allItems(runtime);
-      spaceTasks = fallbackAll.filter(t => t.deletedAt === null && t.kind === "task" && spaceTaskSet.has(t.id));
-    }
-
-    let spaceDesigns: EnrichedDesignRecord[];
-    if (needAllDesigns) {
-      spaceDesigns = activeDesigns.filter(d =>
-        spaceDesignIds.has(d.designId)
-        || (cwdKey && d.key === cwdKey)
-        || d.taskIds.some(tid => spaceTaskSet.has(tid)),
-      );
-    } else {
-      const candidateKeys = new Set<string>();
-      for (const ref of spaceDesignIds) {
-        const parsed = parseDesignRef(ref);
-        if (parsed) candidateKeys.add(parsed.key);
-      }
-      if (cwdKey) candidateKeys.add(cwdKey);
-      for (const tid of spaceTaskIds) {
-        candidateKeys.add(`note-${tid}`);
-        for (const dl of index.designsByTask.get(tid) ?? []) {
-          const parsed = parseDesignRef(dl.designId);
-          if (parsed) candidateKeys.add(parsed.key);
-        }
-      }
-      if (spaceTaskSet.size > 0) {
-        const meta = await readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({}));
-        for (const [metaKey, entry] of Object.entries(meta)) {
-          if (entry.noteId && spaceTaskSet.has(entry.noteId)) {
-            const key = metaKey.split("/")[0];
-            if (key) candidateKeys.add(key);
-          }
-        }
-      }
-      const scoped = candidateKeys.size > 0
-        ? await listEnrichedDesigns(runtime, { keys: [...candidateKeys], items: spaceTasks, taxonomy: tax, linkIndex: index })
+      const cwdDesigns = cwdKey
+        ? (needAllDesigns
+            ? activeDesigns.filter(d => d.key === cwdKey)
+            : (await listEnrichedDesigns(runtime, { keys: [cwdKey], items: [], taxonomy: tax, linkIndex: index })).filter(d => !d.archived && d.key === cwdKey))
         : [];
-      spaceDesigns = scoped.filter(d =>
-        !d.archived && (
-          spaceDesignIds.has(d.designId)
-          || (cwdKey && d.key === cwdKey)
-          || d.taskIds.some(tid => spaceTaskSet.has(tid))
-        ),
-      );
+      out.currentSpace = {
+        workspaceId: null,
+        projectId: null,
+        projectName: null,
+        cwdDesignKey: cwdKey,
+        linkedTasks: [],
+        linkedDesigns: cwdDesigns.map(d => ({
+          designId: d.designId,
+          title: d.title,
+          archetype: d.archetype,
+          lifecycleState: d.lifecycleState,
+          openDecisions: d.openDecisions,
+          openComments: d.openComments,
+        })),
+      };
     }
-
-    const poolNames = new Map(tax.pools.map(p => [p.id, p.name]));
-    const spacePoolId = workspaceId ? (index.projectBySpace.get(workspaceId) ?? null) : null;
-    const spacePoolName = resolvePoolDisplayName(spacePoolId, { lookup: poolNames, fallback: null });
-    out.currentSpace = {
-      workspaceId,
-      projectId: spacePoolId,
-      projectName: spacePoolName,
-      cwdDesignKey: cwdKey,
-      linkedTasks: spaceTasks.map(t => ({
-        id: t.id,
-        parentId: t.parentId ?? null,
-        title: t.title,
-        status: t.status,
-        workType: t.workType ?? "requirement",
-        projectId: t.poolId ?? t.projectId,
-        revision: t.revision,
-        ...(t.autoSummary ? { autoSummary: t.autoSummary } : {}),
-        ...(t.lastActor ? { lastActor: t.lastActor } : {}),
-        ...(t.origin ? { origin: t.origin } : {}),
-        ...(t.lockedFields?.length ? { lockedFields: t.lockedFields } : {}),
-        ...(t.snapshot ? { snapshot: t.snapshot } : {}),
-      })),
-      linkedDesigns: spaceDesigns.map(d => ({
-        designId: d.designId, title: d.title, archetype: d.archetype, lifecycleState: d.lifecycleState,
-        openDecisions: d.openDecisions, openComments: d.openComments,
-      })),
-    };
   }
 
   if (include.has("projects")) {
     const taskCountsByPool = new Map<string, { inbox: number; todo: number; doing: number; done: number }>();
     for (const task of tasks) {
-      const pid = task.poolId ?? task.projectId;
+      const pid = effectiveItemPoolId(task);
+      if (!pid) continue;
       let counts = taskCountsByPool.get(pid);
       if (!counts) {
         counts = { inbox: 0, todo: 0, doing: 0, done: 0 };

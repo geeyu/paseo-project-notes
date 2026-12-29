@@ -6,10 +6,14 @@ import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { loadCliLanguage, parseArgs, runCli, usage, type CliDeps } from "../server/cli";
 import { BoardStore } from "../server/store";
+import { closeUnifiedDb, openUnifiedDb, setMetaJson } from "../server/unified-db";
 
 const homes: string[] = [];
 afterEach(async () => {
   bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
+  for (const home of homes) {
+    closeUnifiedDb(join(home, "plugin-data", "paseo-project-notes"), { PASEO_HOME: home });
+  }
   await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true })));
 });
 
@@ -17,10 +21,10 @@ async function fixture(state?: unknown, locales: Record<string, unknown> = {}) {
   const home = await mkdtemp(join(tmpdir(), "notes-i18n-")); homes.push(home);
   const base = join(home, "plugin-data", "paseo-project-notes");
   await mkdir(join(base, "locales"), { recursive: true });
-  if (state !== undefined) await writeFile(join(base, "i18n-state.json"), JSON.stringify(state));
+  const env = { PASEO_HOME: home };
+  if (state !== undefined) setMetaJson(openUnifiedDb(base, env), "i18n_state", state);
   for (const [code, catalog] of Object.entries(locales)) await writeFile(join(base, "locales", `${code}.json`), JSON.stringify(catalog));
   const output: string[] = [];
-  const env = { PASEO_HOME: home };
   const store = new BoardStore(join(base, "boards"));
   const deps: CliDeps = { store, env, cwd: home, loadProjects: async () => [], stdout: text => { output.push(text); }, readStdin: async () => "" };
   return { env, store, deps, output };

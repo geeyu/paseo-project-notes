@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
+import { environmentManager, notifyManager } from "@tanstack/react-query";
+
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
 
 // The phone's design viewer (native branch, not the web canvas) rendered through react-test-renderer:
 // the same RPCs the fused plugin registers drive it, and snapshot designs disable sending with a reason.
@@ -73,6 +77,7 @@ const handlers: Record<string, (input: unknown) => unknown> = {
 
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
 const { MobileReport } = await import("../client/canvas/mobile-report");
+const { disposePluginQueryClient } = await import("../client/queries/keys");
 const t = (key: string, values?: Record<string, string | number>) => values ? `${key}:${JSON.stringify(values)}` : key;
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusDanger"].map(k => [k, "#111111"])) } as never;
 const textOf = (renderer: ReactTestRenderer): string => JSON.stringify(renderer.toJSON());
@@ -98,6 +103,7 @@ afterEach(async () => {
     trackedRenderers.delete(renderer);
     await act(async () => { renderer.unmount(); });
   }
+  disposePluginQueryClient();
 });
 
 async function mount(overrides: Record<string, unknown>) {
@@ -107,7 +113,9 @@ async function mount(overrides: Record<string, unknown>) {
     renderer = create(createElement(MobileCanvasPanel, { theme, workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", initialSlug: "result-page", agentId: "agent-1", sendDisabledReason: null, t, rpc, ...overrides } as never), { unstable_isConcurrent: true } as never);
   });
   trackedRenderers.add(renderer);
-  await act(async () => { await Promise.resolve(); });
+  for (let i = 0; i < 4; i += 1) {
+    await act(async () => { await Promise.resolve(); });
+  }
   return renderer;
 }
 

@@ -1,5 +1,6 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { BoardItem, NoteKind } from "../shared/schema";
+import { subscribeStorageUnload } from "./platform/storage";
 import { readPref, writePref } from "./prefs";
 
 export type WorkbenchView = "tree" | "board" | "inbox" | "designs" | "spaces";
@@ -19,7 +20,8 @@ export interface WorkbenchState {
   treeGroupByPool: boolean;
   treeCollapsedIds: string[];
   treeCollapsedGroupIds: string[];
-  filterBarOpen: boolean;
+  /** `null` follows viewport (`!compact`); explicit `true`/`false` persists the user's toggle across reloads. */
+  filterBarOpen: boolean | null;
   /** Session-only search query (never persisted to storage). */
   search: string;
   /** Session-only trash visibility toggle (never persisted to storage). */
@@ -46,7 +48,7 @@ export const DEFAULT_WORKBENCH_STATE: Readonly<WorkbenchState> = {
   treeGroupByPool: true,
   treeCollapsedIds: [],
   treeCollapsedGroupIds: [],
-  filterBarOpen: true,
+  filterBarOpen: null,
   search: "",
   includeTrash: false,
   kind: "all",
@@ -116,7 +118,7 @@ function sanitizeWorkbenchState(raw: unknown): Partial<PersistedWorkbenchState> 
   if (typeof record.treeGroupByPool === "boolean") next.treeGroupByPool = record.treeGroupByPool;
   if (Array.isArray(record.treeCollapsedIds)) next.treeCollapsedIds = capUniqueIds(record.treeCollapsedIds, MAX_COLLAPSED_NODE_IDS);
   if (Array.isArray(record.treeCollapsedGroupIds)) next.treeCollapsedGroupIds = capUniqueIds(record.treeCollapsedGroupIds, MAX_COLLAPSED_GROUP_IDS);
-  if (typeof record.filterBarOpen === "boolean") next.filterBarOpen = record.filterBarOpen;
+  if (record.filterBarOpen === null || typeof record.filterBarOpen === "boolean") next.filterBarOpen = record.filterBarOpen;
   return next;
 }
 
@@ -183,10 +185,8 @@ function flushAllPendingPersists(): void {
 
 function ensureUnloadListeners(): void {
   if (unloadListenersAttached) return;
-  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   unloadListenersAttached = true;
-  window.addEventListener("pagehide", flushAllPendingPersists);
-  window.addEventListener("beforeunload", flushAllPendingPersists);
+  subscribeStorageUnload(flushAllPendingPersists);
 }
 
 function persistWorkbench(hostId: string, state: WorkbenchState): string | null {
@@ -246,7 +246,7 @@ export interface WorkbenchStateStore {
 }
 
 export interface CreateWorkbenchStoreOptions {
-  /** Set false for pure in-memory session stores (used by legacy `createNotesUiStore` adapters). Defaults to true. */
+  /** Set false for pure in-memory session stores. Defaults to true. */
   persist?: boolean;
 }
 

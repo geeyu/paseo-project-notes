@@ -6,7 +6,7 @@ import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
-import { createNotesUiStore, createWorkbenchStore } from "../client/store";
+import { resetKeyScopes } from "../client/platform/key-scope";
 
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
@@ -390,15 +390,16 @@ describe("desktop three-column design workspace", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("closes only the confirm card on capture Escape or backdrop press", async () => {
+  it("closes only the confirm card on Escape key scope or backdrop press", async () => {
     const reviewView = makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] });
     host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
     const listeners = new Map<string, (event: { key?: string; preventDefault(): void; stopPropagation(): void }) => void>();
-    const previousDocument = (globalThis as Record<string, unknown>).document;
-    (globalThis as Record<string, unknown>).document = {
-      addEventListener: (type: string, handler: (event: never) => void, capture?: boolean) => { if (type === "keydown" && capture) listeners.set(type, handler as never); },
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: never) => void) => { if (type === "keydown") listeners.set(type, handler as never); },
       removeEventListener: (type: string) => { listeners.delete(type); },
     };
+    resetKeyScopes();
     try {
       const renderer = await mount();
       await press(renderer, "确认设计");
@@ -407,7 +408,7 @@ describe("desktop three-column design workspace", () => {
       const backdrop = renderer.root.find(node => node.props?.testID === "confirm-backdrop");
       await act(async () => { backdrop.props.onPress(); });
       expect(allText(renderer)).not.toContain("确认并锁定正式版 v1.0");
-      // Escape in capture phase dismisses the card and stops propagation to the dialog.
+      // Escape at CONFIRM key-scope priority dismisses only the card and stops propagation.
       await press(renderer, "确认设计");
       const handler = listeners.get("keydown");
       expect(handler).toBeDefined();
@@ -420,8 +421,9 @@ describe("desktop three-column design workspace", () => {
       expect(allText(renderer)).toContain("设计目标与范围");
       await act(async () => renderer.unmount());
     } finally {
-      if (previousDocument === undefined) delete (globalThis as Record<string, unknown>).document;
-      else (globalThis as Record<string, unknown>).document = previousDocument;
+      resetKeyScopes();
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
     }
   });
 
@@ -803,48 +805,6 @@ describe("presentation ink (perfect-freehand) and converged workbench/notes stor
     expect(hlPath.startsWith("M ")).toBe(true);
     expect(hlPath.endsWith(" Z")).toBe(true);
     expect(buildInkSvgPath({ tool: "pen", color: INK_PALETTE[0], width: 3, points: [] })).toBe("");
-  });
-
-  it("backs NotesUiStore on WorkbenchStateStore with stable snapshots and zero persistence for ephemeral stores", () => {
-    const wb = createWorkbenchStore("host-converged-test", undefined, { persist: false });
-    const ui = createNotesUiStore(wb);
-    const initial = ui.getState();
-    expect(ui.getState()).toBe(initial); // referentially stable for useSyncExternalStore
-
-    const notifications: number[] = [];
-    const unsubscribe = ui.subscribe(() => notifications.push(1));
-
-    ui.setFilters({ poolId: "pool-1", workType: "bug", priority: "high", kind: "task", includeTrash: true });
-    expect(notifications).toHaveLength(1);
-    expect(wb.getState()).toMatchObject({
-      poolId: "pool-1",
-      workType: "bug",
-      priority: "high",
-      kind: "task",
-      includeTrash: true,
-    });
-    expect(ui.getState().filters).toEqual({
-      poolId: "pool-1",
-      workType: "bug",
-      priority: "high",
-      kind: "task",
-      includeTrash: true,
-    });
-
-    ui.setSearch("alpha");
-    expect(wb.getState().search).toBe("alpha");
-    expect(ui.getState().search).toBe("alpha");
-
-    ui.clearFilters();
-    expect(ui.getState().filters).toEqual({
-      kind: "all",
-      poolId: null,
-      workType: "all",
-      priority: "all",
-      includeTrash: false,
-    });
-    expect(ui.getState().search).toBe("alpha");
-    unsubscribe();
   });
 
   it("cancels debounced pendingMoves timers on history.clear() so design switches never cross-write", async () => {

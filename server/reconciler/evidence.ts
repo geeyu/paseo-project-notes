@@ -20,7 +20,6 @@ import {
   type PaseoHostGateway,
 } from "../paseo-host-gateway";
 import type { BoardStore } from "../store";
-import { withTimeout } from "../timeout";
 import { syncWorkspaceMetadataSafe } from "../workspace-sync";
 import {
   GIT_TIMEOUT_MS,
@@ -29,7 +28,6 @@ import {
   type GitProbe,
   type Paseo,
   type ReconcilerDeps,
-  type ReconcilerPaseoRuntime,
   type TurnExcerpt,
   type WorkspaceProbe,
 } from "./types";
@@ -166,9 +164,8 @@ export class EvidenceCollector {
     let lastExecFailed = false;
     let lastFailureDetail: string | null = null;
     const excerpts: TurnExcerpt[] = [];
-    const runtimePaseo = paseo as unknown as ReconcilerPaseoRuntime | undefined;
 
-    if (runtimePaseo) {
+    if (paseo) {
       // Multi-tier workspace hydration (cached ref -> list -> ref.refresh -> get -> loopback daemon).
       const wsSnap = await this.gateway.hydrateWorkspace(paseo, workspaceId, {
         strategy: "list-first",
@@ -202,47 +199,37 @@ export class EvidenceCollector {
         };
       }
 
-      if (runtimePaseo.agents?.list) {
-        const listed = await this.gateway.listAgents(paseo, {
-          includeArchived: false,
-          pageLimit: 200,
-          timeoutMs: 4_000,
-        });
-        if (listed.ok) {
-          const candidate = resolvedAgentId
-            ? listed.agents.find(a => a.id === resolvedAgentId)
-            : listed.agents
-                .filter(a => a.workspaceId === workspaceId && !isSubagentLike(a))
-                .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
-          if (candidate) {
-            resolvedAgentId ??= candidate.id;
-            if (!cwd && candidate.cwd) cwd = candidate.cwd;
-            if (candidate.status) agentStatus = candidate.status;
-            if (candidate.labels) agentLabels = { ...candidate.labels };
-            if (candidate.metadata) agentMetadata = candidate.metadata;
-          }
+      const listed = await this.gateway.listAgents(paseo, {
+        includeArchived: false,
+        pageLimit: 200,
+        timeoutMs: 4_000,
+      });
+      if (listed.ok) {
+        const candidate = resolvedAgentId
+          ? listed.agents.find(a => a.id === resolvedAgentId)
+          : listed.agents
+              .filter(a => a.workspaceId === workspaceId && !isSubagentLike(a))
+              .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
+        if (candidate) {
+          resolvedAgentId ??= candidate.id;
+          if (!cwd && candidate.cwd) cwd = candidate.cwd;
+          if (candidate.status) agentStatus = candidate.status;
+          if (candidate.labels) agentLabels = { ...candidate.labels };
+          if (candidate.metadata) agentMetadata = candidate.metadata;
         }
       }
 
-      if (resolvedAgentId && runtimePaseo.agents?.ref) {
+      if (resolvedAgentId) {
         try {
-          const handle = runtimePaseo.agents.ref(resolvedAgentId);
-          const currentSnap = handle?.current?.() ?? null;
-          if (!agentMetadata) {
-            const currentMeta = currentSnap?.metadata ?? handle?.metadata ?? null;
-            if (currentMeta && typeof currentMeta === "object") agentMetadata = currentMeta;
-          }
-          if (!agentLabels && currentSnap?.labels && typeof currentSnap.labels === "object") {
-            agentLabels = { ...currentSnap.labels };
-          }
-          if (!agentStatus && typeof currentSnap?.status === "string") {
-            agentStatus = currentSnap.status;
-          }
-          if (!cwd && typeof currentSnap?.cwd === "string" && currentSnap.cwd.trim()) {
-            cwd = currentSnap.cwd.trim();
+          const cachedSnap = this.gateway.readAgentCachedSnapshot(paseo, resolvedAgentId);
+          if (cachedSnap) {
+            if (!agentMetadata && cachedSnap.metadata) agentMetadata = cachedSnap.metadata;
+            if (!agentLabels && cachedSnap.labels) agentLabels = { ...cachedSnap.labels };
+            if (!agentStatus && cachedSnap.status) agentStatus = cachedSnap.status;
+            if (!cwd && cachedSnap.cwd) cwd = cachedSnap.cwd;
           }
           // P0-6: Hydrate agent labels/status/cwd/metadata for projectless Spaces omitted from `agents.list()`.
-          if ((!agentLabels || !agentStatus || !cwd) && handle) {
+          if (!agentLabels || !agentStatus || !cwd) {
             const hydrated = await this.gateway.inspectAgent(paseo, resolvedAgentId, {
               timeoutMs: 3_000,
               fallbackToList: false,
@@ -275,32 +262,21 @@ export class EvidenceCollector {
               linkedDesigns: [],
             };
           }
-          if (typeof handle?.timeline?.refetch === "function") {
-            const page = await withTimeout(
-              Promise.resolve(handle.timeline.refetch({ direction: "tail", limit: 24, projection: "projected", wholeTurns: true })),
-              5_000,
-            ) as { entries?: unknown[]; rows?: unknown[]; agent?: unknown } | null;
-            if (page?.agent && typeof page.agent === "object") {
-              const pageAgent = page.agent as {
-                labels?: Record<string, string> | null;
-                status?: string | null;
-                metadata?: Record<string, unknown> | null;
-                cwd?: string | null;
-              };
-              if (!agentLabels && pageAgent.labels && typeof pageAgent.labels === "object") {
-                agentLabels = { ...pageAgent.labels };
-              }
-              if (!agentStatus && typeof pageAgent.status === "string" && pageAgent.status.trim()) {
-                agentStatus = pageAgent.status;
-              }
-              if (!agentMetadata && pageAgent.metadata && typeof pageAgent.metadata === "object") {
-                agentMetadata = pageAgent.metadata;
-              }
-              if (!cwd && typeof pageAgent.cwd === "string" && pageAgent.cwd.trim()) {
-                cwd = pageAgent.cwd.trim();
-              }
+          const timelinePage = await this.gateway.refetchAgentTimeline(paseo, resolvedAgentId, {
+            direction: "tail",
+            limit: 24,
+            projection: "projected",
+            wholeTurns: true,
+            timeoutMs: 5_000,
+          });
+          if (timelinePage) {
+            if (timelinePage.agent) {
+              if (!agentLabels && timelinePage.agent.labels) agentLabels = { ...timelinePage.agent.labels };
+              if (!agentStatus && timelinePage.agent.status) agentStatus = timelinePage.agent.status;
+              if (!agentMetadata && timelinePage.agent.metadata) agentMetadata = timelinePage.agent.metadata;
+              if (!cwd && timelinePage.agent.cwd) cwd = timelinePage.agent.cwd;
             }
-            for (const row of page?.entries ?? page?.rows ?? []) {
+            for (const row of timelinePage.entries) {
               const item = (row as { item?: Record<string, unknown> } | null)?.item;
               if (!item) continue;
               if (item.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
@@ -375,20 +351,11 @@ export class EvidenceCollector {
               }
             }
             // P2: `PaseoAgentHandle.current()` is populated after `timeline.refetch()`; re-read to backfill labels/status/metadata.
-            const afterTimelineSnap = handle?.current?.() ?? null;
-            if (afterTimelineSnap) {
-              if (!agentLabels && afterTimelineSnap.labels && typeof afterTimelineSnap.labels === "object") {
-                agentLabels = { ...afterTimelineSnap.labels };
-              }
-              if (!agentStatus && typeof afterTimelineSnap.status === "string") {
-                agentStatus = afterTimelineSnap.status;
-              }
-              if (!cwd && typeof afterTimelineSnap.cwd === "string" && afterTimelineSnap.cwd.trim()) {
-                cwd = afterTimelineSnap.cwd.trim();
-              }
-              if (!agentMetadata && afterTimelineSnap.metadata && typeof afterTimelineSnap.metadata === "object") {
-                agentMetadata = afterTimelineSnap.metadata;
-              }
+            if (timelinePage.afterCurrent) {
+              if (!agentLabels && timelinePage.afterCurrent.labels) agentLabels = { ...timelinePage.afterCurrent.labels };
+              if (!agentStatus && timelinePage.afterCurrent.status) agentStatus = timelinePage.afterCurrent.status;
+              if (!cwd && timelinePage.afterCurrent.cwd) cwd = timelinePage.afterCurrent.cwd;
+              if (!agentMetadata && timelinePage.afterCurrent.metadata) agentMetadata = timelinePage.afterCurrent.metadata;
             }
           }
         } catch { /* ignore timeline fetch error */ }

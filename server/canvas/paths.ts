@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { CANVAS_FILE } from "../../shared/canvas/design";
-import { designLibraryRoot } from "../design-library";
+import { designLibraryRoot } from "../design-library/paths";
 
 const SYNTHETIC_KEY = /^pn:(?:key|snap):(.+)$/;
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;

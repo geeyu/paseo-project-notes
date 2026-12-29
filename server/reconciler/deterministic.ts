@@ -4,7 +4,7 @@ import pLimit from "p-limit";
 import type { StateEvidence } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
 import type { ReconcileActionItem, ReconcileReport } from "../../shared/reconcile";
-import type { BoardItem } from "../../shared/schema";
+import type { BoardItem, TaskStatus } from "../../shared/schema";
 import { t } from "../../shared/text";
 import * as canvasStore from "../canvas/store";
 import {
@@ -12,9 +12,16 @@ import {
   listDesigns,
   readDesignMeta,
   readDesignState,
+  type DesignLibraryEntry,
   type DesignMeta,
   type DesignStateSnapshot,
 } from "../design-library";
+import type { LinkSnapshotIndex } from "../links";
+import {
+  TASK_TRANSITION_TABLE,
+  transitionTaskState,
+  type TaskLifecycleEvent,
+} from "../statechart";
 import type { EvidenceCollector } from "./evidence";
 import {
   EXPLICIT_SIGNAL_RE,
@@ -26,6 +33,50 @@ import {
   type WorkspaceRunOutcome,
 } from "./types";
 import type { VerificationGuard } from "./verification";
+
+export type ReconcileAction = ReconcileActionItem;
+
+/** Composable deterministic reconciliation pipeline stage. */
+export interface ReconcileRule<TCtx = StockReconcileContext> {
+  readonly id: string;
+  apply(ctx: TCtx): Promise<ReconcileAction[]> | ReconcileAction[];
+}
+
+export interface WorkspaceReconcileContext {
+  readonly probe: WorkspaceProbe;
+  readonly dryRun: boolean;
+  readonly nowIso: string;
+  readonly turnId?: string;
+  readonly paseo?: Paseo;
+  readonly hasWork: boolean;
+  readonly runOutcome: WorkspaceRunOutcome;
+  readonly deps: ReconcilerDeps;
+  readonly env: Record<string, string | undefined>;
+}
+
+export interface CachedDesignState {
+  state: DesignStateSnapshot | null;
+  proof: { passed: boolean; summary?: string };
+}
+
+export interface StockReconcileContext {
+  readonly dryRun: boolean;
+  readonly nowIso: string;
+  readonly paseo?: Paseo;
+  readonly root: string;
+  readonly env: Record<string, string | undefined>;
+  readonly deps: ReconcilerDeps;
+  readonly guard: VerificationGuard;
+  readonly allTasks: readonly BoardItem[];
+  readonly taskById: ReadonlyMap<string, BoardItem>;
+  readonly activeDesigns: readonly DesignLibraryEntry[];
+  readonly meta: Readonly<Record<string, DesignMeta>>;
+  readonly linkIndex: LinkSnapshotIndex;
+  readonly designStateCache: Map<string, CachedDesignState>;
+  readonly touchedWorkspaces: Set<string>;
+  /** Design refs handled by `DesignDeliveryConvergenceRule` so later design rules skip them cleanly. */
+  readonly deliveredDesignRefs: Set<string>;
+}
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "from", "that", "this", "into", "task", "todo", "doing", "done", "fix", "add", "update", "impl",
@@ -45,6 +96,41 @@ function extractMatchTokens(title: string): string[] {
     }
   }
   return [...tokens];
+}
+
+function toReconcilerTaskEvent(target: TaskStatus): TaskLifecycleEvent {
+  switch (target) {
+    case "doing":
+      return { type: "START_WORK", actor: "reconciler" };
+    case "done":
+      return { type: "COMPLETE", actor: "reconciler" };
+    case "todo":
+      return { type: "REOPEN", target: "todo", actor: "reconciler" };
+    case "inbox":
+      return { type: "MOVE_INBOX", actor: "reconciler" };
+  }
+}
+
+function resolveLinkedTasksForDesign(ctx: StockReconcileContext, entry: DesignLibraryEntry, ref: string): BoardItem[] {
+  const linkedTaskIds = new Set<string>((ctx.linkIndex.tasksByDesign.get(ref) ?? []).map(link => link.taskId));
+  const metaNoteId = ctx.meta[ref]?.noteId ?? (/^note-(.+)$/.exec(entry.key)?.[1] ?? null);
+  if (metaNoteId && ctx.taskById.has(metaNoteId)) linkedTaskIds.add(metaNoteId);
+  return [...linkedTaskIds]
+    .map(id => ctx.taskById.get(id))
+    .filter((task): task is BoardItem => Boolean(task));
+}
+
+/** Executes a sequence of `ReconcileRule` stages in order and aggregates all emitted actions. */
+export async function runReconcilePipeline<TCtx>(
+  rules: readonly ReconcileRule<TCtx>[],
+  ctx: TCtx,
+): Promise<ReconcileAction[]> {
+  const actions: ReconcileAction[] = [];
+  for (const rule of rules) {
+    const produced = await rule.apply(ctx);
+    if (produced.length > 0) actions.push(...produced);
+  }
+  return actions;
 }
 
 /**
@@ -91,6 +177,497 @@ export function pickTargetedTodoTask(probe: WorkspaceProbe): BoardItem | null {
   return bestTask;
 }
 
+// ---------------------------------------------------------------------------
+// Workspace Stage 2A Rules
+// ---------------------------------------------------------------------------
+
+/** Stage 2A Rule 1: Active coding advances a single targeted `todo` task to `doing` through `TASK_TRANSITION_TABLE`. */
+export const workspaceActiveCodingTaskRule: ReconcileRule<WorkspaceReconcileContext> = {
+  id: "workspace-active-coding-task",
+  async apply(ctx): Promise<ReconcileAction[]> {
+    if (!ctx.hasWork) return [];
+    const targetTask = pickTargetedTodoTask(ctx.probe);
+    if (!targetTask) return [];
+
+    const transition = transitionTaskState(
+      targetTask.status,
+      toReconcilerTaskEvent("doing"),
+      { lockedFields: targetTask.lockedFields },
+    );
+    if (!transition.allowed || !transition.changed || !TASK_TRANSITION_TABLE[transition.from].START_WORK) {
+      return [];
+    }
+
+    const changedFiles = ctx.probe.git?.changedFiles ?? 0;
+    const reason = ctx.probe.commitChanged
+      ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
+      : t("reconciler.workspaceChangesToDoing", { count: changedFiles });
+    const autoSummary = reason.slice(0, 300);
+    const snapshot = mergeSnapshot(
+      targetTask.snapshot,
+      undefined,
+      ctx.probe.git,
+      ctx.probe.linkedDesigns.map(d => d.designId),
+      ctx.nowIso,
+    );
+    const reconcileCursor = {
+      ...(ctx.turnId ? { turnId: ctx.turnId } : {}),
+      ...(ctx.probe.git?.headCommit ? { headCommit: ctx.probe.git.headCommit } : {}),
+      at: ctx.nowIso,
+    };
+
+    let persisted = ctx.dryRun;
+    if (!ctx.dryRun) {
+      const written = await ctx.deps.boards.write({
+        projectId: targetTask.projectId,
+        requestId: `reconcile-doing-${randomUUID()}`,
+        operation: {
+          type: "update",
+          id: targetTask.id,
+          expectedRevision: targetTask.revision,
+          fields: {
+            status: transition.to,
+            lastActor: "reconciler",
+            autoSummary,
+            lastAutoTransition: {
+              from: transition.from,
+              to: transition.to,
+              at: ctx.nowIso,
+              reason: reason.slice(0, 300),
+            },
+            reconcileCursor,
+            ...(snapshot ? { snapshot } : {}),
+          },
+        },
+      }).catch(() => null);
+      if (written) {
+        persisted = true;
+        targetTask.status = transition.to;
+        targetTask.revision += 1;
+        targetTask.autoSummary = autoSummary;
+        targetTask.lastActor = "reconciler";
+        if (ctx.deps.onTaskTransition) {
+          try {
+            ctx.deps.onTaskTransition({
+              itemId: targetTask.id,
+              previousStatus: transition.from,
+              nextStatus: transition.to,
+              ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+            });
+          } catch {
+            /* Lifecycle hooks must never fail an already-committed reconciliation. */
+          }
+        }
+      }
+    }
+
+    if (!persisted) return [];
+    if (!ctx.dryRun) {
+      ctx.runOutcome.taskTransitions.push({
+        projectId: targetTask.projectId,
+        itemId: targetTask.id,
+        title: targetTask.title,
+        from: transition.from,
+        to: transition.to,
+        undoable: true,
+      });
+      ctx.runOutcome.newSummaryText ??= autoSummary;
+    }
+    return [{
+      entity: "task",
+      id: targetTask.id,
+      title: targetTask.title,
+      action: "transitioned",
+      from: transition.from,
+      to: transition.to,
+      reason,
+      applied: !ctx.dryRun,
+    }];
+  },
+};
+
+/** Stage 2A Rule 2: Active coding advances linked `approved` designs to `implementing` (respecting `userLockedState`). */
+export const workspaceApprovedDesignImplementingRule: ReconcileRule<WorkspaceReconcileContext> = {
+  id: "workspace-approved-design-implementing",
+  async apply(ctx): Promise<ReconcileAction[]> {
+    if (!ctx.hasWork) return [];
+    const actions: ReconcileAction[] = [];
+    for (const design of ctx.probe.linkedDesigns) {
+      if (design.workflow.state !== "approved" || design.workflow.userLockedState) continue;
+      const reason = t("reconciler.workspaceCodingImplementing", { count: ctx.probe.git?.changedFiles ?? 0 });
+      if (!ctx.dryRun) {
+        const res = await canvasStore.reconcileDesignWorkflow(
+          design.dir,
+          design.slug,
+          {
+            targetState: "implementing",
+            actor: "reconciler",
+            reason,
+            evidence: {
+              ...(ctx.probe.git?.headCommit ? { commit: ctx.probe.git.headCommit } : {}),
+              filesChanged: ctx.probe.git?.changedFiles ?? 0,
+            },
+          },
+          ctx.nowIso,
+          design.key,
+          ctx.env,
+        ).catch(() => null);
+        if (!res?.changed) continue;
+        design.workflow = res.workflow;
+        ctx.runOutcome.designTransitions.push({
+          workspaceId: `pn:key:${design.key}`,
+          slug: design.slug,
+          title: design.title,
+          from: "approved",
+          to: "implementing",
+          undoable: true,
+        });
+        ctx.runOutcome.newSummaryText ??= reason.slice(0, 300);
+      }
+      actions.push({
+        entity: "design",
+        id: design.designId,
+        title: design.title,
+        action: "transitioned",
+        from: "approved",
+        to: "implementing",
+        reason,
+        applied: !ctx.dryRun,
+      });
+    }
+    return actions;
+  },
+};
+
+export function createDefaultWorkspaceReconcileRules(): ReconcileRule<WorkspaceReconcileContext>[] {
+  return [workspaceActiveCodingTaskRule, workspaceApprovedDesignImplementingRule];
+}
+
+// ---------------------------------------------------------------------------
+// Stock-Wide Reconcile Rules (decomposed from monolithic `reconcileAllStock`)
+// ---------------------------------------------------------------------------
+
+/** Stock Rule 1: Linked tasks are all `done` OR design has a passed structured compare verify report -> `delivered` + converge open decisions. */
+export const designDeliveryConvergenceRule: ReconcileRule<StockReconcileContext> = {
+  id: "design-delivery-convergence",
+  async apply(ctx): Promise<ReconcileAction[]> {
+    const actions: ReconcileAction[] = [];
+    for (const entry of ctx.activeDesigns) {
+      const ref = designRef(entry.key, entry.slug);
+      const dir = path.join(ctx.root, entry.key, entry.slug);
+      const cached = ctx.designStateCache.get(ref);
+      const state = cached?.state ?? null;
+      if (!state) continue;
+      const wf = state.workflow;
+      if (wf.userLockedState) continue;
+
+      const linkedTasks = resolveLinkedTasksForDesign(ctx, entry, ref);
+      const openDecisions = wf.decisions.filter(d => d.status === "open");
+      const autoConvergeableOpen = openDecisions.filter(d => d.actor !== "user");
+      const openCount = openDecisions.length;
+      const verifyProof = cached?.proof ?? { passed: false };
+      const allLinkedTasksDone = linkedTasks.length > 0 && linkedTasks.every(task => task.status === "done");
+      const latestDoneTask = linkedTasks
+        .filter(task => task.status === "done")
+        .sort((a, b) => (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt))[0];
+      const latestDoneAt = latestDoneTask?.completedAt ?? latestDoneTask?.updatedAt ?? "";
+
+      // Never auto-deliver a design actively being revised (v1.1 revising after v1.0 shipped) or a fresh drafting stub
+      // without objective verification proof.
+      const eligibleForDelivery = wf.state === "approved"
+        || wf.state === "implementing"
+        || (wf.state === "in_review" && (verifyProof.passed || (allLinkedTasksDone && (!latestDoneAt || wf.updatedAt <= latestDoneAt))))
+        || (wf.state === "drafting" && verifyProof.passed);
+
+      if (!((allLinkedTasksDone || verifyProof.passed) && eligibleForDelivery && (wf.state !== "delivered" || autoConvergeableOpen.length > 0))) {
+        continue;
+      }
+
+      const reason = allLinkedTasksDone
+        ? t("reconciler.allLinkedTasksDoneReason", { title: latestDoneTask?.title ?? "" })
+        : (verifyProof.summary || t("reconciler.verifiedReportReason"));
+      const evidence: StateEvidence = {
+        ...(latestDoneTask ? { taskId: latestDoneTask.id } : {}),
+        ...(latestDoneTask?.snapshot?.headCommit ? { commit: latestDoneTask.snapshot.headCommit } : {}),
+        note: reason,
+      };
+      let settledCount = openCount;
+      if (!ctx.dryRun) {
+        const res = await canvasStore.reconcileDesignWorkflow(
+          dir,
+          entry.slug,
+          {
+            targetState: "delivered",
+            actor: "reconciler",
+            reason,
+            evidence,
+            delivery: {
+              ...(latestDoneTask ? { taskId: latestDoneTask.id } : {}),
+              ...(latestDoneTask?.snapshot?.headCommit ? { commit: latestDoneTask.snapshot.headCommit } : {}),
+              summary: reason,
+            },
+            convergeRemainingOpen: true,
+          },
+          ctx.nowIso,
+          entry.key,
+          ctx.env,
+        ).catch(() => null);
+        if (!res?.changed) continue;
+        ctx.designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
+        settledCount = res.settledDecisionIds.length;
+        for (const wsId of ctx.linkIndex.spacesByDesign.get(ref) ?? []) ctx.touchedWorkspaces.add(wsId);
+      }
+
+      ctx.deliveredDesignRefs.add(ref);
+      actions.push({
+        entity: "design",
+        id: ref,
+        title: entry.title,
+        action: wf.state !== "delivered" ? "transitioned" : "converged",
+        from: wf.state,
+        to: "delivered",
+        reason: settledCount > 0
+          ? t("reconciler.reasonWithConvergedDecisions", { reason, count: settledCount })
+          : reason,
+        applied: !ctx.dryRun,
+      });
+    }
+    return actions;
+  },
+};
+
+/** Stock Rule 2: Design is already `approved` or `delivered` with lingering non-user `openDecisions` -> converge them. */
+export const designOpenDecisionConvergenceRule: ReconcileRule<StockReconcileContext> = {
+  id: "design-open-decision-convergence",
+  async apply(ctx): Promise<ReconcileAction[]> {
+    const actions: ReconcileAction[] = [];
+    for (const entry of ctx.activeDesigns) {
+      const ref = designRef(entry.key, entry.slug);
+      if (ctx.deliveredDesignRefs.has(ref)) continue;
+      const dir = path.join(ctx.root, entry.key, entry.slug);
+      const cached = ctx.designStateCache.get(ref);
+      const state = cached?.state ?? null;
+      if (!state) continue;
+      const wf = state.workflow;
+      if (wf.userLockedState) continue;
+      if (wf.state !== "approved" && wf.state !== "delivered") continue;
+
+      const openDecisions = wf.decisions.filter(d => d.status === "open");
+      const autoConvergeableOpen = openDecisions.filter(d => d.actor !== "user");
+      if (autoConvergeableOpen.length === 0) continue;
+
+      const reason = wf.state === "delivered"
+        ? t("reconciler.convergeDeliveredReason")
+        : t("reconciler.convergeApprovedReason");
+      let appliedOk = true;
+      if (!ctx.dryRun) {
+        const res = await canvasStore.reconcileDesignWorkflow(
+          dir,
+          entry.slug,
+          {
+            actor: "reconciler",
+            reason,
+            decisionUpdates: autoConvergeableOpen.map(d => {
+              const recommended = d.options.find(o => o.recommended);
+              return {
+                decisionId: d.id,
+                status: "converged" as const,
+                chosenOptionId: recommended?.id ?? d.options[0]?.id ?? null,
+                resolutionNote: recommended
+                  ? t("reconciler.convergeResolutionAdoptedRecommended", { reason, label: recommended.label })
+                  : reason,
+              };
+            }),
+          },
+          ctx.nowIso,
+          entry.key,
+          ctx.env,
+        ).catch(() => null);
+        appliedOk = Boolean(res?.changed);
+        if (appliedOk && res) {
+          ctx.designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: cached?.proof ?? { passed: false } });
+          for (const wsId of ctx.linkIndex.spacesByDesign.get(ref) ?? []) ctx.touchedWorkspaces.add(wsId);
+        }
+      }
+      if (appliedOk) {
+        actions.push({
+          entity: "decision",
+          id: ref,
+          title: entry.title,
+          action: "converged",
+          from: `${autoConvergeableOpen.length} open`,
+          to: `${openDecisions.length - autoConvergeableOpen.length} open`,
+          reason,
+          applied: !ctx.dryRun,
+        });
+      }
+    }
+    return actions;
+  },
+};
+
+/** Stock Rule 3: Design is `approved` and has an actively `doing` linked task -> `implementing`. */
+export const designImplementingSyncRule: ReconcileRule<StockReconcileContext> = {
+  id: "design-implementing-sync",
+  async apply(ctx): Promise<ReconcileAction[]> {
+    const actions: ReconcileAction[] = [];
+    for (const entry of ctx.activeDesigns) {
+      const ref = designRef(entry.key, entry.slug);
+      if (ctx.deliveredDesignRefs.has(ref)) continue;
+      const dir = path.join(ctx.root, entry.key, entry.slug);
+      const cached = ctx.designStateCache.get(ref);
+      const state = cached?.state ?? null;
+      if (!state) continue;
+      const wf = state.workflow;
+      if (wf.userLockedState || wf.state !== "approved") continue;
+
+      const linkedTasks = resolveLinkedTasksForDesign(ctx, entry, ref);
+      const doingTask = linkedTasks.find(task => task.status === "doing");
+      if (!doingTask) continue;
+
+      const reason = t("reconciler.linkedTaskDoingReason", { title: doingTask.title });
+      if (!ctx.dryRun) {
+        const res = await canvasStore.reconcileDesignWorkflow(
+          dir,
+          entry.slug,
+          {
+            targetState: "implementing",
+            actor: "reconciler",
+            reason,
+            evidence: { taskId: doingTask.id },
+          },
+          ctx.nowIso,
+          entry.key,
+          ctx.env,
+        ).catch(() => null);
+        if (!res?.changed) continue;
+        ctx.designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: cached?.proof ?? { passed: false } });
+        for (const wsId of ctx.linkIndex.spacesByDesign.get(ref) ?? []) ctx.touchedWorkspaces.add(wsId);
+      }
+      actions.push({
+        entity: "design",
+        id: ref,
+        title: entry.title,
+        action: "transitioned",
+        from: "approved",
+        to: "implementing",
+        reason,
+        applied: !ctx.dryRun,
+      });
+    }
+    return actions;
+  },
+};
+
+/**
+ * Stock Rule 4: Non-done tasks whose linked designs are all `delivered` with verified delivery proof
+ * -> mark task `done` strictly through `transitionTaskState` / `TASK_TRANSITION_TABLE`.
+ */
+export const taskDeliveredCompletionRule: ReconcileRule<StockReconcileContext> = {
+  id: "task-delivered-completion",
+  async apply(ctx): Promise<ReconcileAction[]> {
+    const actions: ReconcileAction[] = [];
+    for (const task of ctx.allTasks) {
+      const transition = transitionTaskState(
+        task.status,
+        toReconcilerTaskEvent("done"),
+        { lockedFields: task.lockedFields },
+      );
+      if (!transition.allowed || !transition.changed || !TASK_TRANSITION_TABLE[transition.from].COMPLETE) {
+        continue;
+      }
+
+      const designLinks = ctx.linkIndex.designsByTask.get(task.id) ?? [];
+      if (!designLinks.length) continue;
+
+      let allDelivered = true;
+      let verifiedDelivery = false;
+      for (const link of designLinks) {
+        let entryState = ctx.designStateCache.get(link.designId);
+        if (!entryState) {
+          const parsed = parseDesignRef(link.designId);
+          if (!parsed) { allDelivered = false; break; }
+          const dir = path.join(ctx.root, parsed.key, parsed.slug);
+          const state = await readDesignState(dir).catch(() => null);
+          const proof = state
+            ? await ctx.guard.hasPassedVerifyEvidence(state.reports, dir)
+            : { passed: false };
+          entryState = { state, proof };
+          ctx.designStateCache.set(link.designId, entryState);
+        }
+        const { state, proof } = entryState;
+        if (!state) { allDelivered = false; break; }
+        const isDeliveredNow = state.workflow.state === "delivered"
+          || (ctx.dryRun && proof.passed && !state.workflow.userLockedState && state.workflow.state !== "revising");
+        if (!isDeliveredNow) { allDelivered = false; break; }
+        if (proof.passed || state.workflow.delivery?.commit) verifiedDelivery = true;
+      }
+
+      if (!allDelivered || !verifiedDelivery) continue;
+
+      const reason = t("reconciler.allDesignsDeliveredReason");
+      if (!ctx.dryRun) {
+        const written = await ctx.deps.boards.write({
+          projectId: task.projectId,
+          requestId: `reconcile-task-${randomUUID()}`,
+          operation: {
+            type: "update",
+            id: task.id,
+            expectedRevision: task.revision,
+            fields: {
+              status: transition.to,
+              lastActor: "reconciler",
+              autoSummary: reason.slice(0, 300),
+              lastAutoTransition: {
+                from: transition.from,
+                to: transition.to,
+                at: ctx.nowIso,
+                reason: reason.slice(0, 300),
+              },
+              reconcileCursor: { at: ctx.nowIso },
+            },
+          },
+        }).catch(() => null);
+        if (!written) continue;
+        if (ctx.deps.onTaskTransition) {
+          try {
+            ctx.deps.onTaskTransition({
+              itemId: task.id,
+              previousStatus: transition.from,
+              nextStatus: transition.to,
+              ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+            });
+          } catch {
+            /* Lifecycle hooks must never fail an already-committed reconciliation. */
+          }
+        }
+        for (const wsId of ctx.linkIndex.spacesByTask.get(task.id) ?? []) ctx.touchedWorkspaces.add(wsId);
+      }
+
+      actions.push({
+        entity: "task",
+        id: task.id,
+        title: task.title,
+        action: "transitioned",
+        from: transition.from,
+        to: transition.to,
+        reason,
+        applied: !ctx.dryRun,
+      });
+    }
+    return actions;
+  },
+};
+
+export function createDefaultStockReconcileRules(): ReconcileRule<StockReconcileContext>[] {
+  return [
+    designDeliveryConvergenceRule,
+    designOpenDecisionConvergenceRule,
+    designImplementingSyncRule,
+    taskDeliveredCompletionRule,
+  ];
+}
+
 export interface SignalGateEvaluation {
   shouldProceed: boolean;
   needSemantic: boolean;
@@ -101,19 +678,31 @@ export interface SignalGateEvaluation {
   hasSubstantiveChat: boolean;
 }
 
+export interface DeterministicRulesOptions {
+  workspaceRules?: readonly ReconcileRule<WorkspaceReconcileContext>[];
+  stockRules?: readonly ReconcileRule<StockReconcileContext>[];
+}
+
 /**
  * Zero-LLM deterministic reconciliation rules and idempotent signal gating:
  * - Stage 1 zero-cost engineering signal gate;
- * - Stage 2A deterministic workspace transitions (coding -> doing / implementing);
+ * - Stage 2A composable `ReconcileRule[]` workspace transitions (enforcing `TASK_TRANSITION_TABLE`);
  * - Immediate task-completion design convergence (`onTaskCompleted`);
- * - Stock-wide deterministic reconciliation across all active Designs & Tasks (`reconcileAll`).
+ * - Stock-wide composable `ReconcileRule[]` pipeline across all active Designs & Tasks (`reconcileAll`).
  */
 export class DeterministicRules {
+  private readonly workspaceRules: readonly ReconcileRule<WorkspaceReconcileContext>[];
+  private readonly stockRules: readonly ReconcileRule<StockReconcileContext>[];
+
   constructor(
     private readonly deps: ReconcilerDeps,
     private readonly evidence: EvidenceCollector,
     private readonly guard: VerificationGuard,
-  ) {}
+    options: DeterministicRulesOptions = {},
+  ) {
+    this.workspaceRules = options.workspaceRules ?? createDefaultWorkspaceReconcileRules();
+    this.stockRules = options.stockRules ?? createDefaultStockReconcileRules();
+  }
 
   private env(): Record<string, string | undefined> {
     return this.deps.env ?? process.env;
@@ -145,7 +734,7 @@ export class DeterministicRules {
     };
   }
 
-  /** Stage 2A deterministic high-confidence workspace rules (zero hallucination, works without LLM). */
+  /** Stage 2A deterministic high-confidence workspace rules executed via the `ReconcileRule[]` pipeline. */
   async applyWorkspaceRules(
     probe: WorkspaceProbe,
     dryRun: boolean,
@@ -155,139 +744,19 @@ export class DeterministicRules {
     runOutcome: WorkspaceRunOutcome,
     paseo?: Paseo,
   ): Promise<void> {
-    const hasWork = Boolean(probe.git && (probe.git.changedFiles >= 1 || probe.commitChanged));
-
-    // 1. Active coding advances ONLY a single targeted `todo` task (sole primary bound task or unique evidence match).
-    if (hasWork) {
-      const targetTask = pickTargetedTodoTask(probe);
-      if (targetTask && targetTask.status === "todo" && !lockedSetOf(targetTask).has("status")) {
-        const changedFiles = probe.git?.changedFiles ?? 0;
-        const reason = probe.commitChanged
-          ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
-          : t("reconciler.workspaceChangesToDoing", { count: changedFiles });
-        const autoSummary = reason.slice(0, 300);
-        const snapshot = mergeSnapshot(targetTask.snapshot, undefined, probe.git, probe.linkedDesigns.map(d => d.designId), nowIso);
-        const reconcileCursor = {
-          ...(turnId ? { turnId } : {}),
-          ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
-          at: nowIso,
-        };
-        let persisted = dryRun;
-        if (!dryRun) {
-          const written = await this.deps.boards.write({
-            projectId: targetTask.projectId,
-            requestId: `reconcile-doing-${randomUUID()}`,
-            operation: {
-              type: "update",
-              id: targetTask.id,
-              expectedRevision: targetTask.revision,
-              fields: {
-                status: "doing",
-                lastActor: "reconciler",
-                autoSummary,
-                lastAutoTransition: {
-                  from: "todo",
-                  to: "doing",
-                  at: nowIso,
-                  reason: reason.slice(0, 300),
-                },
-                reconcileCursor,
-                ...(snapshot ? { snapshot } : {}),
-              },
-            },
-          }).catch(() => null);
-          if (written) {
-            persisted = true;
-            targetTask.status = "doing";
-            targetTask.revision += 1;
-            targetTask.autoSummary = autoSummary;
-            targetTask.lastActor = "reconciler";
-            if (this.deps.onTaskTransition) {
-              try {
-                this.deps.onTaskTransition({
-                  itemId: targetTask.id,
-                  previousStatus: "todo",
-                  nextStatus: "doing",
-                  ...(paseo ? { paseo } : {}),
-                });
-              } catch {
-                /* Lifecycle hooks must never fail an already-committed reconciliation. */
-              }
-            }
-          }
-        }
-        if (persisted) {
-          actions.push({
-            entity: "task",
-            id: targetTask.id,
-            title: targetTask.title,
-            action: "transitioned",
-            from: "todo",
-            to: "doing",
-            reason,
-            applied: !dryRun,
-          });
-          if (!dryRun) {
-            runOutcome.taskTransitions.push({
-              projectId: targetTask.projectId,
-              itemId: targetTask.id,
-              title: targetTask.title,
-              from: "todo",
-              to: "doing",
-              undoable: true,
-            });
-            runOutcome.newSummaryText ??= autoSummary;
-          }
-        }
-      }
-    }
-
-    // 2. Active coding advances linked `approved` design → `implementing` (unless user locked).
-    if (hasWork) {
-      for (const design of probe.linkedDesigns) {
-        if (design.workflow.state !== "approved" || design.workflow.userLockedState) continue;
-        const reason = t("reconciler.workspaceCodingImplementing", { count: probe.git?.changedFiles ?? 0 });
-        if (!dryRun) {
-          const res = await canvasStore.reconcileDesignWorkflow(
-            design.dir,
-            design.slug,
-            {
-              targetState: "implementing",
-              actor: "reconciler",
-              reason,
-              evidence: {
-                ...(probe.git?.headCommit ? { commit: probe.git.headCommit } : {}),
-                filesChanged: probe.git?.changedFiles ?? 0,
-              },
-            },
-            nowIso,
-            design.key,
-            this.env(),
-          ).catch(() => null);
-          if (!res?.changed) continue;
-          design.workflow = res.workflow;
-          runOutcome.designTransitions.push({
-            workspaceId: `pn:key:${design.key}`,
-            slug: design.slug,
-            title: design.title,
-            from: "approved",
-            to: "implementing",
-            undoable: true,
-          });
-          runOutcome.newSummaryText ??= reason.slice(0, 300);
-        }
-        actions.push({
-          entity: "design",
-          id: design.designId,
-          title: design.title,
-          action: "transitioned",
-          from: "approved",
-          to: "implementing",
-          reason,
-          applied: !dryRun,
-        });
-      }
-    }
+    const ctx: WorkspaceReconcileContext = {
+      probe,
+      dryRun,
+      nowIso,
+      turnId,
+      paseo,
+      hasWork: Boolean(probe.git && (probe.git.changedFiles >= 1 || probe.commitChanged)),
+      runOutcome,
+      deps: this.deps,
+      env: this.env(),
+    };
+    const produced = await runReconcilePipeline(this.workspaceRules, ctx);
+    if (produced.length > 0) actions.push(...produced);
   }
 
   /** Immediate deterministic convergence when a task transitions to `done`. */
@@ -317,7 +786,7 @@ export class DeterministicRules {
       const parsed = parseDesignRef(ref.designId);
       if (!parsed) continue;
       // Only auto-deliver when every active task linked to this design is done.
-      const peerTaskIds = (linkIndex.tasksByDesign.get(ref.designId) ?? []).map(t => t.taskId);
+      const peerTaskIds = (linkIndex.tasksByDesign.get(ref.designId) ?? []).map(link => link.taskId);
       const hasUnfinishedPeer = peerTaskIds.some(id => {
         const peer = taskById.get(id);
         return peer && peer.status !== "done";
@@ -377,19 +846,19 @@ export class DeterministicRules {
     return actions;
   }
 
-  /** Stock-wide deterministic reconciliation across every active Design and Task. */
+  /** Stock-wide deterministic reconciliation executed via the composable `ReconcileRule[]` pipeline. */
   async reconcileAllStock(
     options: { dryRun?: boolean; paseo?: Paseo },
     nowIso: string,
   ): Promise<ReconcileReport> {
     const dryRun = Boolean(options.dryRun);
-    const actions: ReconcileActionItem[] = [];
-    const root = designLibraryRoot(this.env());
+    const env = this.env();
+    const root = designLibraryRoot(env);
 
     const [boards, entries, meta, linkIndex] = await Promise.all([
       this.deps.boards.readAll().catch(() => []),
       listDesigns({ root }).catch(() => []),
-      readDesignMeta(this.env()).catch(() => ({} as Record<string, DesignMeta>)),
+      readDesignMeta(env).catch(() => ({} as Record<string, DesignMeta>)),
       this.deps.links.snapshotIndex(),
     ]);
 
@@ -398,9 +867,9 @@ export class DeterministicRules {
     const activeDesigns = entries.filter(e => e.key !== "reports" && !meta[designRef(e.key, e.slug)]?.archived);
     const touchedWorkspaces = new Set<string>();
 
-    // Bounded concurrent pre-scan of all active designs (state + verification proof), cached for Rule 4 reuse.
+    // Bounded concurrent pre-scan of all active designs (state + verification proof), cached for pipeline reuse.
     const scanLimit = pLimit(8);
-    const designStateCache = new Map<string, { state: DesignStateSnapshot | null; proof: { passed: boolean; summary?: string } }>();
+    const designStateCache = new Map<string, CachedDesignState>();
     await Promise.all(
       activeDesigns.map(entry =>
         scanLimit(async () => {
@@ -415,251 +884,25 @@ export class DeterministicRules {
       ),
     );
 
-    for (const entry of activeDesigns) {
-      const ref = designRef(entry.key, entry.slug);
-      const dir = path.join(root, entry.key, entry.slug);
-      const cached = designStateCache.get(ref);
-      const state = cached?.state ?? null;
-      if (!state) continue;
-      const wf = state.workflow;
-      if (wf.userLockedState) continue;
+    const ctx: StockReconcileContext = {
+      dryRun,
+      nowIso,
+      paseo: options.paseo,
+      root,
+      env,
+      deps: this.deps,
+      guard: this.guard,
+      allTasks,
+      taskById,
+      activeDesigns,
+      meta,
+      linkIndex,
+      designStateCache,
+      touchedWorkspaces,
+      deliveredDesignRefs: new Set<string>(),
+    };
 
-      const linkedTaskIds = new Set<string>((linkIndex.tasksByDesign.get(ref) ?? []).map(t => t.taskId));
-      const metaNoteId = meta[ref]?.noteId ?? (/^note-(.+)$/.exec(entry.key)?.[1] ?? null);
-      if (metaNoteId && taskById.has(metaNoteId)) linkedTaskIds.add(metaNoteId);
-      const linkedTasks = [...linkedTaskIds].map(id => taskById.get(id)).filter((t): t is BoardItem => Boolean(t));
-
-      const openDecisions = wf.decisions.filter(d => d.status === "open");
-      const autoConvergeableOpen = openDecisions.filter(d => d.actor !== "user");
-      const openCount = openDecisions.length;
-      const verifyProof = cached?.proof ?? { passed: false };
-      const allLinkedTasksDone = linkedTasks.length > 0 && linkedTasks.every(t => t.status === "done");
-      const anyLinkedTaskDoing = linkedTasks.some(t => t.status === "doing");
-      const latestDoneTask = linkedTasks
-        .filter(t => t.status === "done")
-        .sort((a, b) => (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt))[0];
-      const latestDoneAt = latestDoneTask?.completedAt ?? latestDoneTask?.updatedAt ?? "";
-      // Never auto-deliver a design actively being revised (v1.1 revising after v1.0 shipped) or a fresh drafting stub
-      // without objective verification proof.
-      const eligibleForDelivery = wf.state === "approved"
-        || wf.state === "implementing"
-        || (wf.state === "in_review" && (verifyProof.passed || (allLinkedTasksDone && (!latestDoneAt || wf.updatedAt <= latestDoneAt))))
-        || (wf.state === "drafting" && verifyProof.passed);
-
-      // Rule 1: Linked tasks are all `done` OR design has a passed structured compare verify report → `delivered` + converge open decisions.
-      if ((allLinkedTasksDone || verifyProof.passed) && eligibleForDelivery && (wf.state !== "delivered" || autoConvergeableOpen.length > 0)) {
-        const reason = allLinkedTasksDone
-          ? t("reconciler.allLinkedTasksDoneReason", { title: latestDoneTask?.title ?? "" })
-          : (verifyProof.summary || t("reconciler.verifiedReportReason"));
-        const evidence: StateEvidence = {
-          ...(latestDoneTask ? { taskId: latestDoneTask.id } : {}),
-          ...(latestDoneTask?.snapshot?.headCommit ? { commit: latestDoneTask.snapshot.headCommit } : {}),
-          note: reason,
-        };
-        let settledCount = openCount;
-        if (!dryRun) {
-          const res = await canvasStore.reconcileDesignWorkflow(
-            dir,
-            entry.slug,
-            {
-              targetState: "delivered",
-              actor: "reconciler",
-              reason,
-              evidence,
-              delivery: {
-                ...(latestDoneTask ? { taskId: latestDoneTask.id } : {}),
-                ...(latestDoneTask?.snapshot?.headCommit ? { commit: latestDoneTask.snapshot.headCommit } : {}),
-                summary: reason,
-              },
-              convergeRemainingOpen: true,
-            },
-            nowIso,
-            entry.key,
-            this.env(),
-          ).catch(() => null);
-          if (!res?.changed) continue;
-          designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
-          settledCount = res.settledDecisionIds.length;
-          for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
-        }
-        actions.push({
-          entity: "design",
-          id: ref,
-          title: entry.title,
-          action: wf.state !== "delivered" ? "transitioned" : "converged",
-          from: wf.state,
-          to: "delivered",
-          reason: settledCount > 0
-            ? t("reconciler.reasonWithConvergedDecisions", { reason, count: settledCount })
-            : reason,
-          applied: !dryRun,
-        });
-        continue;
-      }
-
-      // Rule 2: Design is already `approved` or `delivered` with lingering `openDecisions` (never auto-re-converge human-reopened decisions).
-      if ((wf.state === "approved" || wf.state === "delivered") && autoConvergeableOpen.length > 0) {
-        const reason = wf.state === "delivered"
-          ? t("reconciler.convergeDeliveredReason")
-          : t("reconciler.convergeApprovedReason");
-        let appliedOk = true;
-        if (!dryRun) {
-          const res = await canvasStore.reconcileDesignWorkflow(
-            dir,
-            entry.slug,
-            {
-              actor: "reconciler",
-              reason,
-              decisionUpdates: autoConvergeableOpen.map(d => {
-                const recommended = d.options.find(o => o.recommended);
-                return {
-                  decisionId: d.id,
-                  status: "converged" as const,
-                  chosenOptionId: recommended?.id ?? d.options[0]?.id ?? null,
-                  resolutionNote: recommended
-                    ? t("reconciler.convergeResolutionAdoptedRecommended", { reason, label: recommended.label })
-                    : reason,
-                };
-              }),
-            },
-            nowIso,
-            entry.key,
-            this.env(),
-          ).catch(() => null);
-          appliedOk = Boolean(res?.changed);
-          if (appliedOk && res) {
-            designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
-            for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
-          }
-        }
-        if (appliedOk) {
-          actions.push({
-            entity: "decision",
-            id: ref,
-            title: entry.title,
-            action: "converged",
-            from: `${autoConvergeableOpen.length} open`,
-            to: `${openCount - autoConvergeableOpen.length} open`,
-            reason,
-            applied: !dryRun,
-          });
-        }
-      }
-
-      // Rule 3: Design is `approved` and has an actively `doing` linked task → `implementing`.
-      if (wf.state === "approved" && anyLinkedTaskDoing) {
-        const doingTask = linkedTasks.find(t => t.status === "doing")!;
-        const reason = t("reconciler.linkedTaskDoingReason", { title: doingTask.title });
-        if (!dryRun) {
-          const res = await canvasStore.reconcileDesignWorkflow(
-            dir,
-            entry.slug,
-            {
-              targetState: "implementing",
-              actor: "reconciler",
-              reason,
-              evidence: { taskId: doingTask.id },
-            },
-            nowIso,
-            entry.key,
-            this.env(),
-          ).catch(() => null);
-          if (!res?.changed) continue;
-          designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
-          for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
-        }
-        actions.push({
-          entity: "design",
-          id: ref,
-          title: entry.title,
-          action: "transitioned",
-          from: "approved",
-          to: "implementing",
-          reason,
-          applied: !dryRun,
-        });
-      }
-    }
-
-    // Rule 4: Non-done tasks whose linked designs are all already `delivered` (and have verified delivery proof) → mark task `done` if status not user-locked.
-    for (const task of allTasks) {
-      if (task.status === "done") continue;
-      if (lockedSetOf(task).has("status")) continue;
-      const designLinks = linkIndex.designsByTask.get(task.id) ?? [];
-      if (!designLinks.length) continue;
-      let allDelivered = true;
-      let verifiedDelivery = false;
-      for (const link of designLinks) {
-        let entryState = designStateCache.get(link.designId);
-        if (!entryState) {
-          const parsed = parseDesignRef(link.designId);
-          if (!parsed) { allDelivered = false; break; }
-          const dir = path.join(root, parsed.key, parsed.slug);
-          const state = await readDesignState(dir).catch(() => null);
-          const proof = state
-            ? await this.guard.hasPassedVerifyEvidence(state.reports, dir)
-            : { passed: false };
-          entryState = { state, proof };
-          designStateCache.set(link.designId, entryState);
-        }
-        const { state, proof } = entryState;
-        if (!state) { allDelivered = false; break; }
-        const isDeliveredNow = state.workflow.state === "delivered"
-          || (dryRun && proof.passed && !state.workflow.userLockedState && state.workflow.state !== "revising");
-        if (!isDeliveredNow) { allDelivered = false; break; }
-        if (proof.passed || state.workflow.delivery?.commit) verifiedDelivery = true;
-      }
-      if (allDelivered && verifiedDelivery) {
-        const reason = t("reconciler.allDesignsDeliveredReason");
-        if (!dryRun) {
-          const written = await this.deps.boards.write({
-            projectId: task.projectId,
-            requestId: `reconcile-task-${randomUUID()}`,
-            operation: {
-              type: "update",
-              id: task.id,
-              expectedRevision: task.revision,
-              fields: {
-                status: "done",
-                lastActor: "reconciler",
-                autoSummary: reason.slice(0, 300),
-                lastAutoTransition: {
-                  from: task.status,
-                  to: "done",
-                  at: nowIso,
-                  reason: reason.slice(0, 300),
-                },
-                reconcileCursor: { at: nowIso },
-              },
-            },
-          }).catch(() => null);
-          if (!written) continue;
-          if (this.deps.onTaskTransition) {
-            try {
-              this.deps.onTaskTransition({
-                itemId: task.id,
-                previousStatus: task.status,
-                nextStatus: "done",
-                ...(options.paseo ? { paseo: options.paseo } : {}),
-              });
-            } catch {
-              /* Lifecycle hooks must never fail an already-committed reconciliation. */
-            }
-          }
-          for (const wsId of linkIndex.spacesByTask.get(task.id) ?? []) touchedWorkspaces.add(wsId);
-        }
-        actions.push({
-          entity: "task",
-          id: task.id,
-          title: task.title,
-          action: "transitioned",
-          from: task.status,
-          to: "done",
-          reason,
-          applied: !dryRun,
-        });
-      }
-    }
+    const actions = await runReconcilePipeline(this.stockRules, ctx);
 
     if (!dryRun && actions.some(a => a.applied)) {
       this.deps.stateBus?.emit([...touchedWorkspaces, "*"], "reconciled");

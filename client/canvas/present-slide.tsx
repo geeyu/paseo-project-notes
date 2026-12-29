@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { createElement, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
 import {
   fromRuntimeSchema,
@@ -12,7 +12,8 @@ import {
   type Pin,
   type RuntimeCommand,
 } from "../../shared/canvas/runtime-protocol";
-import { FONT } from "./desktop-report";
+import { elevationStyle, fontSize } from "../kit";
+import { hasWebDocument, hasWebWindow, subscribeWebWindowEvent } from "../platform/capabilities";
 import { buildSrcdoc } from "./runtime";
 
 export type PresentTranslate = (key: string, values?: Record<string, string | number>) => string;
@@ -207,7 +208,7 @@ export const SlideFrame = memo(function SlideFrame({
 
   // Track available card width so every artboard scales cleanly without horizontal overflow.
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!hasWebWindow()) return;
     const node = wrapRef.current;
     if (!node) return;
     const update = () => {
@@ -220,13 +221,12 @@ export const SlideFrame = memo(function SlideFrame({
       observer.observe(node);
       return () => observer.disconnect();
     }
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+    return subscribeWebWindowEvent("resize", update);
   }, [artboard.kind, artboard.error, Boolean(srcDoc)]);
 
   // Handle design-canvas/1 messages from this slide's iframe while it is mounted in the active viewport window.
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined" || !mounted || !srcDoc) return;
+    if (!hasWebWindow() || !mounted || !srcDoc) return;
     readyRef.current = false;
     const onMessage = (event: MessageEvent) => {
       const frame = iframeRef.current;
@@ -280,23 +280,22 @@ export const SlideFrame = memo(function SlideFrame({
         cur.onKey(message.key, message.meta);
       }
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return subscribeWebWindowEvent("message", onMessage);
   }, [srcDoc, syncRuntime]);
 
   if (artboard.error) {
     return (
       <View style={{ padding: 24, alignItems: "center", justifyContent: "center" }}>
-        <Text style={{ color: colors.statusDanger ?? colors.foregroundMuted, fontSize: FONT.small }}>{artboard.error}</Text>
+        <Text style={{ color: colors.statusDanger ?? colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.error}</Text>
       </View>
     );
   }
 
   if (artboard.image && !hasHtml) {
-    if (Platform.OS !== "web" || typeof document === "undefined") {
+    if (!hasWebDocument()) {
       return (
         <View style={{ padding: 20 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{artboard.title}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.title}</Text>
         </View>
       );
     }
@@ -320,13 +319,15 @@ export const SlideFrame = memo(function SlideFrame({
     );
   }
 
-  if (!hasHtml || Platform.OS !== "web" || typeof document === "undefined") {
+  if (!hasHtml || !hasWebDocument()) {
     return (
       <View style={{ padding: 24, alignItems: "center" }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{artboard.title}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.title}</Text>
       </View>
     );
   }
+
+  const phoneShadow = (elevationStyle("md", theme) as { boxShadow?: string }).boxShadow;
 
   return createElement(
     "div",
@@ -355,7 +356,7 @@ export const SlideFrame = memo(function SlideFrame({
             ? {
                 borderRadius: "24px",
                 border: `6px solid ${colors.surface2}`,
-                boxShadow: "0 12px 36px rgba(15, 23, 42, 0.16)",
+                ...(phoneShadow ? { boxShadow: phoneShadow } : {}),
               }
             : {}),
         },

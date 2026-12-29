@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
+
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
 import type { DesignView } from "../shared/canvas/rpc";
 import type { CallRpc } from "../client/canvas/types";
 
@@ -49,6 +53,7 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
 });
 
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
+const { disposePluginQueryClient } = await import("../client/queries/keys");
 
 const theme = {
   colors: Object.fromEntries(
@@ -199,7 +204,10 @@ const handlers: Record<string, (input: never) => unknown> = {
     const baselines = current.workflow.baselines.map((baseline) =>
       baseline.version === input.baselineVersion ? { ...baseline, syncedAgentIds: [...new Set([...baseline.syncedAgentIds, target])] } : baseline,
     );
-    current = { ...current, workflow: { ...current.workflow, baselines } };
+    const devAgents = current.devAgents.map((agent) =>
+      agent.agentId === target ? { ...agent, syncedVersion: input.baselineVersion } : agent,
+    );
+    current = { ...current, workflow: { ...current.workflow, baselines }, devAgents };
     return { syncedAgentId: target, sentMessagePreview: "已更新到 v1.1", workflow: current.workflow };
   },
   "project-notes.canvas.start_revision": () => {
@@ -286,6 +294,7 @@ afterEach(async () => {
     trackedRenderers.delete(renderer);
     await act(async () => { renderer.unmount(); });
   }
+  disposePluginQueryClient();
 });
 
 describe("mobile canvas flow", () => {
@@ -307,6 +316,7 @@ describe("mobile canvas flow", () => {
     expect(labels(first.renderer)).toContain("annotate");
     expect(treeText(first.renderer)).not.toContain("annotateDone");
     await act(async () => first.renderer.unmount());
+    disposePluginQueryClient();
 
     current = makeDesign({ workflow: { state: "drafting" } });
     const second = await mountPanel();

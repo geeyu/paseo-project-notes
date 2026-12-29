@@ -1,32 +1,26 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
-import PQueue from "p-queue";
 import { sanitizeDisplayTitle } from "../shared/display-labels";
-import { pluginDataRoot } from "./store";
+import { pluginDataRoot } from "./store/schema";
 import {
-  migrateJsonDocumentIfNeeded,
+  bumpMetaRevision,
+  enqueueUnifiedDbWrite,
+  getMeta,
   openUnifiedDb,
-  readStateDocument,
-  readStateDocumentVersion,
   unifiedDbPath,
   withUnifiedTx,
-  writeStateDocument,
 } from "./unified-db";
 
 const DEFAULT_MAX_ENTRIES = 1_000;
 const DEFAULT_DEBOUNCE_MS = 1_500;
 const FILE_NAME = "workspace-titles.json";
-const NAMESPACE = "workspace_titles";
+const TITLES_REVISION_KEY = "workspace_titles_revision";
 
 interface StoredTitleEntry {
   title: string;
   updatedAt: string;
-}
-
-interface WorkspaceTitlesFile {
-  version: 1;
-  entries: Record<string, StoredTitleEntry>;
 }
 
 export interface WorkspaceTitleCacheOptions {
@@ -34,10 +28,6 @@ export interface WorkspaceTitleCacheOptions {
   env?: Record<string, string | undefined>;
   debounceMs?: number;
   maxEntries?: number;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isNewerTimestamp(candidate: string, current: string): boolean {
@@ -49,34 +39,43 @@ function isNewerTimestamp(candidate: string, current: string): boolean {
   return candidate > current;
 }
 
-function parseTitleEntries(parsed: unknown): Map<string, StoredTitleEntry> {
+function readTitleEntriesFromDb(db: DatabaseSync): Map<string, StoredTitleEntry> {
+  const rows = db
+    .prepare(
+      `SELECT workspace_id, title, title_updated_at
+       FROM workspaces
+       WHERE title IS NOT NULL AND title_updated_at IS NOT NULL
+       ORDER BY title_updated_at ASC, workspace_id ASC`,
+    )
+    .all() as Array<{ workspace_id: string; title: string; title_updated_at: string }>;
+
   const out = new Map<string, StoredTitleEntry>();
-  if (!isPlainRecord(parsed) || !isPlainRecord(parsed.entries)) return out;
-  for (const [wsId, value] of Object.entries(parsed.entries)) {
-    const id = wsId.trim();
-    if (!id || !isPlainRecord(value)) continue;
-    const clean = sanitizeDisplayTitle(typeof value.title === "string" ? value.title : null, { allowPlaceholder: false });
+  for (const row of rows) {
+    const id = row.workspace_id.trim();
+    if (!id) continue;
+    const clean = sanitizeDisplayTitle(row.title, { allowPlaceholder: false });
     if (!clean) continue;
-    const updatedAt = typeof value.updatedAt === "string" && value.updatedAt.trim()
-      ? value.updatedAt.trim()
-      : "1970-01-01T00:00:00.000Z";
+    const updatedAt = row.title_updated_at.trim() || "1970-01-01T00:00:00.000Z";
     out.set(id, { title: clean, updatedAt });
   }
   return out;
 }
 
-function sanitizeTitlesDocument(raw: unknown): WorkspaceTitlesFile {
-  const parsed = parseTitleEntries(raw);
-  return {
-    version: 1,
-    entries: Object.fromEntries(parsed.entries()),
-  };
+function readTitlesDbVersionKey(db: DatabaseSync): string {
+  const rev = getMeta(db, TITLES_REVISION_KEY) ?? "0";
+  const stats = db
+    .prepare(
+      `SELECT COALESCE(MAX(title_updated_at), '') AS max_ts, COUNT(*) AS cnt
+       FROM workspaces
+       WHERE title IS NOT NULL AND title_updated_at IS NOT NULL`,
+    )
+    .get() as { max_ts: string; cnt: number } | undefined;
+  return `${rev}|${stats?.max_ts ?? ""}|${stats?.cnt ?? 0}`;
 }
 
 /**
- * Persistent cache of human-friendly workspace titles backed by unified SQLite WAL
- * (`boards.sqlite`, namespace `workspace_titles`), serialized with `p-queue` (`concurrency: 1`)
- * and automatic lossless migration from legacy `workspace-titles.json`.
+ * Persistent cache of human-friendly workspace titles backed directly by the normalized
+ * `workspaces(workspace_id, title, title_updated_at)` SQLite WAL v2 table (`boards.sqlite`).
  */
 export class WorkspaceTitleCache {
   readonly file: string;
@@ -85,14 +84,15 @@ export class WorkspaceTitleCache {
   private readonly debounceMs: number;
   private readonly maxEntries: number;
   private readonly entries = new Map<string, StoredTitleEntry>();
+  private readonly dirtyIds = new Set<string>();
   private loaded = false;
   private loadedDbKey: string | null = null;
   private loadPromise: Promise<boolean> | null = null;
   private dirty = false;
   private dirtyVersion = 0;
+  private lastRememberMs = 0;
   private disposed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private readonly writeQueue = new PQueue({ concurrency: 1 });
 
   constructor(rootOrOptions?: string | WorkspaceTitleCacheOptions) {
     if (typeof rootOrOptions === "string") {
@@ -107,6 +107,17 @@ export class WorkspaceTitleCache {
       this.debounceMs = rootOrOptions?.debounceMs ?? DEFAULT_DEBOUNCE_MS;
       this.maxEntries = Math.max(1, rootOrOptions?.maxEntries ?? DEFAULT_MAX_ENTRIES);
     }
+  }
+
+  private dbPath(): string {
+    return unifiedDbPath(this.root, this.env);
+  }
+
+  private nextTimestampIso(): string {
+    const now = Date.now();
+    const ms = now > this.lastRememberMs ? now : this.lastRememberMs + 1;
+    this.lastRememberMs = ms;
+    return new Date(ms).toISOString();
   }
 
   /**
@@ -129,10 +140,11 @@ export class WorkspaceTitleCache {
     const existing = this.entries.get(id);
     if (existing && existing.title === cleanTitle) return false;
 
-    // Delete + re-insert keeps Map insertion order aligned with update recency for same-ms ties.
+    // Delete + re-insert keeps Map insertion order aligned with update recency.
     this.entries.delete(id);
-    this.entries.set(id, { title: cleanTitle, updatedAt: new Date().toISOString() });
-    this.prune();
+    this.entries.set(id, { title: cleanTitle, updatedAt: this.nextTimestampIso() });
+    this.dirtyIds.add(id);
+    this.pruneInMemory();
     this.dirtyVersion += 1;
     this.dirty = true;
     if (!this.disposed) {
@@ -157,31 +169,104 @@ export class WorkspaceTitleCache {
     return out;
   }
 
-  /** Immediately cancels any pending debounce timer and atomically flushes pending changes to SQLite WAL. */
+  /** Immediately cancels any pending debounce timer and atomically flushes pending changes to `workspaces`. */
   async flush(): Promise<void> {
     this.clearTimer();
-    await this.writeQueue.add(async () => {
+    await enqueueUnifiedDbWrite(this.dbPath(), async () => {
       while (this.dirty) {
         const snapshotVersion = this.dirtyVersion;
-        const db = openUnifiedDb(this.root, this.env);
-        if (existsSync(this.file)) {
-          await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
-            .catch(() => undefined);
+        const pending = new Map<string, StoredTitleEntry>();
+        for (const id of this.dirtyIds) {
+          const entry = this.entries.get(id);
+          if (entry) pending.set(id, { ...entry });
         }
-        const written = withUnifiedTx(db, () => {
-          const persisted = readStateDocument<unknown>(db, NAMESPACE);
-          const diskEntries = persisted ? parseTitleEntries(persisted.payload) : new Map<string, StoredTitleEntry>();
-          this.loaded = true;
-          this.mergeEntries(diskEntries);
-          this.prune();
-          const payload: WorkspaceTitlesFile = {
-            version: 1,
-            entries: Object.fromEntries(this.entries.entries()),
+
+        const db = openUnifiedDb(this.root, this.env);
+        const { committedEntries, versionKey } = withUnifiedTx(db, () => {
+          const nowIso = new Date().toISOString();
+          const selectExistingStmt = db.prepare(
+            "SELECT title_updated_at FROM workspaces WHERE workspace_id = ?",
+          );
+          const upsertStmt = db.prepare(
+            `INSERT INTO workspaces (workspace_id, title, title_updated_at, state, created_at, updated_at)
+             VALUES (?, ?, ?, 'active', ?, ?)
+             ON CONFLICT(workspace_id) DO UPDATE SET
+               title = excluded.title,
+               title_updated_at = excluded.title_updated_at,
+               updated_at = excluded.updated_at`,
+          );
+
+          for (const [workspaceId, entry] of pending.entries()) {
+            const existing = selectExistingStmt.get(workspaceId) as { title_updated_at: string | null } | undefined;
+            if (existing?.title_updated_at && isNewerTimestamp(existing.title_updated_at, entry.updatedAt)) {
+              continue;
+            }
+            upsertStmt.run(workspaceId, entry.title, entry.updatedAt, entry.updatedAt, nowIso);
+          }
+
+          // Prune excess titled entries oldest-first WITHOUT deleting rows that belong to active spaces or pools.
+          const allTitled = db
+            .prepare(
+              `SELECT workspace_id, space_key, pool_id
+               FROM workspaces
+               WHERE title IS NOT NULL AND title_updated_at IS NOT NULL
+               ORDER BY title_updated_at ASC, workspace_id ASC`,
+            )
+            .all() as Array<{ workspace_id: string; space_key: string | null; pool_id: string | null }>;
+
+          if (allTitled.length > this.maxEntries) {
+            const excess = allTitled.slice(0, allTitled.length - this.maxEntries);
+            const deleteTitleOnlyStmt = db.prepare(
+              "DELETE FROM workspaces WHERE workspace_id = ? AND space_key IS NULL AND pool_id IS NULL",
+            );
+            const clearTitleStmt = db.prepare(
+              "UPDATE workspaces SET title = NULL, title_updated_at = NULL, updated_at = ? WHERE workspace_id = ?",
+            );
+            for (const row of excess) {
+              if (row.space_key === null && row.pool_id === null) {
+                deleteTitleOnlyStmt.run(row.workspace_id);
+              } else {
+                clearTitleStmt.run(nowIso, row.workspace_id);
+              }
+            }
+          }
+
+          bumpMetaRevision(db, TITLES_REVISION_KEY, nowIso);
+          return {
+            committedEntries: readTitleEntriesFromDb(db),
+            versionKey: readTitlesDbVersionKey(db),
           };
-          return writeStateDocument(db, NAMESPACE, payload);
         });
-        this.loadedDbKey = `v${written.version}:${written.updatedAt}`;
+
+        // Clear flushed dirty markers only when no newer in-memory remember() overwrote them mid-flush.
+        for (const [id, flushed] of pending.entries()) {
+          const current = this.entries.get(id);
+          if (!current || (current.title === flushed.title && current.updatedAt === flushed.updatedAt)) {
+            this.dirtyIds.delete(id);
+          }
+        }
+
+        // Synchronize in-memory map with committed DB state while preserving any concurrent dirty remembers.
+        const nextEntries = new Map<string, StoredTitleEntry>(committedEntries);
+        for (const id of this.dirtyIds) {
+          const local = this.entries.get(id);
+          if (!local) continue;
+          const dbEntry = nextEntries.get(id);
+          if (!dbEntry || isNewerTimestamp(local.updatedAt, dbEntry.updatedAt)) {
+            nextEntries.delete(id);
+            nextEntries.set(id, local);
+          }
+        }
+        this.entries.clear();
+        for (const [id, entry] of nextEntries.entries()) {
+          this.entries.set(id, entry);
+        }
+        this.pruneInMemory();
+        this.loaded = true;
+        this.loadedDbKey = versionKey;
+
         if (this.dirtyVersion === snapshotVersion) {
+          this.dirtyIds.clear();
           this.dirty = false;
         }
       }
@@ -220,26 +305,26 @@ export class WorkspaceTitleCache {
     (this.timer as { unref?: () => void }).unref?.();
   }
 
-  private prune(): void {
+  private pruneInMemory(): void {
     if (this.entries.size <= this.maxEntries) return;
     const ordered = [...this.entries.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
     const excess = this.entries.size - this.maxEntries;
     for (let i = 0; i < excess; i += 1) {
-      this.entries.delete(ordered[i]![0]);
+      const id = ordered[i]![0];
+      this.entries.delete(id);
+      this.dirtyIds.delete(id);
     }
   }
 
   private ensureLoaded(): Promise<boolean> {
-    const hasLegacy = existsSync(this.file);
-    const hasDb = existsSync(unifiedDbPath(this.root, this.env));
-    if (this.loaded && !hasLegacy) {
+    const hasDb = existsSync(this.dbPath());
+    if (this.loaded) {
       if (!hasDb) {
         if (this.loadedDbKey === null) return Promise.resolve(true);
       } else {
         try {
           const db = openUnifiedDb(this.root, this.env);
-          const ver = readStateDocumentVersion(db, NAMESPACE);
-          const currentKey = ver ? `v${ver.version}:${ver.updatedAt}` : null;
+          const currentKey = readTitlesDbVersionKey(db);
           if (currentKey === this.loadedDbKey) return Promise.resolve(true);
         } catch {
           return Promise.resolve(true);
@@ -260,39 +345,32 @@ export class WorkspaceTitleCache {
     return this.loadPromise;
   }
 
-  private mergeEntries(incoming: ReadonlyMap<string, StoredTitleEntry>): void {
-    for (const [id, diskEntry] of incoming.entries()) {
-      const local = this.entries.get(id);
-      if (!local) {
-        this.entries.set(id, diskEntry);
-      } else if (isNewerTimestamp(diskEntry.updatedAt, local.updatedAt)) {
-        this.entries.delete(id);
-        this.entries.set(id, diskEntry);
-      }
-    }
-  }
-
   private async loadFromStorage(): Promise<void> {
-    const hasLegacy = existsSync(this.file);
-    const hasDb = existsSync(unifiedDbPath(this.root, this.env));
-    if (!hasLegacy && !hasDb) {
+    if (!existsSync(this.dbPath())) {
       this.loadedDbKey = null;
       return;
     }
 
     const db = openUnifiedDb(this.root, this.env);
-    if (hasLegacy) {
-      await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
-        .catch(() => undefined);
+    const dbEntries = readTitleEntriesFromDb(db);
+    const nextEntries = new Map<string, StoredTitleEntry>(dbEntries);
+
+    for (const id of this.dirtyIds) {
+      const local = this.entries.get(id);
+      if (!local) continue;
+      const diskEntry = nextEntries.get(id);
+      if (!diskEntry || isNewerTimestamp(local.updatedAt, diskEntry.updatedAt)) {
+        nextEntries.delete(id);
+        nextEntries.set(id, local);
+      }
     }
-    const stored = readStateDocument<unknown>(db, NAMESPACE);
-    if (!stored) {
-      this.loadedDbKey = null;
-      return;
+
+    this.entries.clear();
+    for (const [id, entry] of nextEntries.entries()) {
+      this.entries.set(id, entry);
     }
-    this.mergeEntries(parseTitleEntries(stored.payload));
-    this.prune();
-    this.loadedDbKey = `v${stored.version}:${stored.updatedAt}`;
+    this.pruneInMemory();
+    this.loadedDbKey = readTitlesDbVersionKey(db);
   }
 }
 

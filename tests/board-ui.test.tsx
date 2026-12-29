@@ -51,7 +51,6 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 });
 
 const { NotesSurface, compareItems } = await import("../client/board");
-const { NOTES_FILTERS_STORAGE_KEY, NotesUiProvider, createNotesUiStore } = await import("../client/store");
 const { clearWorkbenchStoreCache } = await import("../client/workbench-state");
 const { WideSheet } = await import("../client/wide-sheet");
 const { writePref } = await import("../client/prefs");
@@ -109,7 +108,7 @@ async function mount(compact = false, extraProps: Record<string, unknown> = {}) 
   await act(async () => {
     const surface = createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact, platform: "web" }, navigation, ...extraProps } as never);
     const profiled = createElement(Profiler, { id: "notes", onRender: () => { commits++; } }, surface);
-    renderer = create(createElement(QueryClientProvider, { client }, createElement(NotesUiProvider, { store: createNotesUiStore(), children: profiled })), { unstable_isConcurrent: true } as never);
+    renderer = create(createElement(QueryClientProvider, { client }, profiled), { unstable_isConcurrent: true } as never);
   });
   await advance(0);
   return renderer.root;
@@ -132,7 +131,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   writePref("project-notes.workbench.srv-1", "");
   writePref("project-notes.view.srv-1", "");
-  writePref(NOTES_FILTERS_STORAGE_KEY, "");
   clearWorkbenchStoreCache("srv-1");
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; host.copies.length = 0; commits = 0;
   serverBoard = board(1); serverRevision = "rev-1";
@@ -900,11 +898,15 @@ describe("minimal settings and filter entry points", () => {
     expect(root.find(node => node.props.testID === "filter-worktype-bug")).toBeDefined();
     expect(root.find(node => node.props.testID === "filter-worktype-chore")).toBeDefined();
     expect(root.find(node => node.props.testID === "filter-priority-high")).toBeDefined();
-    // Clicking the filter toggle collapses and re-expands the bar.
+    // Clicking the filter toggle collapses and re-expands the bar, and persists across remounts (no filterBarOpen amnesia).
     await press(root, "筛选");
     expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(0);
-    await press(root, "筛选");
-    expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
+    await advance(200);
+    await act(async () => renderer.unmount());
+    const remounted = await mount();
+    expect(remounted.findAll(node => node.props.testID === "filter-bar")).toHaveLength(0);
+    await press(remounted, "筛选");
+    expect(remounted.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
   });
 
   it("exposes project management from the more menu and directly from the filter bar project list", async () => {

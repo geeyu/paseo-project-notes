@@ -5,7 +5,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
 import type { DesignArchetype } from "../shared/canvas/design";
 import { inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
 import { UI_TOKEN_THEME_META, type UiTokenTheme } from "../shared/canvas/themes";
@@ -19,6 +19,7 @@ import { Banner, Button, EmptyState, ProjectMark, SearchField, TextField, aria, 
 import { agentDisplayName, agentMetaLine } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
+import { isWeb } from "./platform/capabilities";
 import { queryKeys } from "./queries/keys";
 import type { DesignFocusRequest } from "./board-controller";
 
@@ -709,7 +710,7 @@ function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, desi
   const [error, setError] = useState<string | null>(null);
   const design = resolveDesign(focus, designs);
   const narrow = compact ?? (width > 0 && width < 900);
-  const desktop = !narrow && Platform?.OS === "web";
+  const desktop = !narrow && isWeb();
   if (!design) {
     return (
       <OverlayModalShell

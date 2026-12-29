@@ -2,7 +2,7 @@ import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
+import { Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import type { NeedsYouItem } from "../shared/space-checklist";
@@ -10,6 +10,7 @@ import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
 import { Button, IconButton, NO_WRAP_LABEL, ProjectMark, StatusDot, Tabs, cardElevation, clampedPillLabel, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
+import { isWeb, webHoverProps } from "./platform/capabilities";
 import { LaunchChipView, useVisibleLaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
@@ -125,9 +126,9 @@ export function PickerButton({ theme, icon, leading, label, onPress, disabled = 
     {block ? (
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color, fontSize: fontSize.body }}>{label}</Text>
     ) : hasNumericCap ? (
-      <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(Math.max(48, (maxWidth as number) - 48)), color, fontSize: fontSize.body }}>{label}</Text>
+      <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(Math.max(48, (maxWidth as number) - 48)), color, fontSize: fontSize.body }}>{label}</Text>
     ) : hasDynamicCap ? (
-      <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(220), color, fontSize: fontSize.body }}>{label}</Text>
+      <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(220), color, fontSize: fontSize.body }}>{label}</Text>
     ) : (
       <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.body }}>{label}</Text>
     )}
@@ -346,7 +347,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
       active={item.pinned} onPress={() => toggle({ pinned: !item.pinned })} /> : null}
     {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={() => onMore(item)} /> : null}
   </View> : null;
-  return <View {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}>
+  return <View {...webHoverProps(setHovered)}>
     <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.(item.id) : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={cardSurface} hovered={cardHoverSurface} style={[{ borderWidth: hairline, borderColor: cardBorder }, webShadow]}>
       <View style={[touch.through, { paddingTop: space.md - 2, paddingLeft: space.md - 2 }]}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.(item.id)} /> : <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: onMore ? 40 : space.md }]}>
@@ -450,7 +451,7 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
   const pasteFiles = useRef(onPasteFiles); pasteFiles.current = onPasteFiles;
   // React Native Web has no onPaste prop; the DOM node behind the field is the only place to hear the clipboard.
   useEffect(() => {
-    if (Platform?.OS !== "web" || (!onPasteImages && !onPasteFiles)) return;
+    if (!isWeb() || (!onPasteImages && !onPasteFiles)) return;
     const node = wrapper.current as unknown as HTMLElement | null;
     if (!node || typeof node.addEventListener !== "function") return;
     const handler = (event: ClipboardEvent) => {
@@ -546,8 +547,8 @@ export function activeFilterList(filters: Pick<NotesFilters, "poolId" | "workTyp
       list.push({ key: "pool", label: t("filters.chipLabel", { name: t("filters.groupPool"), value: poolName }), clear: { poolId: null } });
     }
   }
-  if (filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: "all" } });
-  if (filters.priority === "high") list.push({ key: "priority", label: t("filters.chipLabel", { name: t("filters.groupPriority"), value: t("ui.priority") }), clear: { priority: "all" } });
+  if (filters.workType !== null && filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: null } });
+  if (filters.priority === "high") list.push({ key: "priority", label: t("filters.chipLabel", { name: t("filters.groupPriority"), value: t("ui.priority") }), clear: { priority: null } });
   return list;
 }
 
@@ -597,7 +598,7 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss
           backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
         })}>
         <Icon name={meta.icon} size={iconSize.sm} color={toneColor(theme, meta.tone, "mark")} />
-        <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(titleCap), color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16, fontWeight: "500" }}>{displayTitle}</Text>
+        <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(titleCap), color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16, fontWeight: "500" }}>{displayTitle}</Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
           <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
           <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, meta.tone, "mark")} />

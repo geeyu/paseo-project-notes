@@ -12,7 +12,7 @@ import { INBOX_PROJECT_ID } from "../shared/schema";
 import { AdminService } from "../server/admin-service";
 import * as canvasStore from "../server/canvas/store";
 import { DesignStatusService } from "../server/design-status";
-import { LaunchService } from "../server/launch";
+import { LaunchService, LaunchStore } from "../server/launch";
 import { LinkStore } from "../server/links";
 import { StateReconciler } from "../server/reconciler";
 import { SpaceInboxService } from "../server/space-inbox";
@@ -622,22 +622,18 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
         env,
       );
       const launchesDir = path.join(env.PASEO_HOME, "plugin-data", "paseo-project-notes", "launches");
-      await mkdir(launchesDir, { recursive: true });
-      await writeFile(
-        path.join(launchesDir, "launch-dev-core.json"),
-        JSON.stringify({
-          launchId: "launch-dev-core",
-          stage: "started",
-          workspaceId: "wks_core",
-          agentId: "ag_dev_core",
-          error: null,
-          inputHash: "h-dev-core",
-          itemId: coreParent.itemId,
-          sourceProjectId: INBOX_PROJECT_ID,
-          createdAt: "2026-12-25T11:05:00.000Z",
-          archivedAt: null,
-        }),
-      );
+      await new LaunchStore(launchesDir).save({
+        launchId: "launch-dev-core",
+        stage: "started",
+        workspaceId: "wks_core",
+        agentId: "ag_dev_core",
+        error: null,
+        inputHash: "h-dev-core",
+        itemId: coreParent.itemId,
+        sourceProjectId: INBOX_PROJECT_ID,
+        createdAt: "2026-12-25T11:05:00.000Z",
+        archivedAt: null,
+      });
 
       const busyPaseo = {
         workspaces: {

@@ -5,7 +5,7 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { LaunchOptions } from "../shared/launch";
 import { isRawInternalId, sanitizeDisplayTitle } from "../shared/display-labels";
 import { t } from "../shared/text";
-import { Button, aria, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Button, aria, elevationStyle, fontSize, hairline, radius, space, toneColor } from "./kit";
 
 export type AgentOption = LaunchOptions["agents"][number];
 
@@ -83,7 +83,7 @@ export function AgentPickerList({ theme, agents, selectedId, onSelect, loading =
       {content}
     </Pressable>;
   return <View testID={testID} style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, overflow: "hidden",
-    ...(elevated ? { boxShadow: "0px 8px 24px rgba(15, 23, 42, 0.18)" } as object : {}) }}>
+    ...(elevated ? elevationStyle("md", theme) : {}) }}>
     <ScrollView style={{ maxHeight }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {row("default", selectedId === null, label, () => { if (!disabled) onSelect(null); }, <>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>

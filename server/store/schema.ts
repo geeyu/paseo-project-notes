@@ -6,46 +6,21 @@ import { z } from "zod";
 import {
   itemSchema,
   noteVersionSchema,
-  snapshotSchema,
   type BoardItem,
   type BoardSnapshot,
+  type LockableTaskField,
   type NoteVersion,
+  type TaskSnapshot,
+  type TaskStatus,
   type UnavailableBoard,
 } from "../../shared/schema";
 import { t } from "../../shared/text";
 
 export const storedItemSchema = itemSchema.extend({
-  history: z.array(noteVersionSchema).optional(),
   historyKeys: z.array(z.string()).optional(),
 });
 
-export const historySchema = z.object({
-  projectId: z.string(),
-  itemId: z.string().uuid(),
-  versions: z.array(noteVersionSchema),
-  protectedKeys: z.array(z.string()).default([]),
-  committedKeys: z.array(z.string()).optional(),
-});
-
-export const documentSchema = snapshotSchema.extend({
-  items: z.array(storedItemSchema),
-  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
-  pendingHistory: z
-    .array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })]))
-    .optional(),
-  receipts: z.array(
-    z.object({
-      requestId: z.string(),
-      hash: z.string(),
-      stableHash: z.string().optional(),
-      itemId: z.string(),
-      removedIds: z.array(z.string().uuid()).optional(),
-    }),
-  ),
-});
-
 export type StoredItem = z.infer<typeof storedItemSchema>;
-export type BoardDocument = z.infer<typeof documentSchema>;
 export type ReceiptRecord = { requestId: string; hash: string; stableHash?: string; itemId: string };
 export type HierarchyNode = Pick<BoardItem, "id" | "parentId" | "kind" | "deletedAt">;
 
@@ -82,9 +57,12 @@ export interface BoardWriteOptions {
   clearAutoTransitionOnStatus?: boolean;
   /** When true, return a minimal single-item snapshot in `board` without re-reading the full board on cold cache. */
   compact?: boolean;
+  /** Explicitly allow non-user actors (`reconciler` / `agent`) to override `lockedFields` and status statechart locks. */
+  force?: boolean;
+  /** Optional callback executed inside the same SQLite write transaction right after the mutation succeeds (skipped on replayed requests). */
+  inTx?: (db: DatabaseSync, result: { itemId: string; replayed: boolean }) => void;
 }
 
-export const BOARD_FILE = /^[a-f0-9]{64}\.json$/;
 export const DB_FILENAME = "boards.sqlite";
 export const MAX_RECEIPTS = 300;
 export const PLUGIN_ID = "paseo-project-notes";
@@ -153,67 +131,230 @@ export function boardFileName(projectId: string): string {
   return createHash("sha256").update(projectId).digest("hex") + ".json";
 }
 
-export const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS boards (
-  project_id TEXT PRIMARY KEY,
-  revision INTEGER NOT NULL DEFAULT 0,
-  token TEXT NOT NULL,
-  approx_bytes INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS items (
-  project_id TEXT NOT NULL,
-  item_id TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  item_json TEXT NOT NULL,
-  history_keys_json TEXT NOT NULL DEFAULT '[]',
-  deleted_at TEXT,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (project_id, item_id),
-  FOREIGN KEY (project_id) REFERENCES boards(project_id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_items_project_pos ON items(project_id, position);
-CREATE INDEX IF NOT EXISTS idx_items_item_id ON items(item_id);
-DROP INDEX IF EXISTS idx_items_deleted;
-CREATE INDEX IF NOT EXISTS idx_items_deleted_only ON items(deleted_at) WHERE deleted_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_items_parent_id ON items(json_extract(item_json, '$.parentId')) WHERE deleted_at IS NULL;
-CREATE TABLE IF NOT EXISTS item_history (
-  project_id TEXT NOT NULL,
-  item_id TEXT NOT NULL,
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  version_key TEXT NOT NULL,
-  version_json TEXT NOT NULL,
-  protected INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(project_id, item_id, version_key)
-);
-CREATE INDEX IF NOT EXISTS idx_history_item ON item_history(project_id, item_id, seq);
-CREATE TABLE IF NOT EXISTS receipts (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  project_id TEXT NOT NULL,
-  request_id TEXT NOT NULL,
-  hash TEXT NOT NULL,
-  stable_hash TEXT,
-  item_id TEXT NOT NULL,
-  UNIQUE(project_id, request_id)
-);
-CREATE INDEX IF NOT EXISTS idx_receipts_project_seq ON receipts(project_id, seq);
-CREATE TABLE IF NOT EXISTS migrated_files (
-  file_name TEXT PRIMARY KEY,
-  content_sha256 TEXT NOT NULL,
-  migrated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS meta (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-  project_id UNINDEXED,
-  item_id UNINDEXED,
-  title,
-  body,
-  tokenize = 'trigram'
-);
+export function boardReceiptScope(projectId: string): string {
+  return `board:${projectId}`;
+}
+
+export const TASK_SELECT_COLUMNS = `
+  id, board_id, position, kind, title, body, status, work_type, priority, pinned,
+  due, pool_id, repo_id, parent_id, tags_json, locked_fields_json, last_actor,
+  origin, auto_summary, snapshot_json, last_auto_transition_json, reconcile_cursor_json,
+  source_json, history_keys_json, history_count, revision, created_at, updated_at,
+  completed_at, deleted_at
 `;
+
+export interface TaskRow {
+  rowid?: number | bigint;
+  id: string;
+  board_id: string;
+  position: number;
+  kind: string;
+  title: string;
+  body: string;
+  status: string;
+  work_type: string;
+  priority: string;
+  pinned: number;
+  due: string | null;
+  pool_id: string | null;
+  repo_id: string | null;
+  parent_id: string | null;
+  tags_json: string;
+  locked_fields_json: string;
+  last_actor: string | null;
+  origin: string | null;
+  auto_summary: string | null;
+  snapshot_json: string | null;
+  last_auto_transition_json: string | null;
+  reconcile_cursor_json: string | null;
+  source_json: string | null;
+  history_keys_json: string;
+  history_count: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  deleted_at: string | null;
+}
+
+function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Converts a normalized `tasks` table row into a canonical `BoardItem`. */
+export function taskRowToBoardItem(row: TaskRow): BoardItem {
+  const status = row.status as TaskStatus;
+  const tags = safeParseJson<string[]>(row.tags_json, []);
+  const lockedFields = safeParseJson<LockableTaskField[]>(row.locked_fields_json, []);
+  const source = safeParseJson<BoardItem["source"]>(row.source_json, null);
+  const snapshot = safeParseJson<TaskSnapshot | null>(row.snapshot_json, null);
+  const lastAutoTransition = safeParseJson<BoardItem["lastAutoTransition"]>(row.last_auto_transition_json, null);
+  const reconcileCursor = safeParseJson<BoardItem["reconcileCursor"] | null>(row.reconcile_cursor_json, null);
+
+  const item: BoardItem = {
+    id: row.id,
+    projectId: row.board_id,
+    kind: "task",
+    title: row.title,
+    body: row.body,
+    status,
+    workType: (row.work_type || "requirement") as BoardItem["workType"],
+    priority: (row.priority || "normal") as BoardItem["priority"],
+    pinned: row.pinned === 1,
+    due: row.due ?? null,
+    tags: Array.isArray(tags) ? tags : [],
+    source: source ?? null,
+    parentId: row.parent_id ?? null,
+    poolId: row.pool_id ?? null,
+    repoId: row.repo_id ?? null,
+    completedAt: status === "done" ? (row.completed_at ?? null) : null,
+    snapshot: snapshot ?? null,
+    lastAutoTransition: lastAutoTransition ?? null,
+    revision: row.revision,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at ?? null,
+    historyCount: row.history_count ?? 0,
+  };
+
+  if (row.origin) item.origin = row.origin as BoardItem["origin"];
+  if (Array.isArray(lockedFields) && lockedFields.length > 0) item.lockedFields = lockedFields;
+  if (row.last_actor) item.lastActor = row.last_actor as BoardItem["lastActor"];
+  if (row.auto_summary !== null && row.auto_summary !== undefined) item.autoSummary = row.auto_summary;
+  if (reconcileCursor) item.reconcileCursor = reconcileCursor;
+
+  return item;
+}
+
+export function taskRowToStoredItem(row: TaskRow): StoredItem {
+  const item = taskRowToBoardItem(row);
+  const historyKeys = safeParseJson<string[]>(row.history_keys_json, []);
+  return {
+    ...item,
+    historyKeys: Array.isArray(historyKeys) ? historyKeys : [],
+  };
+}
+
+/** Normalizes any `BoardItem` into the exact canonical field layout produced by `taskRowToBoardItem`. */
+export function canonicalizeBoardItem(item: BoardItem): BoardItem {
+  const normalized = normalizeFields({ ...item });
+  const clean: BoardItem = {
+    id: normalized.id,
+    projectId: normalized.projectId,
+    kind: "task",
+    title: normalized.title,
+    body: normalized.body,
+    status: normalized.status,
+    workType: normalized.workType ?? "requirement",
+    priority: normalized.priority,
+    pinned: Boolean(normalized.pinned),
+    due: normalized.due ?? null,
+    tags: [...(normalized.tags ?? [])],
+    source: normalized.source ?? null,
+    parentId: normalized.parentId ?? null,
+    poolId: normalized.poolId ?? null,
+    repoId: normalized.repoId ?? null,
+    completedAt: normalized.status === "done" ? (normalized.completedAt ?? null) : null,
+    snapshot: normalized.snapshot ?? null,
+    lastAutoTransition: normalized.lastAutoTransition ?? null,
+    revision: normalized.revision,
+    createdAt: normalized.createdAt,
+    updatedAt: normalized.updatedAt,
+    deletedAt: normalized.deletedAt ?? null,
+    historyCount: normalized.historyCount ?? 0,
+  };
+
+  if (normalized.origin) clean.origin = normalized.origin;
+  if (normalized.lockedFields && normalized.lockedFields.length > 0) {
+    clean.lockedFields = [...normalized.lockedFields];
+  }
+  if (normalized.lastActor) clean.lastActor = normalized.lastActor;
+  if (normalized.autoSummary !== undefined) clean.autoSummary = normalized.autoSummary;
+  if (normalized.reconcileCursor) clean.reconcileCursor = normalized.reconcileCursor;
+
+  return clean;
+}
+
+export interface TaskColumnValues {
+  id: string;
+  board_id: string;
+  position: number;
+  kind: "task";
+  title: string;
+  body: string;
+  status: TaskStatus;
+  work_type: string;
+  priority: string;
+  pinned: number;
+  due: string | null;
+  pool_id: string | null;
+  repo_id: string | null;
+  parent_id: string | null;
+  tags_json: string;
+  locked_fields_json: string;
+  last_actor: string | null;
+  origin: string | null;
+  auto_summary: string | null;
+  snapshot_json: string | null;
+  last_auto_transition_json: string | null;
+  reconcile_cursor_json: string | null;
+  source_json: string | null;
+  history_keys_json: string;
+  history_count: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  deleted_at: string | null;
+}
+
+export function boardItemToTaskColumns(
+  item: BoardItem,
+  position: number,
+  historyKeys: readonly string[],
+): TaskColumnValues {
+  return {
+    id: item.id,
+    board_id: item.projectId,
+    position,
+    kind: "task",
+    title: item.title,
+    body: item.body,
+    status: item.status,
+    work_type: item.workType ?? "requirement",
+    priority: item.priority,
+    pinned: item.pinned ? 1 : 0,
+    due: item.due ?? null,
+    pool_id: item.poolId ?? null,
+    repo_id: item.repoId ?? null,
+    parent_id: item.parentId ?? null,
+    tags_json: JSON.stringify(item.tags ?? []),
+    locked_fields_json: JSON.stringify(item.lockedFields ?? []),
+    last_actor: item.lastActor ?? null,
+    origin: item.origin ?? null,
+    auto_summary: item.autoSummary ?? null,
+    snapshot_json: item.snapshot ? JSON.stringify(item.snapshot) : null,
+    last_auto_transition_json: item.lastAutoTransition ? JSON.stringify(item.lastAutoTransition) : null,
+    reconcile_cursor_json: item.reconcileCursor ? JSON.stringify(item.reconcileCursor) : null,
+    source_json: item.source ? JSON.stringify(item.source) : null,
+    history_keys_json: JSON.stringify(historyKeys),
+    history_count: item.historyCount ?? Math.min(10, historyKeys.length),
+    revision: item.revision,
+    created_at: item.createdAt,
+    updated_at: item.updatedAt,
+    completed_at: item.status === "done" ? (item.completedAt ?? null) : null,
+    deleted_at: item.deletedAt ?? null,
+  };
+}
+
+export function estimateTaskRowBytes(item: BoardItem, historyKeys: readonly string[]): number {
+  return Buffer.byteLength(JSON.stringify(item)) + Buffer.byteLength(JSON.stringify(historyKeys)) + 20;
+}
 
 /** Notes written before deadlines, tags, sources, hierarchy, or unified WorkNodes carry none of them; keep one stable shape. */
 export function normalizeFields<T extends object>(fields: T): T {
@@ -228,8 +369,10 @@ export function normalizeFields<T extends object>(fields: T): T {
   if (target.tags === undefined) target.tags = [];
   if (target.source === undefined) target.source = null;
   if (target.parentId === undefined) target.parentId = null;
-  if (target.kind === "prompt" && target.parentId !== null) target.parentId = null;
   if (target.poolId === undefined) target.poolId = null;
+  if (target.repoId === undefined) target.repoId = null;
+  if (target.snapshot === undefined) target.snapshot = null;
+  if (target.lastAutoTransition === undefined) target.lastAutoTransition = null;
   if (target.completedAt === undefined) target.completedAt = null;
   if (target.status !== "done" && target.completedAt != null) target.completedAt = null;
   if (target.workType === undefined && target.kind === "task") {
@@ -251,70 +394,69 @@ export function ftsQuoteTerm(term: string): string {
 }
 
 export function rebuildFts(db: DatabaseSync): void {
-  db.exec("DELETE FROM items_fts");
+  db.exec("DELETE FROM tasks_fts");
   const existing = db
-    .prepare("SELECT rowid, project_id, item_id, item_json FROM items WHERE deleted_at IS NULL")
-    .all() as Array<{ rowid: number | bigint; project_id: string; item_id: string; item_json: string }>;
+    .prepare("SELECT rowid, board_id, id, title, body FROM tasks WHERE deleted_at IS NULL")
+    .all() as Array<{ rowid: number | bigint; board_id: string; id: string; title: string; body: string }>;
   const insertFts = db.prepare(
-    "INSERT INTO items_fts (rowid, project_id, item_id, title, body) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO tasks_fts (rowid, board_id, item_id, title, body) VALUES (?, ?, ?, ?, ?)",
   );
   for (const row of existing) {
-    const parsed = JSON.parse(row.item_json) as { title?: string; body?: string };
-    insertFts.run(row.rowid, row.project_id, row.item_id, parsed.title ?? "", parsed.body ?? "");
+    insertFts.run(row.rowid, row.board_id, row.id, row.title, row.body);
   }
 }
 
 export function deleteFtsByRowid(
   db: DatabaseSync,
-  projectId: string,
+  boardId: string,
   itemId: string,
   rowid?: number | bigint | null,
   wasActive = true,
 ): void {
   if (rowid !== undefined && rowid !== null) {
     const res = db
-      .prepare("DELETE FROM items_fts WHERE rowid = ? AND project_id = ? AND item_id = ?")
-      .run(rowid, projectId, itemId);
+      .prepare("DELETE FROM tasks_fts WHERE rowid = ? AND board_id = ? AND item_id = ?")
+      .run(rowid, boardId, itemId);
     if (Number(res.changes) > 0 || !wasActive) return;
   }
-  db.prepare("DELETE FROM items_fts WHERE project_id = ? AND item_id = ?").run(projectId, itemId);
+  db.prepare("DELETE FROM tasks_fts WHERE board_id = ? AND item_id = ?").run(boardId, itemId);
 }
 
 export function syncFtsItem(
   db: DatabaseSync,
-  projectId: string,
+  boardId: string,
   item: Pick<BoardItem, "id" | "title" | "body" | "deletedAt">,
   options?: { rowid?: number | bigint | null; skipDelete?: boolean; wasActive?: boolean },
 ): void {
   let rowid = options?.rowid;
   if (rowid === undefined) {
     const row = db
-      .prepare("SELECT rowid FROM items WHERE project_id = ? AND item_id = ?")
-      .get(projectId, item.id) as { rowid: number | bigint } | undefined;
+      .prepare("SELECT rowid FROM tasks WHERE id = ?")
+      .get(item.id) as { rowid: number | bigint } | undefined;
     rowid = row?.rowid ?? null;
   }
   if (!options?.skipDelete) {
-    deleteFtsByRowid(db, projectId, item.id, rowid, options?.wasActive ?? true);
+    deleteFtsByRowid(db, boardId, item.id, rowid, options?.wasActive ?? true);
   }
   if (item.deletedAt === null) {
     if (rowid !== undefined && rowid !== null) {
       try {
-        db.prepare("INSERT INTO items_fts (rowid, project_id, item_id, title, body) VALUES (?, ?, ?, ?, ?)").run(
+        db.prepare("INSERT INTO tasks_fts (rowid, board_id, item_id, title, body) VALUES (?, ?, ?, ?, ?)").run(
           rowid,
-          projectId,
+          boardId,
           item.id,
           item.title,
           item.body,
         );
         return;
       } catch {
-        // Rowid collision from an unaligned legacy-imported FTS row: realign FTS 1:1 with `items.rowid`.
+        // Rowid collision from out-of-band modification: realign `tasks_fts` 1:1 with `tasks.rowid`.
         rebuildFts(db);
         return;
       }
     }
-    db.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)").run(
-      projectId,
+    db.prepare("INSERT INTO tasks_fts (board_id, item_id, title, body) VALUES (?, ?, ?, ?)").run(
+      boardId,
       item.id,
       item.title,
       item.body,
@@ -323,13 +465,8 @@ export function syncFtsItem(
 }
 
 export function stripItem(item: StoredItem): BoardItem {
-  const { history: _history, historyKeys: _keys, ...clean } = item;
-  return normalizeFields({ ...clean });
-}
-
-export function parseItem(json: string): BoardItem {
-  const parsed = JSON.parse(json) as BoardItem;
-  return normalizeFields(parsed);
+  const { historyKeys: _keys, ...clean } = item;
+  return canonicalizeBoardItem(clean);
 }
 
 export function parseVersion(json: string): NoteVersion {
@@ -371,38 +508,44 @@ export function compactBoardBytes(
   return Buffer.byteLength(JSON.stringify({ version: 4, projectId, revision, items, receipts }) + "\n");
 }
 
-export function loadStoredItems(db: DatabaseSync, projectId: string): StoredItem[] {
+export function loadBoardItems(db: DatabaseSync, boardId: string): BoardItem[] {
   const rows = db
-    .prepare("SELECT item_json, history_keys_json FROM items WHERE project_id = ? ORDER BY position ASC")
-    .all(projectId) as Array<{ item_json: string; history_keys_json: string }>;
-  return rows.map(row => {
-    const parsed = parseItem(row.item_json);
-    const historyKeys = JSON.parse(row.history_keys_json) as string[];
-    return { ...parsed, historyKeys };
-  });
+    .prepare(`SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE board_id = ? ORDER BY position ASC`)
+    .all(boardId) as unknown as TaskRow[];
+  return rows.map(taskRowToBoardItem);
 }
 
-export function loadReceipts(db: DatabaseSync, projectId: string): ReceiptRecord[] {
+export function loadStoredItems(db: DatabaseSync, boardId: string): StoredItem[] {
   const rows = db
-    .prepare("SELECT request_id, hash, stable_hash, item_id FROM receipts WHERE project_id = ? ORDER BY seq ASC")
-    .all(projectId) as Array<{ request_id: string; hash: string; stable_hash: string | null; item_id: string }>;
+    .prepare(`SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE board_id = ? ORDER BY position ASC`)
+    .all(boardId) as unknown as TaskRow[];
+  return rows.map(taskRowToStoredItem);
+}
+
+export function loadReceipts(db: DatabaseSync, boardId: string): ReceiptRecord[] {
+  const rows = db
+    .prepare("SELECT request_id, hash, stable_hash, entity_id FROM idempotency_receipts WHERE scope = ? ORDER BY seq ASC")
+    .all(boardReceiptScope(boardId)) as Array<{
+    request_id: string;
+    hash: string;
+    stable_hash: string | null;
+    entity_id: string;
+  }>;
   return rows.map(r => ({
     requestId: r.request_id,
     hash: r.hash,
     ...(r.stable_hash ? { stableHash: r.stable_hash } : {}),
-    itemId: r.item_id,
+    itemId: r.entity_id,
   }));
 }
 
 export function loadHistoryRows(
   db: DatabaseSync,
-  projectId: string,
-  itemId: string,
+  _boardId: string,
+  taskId: string,
 ): Array<{ version: NoteVersion; key: string; protected: boolean }> {
   const rows = db
-    .prepare(
-      "SELECT version_key, version_json, protected FROM item_history WHERE project_id = ? AND item_id = ? ORDER BY seq ASC",
-    )
-    .all(projectId, itemId) as Array<{ version_key: string; version_json: string; protected: number }>;
+    .prepare("SELECT version_key, version_json, protected FROM task_history WHERE task_id = ? ORDER BY seq ASC")
+    .all(taskId) as Array<{ version_key: string; version_json: string; protected: number }>;
   return rows.map(r => ({ version: parseVersion(r.version_json), key: r.version_key, protected: r.protected === 1 }));
 }

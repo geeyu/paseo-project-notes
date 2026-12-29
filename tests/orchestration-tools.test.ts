@@ -24,7 +24,12 @@ import {
   ORCHESTRATION_TOOL_NAMES,
   pmDispatchInputSchema,
 } from "../server/orchestration-tools";
+import { LaunchStore } from "../server/launch-store";
+import { LaunchSqliteRepo } from "../server/launch-store/sqlite-repo";
+import { SpaceStore } from "../server/space-store";
 import { pluginDataRoot } from "../server/store";
+import { openUnifiedDb, withUnifiedTx } from "../server/unified-db";
+import { WorkflowStore } from "../server/workflows";
 
 const execFileAsync = promisify(execFile);
 
@@ -398,27 +403,22 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
     });
 
     // Write a workflow stage that tries to conflict with `paseo.dispatch-depth` -> server forced labels MUST win!
-    await writeFile(
-      path.join(pluginDataRoot({ PASEO_HOME: home }), "workflows.json"),
-      JSON.stringify({
-        revision: 1,
-        roles: { orchestrator: "omp-default" },
-        workflows: {
-          default: "direct",
-          items: {
-            direct: {
-              name: "Direct",
-              stages: [{
-                id: "run",
-                role: "orchestrator",
-                labels: { "custom.stage": "yes", [LABEL_DISPATCH_DEPTH]: "0" },
-              }],
-            },
+    await new WorkflowStore(pluginDataRoot({ PASEO_HOME: home })).write({
+      roles: { orchestrator: "omp-default" },
+      workflows: {
+        default: "direct",
+        items: {
+          direct: {
+            name: "Direct",
+            stages: [{
+              id: "run",
+              role: "orchestrator",
+              labels: { "custom.stage": "yes", [LABEL_DISPATCH_DEPTH]: "0" },
+            }],
           },
         },
-      }),
-      "utf8",
-    );
+      },
+    });
 
     const paseo = makeOrchestrationPaseo(repoDir);
     const { openSession, cleanup } = mountHost(paseo);
@@ -704,24 +704,20 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
     expect(externalArchive.text).toContain("FORBIDDEN_ARCHIVE");
     expect(externalArchive.structuredContent).toMatchObject({ ok: false, blocked: true, reason: "unmanaged_workspace" });
 
-    const boundLaunchFile = path.join(pluginDataRoot({ PASEO_HOME: home }), "launches", "bound-launch-0001.json");
-    await writeFile(
-      boundLaunchFile,
-      JSON.stringify({
-        launchId: "bound-launch-0001",
-        inputHash: "h",
-        stage: "started",
-        workspaceId: "ws-manual-bound",
-        agentId: "ag-bound",
-        error: null,
-        itemId: receipt.itemId,
-        sourceProjectId: "prj_repo",
-        projectId: "prj_repo",
-        createdAt: "2026-12-26T05:00:00.000Z",
-        bound: true,
-      }),
-      "utf8",
-    );
+    const launchStore = new LaunchStore(path.join(pluginDataRoot({ PASEO_HOME: home }), "launches"));
+    await launchStore.upsert({
+      launchId: "bound-launch-0001",
+      inputHash: "h",
+      stage: "started",
+      workspaceId: "ws-manual-bound",
+      agentId: "ag-bound",
+      error: null,
+      itemId: receipt.itemId,
+      sourceProjectId: "prj_repo",
+      projectId: "prj_repo",
+      createdAt: "2026-12-26T05:00:00.000Z",
+      bound: true,
+    });
     paseo.workspaceStore.set("ws-manual-bound", { id: "ws-manual-bound", projectId: "prj_repo", workspaceDirectory: repoDir, metadata: {} });
     const boundArchive = await pmSpaceAction.execute(
       { action: "archive", workspaceId: "ws-manual-bound" },
@@ -736,23 +732,18 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
     expect(paseo.archiveCalls).toHaveLength(1);
 
     // 7. cancel_queued cancels a queued launch cleanly
-    const queuedLaunchFile = path.join(pluginDataRoot({ PASEO_HOME: home }), "launches", "queued-launch-0001.json");
-    await writeFile(
-      queuedLaunchFile,
-      JSON.stringify({
-        launchId: "queued-launch-0001",
-        inputHash: "h",
-        stage: "queued",
-        workspaceId: receipt.workspaceId,
-        agentId: null,
-        error: null,
-        itemId: receipt.itemId,
-        sourceProjectId: "prj_repo",
-        projectId: "prj_repo",
-        createdAt: "2026-12-26T05:00:00.000Z",
-      }),
-      "utf8",
-    );
+    await launchStore.upsert({
+      launchId: "queued-launch-0001",
+      inputHash: "h",
+      stage: "queued",
+      workspaceId: receipt.workspaceId,
+      agentId: null,
+      error: null,
+      itemId: receipt.itemId,
+      sourceProjectId: "prj_repo",
+      projectId: "prj_repo",
+      createdAt: "2026-12-26T05:00:00.000Z",
+    });
     const cancelRes = await pmSpaceAction.execute(
       { action: "cancel_queued", launchId: "queued-launch-0001" },
       ctx,
@@ -832,18 +823,13 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
 
   it("keeps shared Space workspace.metadata free of paseo.notify.owner (P1-1), blocks archiving shared Space with active tasks, and syncs spaces.json via SpacesService (P1-5)", async () => {
     // Configure shared per-pool Space mode
-    await writeFile(
-      path.join(pluginDataRoot({ PASEO_HOME: home }), "workflows.json"),
-      JSON.stringify({
-        revision: 1,
-        space: { mode: "per-pool", isolation: "worktree", concurrent: 2 },
-        workflows: {
-          default: "direct",
-          items: { direct: { name: "Direct", stages: [{ id: "run", role: "orchestrator" }] } },
-        },
-      }),
-      "utf8",
-    );
+    await new WorkflowStore(pluginDataRoot({ PASEO_HOME: home })).write({
+      space: { mode: "per-pool", isolation: "worktree", concurrent: 2 },
+      workflows: {
+        default: "direct",
+        items: { direct: { name: "Direct", stages: [{ id: "run", role: "orchestrator" }] } },
+      },
+    });
 
     const paseo = makeOrchestrationPaseo(repoDir);
     const { openSession, cleanup } = mountHost(paseo);
@@ -851,6 +837,7 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
 
     const session = await openSession({ labels: { [LABEL_IM_CONNECTION]: "bot-feishu-01" } });
     const pmDispatch = session!.tools.find(t => t.name === "pm_dispatch")!;
+    const pmProject = session!.tools.find(t => t.name === "pm_project")!;
     const pmTask = session!.tools.find(t => t.name === "pm_task")!;
     const pmSpaceAction = session!.tools.find(t => t.name === "pm_space_action")!;
     const callerAgent = {
@@ -865,8 +852,15 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
     };
     const ctx = { agent: callerAgent, paseo: paseo as never, notifications: {} as never, signal: new AbortController().signal };
 
+    const poolRes = await pmProject.execute(
+      { action: "create", name: "Shared Pool", repoIds: ["prj_repo"] },
+      ctx,
+    );
+    expect(poolRes.isError).toBeFalsy();
+    const poolId = (poolRes.structuredContent as { project: { id: string } }).project.id;
+
     const disp = await pmDispatch.execute(
-      { createTask: { title: "Shared Space Task", repoId: "prj_repo" } },
+      { createTask: { title: "Shared Space Task", projectId: poolId, repoId: "prj_repo" } },
       ctx,
     );
     expect(disp.isError).toBeFalsy();
@@ -896,9 +890,7 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
       ctx,
     );
     expect(archivedShared.isError).toBeFalsy();
-    const spacesFile = JSON.parse(
-      await (await import("node:fs/promises")).readFile(path.join(pluginDataRoot({ PASEO_HOME: home }), "spaces.json"), "utf8"),
-    ) as { entries: Record<string, { state: string }>; log: Array<{ reason: string; workspaceId: string }> };
+    const spacesFile = await new SpaceStore(pluginDataRoot({ PASEO_HOME: home })).read();
     const matchedEntry = Object.values(spacesFile.entries)[0]!;
     expect(matchedEntry.state).toBe("archived");
     expect(spacesFile.log).toEqual(
@@ -909,12 +901,12 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
   });
 
   it("blocks archiving a manually bound Space even when >500 newer launch journals push it past the global 500-record cap (P0-2)", async () => {
-    const launchesDir = path.join(pluginDataRoot({ PASEO_HOME: home }), "launches");
-    await mkdir(launchesDir, { recursive: true });
-    // Oldest record (#505): a managed launch + a bound=true record on `ws-past-500`.
-    await writeFile(
-      path.join(launchesDir, "launch-old-managed.json"),
-      JSON.stringify({
+    const dataRoot = pluginDataRoot({ PASEO_HOME: home });
+    const repo = new LaunchSqliteRepo(dataRoot);
+    // Oldest records (#505-506): a managed launch + a bound=true record on `ws-past-500`,
+    // plus 505 newer unrelated records so `launches.records()` truncates `ws-past-500` out of the top 500.
+    withUnifiedTx(openUnifiedDb(dataRoot), () => {
+      repo.upsertRow({
         launchId: "launch-old-managed",
         inputHash: "h0",
         stage: "started",
@@ -925,12 +917,8 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
         sourceProjectId: "prj_repo",
         projectId: "prj_repo",
         createdAt: "2026-01-01T00:00:00.000Z",
-      }),
-      "utf8",
-    );
-    await writeFile(
-      path.join(launchesDir, "launch-old-bound.json"),
-      JSON.stringify({
+      });
+      repo.upsertRow({
         launchId: "launch-old-bound",
         inputHash: "h1",
         stage: "started",
@@ -942,30 +930,22 @@ describe("Controlled Orchestration Toolset (server/orchestration-tools.ts)", () 
         projectId: "prj_repo",
         createdAt: "2026-01-01T00:00:01.000Z",
         bound: true,
-      }),
-      "utf8",
-    );
-    // Write 505 newer unrelated journals so `launches.records()` truncates `ws-past-500` out of the top 500.
-    await Promise.all(
-      Array.from({ length: 505 }, (_, i) =>
-        writeFile(
-          path.join(launchesDir, `launch-pad-${String(i).padStart(4, "0")}.json`),
-          JSON.stringify({
-            launchId: `launch-pad-${String(i).padStart(4, "0")}`,
-            inputHash: "hp",
-            stage: "started",
-            workspaceId: `ws-other-${i}`,
-            agentId: `ag-other-${i}`,
-            error: null,
-            itemId: "00000000-0000-4000-8000-0000000000f9",
-            sourceProjectId: "prj_repo",
-            projectId: "prj_repo",
-            createdAt: `2026-12-26T00:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-          }),
-          "utf8",
-        ),
-      ),
-    );
+      });
+      for (let i = 0; i < 505; i += 1) {
+        repo.upsertRow({
+          launchId: `launch-pad-${String(i).padStart(4, "0")}`,
+          inputHash: "hp",
+          stage: "started",
+          workspaceId: `ws-other-${i}`,
+          agentId: `ag-other-${i}`,
+          error: null,
+          itemId: "00000000-0000-4000-8000-0000000000f9",
+          sourceProjectId: "prj_repo",
+          projectId: "prj_repo",
+          createdAt: `2026-12-26T00:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+        });
+      }
+    });
 
     const paseo = makeOrchestrationPaseo(repoDir);
     paseo.workspaceStore.set("ws-past-500", { id: "ws-past-500", projectId: "prj_repo", workspaceDirectory: repoDir, metadata: {} });

@@ -1,17 +1,17 @@
-import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesignLibrary } from "../server/design-library";
 import { buildExport, isSameDesignShare, listExportRecords, publishReport, upsertExportRecord } from "../server/report";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 
-const run = promisify(execFile);
 const directories: string[] = [];
 
 afterEach(async () => {
+  closeUnifiedDb();
   await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
@@ -152,6 +152,7 @@ describe("buildExport", () => {
     const records = await listExportRecords({ root });
     expect(records).toHaveLength(1);
     expect(records[0]).toEqual(built.record);
+    expect(existsSync(path.join(root, "exports.json"))).toBe(false);
   });
 
   it("board and pool scopes trim notes, sanitize local paths, strip secrets and copy associated designs", async () => {
@@ -256,27 +257,48 @@ describe("buildExport", () => {
     expect(filtered.record).toMatchObject({ scope: "pool", poolId: "pool:other" });
   });
 
-  it("exports real spaces.json entries with their launch pages", async () => {
+  it("exports real SQLite workspaces entries with their execution_runs launch pages and pool names", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-report-spaces-"));
     directories.push(root);
-    await mkdir(path.join(root, "launches"), { recursive: true });
-    await writeFile(path.join(root, "spaces.json"), JSON.stringify({
-      version: 1,
-      entries: {
-        "pool:prj_web": { key: "pool:prj_web", workspaceId: "wks_space_1", title: "前端 Space", projectId: "prj_web", isolation: "local", state: "active", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
-      },
-      log: [],
-    }), "utf8");
-    await writeFile(path.join(root, "launches", "launch-1.json"), JSON.stringify({
-      launchId: "launch-1", itemId: "11111111-1111-4111-8111-111111111111", workspaceId: "wks_space_1", agentId: "agent-1", pageId: "agent-1",
-      workflowStage: "design", stage: "started", createdAt: "2026-01-02T00:00:00.000Z",
-    }), "utf8");
-    await writeFile(path.join(root, "launches", "launch-2.json"), JSON.stringify({
-      launchId: "launch-2", workspaceId: "wks_space_1", agentId: "agent-2", stage: "archived", archivedAt: "2026-01-03T00:00:00.000Z", createdAt: "2026-01-03T00:00:00.000Z",
-    }), "utf8");
-    await writeFile(path.join(root, "launches", "launch-3.json"), JSON.stringify({
-      launchId: "launch-3", workspaceId: null, spaceId: "wks_space_1", agentId: "agent-3", stage: "started", createdAt: "2026-01-04T00:00:00.000Z",
-    }), "utf8");
+    const db = openUnifiedDb(root);
+    db.prepare(
+      `INSERT INTO projects (id, name, color, sort_order, repo_ids_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run("pool:prj_web", "Web 项目池", "blue", 0, "[]", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+    db.prepare(
+      `INSERT INTO workspaces (workspace_id, space_key, title, title_updated_at, repo_id, pool_id, state, payload_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "wks_space_1",
+      "pool:prj_web",
+      "前端 Space",
+      "2026-01-01T00:00:00.000Z",
+      "prj_web",
+      "pool:prj_web",
+      "active",
+      JSON.stringify({ key: "pool:prj_web", workspaceId: "wks_space_1", title: "前端 Space", projectId: "prj_web", isolation: "local", state: "active" }),
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:00.000Z",
+    );
+    const insertRun = db.prepare(
+      `INSERT INTO execution_runs (launch_id, item_id, workspace_id, space_id, agent_id, repo_id, stage, bound, workflow_stage, archived_at, error, queued_input_json, payload_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, NULL, ?, ?, ?)`,
+    );
+    insertRun.run(
+      "launch-1", "11111111-1111-4111-8111-111111111111", "wks_space_1", null, "agent-1", "prj_web", "started", "design", null,
+      JSON.stringify({ launchId: "launch-1", itemId: "11111111-1111-4111-8111-111111111111", workspaceId: "wks_space_1", agentId: "agent-1", pageId: "agent-1", workflowStage: "design", stage: "started", createdAt: "2026-01-02T00:00:00.000Z" }),
+      "2026-01-02T00:00:00.000Z", "2026-01-02T00:00:00.000Z",
+    );
+    insertRun.run(
+      "launch-2", "", "wks_space_1", null, "agent-2", "prj_web", "archived", null, "2026-01-03T00:00:00.000Z",
+      JSON.stringify({ launchId: "launch-2", workspaceId: "wks_space_1", agentId: "agent-2", stage: "archived", archivedAt: "2026-01-03T00:00:00.000Z", createdAt: "2026-01-03T00:00:00.000Z" }),
+      "2026-01-03T00:00:00.000Z", "2026-01-03T00:00:00.000Z",
+    );
+    insertRun.run(
+      "launch-3", "", null, "wks_space_1", "agent-3", "prj_web", "started", null, null,
+      JSON.stringify({ launchId: "launch-3", workspaceId: null, spaceId: "wks_space_1", agentId: "agent-3", stage: "started", createdAt: "2026-01-04T00:00:00.000Z" }),
+      "2026-01-04T00:00:00.000Z", "2026-01-04T00:00:00.000Z",
+    );
     const built = await buildExport({
       scope: "board",
       include: { notes: false, designs: false, comments: false, spacePages: true, launches: true },

@@ -4,9 +4,9 @@ import type { LaunchRecord } from "../../shared/launch";
 import { resolveTaskId } from "../admin-service";
 import { keyFromDirectory } from "../canvas/paths";
 import { invalidateDaemonWorkspaceCache } from "../daemon-rpc";
-import type { DeferredSend } from "../deferred-send";
 import { checkWorkspaceArchiveSafety } from "../git-gate";
 import { countActiveTasksForSpace } from "../lifecycle";
+import { wrapPaseoHost } from "../paseo-host-gateway";
 import { assertWorkspaceArchived } from "../spaces";
 import {
   fail,
@@ -116,23 +116,17 @@ export async function executePmSpaceAction(
 
       const behavior = input.activeTurnBehavior ?? "queue";
       const messageId = `orchestrator-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-      const agentRef = (paseo as unknown as {
-        agents?: {
-          ref?: (id: string) => {
-            send?: (text: string, opts?: { activeTurnBehavior?: "queue" | "steer" | "interrupt"; messageId?: string }) => Promise<unknown>;
-          } | null | undefined;
-        };
-      }).agents?.ref?.(targetAgentId);
+      const gateway = wrapPaseoHost(paseo);
 
       let deliveryMode: "direct" | "deferred" = "direct";
-      if (typeof agentRef?.send === "function") {
+      if (gateway.supportsAgentSend(targetAgentId)) {
         try {
-          await agentRef.send(prompt, { activeTurnBehavior: behavior, messageId });
+          await gateway.sendAgentMessage(targetAgentId, prompt, { activeTurnBehavior: behavior, messageId });
         } catch (sendError) {
           if (behavior === "queue" && options.deferred) {
             await options.deferred.enqueue(
               { agentId: targetAgentId, text: prompt, messageId, source: "pm_space_action" },
-              paseo as unknown as Parameters<DeferredSend["enqueue"]>[1],
+              gateway.asDeferredHost(),
             );
             deliveryMode = "deferred";
           } else {
@@ -142,7 +136,7 @@ export async function executePmSpaceAction(
       } else if (behavior === "queue" && options.deferred) {
         await options.deferred.enqueue(
           { agentId: targetAgentId, text: prompt, messageId, source: "pm_space_action" },
-          paseo as unknown as Parameters<DeferredSend["enqueue"]>[1],
+          gateway.asDeferredHost(),
         );
         deliveryMode = "deferred";
       } else {
@@ -279,7 +273,7 @@ export async function executePmSpaceAction(
       const safety = await checkWorkspaceArchiveSafety({
         workspaceId: targetWorkspaceId,
         bound: false,
-        paseo: paseo as unknown as Parameters<typeof checkWorkspaceArchiveSafety>[0]["paseo"],
+        paseo,
         records: ownership.records,
         ...(options.checkGit ? { checkGit: options.checkGit } : {}),
       });

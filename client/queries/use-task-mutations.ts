@@ -1,12 +1,15 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { writeBoardRpc, type BoardItem, type NoteFields } from "../../shared/board";
-import { undoTaskTransitionRpc } from "../../shared/reconcile";
+import type { BoardItem, NoteFields } from "../../shared/board";
 import { t } from "../../shared/text";
 import { computeDemoteParent, computePromoteParent } from "../../shared/tree";
 import type { CallRpc } from "../canvas/types";
+import {
+  getTaskMutationService,
+  undoTransitionExecutorFromCallRpc,
+  writeBoardExecutorFromCallRpc,
+} from "../mutations/task-mutation-service";
 import { nextTaskStatus, type Status } from "../primitives/task-status";
-import { invalidateProjectNotesQueries, markOwnMutationRequestId, queryKeys } from "./keys";
 
 export interface TaskMutationTarget {
   id: string;
@@ -36,11 +39,6 @@ export interface UseTaskMutationsDeps {
   onError?: (msg: string) => void;
 }
 
-let mutationReqSeq = 0;
-function nextRequestId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${(++mutationReqSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 /**
  * Only ask for confirmation before marking a task done when it has active linked Spaces or a running agent.
  * Normal tasks can be toggled with a single tap and zero modal friction.
@@ -53,12 +51,15 @@ export function shouldConfirmMarkDone(opts: {
 }
 
 /**
- * Unified task mutation hook backed by `writeBoardRpc` / `undoTaskTransitionRpc`,
- * per-item `busyIds` tracking, and automatic TanStack Query invalidation.
+ * Unified task mutation hook routed through `TaskMutationService`:
+ * per-item concurrency tracking (`busyIds`), optimistic cache patching (`applyItemPatchToCaches`) with
+ * `writeEpoch` bump & automatic rollback on error, and host-scoped TanStack Query invalidation.
  */
 export function useTaskMutations(deps: UseTaskMutationsDeps) {
   const depsRef = useRef(deps);
   depsRef.current = deps;
+
+  const service = useMemo(() => getTaskMutationService(deps.hostId, deps.queryClient), [deps.hostId, deps.queryClient]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -68,38 +69,17 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
     };
   }, []);
 
-  const busyRef = useRef<Set<string>>(new Set());
-  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => service.getBusyKeys());
+  useEffect(() => {
+    setBusyIds(service.getBusyKeys());
+    return service.subscribeBusy(() => {
+      if (mountedRef.current) setBusyIds(service.getBusyKeys());
+    });
+  }, [service]);
 
-  const runForItem = useCallback(async <T,>(
-    itemId: string,
-    fn: () => Promise<T>,
-    opts?: { invalidateItemIds?: readonly string[] },
-  ): Promise<T | null> => {
-    if (busyRef.current.has(itemId)) return null;
-    busyRef.current.add(itemId);
-    if (mountedRef.current) setBusyIds(new Set(busyRef.current));
-    try {
-      const value = await fn();
-      const { queryClient, hostId, onMutated } = depsRef.current;
-      await invalidateProjectNotesQueries(queryClient, hostId, { itemId });
-      if (opts?.invalidateItemIds?.length) {
-        await Promise.all(
-          opts.invalidateItemIds.map(extraId =>
-            queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, extraId) }),
-          ),
-        );
-      }
-      if (mountedRef.current) onMutated?.();
-      return value;
-    } catch (error) {
-      const msg = error instanceof Error && error.message ? error.message : t("board.operationFailed");
-      if (mountedRef.current) depsRef.current.onError?.(msg);
-      return null;
-    } finally {
-      busyRef.current.delete(itemId);
-      if (mountedRef.current) setBusyIds(new Set(busyRef.current));
-    }
+  const reportError = useCallback((error: unknown) => {
+    const msg = error instanceof Error && error.message ? error.message : t("board.operationFailed");
+    if (mountedRef.current) depsRef.current.onError?.(msg);
   }, []);
 
   const updateFields = useCallback(async (
@@ -108,27 +88,39 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
     prefix: string,
     extraInvalidateIds?: readonly string[],
   ): Promise<BoardItem | null> => {
-    return runForItem(
-      item.id,
-      async () => {
-        const reqId = nextRequestId(prefix);
-        markOwnMutationRequestId(depsRef.current.hostId, reqId);
-        const res = await depsRef.current.callRpc(writeBoardRpc, {
+    const { callRpc, queryClient, hostId } = depsRef.current;
+    try {
+      const result = await service.writeBoard({
+        queryClient,
+        hostId,
+        projectId: item.projectId,
+        queueKey: item.id,
+        requestPrefix: prefix,
+        dedupe: true,
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: {
+          type: "update",
+          id: item.id,
+          expectedRevision: item.revision,
+          fields,
+        },
+        optimisticPatch: {
+          itemId: item.id,
           projectId: item.projectId,
-          requestId: reqId,
-          compactResponse: true,
-          operation: {
-            type: "update",
-            id: item.id,
-            expectedRevision: item.revision,
-            fields,
-          },
-        });
-        return res.item ?? res.board.items.find(candidate => candidate.id === item.id) ?? null;
-      },
-      extraInvalidateIds ? { invalidateItemIds: extraInvalidateIds } : undefined,
-    );
-  }, [runForItem]);
+          fields,
+        },
+        invalidate: { itemId: item.id },
+        extraInvalidateItemIds: extraInvalidateIds,
+      });
+      if (!result) return null;
+      if (mountedRef.current) depsRef.current.onMutated?.();
+      return result.item;
+    } catch (error) {
+      reportError(error);
+      return null;
+    }
+  }, [service, reportError]);
 
   const setStatus = useCallback(
     (item: TaskMutationTarget, status: Status) => updateFields(item, { status }, "status"),
@@ -188,38 +180,59 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
   );
 
   const deleteTask = useCallback(async (item: TaskMutationTarget): Promise<boolean> => {
-    const res = await runForItem(
-      item.id,
-      async () => {
-        const reqId = nextRequestId("delete");
-        markOwnMutationRequestId(depsRef.current.hostId, reqId);
-        await depsRef.current.callRpc(writeBoardRpc, {
+    const { callRpc, queryClient, hostId } = depsRef.current;
+    try {
+      const result = await service.writeBoard({
+        queryClient,
+        hostId,
+        projectId: item.projectId,
+        queueKey: item.id,
+        requestPrefix: "delete",
+        dedupe: true,
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: {
+          type: "delete",
+          id: item.id,
+          expectedRevision: item.revision,
+        },
+        optimisticPatch: {
+          itemId: item.id,
           projectId: item.projectId,
-          requestId: reqId,
-          compactResponse: true,
-          operation: {
-            type: "delete",
-            id: item.id,
-            expectedRevision: item.revision,
-          },
-        });
-        return true;
-      },
-      item.parentId ? { invalidateItemIds: [item.parentId] } : undefined,
-    );
-    return res === true;
-  }, [runForItem]);
+          deleted: "soft",
+        },
+        invalidate: { itemId: item.id },
+        extraInvalidateItemIds: item.parentId ? [item.parentId] : undefined,
+      });
+      if (!result) return false;
+      if (mountedRef.current) depsRef.current.onMutated?.();
+      return true;
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  }, [service, reportError]);
 
   const undoAutoTransition = useCallback(async (
     item: Pick<TaskMutationTarget, "id" | "projectId">,
   ): Promise<{ ok: true; restoredStatus: Status } | null> => {
-    return runForItem(item.id, () =>
-      depsRef.current.callRpc(undoTaskTransitionRpc, {
+    const { callRpc, queryClient, hostId } = depsRef.current;
+    try {
+      const res = await service.undoAutoTransition({
+        queryClient,
+        hostId,
         projectId: item.projectId,
         itemId: item.id,
-      }),
-    );
-  }, [runForItem]);
+        dedupe: true,
+        execute: undoTransitionExecutorFromCallRpc(callRpc),
+      });
+      if (res && mountedRef.current) depsRef.current.onMutated?.();
+      return res;
+    } catch (error) {
+      reportError(error);
+      return null;
+    }
+  }, [service, reportError]);
 
   const createSubtask = useCallback(async (
     parent: Pick<TaskMutationTarget, "id" | "projectId"> & { poolId?: string | null; repoId?: string | null },
@@ -227,35 +240,42 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
   ): Promise<{ itemId: string; projectId: string } | null> => {
     const title = fields.title.trim();
     if (!title) return null;
-    return runForItem(
-      parent.id,
-      async () => {
-        const reqId = nextRequestId("subtask");
-        markOwnMutationRequestId(depsRef.current.hostId, reqId);
-        const res = await depsRef.current.callRpc(writeBoardRpc, {
-          projectId: parent.projectId,
-          requestId: reqId,
-          compactResponse: true,
-          operation: {
-            type: "create",
-            fields: {
-              kind: "task",
-              title: title.slice(0, 160),
-              body: fields.body ?? "",
-              status: fields.status ?? "todo",
-              priority: fields.priority ?? "normal",
-              pinned: false,
-              parentId: parent.id,
-              poolId: fields.poolId !== undefined ? fields.poolId : (parent.poolId ?? null),
-              repoId: fields.repoId !== undefined ? fields.repoId : (parent.repoId ?? null),
-              workType: fields.workType ?? "requirement",
-            },
+    const { callRpc, queryClient, hostId } = depsRef.current;
+    try {
+      const result = await service.writeBoard({
+        queryClient,
+        hostId,
+        projectId: parent.projectId,
+        queueKey: parent.id,
+        requestPrefix: "subtask",
+        dedupe: true,
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: {
+          type: "create",
+          fields: {
+            kind: "task",
+            title: title.slice(0, 160),
+            body: fields.body ?? "",
+            status: fields.status ?? "todo",
+            priority: fields.priority ?? "normal",
+            pinned: false,
+            parentId: parent.id,
+            poolId: fields.poolId !== undefined ? fields.poolId : (parent.poolId ?? null),
+            repoId: fields.repoId !== undefined ? fields.repoId : (parent.repoId ?? null),
+            workType: fields.workType ?? "requirement",
           },
-        });
-        return { itemId: res.itemId, projectId: parent.projectId };
-      },
-    );
-  }, [runForItem]);
+        },
+        invalidate: { itemId: parent.id },
+      });
+      if (!result) return null;
+      if (mountedRef.current) depsRef.current.onMutated?.();
+      return { itemId: result.itemId, projectId: parent.projectId };
+    } catch (error) {
+      reportError(error);
+      return null;
+    }
+  }, [service, reportError]);
 
   return useMemo(
     () => ({

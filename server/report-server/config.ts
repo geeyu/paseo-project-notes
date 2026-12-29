@@ -1,13 +1,20 @@
-import { readFile, stat, unlink } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import getPort, { clearLockedPorts, portNumbers } from "get-port";
 import ipaddr from "ipaddr.js";
-import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../../shared/report";
 import { t } from "../../shared/text";
-import { atomicWriteJson } from "../atomic-io";
+import {
+  deleteMeta,
+  enqueueUnifiedDbWrite,
+  getMetaJson,
+  openUnifiedDb,
+  setMetaJson,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "../unified-db";
 
 export const SHARE_ID = /^[a-f0-9]{32}$/;
 export const FORBIDDEN_HOSTS = new Set(["", "0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"]);
@@ -17,6 +24,9 @@ export const DEFAULT_REPORT_PORT = 18788;
 export const REPORT_PORT_MAX = 18830;
 export const STATIC_ALLOWED_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 export const MAX_HEALTH_BODY_BYTES = 4 * 1024;
+
+const SHARE_CONFIG_META_KEY = "share_config";
+const REPORT_SERVER_STATE_META_KEY = "report_server_state";
 
 export interface HostSelectionOptions {
   /** Explicit IPv4 address supplied with --host. */
@@ -206,26 +216,47 @@ export async function resolvePort(host: string, port: number | undefined): Promi
   return port === undefined ? findFreeReportPort(host) : validatePort(port);
 }
 
+/** Legacy path helper kept for migration/compatibility only; share config is persisted in SQLite `schema_meta`. */
 export function shareConfigFile(root: string): string {
   return path.join(path.resolve(root), "share-config.json");
 }
 
 export async function readShareConfig(root: string): Promise<ShareHostConfig> {
-  const raw = await readFile(shareConfigFile(root), "utf8").catch(() => null);
-  if (!raw) return { mode: "lan" };
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return { mode: "lan" };
   try {
-    const parsed = shareHostConfigSchema.safeParse(JSON.parse(raw));
+    const db = openUnifiedDb(resolved);
+    const raw = getMetaJson<unknown>(db, SHARE_CONFIG_META_KEY);
+    if (raw === null) return { mode: "lan" };
+    const parsed = shareHostConfigSchema.safeParse(raw);
     if (!parsed.success) return { mode: "lan" };
     const origin = parsed.data.customOrigin?.trim();
-    return { mode: parsed.data.mode, ...(origin ? { customOrigin: origin } : {}), ...(parsed.data.allowAllInterfaces ? { allowAllInterfaces: true } : {}) };
-  } catch { return { mode: "lan" }; }
+    return {
+      mode: parsed.data.mode,
+      ...(origin ? { customOrigin: origin } : {}),
+      ...(parsed.data.allowAllInterfaces ? { allowAllInterfaces: true } : {}),
+    };
+  } catch {
+    return { mode: "lan" };
+  }
 }
 
 export async function writeShareConfig(root: string, input: ShareHostConfig): Promise<ShareHostConfig> {
+  const resolved = path.resolve(root);
   const checked = shareHostConfigSchema.parse(input);
   const origin = checked.customOrigin?.trim();
-  const config: ShareHostConfig = { mode: checked.mode, ...(origin ? { customOrigin: origin } : {}), ...(checked.allowAllInterfaces ? { allowAllInterfaces: true } : {}) };
-  await atomicWriteJson(shareConfigFile(root), config);
+  const config: ShareHostConfig = {
+    mode: checked.mode,
+    ...(origin ? { customOrigin: origin } : {}),
+    ...(checked.allowAllInterfaces ? { allowAllInterfaces: true } : {}),
+  };
+  const dbPath = unifiedDbPath(resolved);
+  await enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(resolved);
+    withUnifiedTx(db, () => {
+      setMetaJson(db, SHARE_CONFIG_META_KEY, config);
+    });
+  });
   return config;
 }
 
@@ -263,111 +294,103 @@ export const reportServerStateSchema = z.object({
 });
 export type ReportServerState = z.infer<typeof reportServerStateSchema>;
 
+/** Legacy path helper kept for migration/compatibility only; report server state is persisted in SQLite `schema_meta`. */
 export function reportServerStateFile(root: string): string {
   return path.join(path.resolve(root), "report-server.json");
 }
 
 export async function readReportServerState(root: string): Promise<ReportServerState | null> {
-  const raw = await readFile(reportServerStateFile(root), "utf8").catch(() => null);
-  if (!raw) return null;
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return null;
   try {
-    const parsed = reportServerStateSchema.safeParse(JSON.parse(raw));
+    const db = openUnifiedDb(resolved);
+    const raw = getMetaJson<unknown>(db, REPORT_SERVER_STATE_META_KEY);
+    if (raw === null) return null;
+    const parsed = reportServerStateSchema.safeParse(raw);
     return parsed.success ? parsed.data : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 export async function writeReportServerState(root: string, state: ReportServerState): Promise<void> {
+  const resolved = path.resolve(root);
   const checked = reportServerStateSchema.parse(state);
   assertBindHost(checked.host);
   if (checked.bindHost && checked.bindHost !== "0.0.0.0") assertBindHost(checked.bindHost);
-  await atomicWriteJson(reportServerStateFile(root), checked);
+  const dbPath = unifiedDbPath(resolved);
+  await enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(resolved);
+    withUnifiedTx(db, () => {
+      setMetaJson(db, REPORT_SERVER_STATE_META_KEY, checked);
+    });
+  });
 }
 
 export async function clearReportServerState(root: string, onlyPid?: number): Promise<void> {
-  const state = await readReportServerState(root);
-  if (!state) { await unlink(reportServerStateFile(root)).catch(() => undefined); return; }
-  if (onlyPid !== undefined && state.pid !== onlyPid) return;
-  await unlink(reportServerStateFile(root)).catch(() => undefined);
+  const resolved = path.resolve(root);
+  const dbPath = unifiedDbPath(resolved);
+  if (!existsSync(dbPath)) return;
+  await enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(resolved);
+    withUnifiedTx(db, () => {
+      if (onlyPid !== undefined) {
+        const raw = getMetaJson<unknown>(db, REPORT_SERVER_STATE_META_KEY);
+        const parsed = raw !== null ? reportServerStateSchema.safeParse(raw) : null;
+        if (parsed?.success && parsed.data.pid !== onlyPid) return;
+      }
+      deleteMeta(db, REPORT_SERVER_STATE_META_KEY);
+    });
+  });
 }
 
-const recordsFileSchema = z.union([
-  z.array(exportRecordSchema),
-  z.looseObject({ exports: z.array(exportRecordSchema) }),
-]);
-
-interface ServingRecordsCacheEntry {
-  mtimeMs: number;
-  size: number;
-  ino: number;
-  ctimeMs: number;
-  records: readonly ExportRecord[];
-  dirByShareId: ReadonlyMap<string, string>;
+/** No-op compatibility hook: serving export lookups query SQLite WAL `published_exports` directly. */
+export function clearServingRecordsCache(_root?: string): void {
+  /* SQLite WAL reads are always live; no in-memory file cache to invalidate. */
 }
 
-const servingRecordsCache = new LRUCache<string, ServingRecordsCacheEntry>({ max: 64 });
-
-export function clearServingRecordsCache(root?: string): void {
-  if (root) servingRecordsCache.delete(path.join(path.resolve(root), "exports.json"));
-  else servingRecordsCache.clear();
-}
-
-async function loadServingRecordsEntry(root: string): Promise<ServingRecordsCacheEntry | null> {
-  const file = path.join(path.resolve(root), "exports.json");
-  const info = await stat(file).catch(() => null);
-  if (!info?.isFile()) {
-    servingRecordsCache.delete(file);
-    return null;
-  }
-  const cached = servingRecordsCache.get(file);
-  if (
-    cached &&
-    cached.mtimeMs === info.mtimeMs &&
-    cached.size === info.size &&
-    cached.ino === info.ino &&
-    cached.ctimeMs === info.ctimeMs
-  ) {
-    return cached;
-  }
-  const raw = await readFile(file, "utf8").catch(() => null);
-  if (raw === null) {
-    servingRecordsCache.delete(file);
-    return null;
-  }
-  let records: ExportRecord[] = [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    const checked = recordsFileSchema.safeParse(parsed);
-    if (checked.success) {
-      const rows = Array.isArray(checked.data) ? checked.data : checked.data.exports;
-      records = rows.filter(item => item.status === "serving");
-    }
-  } catch {
-    records = [];
-  }
-  const dirByShareId = new Map<string, string>();
-  for (const item of records) {
-    if (!dirByShareId.has(item.shareId)) dirByShareId.set(item.shareId, item.dir);
-  }
-  const entry: ServingRecordsCacheEntry = {
-    mtimeMs: info.mtimeMs,
-    size: info.size,
-    ino: info.ino,
-    ctimeMs: info.ctimeMs,
-    records,
-    dirByShareId,
-  };
-  servingRecordsCache.set(file, entry);
-  return entry;
-}
-
-/** Reads `serving` records from `exports.json` with lightweight `mtimeMs + size` memoization. */
+/** Queries active `serving` export records directly from SQLite `published_exports`. */
 export async function readServingRecordsCached(root: string): Promise<ExportRecord[]> {
-  const entry = await loadServingRecordsEntry(root);
-  return entry ? [...entry.records] : [];
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return [];
+  try {
+    const db = openUnifiedDb(resolved);
+    const rows = db
+      .prepare("SELECT payload_json FROM published_exports WHERE status = 'serving' ORDER BY created_at ASC, rowid ASC")
+      .all() as Array<{ payload_json: string }>;
+    const records: ExportRecord[] = [];
+    for (const row of rows) {
+      try {
+        const checked = exportRecordSchema.safeParse(JSON.parse(row.payload_json));
+        if (checked.success && checked.data.status === "serving") {
+          records.push(checked.data);
+        }
+      } catch {
+        /* skip malformed row */
+      }
+    }
+    return records;
+  } catch {
+    return [];
+  }
 }
 
-/** Resolves a serving share directory by `shareId` using the `exports.json` metadata cache. */
+/** Resolves a serving share directory by `shareId` directly via SQLite `published_exports` partial index. */
 export async function resolveServingDirCached(root: string, shareId: string): Promise<string | null> {
-  const entry = await loadServingRecordsEntry(root);
-  return entry?.dirByShareId.get(shareId) ?? null;
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return null;
+  try {
+    const db = openUnifiedDb(resolved);
+    const row = db
+      .prepare(
+        `SELECT dir FROM published_exports
+         WHERE status = 'serving' AND share_id = ?
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT 1`,
+      )
+      .get(shareId) as { dir: string } | undefined;
+    return row?.dir ?? null;
+  } catch {
+    return null;
+  }
 }

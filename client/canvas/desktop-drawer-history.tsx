@@ -5,9 +5,8 @@ import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
 import { effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import type { RevisionRound } from "../../shared/canvas/view";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
-import { CanvasBaselineCardBody, WEB_NOWRAP_TEXT } from "./shared-views";
+import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { CanvasBaselineCardBody } from "./shared-views";
 import { formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
 
 export function DesktopTweaksTab({
@@ -38,7 +37,7 @@ export function DesktopTweaksTab({
   const accentText = toneColor(theme, "accent", "text");
 
   if (tweaks.length === 0) {
-    return <Text style={{ color: muted, fontSize: FONT.small }}>{t("tweaksEmpty")}</Text>;
+    return <Text style={{ color: muted, fontSize: fontSize.small }}>{t("tweaksEmpty")}</Text>;
   }
 
   return (
@@ -49,22 +48,22 @@ export function DesktopTweaksTab({
         const boxStyle = {
           flexShrink: 0,
           minHeight: 30,
-          paddingHorizontal: 8,
+          paddingHorizontal: space.sm,
           justifyContent: "center",
-          borderRadius: 6,
+          borderRadius: radius.sm,
           borderWidth: 1,
           borderColor: colors.border,
           backgroundColor: colors.surface1,
         } as const;
         return (
-          <View key={tweak.id} style={{ padding: 8, gap: 6, borderRadius: 8, backgroundColor: colors.surface0 }}>
+          <View key={tweak.id} style={{ padding: space.sm, gap: 6, borderRadius: radius.md, backgroundColor: colors.surface0 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+              <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
                 {tweak.label}
               </Text>
-              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: changed ? accentText : muted, fontSize: FONT.meta }}>
+              <SingleLineText style={{ color: changed ? accentText : muted, fontSize: fontSize.meta }}>
                 {formatValue(tweak, value)}
-              </Text>
+              </SingleLineText>
             </View>
             {tweak.type === "color" ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -72,7 +71,7 @@ export function DesktopTweaksTab({
                   style={{
                     width: 24,
                     height: 24,
-                    borderRadius: 6,
+                    borderRadius: radius.sm,
                     borderWidth: 1,
                     borderColor: colors.border,
                     backgroundColor: String(value),
@@ -85,7 +84,7 @@ export function DesktopTweaksTab({
                   onChangeText={(text) => onChangeTweakDraft(tweak.id, text)}
                   onEndEditing={() => onCommitTweak(tweak, tweakDraft[tweak.id] ?? String(value))}
                   onSubmitEditing={() => onCommitTweak(tweak, tweakDraft[tweak.id] ?? String(value))}
-                  style={{ ...boxStyle, flex: 1, color: colors.foreground, fontSize: FONT.meta }}
+                  style={{ ...boxStyle, flex: 1, color: colors.foreground, fontSize: fontSize.meta }}
                 />
               </View>
             ) : tweak.type === "range" ? (
@@ -99,7 +98,7 @@ export function DesktopTweaksTab({
                   }
                   style={boxStyle}
                 >
-                  <Text style={{ color: colors.foreground, fontSize: FONT.body }}>−</Text>
+                  <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>−</Text>
                 </Pressable>
                 <TextInput
                   accessibilityLabel={tweak.label}
@@ -109,7 +108,7 @@ export function DesktopTweaksTab({
                   onChangeText={(text) => onChangeTweakDraft(tweak.id, text)}
                   onEndEditing={() => onCommitTweak(tweak, Number(tweakDraft[tweak.id] ?? value))}
                   onSubmitEditing={() => onCommitTweak(tweak, Number(tweakDraft[tweak.id] ?? value))}
-                  style={{ ...boxStyle, flex: 1, color: colors.foreground, fontSize: FONT.meta }}
+                  style={{ ...boxStyle, flex: 1, color: colors.foreground, fontSize: fontSize.meta }}
                 />
                 <Pressable
                   accessibilityRole="button"
@@ -120,7 +119,7 @@ export function DesktopTweaksTab({
                   }
                   style={boxStyle}
                 >
-                  <Text style={{ color: colors.foreground, fontSize: FONT.body }}>+</Text>
+                  <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>+</Text>
                 </Pressable>
               </View>
             ) : tweak.type === "toggle" ? (
@@ -132,8 +131,8 @@ export function DesktopTweaksTab({
                 onPress={() => onCommitTweak(tweak, value !== true)}
                 style={{ ...boxStyle, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
               >
-                <Text style={{ color: colors.foreground, fontSize: FONT.meta }}>{tweak.label}</Text>
-                <Text style={{ color: value === true ? accentText : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                <Text style={{ color: colors.foreground, fontSize: fontSize.meta }}>{tweak.label}</Text>
+                <Text style={{ color: value === true ? accentText : muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {value === true ? t("tweakToggleOn") : t("tweakToggleOff")}
                 </Text>
               </Pressable>
@@ -155,17 +154,9 @@ export function DesktopTweaksTab({
                         backgroundColor: on ? colors.surface2 : colors.surface1,
                       }}
                     >
-                      <Text
-                        style={{
-                          ...WEB_NOWRAP_TEXT,
-                          flexShrink: 0,
-                          color: on ? accentText : colors.foreground,
-                          fontSize: FONT.meta,
-                          fontWeight: on ? "600" : "400",
-                        }}
-                      >
+                      <SingleLineText style={{ color: on ? accentText : colors.foreground, fontSize: fontSize.meta, fontWeight: on ? "600" : "400" }}>
                         {option.label}
-                      </Text>
+                      </SingleLineText>
                     </Pressable>
                   );
                 })}
@@ -174,7 +165,7 @@ export function DesktopTweaksTab({
           </View>
         );
       })}
-      <Text style={{ color: muted, fontSize: FONT.meta }}>{t("tweaksHint")}</Text>
+      <Text style={{ color: muted, fontSize: fontSize.meta }}>{t("tweaksHint")}</Text>
       {changedTweaks > 0 && !isReadOnly ? (
         <Pressable
           accessibilityRole="button"
@@ -186,14 +177,14 @@ export function DesktopTweaksTab({
             minHeight: 30,
             alignItems: "center",
             justifyContent: "center",
-            borderRadius: 8,
+            borderRadius: radius.md,
             borderWidth: 1,
             borderColor: colors.border,
           }}
         >
-          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
             {t("resetTweaks")}
-          </Text>
+          </SingleLineText>
         </Pressable>
       ) : null}
     </>
@@ -237,14 +228,14 @@ export function DesktopBaselinesTab({
   const success = colors.statusSuccess ?? accentText;
 
   if (workflow.baselines.length === 0 && revisionRounds.length === 0) {
-    return <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopHistoryEmpty")}</Text>;
+    return <Text style={{ color: muted, fontSize: fontSize.small }}>{t("desktopHistoryEmpty")}</Text>;
   }
 
   return (
     <>
       {workflow.baselines.length > 0 ? (
         <View style={{ gap: 6 }}>
-          <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+          <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
             {t("desktopHistoryBaselinesSection", { count: workflow.baselines.length })}
           </Text>
           {[...workflow.baselines].reverse().map((baseline) => (
@@ -252,8 +243,8 @@ export function DesktopBaselinesTab({
               key={baseline.version}
               style={{
                 padding: 9,
-                gap: 4,
-                borderRadius: 8,
+                gap: space.xs,
+                borderRadius: radius.md,
                 borderWidth: 1,
                 borderColor: baselineVersion === baseline.version ? colors.accent : colors.border,
                 backgroundColor: colors.surface0,
@@ -277,14 +268,14 @@ export function DesktopBaselinesTab({
                           paddingHorizontal: 7,
                           minHeight: 24,
                           justifyContent: "center",
-                          borderRadius: 6,
+                          borderRadius: radius.sm,
                           borderWidth: 1,
                           borderColor: colors.border,
                         }}
                       >
-                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                        <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
                           {t("compareSelectBaseline", { version: baseline.version })}
-                        </Text>
+                        </SingleLineText>
                       </Pressable>
                     ) : null}
                     <Pressable
@@ -296,14 +287,14 @@ export function DesktopBaselinesTab({
                         paddingHorizontal: 7,
                         minHeight: 24,
                         justifyContent: "center",
-                        borderRadius: 6,
+                        borderRadius: radius.sm,
                         borderWidth: 1,
                         borderColor: colors.border,
                       }}
                     >
-                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                      <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
                         {t("desktopViewBaseline")}
-                      </Text>
+                      </SingleLineText>
                     </Pressable>
                   </>
                 }
@@ -314,21 +305,21 @@ export function DesktopBaselinesTab({
       ) : null}
 
       {revisionRounds.length > 0 ? (
-        <View style={{ gap: 8, marginTop: workflow.baselines.length > 0 ? 6 : 0 }}>
-          <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+        <View style={{ gap: space.sm, marginTop: workflow.baselines.length > 0 ? 6 : 0 }}>
+          <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
             {t("desktopHistoryRoundsSection", { count: revisionRounds.length })}
           </Text>
           {snapshotRounds.length === 0 ? (
             <View
               style={{
-                padding: 8,
-                borderRadius: 8,
+                padding: space.sm,
+                borderRadius: radius.md,
                 backgroundColor: colors.surface0,
                 borderWidth: 1,
                 borderColor: colors.border,
               }}
             >
-              <Text style={{ color: muted, fontSize: FONT.meta, lineHeight: 17 }}>
+              <Text style={{ color: muted, fontSize: fontSize.meta, lineHeight: 17 }}>
                 {t("desktopHistoryNoSnapshotHint")}
               </Text>
             </View>
@@ -348,7 +339,7 @@ export function DesktopBaselinesTab({
                 style={{
                   padding: 9,
                   gap: 6,
-                  borderRadius: 8,
+                  borderRadius: radius.md,
                   borderWidth: 1,
                   borderColor: viewing ? colors.accent : colors.border,
                   backgroundColor: colors.surface0,
@@ -364,7 +355,7 @@ export function DesktopBaselinesTab({
                     style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 5 }}
                   >
                     {hasBody ? <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={muted} /> : null}
-                    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+                    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
                       {title}
                     </Text>
                     {round.comments.length > 0 ? (
@@ -373,13 +364,13 @@ export function DesktopBaselinesTab({
                           flexShrink: 0,
                           paddingHorizontal: 6,
                           paddingVertical: 1,
-                          borderRadius: 999,
+                          borderRadius: radius.full,
                           backgroundColor: toneColor(theme, "success", "soft"),
                         }}
                       >
-                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+                        <SingleLineText style={{ color: toneColor(theme, "success", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
                           {t("desktopHistoryRoundCount", { count: round.comments.length })}
-                        </Text>
+                        </SingleLineText>
                       </View>
                     ) : null}
                   </Pressable>
@@ -393,19 +384,19 @@ export function DesktopBaselinesTab({
                         paddingHorizontal: 7,
                         minHeight: 24,
                         justifyContent: "center",
-                        borderRadius: 6,
+                        borderRadius: radius.sm,
                         borderWidth: 1,
                         borderColor: viewing ? colors.accent : colors.border,
                         backgroundColor: viewing ? toneColor(theme, "accent", "soft") : colors.surface1,
                       }}
                     >
-                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                      <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
                         {viewing ? t("desktopHistoryViewingSnapshot") : t("desktopHistoryViewSnapshot")}
-                      </Text>
+                      </SingleLineText>
                     </Pressable>
                   ) : null}
                 </View>
-                <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
+                <Text style={{ color: muted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
                   {snap
                     ? `${formatShortTime(round.at)} · ${t("desktopCommit", { commit: snap.commit.slice(0, 7) })}`
                     : formatShortTime(round.at)}
@@ -420,25 +411,25 @@ export function DesktopBaselinesTab({
                           accessibilityRole="button"
                           accessibilityLabel={t("desktopCommentLocate", { number: comment.number ?? 0 })}
                           onPress={() => onLocateComment(comment.id, comment.anchor.artboardId)}
-                          style={{ paddingTop: 6, gap: 2, borderTopWidth: 1, borderTopColor: colors.border }}
+                          style={{ paddingTop: 6, gap: space.xxs, borderTopWidth: 1, borderTopColor: colors.border }}
                         >
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                            <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                            <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
                               {`#${comment.number}`}
                             </Text>
-                            <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: FONT.meta }}>
+                            <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: fontSize.meta }}>
                               {board?.title ?? comment.anchor.artboardId}
                             </Text>
                           </View>
-                          <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>
+                          <Text numberOfLines={1} style={{ color: muted, fontSize: fontSize.meta }}>
                             {comment.body}
                           </Text>
                           {comment.resolution ? (
-                            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 4 }}>
-                              <View style={{ paddingTop: 2 }}>
+                            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+                              <View style={{ paddingTop: space.xxs }}>
                                 <Icon name="Check" size={12} color={success} />
                               </View>
-                              <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>
+                              <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>
                                 {comment.resolution}
                               </Text>
                             </View>
@@ -448,7 +439,7 @@ export function DesktopBaselinesTab({
                     })}
                   </View>
                 ) : expanded && snap?.summary ? (
-                  <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{snap.summary}</Text>
+                  <Text style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{snap.summary}</Text>
                 ) : null}
               </View>
             );

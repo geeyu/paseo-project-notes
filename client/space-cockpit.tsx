@@ -1,7 +1,7 @@
 import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginWorkspaceLayout, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { projectsRpc, writeBoardRpc, type BoardProject } from "../shared/board";
@@ -10,7 +10,7 @@ import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
-import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceSetProjectRpc, spaceTotalsRpc, type SpaceInboxSnapshot, type SpaceInboxTask } from "../shared/space-checklist";
+import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceSetProjectRpc, spaceTotalsRpc, type SpaceInboxTask } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import type { NotesServices } from "./board-controller";
@@ -20,8 +20,7 @@ import { TaskDialog } from "./design-popover";
 import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, errorMessage, fontSize, hairline, iconSize, space } from "./kit";
 import { createRpcDispatcher, openDesignCanvas, resolveHostId } from "./primitives/host-bridge";
-import { nextTaskStatus } from "./primitives/task-status";
-import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation } from "./queries/keys";
+import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation, usePluginQueryClient } from "./queries/keys";
 import { useTaskMutations } from "./queries/use-task-mutations";
 import { SpaceDetailView, undoMarkerKey } from "./space-cockpit-tree";
 import { TaskCreateSheet, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
@@ -54,7 +53,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   useI18n({ full: true });
   const { colors } = theme;
   const hostId = resolveHostId(host);
-  const queryClient = useQueryClient();
+  const queryClient = usePluginQueryClient();
   const wsLayout = useCockpitWorkspaceLayout(workspaceId);
   const toast = useToast();
 
@@ -79,7 +78,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const [sheet, setSheet] = useState<{ open: boolean; mode: "create" | "subtask" | "spinoff"; workspaceId: string | null; draft?: TaskCreateDraft }>({ open: false, mode: "create", workspaceId });
 
   const mountedRef = useRef(true);
-  const cyclingIdsRef = useRef(new Set<string>());
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => {
     setPoolOverride(undefined);
@@ -190,24 +188,8 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   }, [organizing, reconcileNow, toast, queryClient, hostId]);
 
   const handleCycleTaskStatus = useCallback(async (task: SpaceInboxTask) => {
-    if (mutations.busyIds.has(task.itemId) || cyclingIdsRef.current.has(task.itemId)) return;
-    cyclingIdsRef.current.add(task.itemId);
-    const previous = queryClient.getQueryData<SpaceInboxSnapshot>(inboxKey);
-    const nextStatus = nextTaskStatus(task.status);
-    queryClient.setQueryData<SpaceInboxSnapshot>(inboxKey, prev => prev ? {
-      ...prev,
-      spaces: prev.spaces.map(sp => ({ ...sp, linkedTasks: sp.linkedTasks.map(item => (item.itemId === task.itemId ? { ...item, status: nextStatus } : item)) })),
-    } : prev);
-    try {
-      const updated = await mutations.cycleStatus({ id: task.itemId, projectId: task.projectId, revision: task.revision, status: task.status });
-      if (!updated) {
-        if (previous !== undefined) queryClient.setQueryData<SpaceInboxSnapshot>(inboxKey, previous);
-        void queryClient.invalidateQueries({ queryKey: inboxKey });
-      }
-    } finally {
-      cyclingIdsRef.current.delete(task.itemId);
-    }
-  }, [queryClient, inboxKey, mutations]);
+    await mutations.cycleStatus({ id: task.itemId, projectId: task.projectId, revision: task.revision, status: task.status });
+  }, [mutations]);
 
   const handleReparentTask = useCallback(async (task: SpaceInboxTask, nextParentId: string | null) => {
     await mutations.reparent({ id: task.itemId, projectId: task.projectId, revision: task.revision, parentId: task.parentId ?? null }, nextParentId);

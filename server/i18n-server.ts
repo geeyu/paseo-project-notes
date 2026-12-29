@@ -1,4 +1,4 @@
-import { constants, readFileSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -14,15 +14,16 @@ import {
 } from "../shared/i18n";
 import { BUILTIN_CATALOGS, createI18nextTranslator } from "./locales";
 import { paseoHome, PLUGIN_ID } from "./store";
+import { getMetaJson, openUnifiedDb, unifiedDbPath } from "./unified-db";
 
 export { paseoHome };
 
 /**
  * Server & standalone CLI language resolution backed by `i18next`.
  *
- * Reads optional persisted preference (`i18n-state.json`), environment variables (`PASEO_LANG`/`LC_ALL`/`LANG`),
- * and optional user overrides under `$PASEO_HOME/plugin-data/<pluginId>/locales/<code>.json`, delegating
- * CLDR pluralization, BCP-47 fallback, and `{{name}}` interpolation to `i18next`.
+ * Reads optional persisted preference from SQLite `schema_meta('i18n_state')`, environment variables
+ * (`PASEO_LANG`/`LC_ALL`/`LANG`), and optional user overrides under `$PASEO_HOME/plugin-data/<pluginId>/locales/<code>.json`,
+ * delegating CLDR pluralization, BCP-47 fallback, and `{{name}}` interpolation to `i18next`.
  */
 export interface LocaleOptions {
   pluginId: string;
@@ -40,6 +41,7 @@ export interface LocaleService {
 const LOCALE_FILE = /^([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})\.json$/;
 const MAX_FILES = 40;
 const MAX_BYTES = 2 * 1024 * 1024;
+const I18N_STATE_META_KEY = "i18n_state";
 
 /** Reads a bounded regular JSON file without following symlinks. */
 async function readBoundedJson(file: string, maxBytes: number): Promise<unknown> {
@@ -57,6 +59,24 @@ async function readBoundedJson(file: string, maxBytes: number): Promise<unknown>
     return total > maxBytes ? null : JSON.parse(buffer.toString("utf8", 0, total));
   } finally {
     await handle.close();
+  }
+}
+
+/** Reads optional `i18n_state` from SQLite `schema_meta` without ever creating an empty database on read-only paths. */
+function readPersistedI18nState(
+  base: string,
+  env: Record<string, string | undefined>,
+): { setting?: unknown; device?: unknown } {
+  try {
+    if (!existsSync(unifiedDbPath(base, env))) return {};
+    const db = openUnifiedDb(base, env);
+    const raw = getMetaJson<unknown>(db, I18N_STATE_META_KEY);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      return raw as { setting?: unknown; device?: unknown };
+    }
+    return {};
+  } catch {
+    return {};
   }
 }
 
@@ -83,8 +103,7 @@ export async function loadLocaleFromDisk(options: {
   const base = join(options.home ?? paseoHome(env), "plugin-data", pluginId);
   const folder = join(base, "locales");
 
-  const state = await readBoundedJson(join(base, "i18n-state.json"), 16 * 1024).catch(() => null);
-  const saved = state && typeof state === "object" ? (state as { setting?: unknown; device?: unknown }) : {};
+  const saved = readPersistedI18nState(base, env);
   const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : options.defaultSetting;
   const device = normalizeLanguage(saved.device) || envLanguage(env);
 
@@ -115,16 +134,12 @@ export function createLocaleService(_server: PluginServerContext, options: Local
   const home = options.home ?? paseoHome();
   const base = join(home, "plugin-data", options.pluginId);
   const folder = join(base, "locales");
-  let active = SOURCE_LANGUAGE;
 
-  try {
-    const saved = JSON.parse(readFileSync(join(base, "i18n-state.json"), "utf8")) as { setting?: unknown; device?: unknown };
-    const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : SOURCE_LANGUAGE;
-    const device = normalizeLanguage(saved.device) || envLanguage(process.env);
-    active = resolveLanguage(setting, device || undefined, Object.keys(builtins));
-  } catch {
-    active = resolveLanguage(SOURCE_LANGUAGE, envLanguage(process.env) || undefined, Object.keys(builtins));
-  }
+  const saved = readPersistedI18nState(base, process.env);
+  const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : SOURCE_LANGUAGE;
+  const device = normalizeLanguage(saved.device) || envLanguage(process.env);
+  let active = resolveLanguage(setting, device || undefined, Object.keys(builtins));
+
   const fallback = active === FALLBACK_LANGUAGE ? builtins[SOURCE_LANGUAGE] ?? [] : builtins[FALLBACK_LANGUAGE] ?? [];
   bindTranslator(createI18nextTranslator(active, builtins[active] ?? [], { fallbackLayers: fallback }));
 

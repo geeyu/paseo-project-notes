@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { DesignSummary, DesignView } from "../../shared/canvas/rpc";
 import { listDesigns } from "../../shared/canvas/rpc";
-import { isStarterPlaceholderDesign, needsDevSyncOf } from "../../shared/canvas/view";
+import { isStarterPlaceholderDesign } from "../../shared/canvas/view";
+import { deriveInitialLanding } from "../../shared/canvas/workflow-presenter";
 import type { MobileCanvasMode } from "./mobile-overview";
 import { describeError, type CallRpc } from "./types";
 import { useDesignSession } from "./use-design-session";
@@ -198,23 +199,18 @@ export function useMobileDesign({
     const landing = `${activeSlug}:${initialReportId ?? ""}:${initialArtboardId ?? ""}`;
     if (landedSlug.current === landing) return;
     landedSlug.current = landing;
-    if (initialArtboardId && current.artboards.some((artboard) => artboard.id === initialArtboardId)) {
-      setMode({ kind: "artboard", id: initialArtboardId });
-      return;
-    }
-    if (initialReportId && current.reports.some((report) => report.id === initialReportId)) {
-      setMode({ kind: "report", id: initialReportId });
-      return;
-    }
-    const w = current.workflow;
-    const attention =
-      w.state === "in_review" ||
-      w.state === "revising" ||
-      w.decisions.some((decision) => decision.status === "open") ||
-      needsDevSyncOf(w, current.devAgents ?? []);
-    const first = current.artboards[0];
-    if (attention || !first) setMode({ kind: "overview" });
-    else setMode({ kind: "artboard", id: first.id });
+    const target = deriveInitialLanding({
+      artboards: current.artboards,
+      reports: current.reports,
+      workflow: current.workflow,
+      devAgents: current.devAgents ?? [],
+      initialArtboardId,
+      initialReportId,
+      defaultTarget: "first-artboard",
+    });
+    if (target.kind === "artboard") setMode({ kind: "artboard", id: target.id });
+    else if (target.kind === "report") setMode({ kind: "report", id: target.id });
+    else setMode({ kind: "overview" });
   }, [current, activeSlug, initialReportId, initialArtboardId]);
 
   // Keep the mode valid as designs refresh.
@@ -229,6 +225,7 @@ export function useMobileDesign({
   }, [current, mode, artboards, reports]);
 
   return {
+    session,
     designs, loadDesigns, listError, view, setView, designError, refreshing, refresh, loadDesign,
     liveView, baselineLoading, baselineError,
     activeSlug, activeSlugRef, current, artboards, stages, reports, workflow, starter,

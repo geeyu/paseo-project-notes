@@ -7,7 +7,7 @@ import type { BoardItem } from "../shared/board";
 import type { LaunchInput } from "../shared/launch";
 import { mergeWorkflowConfig } from "../shared/workflows";
 import { ProjectDirectory } from "../server/dashboard";
-import { LaunchService } from "../server/launch";
+import { LaunchService, LaunchStore } from "../server/launch";
 import { SpaceStore, SpacesService, spaceKeyForNote } from "../server/spaces";
 import { TaxonomyStore } from "../server/taxonomy";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
@@ -116,13 +116,14 @@ async function settle(launchId: string, paseo: Paseo) {
 }
 
 describe("reusable Spaces", () => {
-  it("reuses one Space for two tasks in the same pool, opens new pages and merges design.keys", async () => {
+  it("reuses one Space for two tasks in the same pool, opens new pages and updates design.key without dead design.keys", async () => {
     const h = fakePaseo(notes);
     await service.start(inputFor("launch-space-0001", ITEM_A), h.paseo);
     expect(await settle("launch-space-0001", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1", spaceId: "ws-1", agentId: "agent-1", pageId: "agent-1" });
     expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
     expect(Object.keys((await store.read()).entries)).toEqual(["pool:prj"]);
-    expect(h.workspaces.get("ws-1")!.metadata).toMatchObject({ "design.keys": { [ITEM_A]: `note-${ITEM_A}` }, "design.key": `note-${ITEM_A}` });
+    expect(h.workspaces.get("ws-1")!.metadata).toMatchObject({ "design.key": `note-${ITEM_A}` });
+    expect(h.workspaces.get("ws-1")!.metadata["design.keys"]).toBeUndefined();
     // A key another plugin wrote stays untouched when the next task binds its own design key.
     h.workspaces.get("ws-1")!.metadata["keep.me"] = "yes";
     h.agents[0]!.status = "idle";
@@ -133,8 +134,9 @@ describe("reusable Spaces", () => {
     expect(h.log.agents.map(agent => agent.workspaceId)).toEqual(["ws-1", "ws-1"]);
     expect(h.log.agents[1]!.labels).toMatchObject({ "project-notes.item-id": ITEM_B });
     expect(h.workspaces.get("ws-1")!.metadata).toMatchObject({
-      "keep.me": "yes", "design.keys": { [ITEM_A]: `note-${ITEM_A}`, [ITEM_B]: `note-${ITEM_B}` }, "design.key": `note-${ITEM_B}`,
+      "keep.me": "yes", "design.key": `note-${ITEM_B}`,
     });
+    expect(h.workspaces.get("ws-1")!.metadata["design.keys"]).toBeUndefined();
     const spaces = await store.read();
     expect(Object.keys(spaces.entries)).toEqual(["pool:prj"]);
     expect(spaces.entries["pool:prj"]).toMatchObject({ workspaceId: "ws-1", state: "active" });
@@ -179,22 +181,24 @@ describe("reusable Spaces", () => {
     const h = fakePaseo(notes);
     const internal = service as unknown as {
       active: Map<string, { record: Record<string, unknown>; done: Promise<void> }>;
-      runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number>;
+      reclaimer: { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
     };
     internal.active.set("launch-local-0001", {
       record: { launchId: "launch-local-0001", workspaceId: "ws-1", agentId: "agent-local", stage: "started" },
       done: Promise.resolve(),
     });
-    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
+    expect(await internal.reclaimer.runningInSpace(h.paseo, "ws-1")).toBe(1);
     h.agents.push({ id: "agent-local", workspaceId: "ws-1", status: "running", archivedAt: null, labels: { "project-notes.launch-id": "launch-local-0001" } });
-    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
+    expect(await internal.reclaimer.runningInSpace(h.paseo, "ws-1")).toBe(1);
     h.agents[0]!.status = "idle";
-    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(0);
+    expect(await internal.reclaimer.runningInSpace(h.paseo, "ws-1")).toBe(0);
   });
 
   it("does not double count when a later agent page fails and falls back to launch records", async () => {
     const h = fakePaseo(notes);
-    const internal = service as unknown as { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
+    const internal = service as unknown as {
+      reclaimer: { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
+    };
     let calls = 0;
     h.api.agents.list = vi.fn(async () => {
       calls++;
@@ -204,26 +208,27 @@ describe("reusable Spaces", () => {
       };
       throw new Error("page 2 failed");
     }) as never;
-    await mkdir(join(dir, "launches"), { recursive: true });
-    await writeFile(join(dir, "launches", "launch-rec-0001.json"), JSON.stringify({
-      launchId: "launch-rec-0001", stage: "started", workspaceId: "ws-1", agentId: "agent-rec-1", error: null, replayed: false,
+    await new LaunchStore(join(dir, "launches")).save({
+      launchId: "launch-rec-0001", stage: "started", workspaceId: "ws-1", agentId: "agent-rec-1", error: null,
       inputHash: "hash", projectId: "prj", isolation: "local", createdAt: now,
-    }));
-    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
+    });
+    expect(await internal.reclaimer.runningInSpace(h.paseo, "ws-1")).toBe(1);
   });
 
   it("falls back to launch records when the agent directory cursor is missing or repeats", async () => {
-    const internal = service as unknown as { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
+    const internal = service as unknown as {
+      reclaimer: { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
+    };
     const page = (nextCursor: string | null) => ({
       requestId: "r", entries: [{ agent: { id: "agent-dir-1", workspaceId: "ws-1", status: "running", archivedAt: null, labels: {} } }],
       pageInfo: { nextCursor, prevCursor: null, hasMore: true },
     });
     const broken = fakePaseo(notes);
     broken.api.agents.list = vi.fn(async () => page(null)) as never;
-    expect(await internal.runningInSpace(broken.paseo, "ws-1")).toBe(0);
+    expect(await internal.reclaimer.runningInSpace(broken.paseo, "ws-1")).toBe(0);
     const repeated = fakePaseo(notes);
     repeated.api.agents.list = vi.fn(async () => page("200")) as never;
-    expect(await internal.runningInSpace(repeated.paseo, "ws-1")).toBe(0);
+    expect(await internal.reclaimer.runningInSpace(repeated.paseo, "ws-1")).toBe(0);
     expect(repeated.api.agents.list).toHaveBeenCalledTimes(2);
   });
 
@@ -231,18 +236,16 @@ describe("reusable Spaces", () => {
     const h = fakePaseo(notes);
     await service.start(inputFor("launch-stale-0001", ITEM_A), h.paseo);
     expect(await settle("launch-stale-0001", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1" });
-    const internal = service as unknown as {
-      save: (record: Record<string, unknown>) => Promise<void>;
-      read: (id: string) => Promise<Record<string, unknown> | null>;
-    };
-    const stale = await internal.read("launch-stale-0001");
+    const launchStore = new LaunchStore(join(dir, "launches"));
+    const stale = await launchStore.read("launch-stale-0001");
     await service.markArchived("launch-stale-0001", true);
     expect(await service.migrateWorkspace("ws-1", "ws-2")).toBe(1);
-    await internal.save({ ...stale!, stage: "agent_ready" });
-    expect(await internal.read("launch-stale-0001")).toMatchObject({
+    await launchStore.save({ ...stale!, stage: "agent_ready" });
+    expect(await launchStore.read("launch-stale-0001")).toMatchObject({
       archivedAt: expect.any(String), workspaceId: "ws-2", spaceId: "ws-2", stage: "agent_ready",
     });
-    expect(JSON.parse(await readFile(join(dir, "launches", "launch-stale-0001.json"), "utf8"))).toMatchObject({ workspaceId: "ws-2" });
+    // Zero legacy JSON journal sidecars written in SQLite v2.
+    await expect(stat(join(dir, "launches", "launch-stale-0001.json"))).rejects.toThrow();
   });
 
   it("pages past the first agent directory page when enforcing concurrent", async () => {
@@ -264,9 +267,9 @@ describe("reusable Spaces", () => {
 
   it("runs another pass when a queue wake arrives after the pass's last pending check", async () => {
     const h = fakePaseo(notes);
-    const internal = service as unknown as { doReclaim: (paseo: Paseo) => Promise<void> };
+    const internal = service as unknown as { reclaimer: { doReclaim: (paseo: Paseo) => Promise<void> } };
     let passes = 0, wake: Promise<void> | undefined;
-    internal.doReclaim = () => {
+    internal.reclaimer.doReclaim = () => {
       passes += 1;
       if (passes > 1) return Promise.resolve();
       // Resolve the pass, then queue the wake one microtask later: after the pass made its last pending check but
@@ -304,12 +307,14 @@ describe("reusable Spaces", () => {
 
   it("queues beyond the concurrent limit and resumes on a read path once a page is idle", async () => {
     const h = fakePaseo(notes);
+    const launchStore = new LaunchStore(join(dir, "launches"));
     await service.start(inputFor("launch-queue-0001", ITEM_A), h.paseo);
     expect(await settle("launch-queue-0001", h.paseo)).toMatchObject({ stage: "started" });
     await service.start(inputFor("launch-queue-0002", ITEM_B), h.paseo);
     expect(await settle("launch-queue-0002", h.paseo)).toMatchObject({ stage: "queued", workspaceId: "ws-1", agentId: null });
     expect(h.log.agents).toHaveLength(1);
-    await expect(stat(join(dir, "launches", "launch-queue-0002.queued.json"))).resolves.toBeTruthy();
+    expect(await launchStore.readQueuedInput("launch-queue-0002")).toMatchObject({ launchId: "launch-queue-0002", itemId: ITEM_B });
+    await expect(stat(join(dir, "launches", "launch-queue-0002.queued.json"))).rejects.toThrow();
 
     // Still running: reclaim leaves it queued.
     await service.reclaimQueued(h.paseo);
@@ -322,33 +327,40 @@ describe("reusable Spaces", () => {
     expect(await service.status("launch-queue-0002", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1", agentId: "agent-2" });
     expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
     expect(h.log.agents.map(agent => agent.workspaceId)).toEqual(["ws-1", "ws-1"]);
-    await expect(stat(join(dir, "launches", "launch-queue-0002.queued.json"))).rejects.toThrow();
+    expect(await launchStore.readQueuedInput("launch-queue-0002")).toBeNull();
   });
 
-  it("waits on another process's lock for spaces.json and taxonomy.json", async () => {
-    const root = await mkdtemp(join(tmpdir(), "notes-file-lock-"));
+  it("persists SpaceStore and TaxonomyStore strictly in SQLite v2 without legacy .json or .lock sidecars", async () => {
+    const root = await mkdtemp(join(tmpdir(), "notes-sqlite-store-"));
     try {
-      const spaceStore = new SpaceStore(root, { waitMs: 120, staleMs: 60_000 });
-      await writeFile(join(root, "spaces.json.lock"), `${process.pid} held\n`);
-      await expect(spaceStore.update(() => undefined)).rejects.toThrow(/正被另一个进程修改/);
-      await rm(join(root, "spaces.json.lock"));
-      expect((await spaceStore.read()).entries).toEqual({});
-      const tree = new TaxonomyStore(root, { waitMs: 120, staleMs: 60_000 });
-      await writeFile(join(root, "taxonomy.json.lock"), `${process.pid} held\n`);
-      await expect(tree.write(0, value => value)).rejects.toThrow(/正被另一个进程修改/);
-      await rm(join(root, "taxonomy.json.lock"));
-      expect((await tree.read()).revision).toBe(0);
+      const spaceStore = new SpaceStore(root);
+      await spaceStore.update(file => {
+        file.entries["pool:prj"] = {
+          key: "pool:prj", workspaceId: "ws-sqlite", title: "SQLite Space", projectId: "prj",
+          poolId: "prj", isolation: "local", state: "active", createdAt: now, updatedAt: now,
+        };
+      });
+      expect((await spaceStore.read()).entries["pool:prj"]?.workspaceId).toBe("ws-sqlite");
+      await expect(stat(join(root, "spaces.json"))).rejects.toThrow();
+      await expect(stat(join(root, "spaces.json.lock"))).rejects.toThrow();
+
+      const tree = new TaxonomyStore(root);
+      const written = await tree.write(0, value => value);
+      expect(written.revision).toBe(1);
+      await expect(stat(join(root, "taxonomy.json"))).rejects.toThrow();
+      await expect(stat(join(root, "taxonomy.json.lock"))).rejects.toThrow();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("cancels a queued launch and marks it rejected", async () => {
     const h = fakePaseo(notes);
+    const launchStore = new LaunchStore(join(dir, "launches"));
     await service.start(inputFor("launch-cancel-0001", ITEM_A), h.paseo);
     expect(await settle("launch-cancel-0001", h.paseo)).toMatchObject({ stage: "started" });
     await service.start(inputFor("launch-cancel-0002", ITEM_B), h.paseo);
     expect(await settle("launch-cancel-0002", h.paseo)).toMatchObject({ stage: "queued" });
     await service.cancelQueued("launch-cancel-0002");
     expect(await service.status("launch-cancel-0002", h.paseo)).toMatchObject({ stage: "rejected", error: expect.stringContaining("取消排队") });
-    await expect(stat(join(dir, "launches", "launch-cancel-0002.queued.json"))).rejects.toThrow();
+    expect(await launchStore.readQueuedInput("launch-cancel-0002")).toBeNull();
   });
 });

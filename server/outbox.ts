@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import PQueue from "p-queue";
 import { pluginDataRoot } from "./store";
 import { isBusyError } from "./store/schema";
-import { isInUnifiedTx, openUnifiedDb, withUnifiedTx } from "./unified-db";
+import { isInUnifiedTx, openUnifiedDb, registerAfterCommit, withUnifiedTx } from "./unified-db";
 
 export type OutboxEventStatus = "pending" | "processing" | "completed" | "failed";
 
@@ -233,10 +233,17 @@ export class TransactionalOutbox {
     });
 
     if (result.enqueued && this.started && !this.stopped && this.handlers.has(cleanKind)) {
-      if (delayMs === 0) {
+      if (options.db || isInUnifiedTx(db)) {
+        registerAfterCommit(db, () => {
+          if (!this.started || this.stopped || !this.handlers.has(cleanKind)) return;
+          if (delayMs === 0) {
+            this.scheduleImmediateDrain();
+          } else {
+            this.scheduleNextWake();
+          }
+        });
+      } else if (delayMs === 0) {
         this.scheduleImmediateDrain();
-      } else if (options.db || isInUnifiedTx(db)) {
-        this.scheduleDeferredWake();
       } else {
         this.scheduleNextWake();
       }

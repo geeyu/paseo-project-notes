@@ -47,9 +47,6 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 });
 vi.mock("../client/web", () => ({
   useComposerDraft: () => null,
-  listenWebKeydown: () => () => {},
-  isEditableKeyTarget: () => false,
-  hasOpenWebOverlay: () => false,
 }));
 vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 

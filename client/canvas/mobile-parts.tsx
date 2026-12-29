@@ -1,20 +1,19 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { MOBILE_FONT as size, MOBILE_RADIUS as radius } from "./mobile-dialogs";
-import { toneColor } from "../kit";
+import { fontSize, radius, space, toneColor } from "../kit";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
 export function MobileNotice({ theme, t, text, retry, onRetry }: { theme: PluginTheme; t: Translate; text: string; retry?: boolean; onRetry(): void }) {
   const colors = theme.colors;
-  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
   return (
-    <View style={{ padding: 24, gap: 12 }}>
+    <View style={{ padding: space.xl, gap: space.md }}>
       <Text style={muted}>{text}</Text>
       {retry ? (
         <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} hitSlop={8} onPress={onRetry} style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
-          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("retry")}</Text>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small }}>{t("retry")}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -23,7 +22,7 @@ export function MobileNotice({ theme, t, text, retry, onRetry }: { theme: Plugin
 
 export function MobileSkeleton({ theme, t }: { theme: PluginTheme; t: Translate }) {
   const colors = theme.colors;
-  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
   return (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
       <View style={{ height: 30, width: "55%", borderRadius: 8, backgroundColor: colors.surface1 }} />
@@ -70,18 +69,18 @@ export function MobileEmptyState({
   theme, t, agentId, sendDisabledReason, openAgent, brief, onChangeBrief, sending, sent, sendError, onSend, onRefresh,
 }: MobileEmptyStateProps) {
   const colors = theme.colors;
-  const muted = { color: colors.foregroundMuted, fontSize: size.small };
-  const errorText = { color: colors.statusDanger, fontSize: size.small };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
+  const errorText = { color: colors.statusDanger, fontSize: fontSize.small };
   const canSend = brief.trim() !== "" && agentId !== null && !sending;
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 24, gap: 12 }}>
-      <Text style={{ color: colors.foreground, fontSize: size.lg, fontWeight: "600" }}>{t("emptyTitle")}</Text>
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.xl, gap: space.md }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "600" }}>{t("emptyTitle")}</Text>
       <Text style={muted}>{t("mobileEmptyHint")}</Text>
       {agentId && !sendDisabledReason ? (
         <>
           {openAgent && agentId ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={t("openAgentChat")} onPress={() => openAgent(agentId)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 44, justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.body }}>{t("openAgentChat")}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("openAgentChat")} onPress={() => openAgent(agentId)} style={{ alignSelf: "flex-start", paddingHorizontal: space.md, minHeight: 44, justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
+              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.body }}>{t("openAgentChat")}</Text>
             </Pressable>
           ) : null}
           <TextInput
@@ -120,7 +119,7 @@ export function MobileEmptyState({
               backgroundColor: canSend ? colors.accent : colors.surface2,
             }}
           >
-            <Text style={{ color: canSend ? colors.accentForeground : colors.foregroundMuted, fontSize: size.body }}>
+            <Text style={{ color: canSend ? colors.accentForeground : colors.foregroundMuted, fontSize: fontSize.body }}>
               {sending ? t("sending") : t("startDesign")}
             </Text>
           </Pressable>
@@ -131,7 +130,7 @@ export function MobileEmptyState({
         <Text style={muted}>{t("mobileNoAgent")}</Text>
       )}
       <Pressable accessibilityRole="button" accessibilityLabel={t("refresh")} hitSlop={8} onPress={onRefresh} style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
-        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("refresh")}</Text>
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small }}>{t("refresh")}</Text>
       </Pressable>
     </ScrollView>
   );
@@ -174,12 +173,12 @@ export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewi
         </Pressable>
       ) : null}
       <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.body, fontWeight: "600" }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
           {title ?? t("panelTitle")}
         </Text>
         {statusLabel ? (
-          <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : reviewing ? colors.statusWarning : toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>
+          <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: space.xxs, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : reviewing ? colors.statusWarning : toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
               {statusLabel}
             </Text>
           </View>
@@ -230,7 +229,7 @@ export function MobileHistoryBanner({ theme, t, versionLabel, loading = false, o
       }}
     >
       {loading ? <ActivityIndicator size="small" color={toneColor(theme, "accent", "mark")} /> : <Icon name="History" size={15} color={toneColor(theme, "accent", "mark")} />}
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
         {t("mobileHistoryViewing", { version: versionLabel })}
       </Text>
       <Pressable
@@ -248,7 +247,7 @@ export function MobileHistoryBanner({ theme, t, versionLabel, loading = false, o
           justifyContent: "center",
         })}
       >
-        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
           {t("mobileHistoryReturn")}
         </Text>
       </Pressable>
@@ -279,11 +278,11 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: size.small }}>
+        <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>
           {t("published", { url: published.url })}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} hitSlop={6} onPress={() => onCopyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
-          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("copyReportLink")}</Text>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small }}>{t("copyReportLink")}</Text>
         </Pressable>
         {onDismiss ? (
           <Pressable
@@ -305,7 +304,7 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
           ...(published.pdfUrl ? [{ label: t("pdf"), url: published.pdfUrl }] : []),
         ].map((item) => (
           <Pressable key={item.url} accessibilityRole="link" accessibilityLabel={item.label} hitSlop={6} onPress={() => onOpenUrl(item.url)} style={{ minHeight: 44, justifyContent: "center" }}>
-            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{item.label}</Text>
+            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small }}>{item.label}</Text>
           </Pressable>
         ))}
       </View>
@@ -335,7 +334,7 @@ export function MobileAnnotateOffHint({ theme, t }: { theme: PluginTheme; t: Tra
           borderColor: colors.border,
         }}
       >
-        <Text style={{ color: colors.foreground, fontSize: size.small }}>{t("annotateOffHint")}</Text>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{t("annotateOffHint")}</Text>
       </View>
     </View>
   );

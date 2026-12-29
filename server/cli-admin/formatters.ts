@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { Command } from "commander";
@@ -9,6 +9,7 @@ import type { BoardProject } from "../../shared/schema";
 import { t } from "../../shared/text";
 import type { AdminService } from "../admin-service";
 import { pluginDataRoot, type BoardStore } from "../store";
+import { openUnifiedDb, unifiedDbPath } from "../unified-db";
 
 export class CliError extends Error {
   constructor(message: string, readonly exitCode = 2) {
@@ -155,9 +156,6 @@ export const ADMIN_FLAG_OPTIONS = [
   "force",
 ] as const;
 
-const LAUNCH_JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
-const MAX_LAUNCH_JOURNAL_BYTES = 64 * 1024;
-
 // ---- Argument parsing helpers ------------------------------------------------------------
 
 export function nullableOption(raw: string | undefined): string | null {
@@ -286,35 +284,33 @@ export function formatSetupReport(info: {
 
 // ---- Read-only environment & workspace loaders -------------------------------------------
 
-/** Read-only scan of `launches/*.json` for CLI AdminService & StateReconciler (keeps zero `@getpaseo/*` deps). */
+/** Read-only SQLite query against `execution_runs` for CLI AdminService & StateReconciler (keeps zero `@getpaseo/*` deps). */
 export async function readLaunchTaskIdsForWorkspace(
   env: Record<string, string | undefined>,
   workspaceId: string,
 ): Promise<string[]> {
   const wsId = workspaceId.trim();
   if (!wsId) return [];
-  const launchesDir = path.join(pluginDataRoot(env), "launches");
-  let names: string[];
+  const rootDir = pluginDataRoot(env);
+  if (!existsSync(unifiedDbPath(rootDir, env))) return [];
   try {
-    names = (await readdir(launchesDir)).filter(name => LAUNCH_JOURNAL_FILE.test(name));
+    const db = openUnifiedDb(rootDir, env);
+    const rows = db
+      .prepare(
+        `SELECT item_id FROM execution_runs
+         WHERE workspace_id = ? AND item_id != ''
+         ORDER BY updated_at DESC, launch_id ASC`,
+      )
+      .all(wsId) as Array<{ item_id: string }>;
+    const taskIds = new Set<string>();
+    for (const row of rows) {
+      const id = row.item_id.trim();
+      if (id) taskIds.add(id);
+    }
+    return [...taskIds];
   } catch {
     return [];
   }
-  const taskIds = new Set<string>();
-  for (const name of names) {
-    const full = path.join(launchesDir, name);
-    try {
-      const info = await stat(full);
-      if (!info.isFile() || info.size > MAX_LAUNCH_JOURNAL_BYTES) continue;
-      const parsed = JSON.parse(await readFile(full, "utf8")) as { workspaceId?: unknown; itemId?: unknown };
-      if (parsed.workspaceId === wsId && typeof parsed.itemId === "string" && parsed.itemId.trim()) {
-        taskIds.add(parsed.itemId.trim());
-      }
-    } catch {
-      /* skip unreadable or malformed launch journals */
-    }
-  }
-  return [...taskIds];
 }
 
 export async function loadLivePaseoWorkspaces(env: Record<string, string | undefined>, repos: BoardProject[]) {

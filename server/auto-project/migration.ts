@@ -24,6 +24,7 @@ export interface AutoProjectDeps {
   launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
   stateBus?: WorkspaceStateBus;
   env?: Record<string, string | undefined>;
+  rootDir?: string;
 }
 
 export async function createOrFindPool(

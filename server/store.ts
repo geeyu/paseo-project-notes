@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, open, stat } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
@@ -16,29 +16,25 @@ import {
 } from "../shared/schema";
 import { t } from "../shared/text";
 import { LOCK_STALE_MS, LOCK_WAIT_MS } from "./file-lock";
-import {
-  ensureLegacyProjectImported,
-  syncLegacyBoardFiles,
-  type LegacyMigrationContext,
-} from "./store/migration";
 import { applyBoardOperation, type ApplyBoardOperationResult } from "./store/operations";
 import {
   BoardTooLarge,
   DB_FILENAME,
   OVERVIEW,
   PLUGIN_ID,
-  SCHEMA_SQL,
   SINGLE,
+  TASK_SELECT_COLUMNS,
   boardFileName,
+  boardReceiptScope,
   defaultStorageRoot,
   isBusyError,
   isCorruptError,
+  loadBoardItems,
   loadHistoryRows,
   missing,
-  parseItem,
   paseoHome,
   pluginDataRoot,
-  rebuildFts,
+  taskRowToBoardItem,
   type BoardEntries,
   type BoardEntry,
   type BoardWriteOptions,
@@ -46,12 +42,12 @@ import {
   type SkippedBoard,
   type StoreErrorMessages,
   type StoreOptions,
+  type TaskRow,
 } from "./store/schema";
 import { querySearchItems, querySearchScope } from "./store/search";
 import {
   UNIFIED_BUSY_TIMEOUT_MS,
   acquireUnifiedDb,
-  applySqlitePerfPragmas,
   enqueueUnifiedDbWrite,
   isInUnifiedTx,
   releaseUnifiedDb,
@@ -59,8 +55,16 @@ import {
 } from "./unified-db";
 
 export {
+  BoardTooLarge,
+  DB_FILENAME,
+  OVERVIEW,
   PLUGIN_ID,
+  SINGLE,
+  boardFileName,
   defaultStorageRoot,
+  isBusyError,
+  isCorruptError,
+  missing,
   paseoHome,
   pluginDataRoot,
   type BoardEntries,
@@ -134,23 +138,20 @@ function patchCachedBoardItems(
 }
 
 /**
- * ACID board storage backed by Node 22 `node:sqlite` (WAL mode) with zero-downtime automatic migration
- * from legacy `<sha256>.json` + `history/*.json` files.
+ * ACID board & task storage backed by pure normalized SQLite WAL v2 (`boards.sqlite`: `boards`,
+ * `tasks`, `tasks_fts`, `task_history`, `idempotency_receipts`, `domain_events`).
  */
 export class BoardStore {
   private queues = new Map<string, Promise<unknown>>();
-  /** Byte-bounded LRU cache of parsed board snapshots keyed by `projectId` + content `token`. */
+  /** Byte-bounded LRU cache of hydrated board snapshots keyed by `projectId` + content `token`. */
   private cache = new LRUCache<string, CachedBoardEntry>({
     max: BOARD_CACHE_MAX_ENTRIES,
     maxSize: BOARD_CACHE_MAX_BYTES,
     sizeCalculation: entry => Math.max(1024, entry.approxBytes),
   });
-  /** Known project IDs by legacy board file name so skipped legacy files can still be named. */
-  private names = new Map<string, string>();
   private db: DatabaseSync | null = null;
   private dbIno: bigint | null = null;
   private lastStatCheckAt = 0;
-  private legacyMigrated = false;
   private readonly options: Required<StoreOptions>;
 
   constructor(private readonly root = defaultStorageRoot(), options: StoreOptions = {}) {
@@ -168,38 +169,14 @@ export class BoardStore {
     return path.join(this.root, DB_FILENAME);
   }
 
-  /** Deterministic SHA-256 key of a project ID (kept for DashboardService & legacy JSON migration). */
+  /** Deterministic SHA-256 key of a project ID (used by DashboardService & overview unavailable keys). */
   boardFile(projectId: string): string {
     return boardFileName(projectId);
-  }
-
-  private migrationContext(): LegacyMigrationContext {
-    return {
-      root: this.root,
-      maxFileBytes: this.options.maxFileBytes,
-      names: this.names,
-      onBoardImported: (projectId, fileName) => {
-        this.cache.delete(projectId);
-        this.names.set(fileName, projectId);
-      },
-      onRootMissing: () => {
-        this.close();
-        this.cache.clear();
-        this.names.clear();
-      },
-      openDb: (create, messages) => this.openDb(create, messages),
-      runBusyRetry: (fn, db) => this.runBusyRetry(fn, db),
-      withTx: (db, fn) => this.withTx(db, fn),
-      markLegacyMigrated: db => this.markLegacyMigrated(db),
-      isLegacyMigrated: () => this.legacyMigrated,
-      currentDb: () => this.db,
-    };
   }
 
   /** Compact serialized byte size tracked for per-board and overview storage budgets. */
   async boardBytes(projectId: string): Promise<number> {
     await this.queues.get(projectId)?.catch(() => {});
-    await ensureLegacyProjectImported(this.migrationContext(), projectId, SINGLE);
     const db = await this.openDb(false, SINGLE);
     if (!db) return 0;
     const row = await this.runBusyRetry(
@@ -218,7 +195,6 @@ export class BoardStore {
     this.db = null;
     this.dbIno = null;
     this.lastStatCheckAt = 0;
-    this.legacyMigrated = false;
     if (current) {
       releaseUnifiedDb(current);
     }
@@ -286,40 +262,8 @@ export class BoardStore {
     }
     let db: DatabaseSync | null = null;
     try {
-      const entry = acquireUnifiedDb(target, { timeout: 0 });
+      const entry = await this.runBusyRetry(() => acquireUnifiedDb(target, { timeout: 0 }), null);
       db = entry.db;
-      await this.runBusyRetry(() => {
-        if (!entry.boardSchemaReady) {
-          db!.exec("PRAGMA journal_mode = WAL;");
-          db!.exec("PRAGMA synchronous = NORMAL;");
-          db!.exec("PRAGMA foreign_keys = ON;");
-          if (!entry.perfPragmasApplied) {
-            applySqlitePerfPragmas(db!);
-            entry.perfPragmasApplied = true;
-          }
-          db!.exec(SCHEMA_SQL);
-          const versionRow = db!.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
-          const prevVersion = versionRow?.user_version ?? 0;
-          if (prevVersion < 3) {
-            withUnifiedTx(db!, () => {
-              db!.exec("DROP INDEX IF EXISTS idx_items_deleted;");
-              db!.exec(
-                "CREATE INDEX IF NOT EXISTS idx_items_deleted_only ON items(deleted_at) WHERE deleted_at IS NOT NULL;",
-              );
-              rebuildFts(db!);
-              db!.exec("PRAGMA user_version = 3");
-            });
-            db!.exec("ANALYZE;");
-          }
-          entry.boardSchemaReady = true;
-        }
-        if (!this.legacyMigrated) {
-          const migratedRow = db!.prepare("SELECT value FROM meta WHERE key = 'legacy_migrated'").get() as
-            | { value?: string }
-            | undefined;
-          if (migratedRow?.value === "1") this.legacyMigrated = true;
-        }
-      }, db);
       const after = await stat(target, { bigint: true });
       entry.ino = after.ino;
       this.db = db;
@@ -342,24 +286,13 @@ export class BoardStore {
     return this.runBusyRetry(() => withUnifiedTx(db, fn), db);
   }
 
-  private async markLegacyMigrated(db: DatabaseSync | null): Promise<void> {
-    this.legacyMigrated = true;
-    if (!db) return;
-    await this.runBusyRetry(() => {
-      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_migrated', '1')").run();
-    }, db).catch(() => undefined);
-  }
-
   private loadBoardEntry(
     db: DatabaseSync,
     row: { project_id: string; revision: number; token: string; approx_bytes?: number },
   ): BoardEntry {
     const hit = this.cache.get(row.project_id);
     if (hit && hit.token === row.token) return hit;
-    const rows = db
-      .prepare("SELECT item_json FROM items WHERE project_id = ? ORDER BY position ASC")
-      .all(row.project_id) as Array<{ item_json: string }>;
-    const items = rows.map(r => parseItem(r.item_json));
+    const items = loadBoardItems(db, row.project_id);
     const approxBytes = Math.max(1024, row.approx_bytes ?? items.length * 512);
     const entry: CachedBoardEntry = {
       snapshot: { projectId: row.project_id, revision: row.revision, items },
@@ -367,7 +300,6 @@ export class BoardStore {
       approxBytes,
     };
     this.cache.set(row.project_id, entry);
-    this.names.set(this.boardFile(row.project_id), row.project_id);
     return entry;
   }
 
@@ -379,16 +311,14 @@ export class BoardStore {
       throw new Error(t("serverStore.invalidNote"));
     }
     await this.queues.get(projectId)?.catch(() => {});
-    await ensureLegacyProjectImported(this.migrationContext(), projectId, SINGLE);
     const db = await this.openDb(false, SINGLE);
     if (!db) throw new Error(t("serverStore.missingNote"));
     return this.runBusyRetry(() => {
-      const itemRow = db
-        .prepare("SELECT item_json, history_keys_json FROM items WHERE project_id = ? AND item_id = ?")
-        .get(projectId, itemId) as { item_json: string; history_keys_json: string } | undefined;
-      if (!itemRow) throw new Error(t("serverStore.missingNote"));
-      const item = JSON.parse(itemRow.item_json) as BoardItem;
-      const allKeys = JSON.parse(itemRow.history_keys_json) as string[];
+      const taskRow = db
+        .prepare("SELECT revision, history_keys_json FROM tasks WHERE board_id = ? AND id = ?")
+        .get(projectId, itemId) as { revision: number; history_keys_json: string } | undefined;
+      if (!taskRow) throw new Error(t("serverStore.missingNote"));
+      const allKeys = JSON.parse(taskRow.history_keys_json) as string[];
       const rows = loadHistoryRows(db, projectId, itemId);
       const present = new Set(rows.map(r => r.key));
       const keys = new Set(allKeys.slice(-10));
@@ -397,34 +327,27 @@ export class BoardStore {
         versions: rows.filter(r => keys.has(r.key)).map(r => r.version).slice(-10),
         missing: missingCount > 0,
         missingCount,
-        itemRevision: item.revision,
+        itemRevision: taskRow.revision,
       };
     }, db);
   }
 
-  /** Directly looks up one item across all boards via the `items(item_id)` index using WAL snapshot isolation. */
+  /** Directly looks up one task across all boards via `tasks(id)` PRIMARY KEY using WAL snapshot isolation. */
   async getItem(itemId: string): Promise<{ projectId: string; item: BoardItem } | null> {
     if (!itemId || typeof itemId !== "string") return null;
-    const query = async (): Promise<{ projectId: string; item: BoardItem } | null> => {
-      const db = await this.openDb(false, SINGLE);
-      if (!db) return null;
-      return this.runBusyRetry(() => {
-        const row = db
-          .prepare("SELECT project_id, item_json FROM items WHERE item_id = ? LIMIT 1")
-          .get(itemId) as { project_id: string; item_json: string } | undefined;
-        if (!row) return null;
-        return { projectId: row.project_id, item: parseItem(row.item_json) };
-      }, db);
-    };
-    const hit = await query();
-    if (hit || this.legacyMigrated) return hit;
-    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-    if (synced.rootMissing) return null;
-    return query();
+    const db = await this.openDb(false, SINGLE);
+    if (!db) return null;
+    return this.runBusyRetry(() => {
+      const row = db
+        .prepare(`SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE id = ? LIMIT 1`)
+        .get(itemId) as TaskRow | undefined;
+      if (!row) return null;
+      return { projectId: row.board_id, item: taskRowToBoardItem(row) };
+    }, db);
   }
 
   /**
-   * Batch-fetches items by ID across all boards in a single parameterized SQLite query (`WHERE item_id IN (...)`)
+   * Batch-fetches tasks by ID across all boards in a single parameterized SQLite query (`WHERE id IN (...)`)
    * without blocking on unrelated board write queues.
    */
   async getItemsByIds(
@@ -433,12 +356,7 @@ export class BoardStore {
   ): Promise<Map<string, { item: BoardItem; projectId: string }>> {
     const uniqueIds = [...new Set(Array.from(ids).map(id => (typeof id === "string" ? id.trim() : "")).filter(Boolean))];
     if (uniqueIds.length === 0) return new Map();
-    let db = await this.openDb(false, SINGLE);
-    if (!this.legacyMigrated) {
-      const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-      if (synced.rootMissing) return new Map();
-      db = await this.openDb(false, SINGLE);
-    }
+    const db = await this.openDb(false, SINGLE);
     if (!db) return new Map();
     const out = new Map<string, { item: BoardItem; projectId: string }>();
     const deletedClause = opts?.includeDeleted ? "" : " AND deleted_at IS NULL";
@@ -447,12 +365,12 @@ export class BoardStore {
       for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
         const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
         const placeholders = chunk.map(() => "?").join(", ");
-        const rows = db!
-          .prepare(`SELECT project_id, item_json FROM items WHERE item_id IN (${placeholders})${deletedClause}`)
-          .all(...chunk) as Array<{ project_id: string; item_json: string }>;
+        const rows = db
+          .prepare(`SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE id IN (${placeholders})${deletedClause}`)
+          .all(...chunk) as unknown as TaskRow[];
         for (const row of rows) {
-          const item = parseItem(row.item_json);
-          out.set(item.id, { item, projectId: row.project_id });
+          const item = taskRowToBoardItem(row);
+          out.set(item.id, { item, projectId: row.board_id });
         }
       }
     }, db);
@@ -460,8 +378,8 @@ export class BoardStore {
   }
 
   /**
-   * Resolves items by UUID prefix (minimum 8 hex characters, strictly `[0-9a-f-]`) using an indexed
-   * `idx_items_item_id` range scan (`item_id >= ? AND item_id < ?`).
+   * Resolves tasks by UUID prefix (minimum 8 hex characters, strictly `[0-9a-f-]`) using an indexed
+   * `tasks(id)` PRIMARY KEY range scan (`id >= ? AND id < ?`).
    */
   async findItemsByPrefix(
     prefix: string,
@@ -476,28 +394,23 @@ export class BoardStore {
       typeof opts?.limit === "number" && Number.isFinite(opts.limit)
         ? Math.max(1, Math.min(100, Math.floor(opts.limit)))
         : 10;
-    let db = await this.openDb(false, SINGLE);
-    if (!this.legacyMigrated) {
-      const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-      if (synced.rootMissing) return [];
-      db = await this.openDb(false, SINGLE);
-    }
+    const db = await this.openDb(false, SINGLE);
     if (!db) return [];
     const deletedClause = opts?.includeDeleted ? "" : " AND deleted_at IS NULL";
     const upperBound = asciiPrefixUpperBound(clean);
     return this.runBusyRetry(() => {
       const rows = upperBound !== null
-        ? (db!
+        ? (db
             .prepare(
-              `SELECT project_id, item_json FROM items WHERE item_id >= ? AND item_id < ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`,
+              `SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE id >= ? AND id < ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`,
             )
-            .all(clean, upperBound, limit) as Array<{ project_id: string; item_json: string }>)
-        : (db!
+            .all(clean, upperBound, limit) as unknown as TaskRow[])
+        : (db
             .prepare(
-              `SELECT project_id, item_json FROM items WHERE lower(item_id) LIKE ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`,
+              `SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE lower(id) LIKE ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`,
             )
-            .all(`${clean}%`, limit) as Array<{ project_id: string; item_json: string }>);
-      return rows.map(row => ({ item: parseItem(row.item_json), projectId: row.project_id }));
+            .all(`${clean}%`, limit) as unknown as TaskRow[]);
+      return rows.map(row => ({ item: taskRowToBoardItem(row), projectId: row.board_id }));
     }, db);
   }
 
@@ -505,30 +418,24 @@ export class BoardStore {
   async hasReceipt(projectId: string, requestId: string): Promise<boolean> {
     if (!projectId || !requestId) return false;
     await this.queues.get(projectId)?.catch(() => {});
-    await ensureLegacyProjectImported(this.migrationContext(), projectId, SINGLE);
     const db = await this.openDb(false, SINGLE);
     if (!db) return false;
     return this.runBusyRetry(() => {
       const row = db
-        .prepare("SELECT 1 AS hit FROM receipts WHERE project_id = ? AND request_id = ? LIMIT 1")
-        .get(projectId, requestId) as { hit: number } | undefined;
+        .prepare("SELECT 1 AS hit FROM idempotency_receipts WHERE scope = ? AND request_id = ? LIMIT 1")
+        .get(boardReceiptScope(projectId), requestId) as { hit: number } | undefined;
       return Boolean(row);
     }, db);
   }
 
   /**
-   * Collects active non-prompt descendants of `itemId` across all boards via bounded SQLite BFS.
+   * Collects active descendants of `itemId` across all boards via bounded SQLite BFS on `idx_tasks_parent`.
    */
   async getDescendants(itemId: string, maxNodes = 500): Promise<BoardItem[]> {
     const rootId = typeof itemId === "string" ? itemId.trim() : "";
     const limit = Number.isFinite(maxNodes) ? Math.max(0, Math.floor(maxNodes)) : 500;
     if (!rootId || limit === 0) return [];
-    let db = await this.openDb(false, SINGLE);
-    if (!this.legacyMigrated) {
-      const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-      if (synced.rootMissing) return [];
-      db = await this.openDb(false, SINGLE);
-    }
+    const db = await this.openDb(false, SINGLE);
     if (!db) return [];
     return this.runBusyRetry(() => {
       const visited = new Set<string>([rootId]);
@@ -543,16 +450,16 @@ export class BoardStore {
         for (let i = 0; i < frontier.length && descendants.length < limit; i += CHUNK_SIZE) {
           const chunk = frontier.slice(i, i + CHUNK_SIZE);
           const placeholders = chunk.map(() => "?").join(", ");
-          const rows = db!
+          const rows = db
             .prepare(
-              `SELECT item_json FROM items WHERE deleted_at IS NULL AND json_extract(item_json, '$.parentId') IN (${placeholders}) ORDER BY position ASC`,
+              `SELECT ${TASK_SELECT_COLUMNS} FROM tasks WHERE deleted_at IS NULL AND parent_id IN (${placeholders}) ORDER BY position ASC`,
             )
-            .all(...chunk) as Array<{ item_json: string }>;
+            .all(...chunk) as unknown as TaskRow[];
           for (const row of rows) {
             if (descendants.length >= limit) break;
-            const item = parseItem(row.item_json);
-            if (item.deletedAt !== null || item.kind === "prompt" || visited.has(item.id)) continue;
-            visited.add(item.id);
+            if (row.deleted_at !== null || visited.has(row.id)) continue;
+            visited.add(row.id);
+            const item = taskRowToBoardItem(row);
             descendants.push(item);
             nextFrontier.push(item.id);
           }
@@ -564,11 +471,9 @@ export class BoardStore {
   }
 
   /**
-   * Reads board headers (`revision`, `token`, `approxBytes`) across all boards in one SQL query with zero `item_json` parsing.
+   * Reads board headers (`revision`, `token`, `approxBytes`) across all boards in one SQL query.
    */
   async readBoardHeaders(): Promise<Map<string, BoardHeader>> {
-    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-    if (synced.rootMissing) return new Map();
     const db = await this.openDb(false, OVERVIEW);
     if (!db) {
       this.cache.clear();
@@ -593,20 +498,17 @@ export class BoardStore {
   }
 
   /**
-   * Header-only overview query applying `maxFileBytes` / `maxTotalBytes` budgeting with zero `item_json` parsing.
+   * Header-only overview query applying `maxFileBytes` / `maxTotalBytes` budgeting with zero task hydration.
    * Used by `DashboardService` Phase 1 to answer `unchanged: true` in <0.2ms and fetch only changed boards in Phase 2.
    */
   async readBoardOverviewHeaders(): Promise<{
     eligible: BoardOverviewHeader[];
     unavailable: SkippedBoard[];
   }> {
-    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-    if (synced.rootMissing) return { eligible: [], unavailable: [] };
-    const unavailable: SkippedBoard[] = [...synced.unavailable];
     const db = await this.openDb(false, OVERVIEW);
     if (!db) {
       this.cache.clear();
-      return { eligible: [], unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)) };
+      return { eligible: [], unavailable: [] };
     }
     const pendingWrites = [...this.queues.values()];
     if (pendingWrites.length > 0) {
@@ -624,6 +526,7 @@ export class BoardStore {
       if (!presentIds.has(id)) this.cache.delete(id);
     }
     const eligible: BoardOverviewHeader[] = [];
+    const unavailable: SkippedBoard[] = [];
     let total = 0;
     for (const row of rows) {
       const file = this.boardFile(row.project_id);
@@ -684,7 +587,6 @@ export class BoardStore {
   async read(projectId: string): Promise<BoardSnapshot> {
     if (!projectId || projectId.length > 512) throw new Error(t("serverStore.invalidProject"));
     await this.queues.get(projectId)?.catch(() => {});
-    await ensureLegacyProjectImported(this.migrationContext(), projectId, SINGLE);
     const db = await this.openDb(false, SINGLE);
     if (!db) return { projectId, revision: 0, items: [] };
     return this.runBusyRetry(() => {
@@ -706,19 +608,14 @@ export class BoardStore {
   }
 
   /**
-   * All boards with content tokens, sorted by project ID. Unmigrated legacy `<sha256>.json` files are imported
-   * automatically. Smallest boards fill the overview budget first; boards past `maxFileBytes` or `maxTotalBytes`
-   * are reported in `unavailable` instead of failing the overview.
+   * All boards with content tokens, sorted by project ID. Smallest boards fill the overview budget first;
+   * boards past `maxFileBytes` or `maxTotalBytes` are reported in `unavailable` instead of failing the overview.
    */
   async readEntries(): Promise<BoardEntries> {
-    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-    if (synced.rootMissing) return { entries: [], unavailable: [] };
-    const unavailable: SkippedBoard[] = [...synced.unavailable];
-
     const db = await this.openDb(false, OVERVIEW);
     if (!db) {
       this.cache.clear();
-      return { entries: [], unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)) };
+      return { entries: [], unavailable: [] };
     }
 
     const pendingWrites = [...this.queues.values()];
@@ -751,10 +648,9 @@ export class BoardStore {
       return { entries: loaded, dbUnavailable: skipped };
     }, db);
 
-    unavailable.push(...dbUnavailable);
     return {
       entries: entries.sort((a, b) => a.snapshot.projectId.localeCompare(b.snapshot.projectId)),
-      unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)),
+      unavailable: dbUnavailable.sort((a, b) => a.file.localeCompare(b.file)),
     };
   }
 
@@ -776,7 +672,6 @@ export class BoardStore {
     input: WriteBoardInput,
     options?: BoardWriteOptions,
   ): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean; item?: BoardItem | null }> {
-    await ensureLegacyProjectImported(this.migrationContext(), input.projectId, SINGLE);
     const db = (await this.openDb(true, SINGLE))!;
     const hash = createHash("sha256").update(JSON.stringify(input.operation)).digest("hex");
     const { expectedRevision: _revision, ...intent } = input.operation as WriteBoardInput["operation"] & {
@@ -784,21 +679,24 @@ export class BoardStore {
     };
     const stableHash = createHash("sha256").update(JSON.stringify(intent)).digest("hex");
 
-    const result = await this.withTx(db, () =>
-      applyBoardOperation({
+    const result = await this.withTx(db, () => {
+      const opResult = applyBoardOperation({
         db,
         input,
         hash,
         stableHash,
         maxFileBytes: this.options.maxFileBytes,
         options,
-      }),
-    );
+      });
+      if (!opResult.replayed && options?.inTx) {
+        options.inTx(db, { itemId: opResult.itemId, replayed: opResult.replayed });
+      }
+      return opResult;
+    });
 
     for (const otherProjectId of result.touchedOtherProjects) {
       this.cache.delete(otherProjectId);
     }
-    this.names.set(this.boardFile(input.projectId), input.projectId);
 
     const cached = this.cache.get(input.projectId);
     let fullSnapshot: BoardSnapshot | null = null;
@@ -863,8 +761,7 @@ export class BoardStore {
   }
 
   /**
-   * Synchronizes any unmigrated legacy JSON boards and returns the eligible project IDs within
-   * overview byte budgets, plus whether any non-inbox board has active candidate items.
+   * Returns eligible project IDs within overview byte budgets plus whether any non-inbox board has active tasks.
    */
   async prepareSearchScope(
     inboxProjectId: string,
@@ -874,19 +771,15 @@ export class BoardStore {
     unavailableCount: number;
     hasNonInboxCandidates: boolean;
   }> {
-    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
-    if (synced.rootMissing) return { eligibleProjectIds: [], unavailableCount: 0, hasNonInboxCandidates: false };
-    const unavailableCount = synced.unavailable.length;
-
     const db = await this.openDb(false, OVERVIEW);
-    if (!db) return { eligibleProjectIds: [], unavailableCount, hasNonInboxCandidates: false };
+    if (!db) return { eligibleProjectIds: [], unavailableCount: 0, hasNonInboxCandidates: false };
 
     return this.runBusyRetry(
       () =>
         querySearchScope(db, {
           inboxProjectId,
           promptsOnly,
-          initialUnavailableCount: unavailableCount,
+          initialUnavailableCount: 0,
           maxFileBytes: this.options.maxFileBytes,
           maxTotalBytes: this.options.maxTotalBytes,
         }),
@@ -895,8 +788,8 @@ export class BoardStore {
   }
 
   /**
-   * Full-text search backed by SQLite FTS5 (`trigram` + `bm25`). Queries >= 3 characters use the
-   * FTS5 trigram index directly; shorter 1–2 character terms use indexed SQL substring matching.
+   * Full-text search backed by SQLite FTS5 (`tasks_fts` with `trigram` + `bm25`). Queries >= 3 characters
+   * use the FTS5 trigram index directly; shorter 1–2 character terms use indexed SQL substring matching.
    */
   async searchItems(options: {
     query: string;

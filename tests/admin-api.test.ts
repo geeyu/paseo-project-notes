@@ -6,6 +6,7 @@ import { AdminService, getAdminSchemaManifest } from "../server/admin-service";
 import { keyFromDirectory } from "../server/canvas/paths";
 import * as canvasStore from "../server/canvas/store";
 import { runCli, type CliDeps } from "../server/cli";
+import { LaunchStore } from "../server/launch";
 import { BoardStore, defaultStorageRoot, pluginDataRoot } from "../server/store";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 
@@ -299,8 +300,17 @@ describe("AdminService & Management API CLI", () => {
       await writeFile(path.join(dir, "design.json"), JSON.stringify({ version: 1, title: s, artboards: [{ id: "a", title: "A", file: "a.html", width: 1440 }] }));
     }
     const launchesDir = path.join(pluginDataRoot(env), "launches");
-    await mkdir(launchesDir, { recursive: true });
-    await writeFile(path.join(launchesDir, "launch-1.json"), JSON.stringify({ launchId: "launch-1", workspaceId: "wks_live", itemId: taskId, agentId: "ag-1" }));
+    await new LaunchStore(launchesDir).save({
+      launchId: "launch-1",
+      inputHash: "h-wash-1",
+      stage: "started",
+      workspaceId: "wks_live",
+      itemId: taskId,
+      agentId: "ag-1",
+      sourceProjectId: INBOX_PROJECT_ID,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      error: null,
+    });
 
     const dry = await service.migrateHistoricalData({ dryRun: true });
     expect(dry.dryRun).toBe(true);
@@ -354,7 +364,7 @@ describe("AdminService & Management API CLI", () => {
     }
   });
 
-  it("avoids double-firing onTaskDone when onTaskTransition handles Paseo completion and flags missing HTML in design_check", async () => {
+  it("avoids double-firing onTaskDone when onTaskTransition is present (with or without paseo), fires onTaskDone when onTaskTransition is absent, and flags missing HTML in design_check", async () => {
     let directDoneCount = 0;
     let transitionCount = 0;
     const svc = new AdminService({
@@ -363,6 +373,13 @@ describe("AdminService & Management API CLI", () => {
       onTaskDone: async () => { directDoneCount += 1; },
       onTaskTransition: () => { transitionCount += 1; },
     });
+    let cliDoneCount = 0;
+    const cliSvc = new AdminService({
+      env,
+      boards: svc.boards,
+      loadRepos: async () => [{ id: "prj_repo1", name: "app-repo", path: "/srv/app-repo" }],
+      onTaskDone: async () => { cliDoneCount += 1; },
+    });
     try {
       const created = await svc.mutateTask({ action: "create", title: "Verify single done hook" });
       const fakePaseo = {} as NonNullable<Parameters<typeof svc.mutateTask>[1]>["paseo"];
@@ -370,11 +387,16 @@ describe("AdminService & Management API CLI", () => {
       expect(transitionCount).toBe(1);
       expect(directDoneCount).toBe(0);
 
-      // Without Paseo (CLI / standalone MCP), direct onTaskDone still fires once.
-      const created2 = await svc.mutateTask({ action: "create", title: "Verify CLI done hook" });
+      // Even without Paseo, when onTaskTransition is configured it handles completion without double-firing onTaskDone.
+      const created2 = await svc.mutateTask({ action: "create", title: "Verify single hook without paseo" });
       await svc.mutateTask({ action: "transition", id: created2.task!.id, status: "done" });
-      expect(directDoneCount).toBe(1);
       expect(transitionCount).toBe(2);
+      expect(directDoneCount).toBe(0);
+
+      // In CLI / standalone mode (no onTaskTransition), direct onTaskDone fires once.
+      const created3 = await cliSvc.mutateTask({ action: "create", title: "Verify CLI done hook" });
+      await cliSvc.mutateTask({ action: "transition", id: created3.task!.id, status: "done" });
+      expect(cliDoneCount).toBe(1);
 
       // checkDesign reports missing HTML artboards instead of silently returning 0 errors.
       const dsn = await svc.createDesign({

@@ -5,7 +5,7 @@ import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readTaskContextRpc, uploadMediaPathRpc, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, resolvePoolDisplayName } from "../shared/display-labels";
 import { Banner, Button, Chip, IconButton, Segmented, Spacer, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
@@ -15,6 +15,7 @@ import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
+import { isIos } from "./platform/capabilities";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
@@ -297,7 +298,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const rowMinHeight = compact ? control.compactLg : control.md;
   const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");
-  return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
+  return <AvoidView behavior={isIos() ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
       {resolvedParentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: accentSoft }}>

@@ -1,8 +1,8 @@
 import type { PluginHostProps, PluginOpenScreenInput, PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { isRawInternalId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
@@ -32,10 +32,12 @@ import {
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, IconButton, Spacer, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
+import { getTaskMutationService, writeBoardExecutorFromCallRpc } from "./mutations/task-mutation-service";
+import { isSingleLayerModal } from "./platform/capabilities";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
 import { StatusSegmented, type Status } from "./primitives/task-status";
-import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
+import { queryKeys, usePluginQueryClient } from "./queries/keys";
 import { createRpcDispatcher, openTaskAuthorityRef, openTaskCommitDiff, resolveHostId } from "./primitives/host-bridge";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
@@ -97,7 +99,7 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
 function DesignPopoverBody({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const hostId = resolveHostId(host);
-  const singleLayer = Platform.OS !== "web" || layout.compact === true;
+  const singleLayer = isSingleLayerModal(layout.compact);
   const listInput = useMemo(() => ({
     filter: "designs" as const,
     includeComments: false,
@@ -361,7 +363,7 @@ export type DesignDialogProps = PluginHostProps & {
 /** Single-layer full-screen modal on native/compact; large centered canvas modal on desktop web via OverlayModalShell. */
 export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, onClose, rpc }: DesignDialogProps) {
   useI18n({ full: true });
-  const singleLayer = Platform.OS !== "web" || layout.compact === true;
+  const singleLayer = isSingleLayerModal(layout.compact);
   const [fullscreen, setFullscreen] = useState(false);
   const toggleFullscreen = () => setFullscreen(value => !value);
   const handleClose = onClose ?? closeDesignDialog;
@@ -465,10 +467,11 @@ function TaskDialogBody({
   useI18n({ full: true });
   const colors = theme.colors;
   const toast = useToast();
-  const queryClient = useQueryClient();
+  const queryClient = usePluginQueryClient();
   const closeDialog = onClose ?? closeDesignDialog;
-  const singleLayer = Platform.OS !== "web" || layout.compact === true;
+  const singleLayer = isSingleLayerModal(layout.compact);
   const hostId = resolveHostId(host);
+  const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
 
   const query = useQuery<TaskDialogContextData>({
     queryKey: queryKeys.taskContext(hostId, itemId),
@@ -535,15 +538,20 @@ function TaskDialogBody({
     setBusy(true);
     setActionError(null);
     try {
-      const result = await callRpc(writeBoardRpc, {
+      const result = await mutationService.writeBoard({
+        queryClient,
+        hostId,
         projectId: item.projectId,
-        requestId: `dialog-${item.id}-${Date.now()}`,
+        queueKey: item.id,
+        requestPrefix: "dialog",
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
         operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch },
+        optimisticPatch: { itemId: item.id, projectId: item.projectId, fields: patch },
+        invalidate: { itemId: item.id, includeDashboard: false },
       });
-      await invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
-      if (!mountedRef.current) return;
-      const updated = result?.board?.items?.find(entry => entry.id === item.id);
-      onTaskUpdated?.(updated ?? { ...item, ...patch });
+      if (!mountedRef.current || !result) return;
+      onTaskUpdated?.(result.item ?? { ...item, ...patch });
     } catch (failure) {
       if (mountedRef.current) {
         setActionError(errorMessage(failure, t("board.operationFailed")));

@@ -3,16 +3,18 @@ import { act, createElement } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import type { PluginTheme } from "@getpaseo/plugin";
 
+const kitPlatform = vi.hoisted(() => ({ os: "web" as string }));
+
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
-  Platform: { OS: "web" }, StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
+  Platform: { get OS() { return kitPlatform.os; } }, StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
 }));
 vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(() => null, { Content: () => null });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
 });
 
-const { Badge, contrast, toneColor } = await import("../client/kit");
+const { Badge, SingleLineText, backdropColor, contrast, elevationStyle, glow, toneColor } = await import("../client/kit");
 
 const darkTheme: PluginTheme = { colors: {
   surface0: "#181B1A", surface1: "#1D211F", surface2: "#202423", border: "#30363A",
@@ -57,5 +59,36 @@ describe("WCAG contrast for the UI kit", () => {
       expect(contrast(foreground, background)).toBeGreaterThanOrEqual(4.5);
       await act(async () => renderer.unmount());
     }
+  });
+
+  it("exports cross-platform elevationStyle, backdropColor, SingleLineText, and web-guarded glow", async () => {
+    kitPlatform.os = "web";
+    expect(backdropColor(darkTheme)).toContain("rgba(");
+    expect(backdropColor(lightTheme)).toContain("rgba(");
+    expect(backdropColor(darkTheme)).not.toBe(backdropColor(lightTheme));
+
+    const webLg = elevationStyle("lg", darkTheme) as Record<string, unknown>;
+    expect(typeof webLg.boxShadow).toBe("string");
+    expect(webLg.elevation).toBeUndefined();
+    expect(typeof (glow(darkTheme, "#34D399", 12) as Record<string, unknown>).boxShadow).toBe("string");
+
+    kitPlatform.os = "ios";
+    const nativeMd = elevationStyle("md", lightTheme) as Record<string, unknown>;
+    expect(nativeMd.boxShadow).toBeUndefined();
+    expect(nativeMd.shadowColor).toBe("#000000");
+    expect(nativeMd.elevation).toBeGreaterThan(0);
+    const nativeGlow = glow(darkTheme, "#34D399", 12) as Record<string, unknown>;
+    expect(nativeGlow.boxShadow).toBeUndefined();
+    expect(nativeGlow.shadowColor).toBe("#34D399");
+    kitPlatform.os = "web";
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(SingleLineText, { style: { color: "#fff" } }, "Label"));
+    });
+    const textNode = renderer.root.findByType("Text" as never);
+    expect(textNode.props.numberOfLines).toBe(1);
+    expect(textNode.props.style).toEqual([expect.objectContaining({ flexShrink: 0 }), { color: "#fff" }]);
+    await act(async () => renderer.unmount());
   });
 });

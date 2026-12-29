@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AccessibilityInfo, Animated, Easing, Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { AccessibilityInfo, Animated, Easing, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { useSurfaceVisible } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { useForeground } from "./use-foreground";
 
 /**
@@ -8,7 +9,7 @@ import { useForeground } from "./use-foreground";
  * Animated on the native driver. Loops pause while the app is in the background and never start when the
  * system asks for reduced motion. One-shot effects (flash) run only when something changes.
  */
-const web = Platform.OS === "web";
+const web = isWeb();
 // Stable easing functions: a new function per render would restart native loops.
 const easeOut = Easing.out(Easing.quad), easeSine = Easing.inOut(Easing.sin);
 const loop = { animationIterationCount: "infinite" };

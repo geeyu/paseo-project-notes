@@ -17,7 +17,10 @@ import {
 } from "./design-library";
 import { listCachedDesignRootKeysForRoot } from "./design-library/paths";
 import type { LinkIndex } from "./links";
-import { paseoHostGateway } from "./paseo-host-gateway";
+import {
+  indexExecutionRunsByWorkspaceAndTask,
+  resolveSpaceArchivedState,
+} from "./projections/space-context-projection";
 import { SpaceStore } from "./space-store";
 import { collectNeedsYouItems, isInteractiveAgent, isTopLevelAgent } from "./space-inbox/blockers";
 import {
@@ -33,108 +36,31 @@ import {
   fromDaemonSnapshot,
   listPaseoAgents,
   listPaseoAgentsWithStatus,
+  listPaseoWorkspaces,
   resolveWorkspacePoolId,
 } from "./space-inbox/hydration";
 import {
-  isRecord,
   nonEmptyString,
   type RawAgent,
   type RawWorkspace,
   type SpaceInboxServiceDeps,
 } from "./space-inbox/types";
 import { pluginDataRoot } from "./store";
-import { withTimeout } from "./timeout";
 import { getDefaultWorkspaceTitleCache, type WorkspaceTitleCache } from "./workspace-titles";
 
 export type { SpaceInboxServiceDeps };
 
-function normalizeRawWorkspaceEntry(raw: Record<string, unknown>, fallbackId: string): RawWorkspace | "internal" {
-  if (raw.internal === true) return "internal";
-  const id = nonEmptyString(raw.id) ?? fallbackId;
-  const dir = nonEmptyString(raw.workspaceDirectory) ?? nonEmptyString(raw.directory);
-  return {
-    ...(raw as unknown as RawWorkspace),
-    id,
-    ...(dir ? { workspaceDirectory: dir } : {}),
-  };
-}
-
-/**
- * Single-workspace fast lookup: tries `workspaces.ref(id).refresh()`, `workspaces.get(id)`, and
- * cached `workspaces.ref(id).current()` before falling back to cached `listWorkspaces(paseo)`
- * (for minimal test mocks that only expose `workspaces.list`).
- */
+/** Single-workspace lookup routed cleanly through `PaseoHostGateway` (via `fetchPaseoWorkspaceById`). */
 async function fetchSingleWorkspaceFast(
   paseo: unknown,
   wsFilter: string,
 ): Promise<RawWorkspace | "internal" | null> {
-  const fromRef = await fetchPaseoWorkspaceById(paseo, wsFilter);
-  if (fromRef === "internal" || fromRef) return fromRef;
-
-  if (isRecord(paseo) && isRecord(paseo.workspaces)) {
-    const workspaces = paseo.workspaces;
-    if (typeof workspaces.get === "function") {
-      try {
-        const got = await withTimeout(
-          Promise.resolve((workspaces.get as (id: string) => unknown)(wsFilter)),
-          1_500,
-        );
-        if (isRecord(got)) return normalizeRawWorkspaceEntry(got, wsFilter);
-      } catch {
-        /* fall through */
-      }
-    }
-    if (typeof workspaces.ref === "function") {
-      try {
-        const ref = (workspaces.ref as (id: string) => unknown)(wsFilter);
-        if (isRecord(ref)) {
-          const cur = typeof ref.current === "function" ? (ref.current as () => unknown)() : null;
-          if (isRecord(cur)) return normalizeRawWorkspaceEntry(cur, wsFilter);
-        }
-      } catch {
-        /* fall through */
-      }
-    }
-  }
-
-  const listed = await paseoHostGateway.listWorkspaces(paseo, { includeInternal: true }).catch(() => ({ workspaces: [], ok: false }));
-  const found = listed.workspaces.find(entry => nonEmptyString(entry.id) === wsFilter);
-  if (found) return normalizeRawWorkspaceEntry(found, wsFilter);
-  return null;
+  return fetchPaseoWorkspaceById(paseo, wsFilter);
 }
 
 /** Lists Paseo workspaces via the 2s TTL + singleflight gateway cache. */
 async function listCachedPaseoWorkspaces(paseo: unknown): Promise<RawWorkspace[]> {
-  const listed = await paseoHostGateway.listWorkspaces(paseo).catch(() => ({ workspaces: [], ok: false }));
-  return listed.workspaces as unknown as RawWorkspace[];
-}
-
-function indexLaunchRecordsByWorkspaceAndTask(
-  launchRecords: readonly LaunchRecord[],
-): {
-  launchWsByTask: Map<string, Set<string>>;
-  launchRecordsByWs: Map<string, LaunchRecord[]>;
-} {
-  const launchWsByTask = new Map<string, Set<string>>();
-  const launchRecordsByWs = new Map<string, LaunchRecord[]>();
-  for (const record of launchRecords) {
-    if (!record.workspaceId) continue;
-    let list = launchRecordsByWs.get(record.workspaceId);
-    if (!list) {
-      list = [];
-      launchRecordsByWs.set(record.workspaceId, list);
-    }
-    list.push(record);
-    if (record.itemId) {
-      let wsSet = launchWsByTask.get(record.itemId);
-      if (!wsSet) {
-        wsSet = new Set();
-        launchWsByTask.set(record.itemId, wsSet);
-      }
-      wsSet.add(record.workspaceId);
-    }
-  }
-  return { launchWsByTask, launchRecordsByWs };
+  return listPaseoWorkspaces(paseo);
 }
 
 /**
@@ -237,16 +163,13 @@ export class SpaceInboxService {
       const stored = state.storedByWs.get(wsId) ?? null;
       const archivedAgent = state.agentReg.archivedAgentByWs.get(wsId) ?? null;
       const wsLaunches = state.launchRecordsByWs.get(wsId) ?? [];
-      const archived = Boolean(
-        ws?.archivedAt
-        || ws?.archivingAt
-        || ws?.status === "archived"
-        || (!ws
-          && !agent
-          && (stored?.state === "archived"
-            || Boolean(archivedAgent)
-            || (wsLaunches.length > 0 && wsLaunches.every(r => Boolean(r.archivedAt))))),
-      );
+      const archived = resolveSpaceArchivedState({
+        ws,
+        activeAgent: agent,
+        archivedAgent,
+        stored,
+        launches: wsLaunches,
+      });
       if (!archived) activeSpaces += 1;
       liteSpaceById.set(wsId, {
         workspaceId: wsId,
@@ -315,7 +238,7 @@ export class SpaceInboxService {
     ]);
 
     const launchRecords = launchResult.records ?? [];
-    const { launchWsByTask, launchRecordsByWs } = indexLaunchRecordsByWorkspaceAndTask(launchRecords);
+    const { launchWsByTask, launchRecordsByWs } = indexExecutionRunsByWorkspaceAndTask(launchRecords);
     const poolById = new Map(taxonomy.pools.map(pool => [pool.id, pool]));
     const storedByWs = new Map<string, SpaceEntry>();
     for (const entry of Object.values(spacesFile.entries)) {
@@ -750,7 +673,7 @@ export class SpaceInboxService {
       activeAgentIdSet.size > 0 || agentReg.archivedAgentByWs.size > 0 || hydratedAnyAgent || paseoAgentsResult.ok;
     const activeAgentIds = canDetermineActiveAgents ? activeAgentIdSet : null;
     const cwdKeyToWsIds = new Map<string, string[]>(cwdKey ? [[cwdKey, [wsFilter]]] : []);
-    const { launchWsByTask } = indexLaunchRecordsByWorkspaceAndTask(launchRecords);
+    const { launchWsByTask } = indexExecutionRunsByWorkspaceAndTask(launchRecords);
     const launchRecordsByWs = new Map<string, Array<{ archivedAt?: string | null }>>([[wsFilter, wsLaunches]]);
 
     const designsByRef = await aggregateDesignsSinglePass({

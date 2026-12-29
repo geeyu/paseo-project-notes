@@ -1,16 +1,17 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
 import { useRpc, type PluginWorkspaceLayout } from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
 import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { basename, type FileReference } from "../shared/files";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
 import { Banner, Button, Chip, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
+import { isIos, isWeb } from "./platform/capabilities";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
 import { ALL_STATUSES, AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
 import { openTaskAuthorityRef, openTaskCommitDiff, type ResolvedDesignAuthorityRef } from "./primitives/host-bridge";
@@ -18,7 +19,7 @@ import { ReparentPicker } from "./primitives/reparent-picker";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
 import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
-import { queryKeys } from "./queries/keys";
+import { queryKeys, usePluginQueryClient } from "./queries/keys";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
@@ -266,7 +267,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     setShowAllSubtasks(false);
     onProfileChange?.(null);
   }, [item.id]);
-  const loadHistory = useRpc(readHistoryRpc), loadTaskContext = useRpc(readTaskContextRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
+  const loadHistory = useRpc(readHistoryRpc), loadTaskContext = useRpc(readTaskContextRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = usePluginQueryClient();
   const needsContextHydration = item.bodyTruncated === true || (item.hasBody !== undefined && item.snapshot === undefined && item.kind === "task");
   const taskContextQuery = useQuery({
     queryKey: queryKeys.taskContext(hostId, item.id),
@@ -428,7 +429,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       };
     }}>
     {primaryFooter ? null : <Icon name="Bot" size={iconSize.lg} color={colors.foreground} />}
-    <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(primaryFooter ? 160 : 180), color: colors.foreground, fontSize: primaryFooter ? fontSize.meta : fontSize.body, fontWeight: "500" }}>{selectedAgentLabel}</Text>
+    <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(primaryFooter ? 160 : 180), color: colors.foreground, fontSize: primaryFooter ? fontSize.meta : fontSize.body, fontWeight: "500" }}>{selectedAgentLabel}</Text>
     <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={primaryFooter ? iconSize.sm : iconSize.md} color={colors.foregroundMuted} />
   </Pressable>;
   const agentPicker = <AgentPickerList theme={theme} agents={agents} selectedId={selectedProfileId} onSelect={selectAgent}
@@ -582,12 +583,12 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8} onPress={() => { if (!busy) setMoveOpen(true); }}
                 style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: hoverable(state).hovered || hoverable(state).pressed ? colors.surface2 : colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: hoverable(state).pressed ? 0.8 : 1 })}>
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
-                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
+                <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
                 <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
               </Pressable>
             : <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
-                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
+                <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </View>}
           {!trashed && isWorkNode && allItems !== undefined && triggerReparent ? (
             <Pressable
@@ -608,7 +609,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             >
               <Icon name="GitBranch" size={iconSize.sm} color={currentParent ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
               {currentParent ? (
-                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
+                <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
                   {currentParent.title}
                 </Text>
               ) : (
@@ -918,7 +919,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     ) : null}
     <Modal title={t("detail.newDesignTitle")} open={newDesignOpen} onOpenChange={open => { if (!open) closeNewDesign(); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
-        <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md }}>
+        <AvoidView behavior={isIos() ? "padding" : undefined} style={{ gap: space.md }}>
           <TextInput
             testID="new-design-brief"
             accessibilityLabel={t("detail.newDesignTitle")}

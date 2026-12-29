@@ -43,5 +43,87 @@ describe("background auto organize", () => {
     await vi.waitFor(async () => expect((await store.read(projectId)).items[0]!.title).toBe("我自己写的"));
     expect((await store.read(projectId)).items[0]!.workType).toBe("requirement");
   });
+
+  it("never overwrites fields listed in lockedFields (title, workType, priority, poolId) after the 1.5s delay", async () => {
+    const created = await store.write({
+      projectId,
+      requestId: "create-locked-1",
+      operation: {
+        type: "create",
+        fields: {
+          ...fields,
+          title: "人工锁定标题",
+          workType: "chore",
+          priority: "normal",
+          poolId: "pool:locked-orig",
+          lockedFields: ["title", "priority", "poolId"],
+        },
+      },
+    });
+    organizer.schedule({
+      projectId,
+      itemId: created.itemId,
+      scope,
+      analyze: async () => ({
+        source: "ai",
+        suggestion: {
+          title: "AI 尝试覆盖标题",
+          workType: "bug",
+          priority: "high",
+          tags: [],
+          poolId: "pool:ai-other",
+        },
+      }),
+    });
+
+    await vi.advanceTimersByTimeAsync(1_600);
+    await vi.waitFor(async () => expect((await store.read(projectId)).items[0]!.workType).toBe("bug"));
+
+    const item = (await store.read(projectId)).items[0]!;
+    expect(item.title).toBe("人工锁定标题");
+    expect(item.priority).toBe("normal");
+    expect(item.poolId).toBe("pool:locked-orig");
+    expect(item.workType).toBe("bug");
+    expect(item.revision).toBe(2);
+  });
+
+  it("skips writing completely when all scoped fields are locked in lockedFields", async () => {
+    const created = await store.write({
+      projectId,
+      requestId: "create-all-locked",
+      operation: {
+        type: "create",
+        fields: {
+          ...fields,
+          lockedFields: ["title", "workType", "priority", "poolId"],
+        },
+      },
+    });
+    organizer.schedule({
+      projectId,
+      itemId: created.itemId,
+      scope,
+      analyze: async () => ({
+        source: "ai",
+        suggestion: {
+          title: "新标题",
+          workType: "bug",
+          priority: "high",
+          tags: [],
+          poolId: "pool:suggested",
+        },
+      }),
+    });
+
+    await vi.advanceTimersByTimeAsync(1_600);
+    await organizer.stop();
+
+    const item = (await store.read(projectId)).items[0]!;
+    expect(item.revision).toBe(1);
+    expect(item.title).toBe("修复登录页");
+    expect(item.workType).toBe("requirement");
+    expect(item.priority).toBe("normal");
+    expect(item.poolId).toBeNull();
+  });
 });
 

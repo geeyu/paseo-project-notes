@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { injectDesignShareFrameScript, renderDemoRedirectHtml, renderDesignShareHtml } from "../../shared/design-share-html";
-import { resolveSpaceDisplayTitle } from "../../shared/display-labels";
+import { effectiveItemPoolId, resolveSpaceDisplayTitle } from "../../shared/display-labels";
 import { currentLanguage } from "../../shared/i18n";
 import { designRef } from "../../shared/links";
 import {
@@ -169,7 +169,11 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
         : rows;
       const selectedIds = request.scope === "tasks" ? new Set(request.itemIds ?? []) : null;
       const byPool = poolId
-        ? byBoard.filter(({ item, boardProjectId }) => (item.poolId ?? (item.projectId || boardProjectId)) === poolId)
+        ? byBoard.filter(({ item }) =>
+            poolId === INBOX_PROJECT_ID
+              ? effectiveItemPoolId(item) === null
+              : effectiveItemPoolId(item) === poolId,
+          )
         : byBoard;
       const scoped = request.scope === "board" ? byBoard.filter(({ item }) => !item.deletedAt)
         : request.scope === "tasks" ? (selectedIds ? byBoard.filter(({ item }) => selectedIds.has(item.id)) : [])

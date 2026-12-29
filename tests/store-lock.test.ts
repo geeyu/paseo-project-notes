@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,6 +10,7 @@ import { build } from "esbuild";
 import { BoardStore } from "../server/store";
 import { acquireFileLock, isFileLockHeld } from "../server/file-lock";
 import { DashboardService, ProjectDirectory } from "../server/dashboard";
+import { closeUnifiedDb, getMetaInt, openUnifiedDb, unifiedDbPath } from "../server/unified-db";
 import type { NoteFields } from "../shared/board";
 
 const run = promisify(execFile);
@@ -20,6 +21,7 @@ const stores: BoardStore[] = [];
 afterEach(async () => {
   for (const child of children.splice(0)) child.kill("SIGKILL");
   for (const s of stores.splice(0)) s.close();
+  closeUnifiedDb();
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 async function temp(prefix: string) { const path = await mkdtemp(join(tmpdir(), prefix)); directories.push(path); return path; }
@@ -91,7 +93,7 @@ describe("SQLite WAL cross-process locking on BoardStore", () => {
   });
 });
 
-describe("file-lock primitives (proper-lockfile, used by TaxonomyStore / LaunchService / SpacesService)", () => {
+describe("file-lock primitives (proper-lockfile)", () => {
   it("blocks on fresh locks, reports isFileLockHeld accurately, and reclaims stale locks after staleMs", async () => {
     const root = await temp("project-notes-lock-");
     const lock = join(root, "probe.lock");
@@ -132,44 +134,89 @@ describe("file-lock primitives (proper-lockfile, used by TaxonomyStore / LaunchS
   });
 });
 
-describe("taxonomy seeding across processes", () => {
-  it("serializes the first pool seeding so two processes never write twice", async () => {
+describe("taxonomy seeding across processes via SQLite WAL", () => {
+  it("serializes the first pool seeding in SQLite WAL so two processes never write twice and leave zero lock/JSON files", async () => {
     const home = await temp("project-notes-taxonomy-");
     const out = await temp("project-notes-taxonomy-build-");
-    const bundle = join(out, "taxonomy.mjs"), script = join(out, "seed.mjs");
+    const bundle = join(out, "taxonomy.mjs");
+    const script = join(out, "seed.mjs");
     const esmCjsBanner = "import { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);";
-    await build({ entryPoints: [join(__dirname, "..", "server", "taxonomy.ts")], bundle: true, platform: "node", target: "node22", format: "esm", outfile: bundle, banner: { js: esmCjsBanner }, logLevel: "silent" });
+    await build({
+      entryPoints: [join(__dirname, "..", "server", "taxonomy.ts")],
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "esm",
+      outfile: bundle,
+      banner: { js: esmCjsBanner },
+      logLevel: "silent",
+    });
     await writeFile(script, `import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 const { TaxonomyStore } = await import(pathToFileURL(process.argv[2]).href);
-const store = new TaxonomyStore(process.argv[3], { waitMs: 5000, staleMs: 60000 });
+const store = new TaxonomyStore(process.argv[3]);
 await writeFile(process.argv[4], "ready");
 const result = await store.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "Web 应用" }]);
 console.log(JSON.stringify({ revision: result.revision, pools: result.pools.map(pool => [pool.id, pool.name]) }));
 `);
-    const held = await acquireFileLock(join(home, "taxonomy.json.lock"), { waitMs: 5_000, staleMs: 60_000 });
-    try {
-      const child = (ready: string) => {
-        const proc = spawn(process.execPath, [script, bundle, home, ready], { stdio: ["ignore", "pipe", "inherit"] });
-        children.push(proc);
-        let output = "";
-        proc.stdout.on("data", chunk => { output += chunk; });
-        return { proc, closed: once(proc, "close"), output: () => output };
-      };
-      const readyA = join(home, "ready-a"), readyB = join(home, "ready-b");
-      const a = child(readyA), b = child(readyB);
-      await vi.waitFor(async () => { await stat(readyA); await stat(readyB); }, { timeout: 5_000 });
-      await new Promise(resolve => setTimeout(resolve, 150));
-      expect(a.proc.exitCode).toBeNull();
-      expect(b.proc.exitCode).toBeNull();
-      await held.release();
-      await Promise.all([a.closed, b.closed]);
-      const expected = { revision: 1, pools: [["__inbox__", "收集箱"], ["prj_web", "Web 应用"]] };
-      expect(JSON.parse(a.output().trim())).toEqual(expected);
-      expect(JSON.parse(b.output().trim())).toEqual(expected);
-      expect(JSON.parse(await readFile(join(home, "taxonomy.json"), "utf8"))).toMatchObject({ revision: 1, pools: expected.pools.map(([id, name]) => expect.objectContaining({ id, name })) });
-      expect((await readdir(home)).filter(name => name.endsWith(".lock"))).toEqual([]);
-    } finally { await held.release().catch(() => undefined); }
+
+    // Initialize the v2 SQLite database, then hold an exclusive write lock in a separate process
+    // while both seeding children race to acquire `BEGIN IMMEDIATE`.
+    openUnifiedDb(home);
+    closeUnifiedDb(home);
+    const dbPath = unifiedDbPath(home);
+    const holderReady = join(home, "holder-ready");
+    const holderRelease = join(home, "holder-release");
+    const holder = spawn(process.execPath, ["-e", `
+      const { DatabaseSync } = require("node:sqlite");
+      const fs = require("node:fs");
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec("BEGIN IMMEDIATE");
+      fs.writeFileSync(process.argv[2], "locked");
+      const timer = setInterval(() => {
+        if (fs.existsSync(process.argv[3])) {
+          db.exec("COMMIT");
+          db.close();
+          clearInterval(timer);
+        }
+      }, 25);
+    `, dbPath, holderReady, holderRelease], { stdio: "ignore" });
+    children.push(holder);
+    await vi.waitFor(async () => { await stat(holderReady); }, { timeout: 5_000 });
+
+    const child = (ready: string) => {
+      const proc = spawn(process.execPath, [script, bundle, home, ready], { stdio: ["ignore", "pipe", "inherit"] });
+      children.push(proc);
+      let output = "";
+      proc.stdout.on("data", chunk => { output += chunk; });
+      return { proc, closed: once(proc, "close"), output: () => output };
+    };
+    const readyA = join(home, "ready-a");
+    const readyB = join(home, "ready-b");
+    const a = child(readyA);
+    const b = child(readyB);
+    await vi.waitFor(async () => { await stat(readyA); await stat(readyB); }, { timeout: 5_000 });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(a.proc.exitCode).toBeNull();
+    expect(b.proc.exitCode).toBeNull();
+
+    const holderExited = once(holder, "exit");
+    await writeFile(holderRelease, "go");
+    await Promise.all([holderExited, a.closed, b.closed]);
+
+    const expected = { revision: 1, pools: [["__inbox__", "收集箱"], ["prj_web", "Web 应用"]] };
+    expect(JSON.parse(a.output().trim())).toEqual(expected);
+    expect(JSON.parse(b.output().trim())).toEqual(expected);
+
+    const db = openUnifiedDb(home);
+    expect(getMetaInt(db, "taxonomy_revision", 0)).toBe(1);
+    const rows = db.prepare("SELECT id, name FROM projects ORDER BY sort_order ASC").all();
+    expect(rows).toEqual([
+      { id: "__inbox__", name: "收集箱" },
+      { id: "prj_web", name: "Web 应用" },
+    ]);
+    const files = await readdir(home);
+    expect(files.filter(name => name.endsWith(".lock") || name === "taxonomy.json")).toEqual([]);
   });
 });
 
@@ -202,9 +249,9 @@ describe("bin/notes.mjs processes and the plugin store", () => {
     const human = (await run(process.execPath, [cli, "show", created.itemId, "--history"], { env })).stdout;
     expect(human).toContain("第 1 版"); expect(human).toContain("原来的完整正文");
 
-    // Simulate missing history row directly in SQLite and verify CLI warns clearly.
+    // Simulate missing history row directly in SQLite (`task_history`) and verify CLI warns clearly.
     const db = new DatabaseSync(join(home, "plugin-data", "paseo-project-notes", "boards", "boards.sqlite"));
-    db.prepare("DELETE FROM item_history WHERE item_id = ?").run(created.itemId);
+    db.prepare("DELETE FROM task_history WHERE task_id = ?").run(created.itemId);
     db.close();
     expect(await json("show", created.itemId, "--history")).toMatchObject({ body: "现在的正文", history: [], historyMissing: true, historyMissingCount: 1 });
     const missing = (await run(process.execPath, [cli, "show", created.itemId, "--history"], { env })).stdout;

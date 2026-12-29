@@ -1,14 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchReceipt } from "../shared/launch";
 import { ProjectDirectory } from "../server/dashboard";
-import { LaunchService } from "../server/launch";
+import {
+  DirectWorkspaceProvisioner,
+  InvalidLaunchTransitionError,
+  LaunchService,
+  LaunchStore,
+  ManagedWorktreeProvisioner,
+  ReuseWorkspaceProvisioner,
+  selectWorkspaceProvisioner,
+} from "../server/launch";
+import type { Journal } from "../server/launch-store";
+import { LinkStore } from "../server/links";
+import { SpaceStore, SpacesService } from "../server/spaces";
 import type { BoardStore } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
 
 type Paseo = PluginHandlerContext["paseo"];
 type Workspace = { id: string; projectId: string; name: string; worktreeSlug?: string };
@@ -40,17 +52,32 @@ function fakePaseo(workspaces: Workspace[] = []) {
   return { api, paseo: api as unknown as Paseo, send, createAgent };
 }
 
-
-let root: string, service: LaunchService, projects: ProjectDirectory;
+let root: string, launchStore: LaunchStore, service: LaunchService, projects: ProjectDirectory;
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "notes-launch-recovery-")); projects = new ProjectDirectory();
+  root = await mkdtemp(join(tmpdir(), "notes-launch-recovery-"));
+  launchStore = new LaunchStore(root);
+  projects = new ProjectDirectory();
   service = new LaunchService({ read: async () => ({ items: [note] }) } as unknown as BoardStore, projects, root);
 });
-afterEach(async () => { await service.stop(); projects.stop(); await rm(root, { recursive: true, force: true }); });
-async function journal(launchId: string, stage: LaunchReceipt["stage"], metadata: Record<string, unknown> = {}) {
-  await writeFile(join(root, `${launchId}.json`), JSON.stringify({ launchId, inputHash: "test", stage, workspaceId: null, agentId: null, error: null, ...metadata }));
+afterEach(async () => {
+  await service.stop();
+  projects.stop();
+  closeUnifiedDb();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function journal(launchId: string, stage: LaunchReceipt["stage"], metadata: Partial<Journal> = {}) {
+  await launchStore.upsert({
+    launchId,
+    inputHash: "test",
+    stage,
+    workspaceId: null,
+    agentId: null,
+    error: null,
+    ...metadata,
+  });
 }
-const persisted = async (id: string) => JSON.parse(await readFile(join(root, `${id}.json`), "utf8"));
+const persisted = async (id: string) => (await launchStore.read(id))!;
 async function settle(id: string, paseo: Paseo) {
   let result: LaunchReceipt | null = null;
   await vi.waitFor(async () => {
@@ -151,7 +178,7 @@ describe("interrupted workspace recovery", () => {
   });
 });
 
-describe("explicit launch intent", () => {
+describe("explicit launch intent, statechart enforcement & WorkspaceProvisioner strategies", () => {
   it.each(["local", "worktree"] as const)("creates a %s workspace without naming context and sends edited text with metadata only", async isolation => {
     const h = fakePaseo(), input = inputFor(`explicit-${isolation}`, isolation);
     await service.start(input, h.paseo);
@@ -171,4 +198,83 @@ describe("explicit launch intent", () => {
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("projectId");
   });
 
+  it("enforces LAUNCH_TRANSITION_TABLE by throwing InvalidLaunchTransitionError on illegal stage jumps unless force=true", () => {
+    const record: Journal = {
+      launchId: "stage-guard-0001",
+      inputHash: "hash",
+      stage: "prepared",
+      workspaceId: null,
+      agentId: null,
+      error: null,
+    };
+
+    // Illegal jumps must throw InvalidLaunchTransitionError and leave stage unchanged.
+    expect(() => service.advanceStage(record, "started")).toThrow(InvalidLaunchTransitionError);
+    expect(record.stage).toBe("prepared");
+
+    expect(() => service.advanceStage(record, "queued")).toThrow(InvalidLaunchTransitionError);
+    expect(record.stage).toBe("prepared");
+
+    // Legal progression succeeds cleanly.
+    service.advanceStage(record, "creating_workspace");
+    service.advanceStage(record, "workspace_ready");
+    service.advanceStage(record, "creating_agent");
+    service.advanceStage(record, "started");
+    expect(record.stage).toBe("started");
+
+    // Terminal stage rejects transitions without force=true.
+    expect(() => service.advanceStage(record, "queued")).toThrow(InvalidLaunchTransitionError);
+    expect(() => service.advanceStage(record, "uncertain")).toThrow(InvalidLaunchTransitionError);
+    expect(record.stage).toBe("started");
+
+    // Explicit recovery reset with { force: true } is allowed.
+    service.advanceStage(record, "uncertain", { force: true });
+    expect(record.stage).toBe("uncertain");
+  });
+
+  it("respects explicit poolId: null via effectiveItemPoolId() so legacy projectId never leaks into Space pool binding", async () => {
+    const unassignedNote: BoardItem = { ...note, poolId: null, projectId: "project-one" };
+    const links = new LinkStore({ file: join(root, "links.json") });
+    const svc = new LaunchService({ read: async () => ({ items: [unassignedNote] }) } as unknown as BoardStore, projects, root, { links });
+    const h = fakePaseo();
+    try {
+      await svc.start(inputFor("explicit-unassigned-pool", "local"), h.paseo);
+      await vi.waitFor(async () => {
+        expect((await svc.status("explicit-unassigned-pool", h.paseo))?.stage).toBe("started");
+      });
+      const createCall = h.api.workspaces.create.mock.calls[0]![0] as { metadata?: Record<string, unknown> };
+      expect(createCall.metadata?.["project-notes.poolId"]).toBeUndefined();
+      expect(await links.spaceProjectOf("workspace-created")).toBeNull();
+    } finally {
+      await svc.stop();
+    }
+  });
+
+  it("selects the matching WorkspaceProvisioner strategy (Reuse, ManagedWorktree, Direct)", () => {
+    const spaces = new SpacesService(new SpaceStore(root));
+    const provisioners = [
+      new ReuseWorkspaceProvisioner(spaces),
+      new ManagedWorktreeProvisioner(),
+      new DirectWorkspaceProvisioner(),
+    ];
+    const h = fakePaseo();
+    const baseReq = {
+      paseo: h.paseo,
+      launchId: "strategy-test-001",
+      input: inputFor("strategy-test-001", "local"),
+      prepared: { project: { id: "prj", name: "Repo", path: "/repo", kind: "git" }, note, attachments: [] },
+      config: null,
+      realPoolId: null,
+      spaceKey: null,
+    };
+
+    expect(selectWorkspaceProvisioner(provisioners, baseReq).strategy).toBe("direct-workspace");
+    expect(selectWorkspaceProvisioner(provisioners, { ...baseReq, input: inputFor("strategy-test-002", "worktree") }).strategy).toBe("managed-worktree");
+    expect(selectWorkspaceProvisioner(provisioners, { ...baseReq, prepared: { ...baseReq.prepared, project: null } }).strategy).toBe("managed-worktree");
+    expect(selectWorkspaceProvisioner(provisioners, {
+      ...baseReq,
+      config: { space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool}}" } } as never,
+      spaceKey: "pool:p1",
+    }).strategy).toBe("reuse-workspace");
+  });
 });

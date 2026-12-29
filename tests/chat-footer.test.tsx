@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { create } from "react-test-renderer";
+import { environmentManager, notifyManager } from "@tanstack/react-query";
 import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import type { ChatNote } from "../shared/launch";
@@ -31,8 +32,11 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", useToast: () => ({ show: () => undefined }), copyText: async () => undefined };
 });
 
-const { ChatNoteFooter } = await import("../client/chat-footer");
+const { ChatNoteFooter, disposeDialogQueryClient } = await import("../client/chat-footer");
 const { closeDesignDialog, openLatestDesignDialog } = await import("../client/design-popover");
+
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
 
 const theme = {
   colors: { surface0: "#000", surface1: "#111", surface2: "#222", border: "#333", foreground: "#fff", foregroundMuted: "#888", accent: "#36f",
@@ -107,6 +111,7 @@ const press = async (tree: ReturnType<typeof create>, label: string) => {
 describe("chat footer", () => {
   beforeEach(() => {
     closeDesignDialog();
+    disposeDialogQueryClient();
     appState.emit("active");
     bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
   });

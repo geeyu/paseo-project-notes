@@ -365,10 +365,6 @@ export async function waitForDispatchReceipt(
 }
 
 export function createAdminServiceForPaseo(paseo: Paseo, options: CreateOrchestrationToolsOptions): AdminService {
-  const api = paseo as unknown as {
-    projects?: { list?: () => Promise<{ projects?: Array<{ projectId: string; projectDisplayName: string; projectRootPath: string }> }> };
-    workspaces?: { list?: (opts?: unknown) => Promise<{ entries?: Array<{ id: string; projectId?: string | null; name?: string | null; title?: string | null; workspaceDirectory?: string | null; projectRootPath?: string | null; status?: string | null }> }> };
-  };
   return new AdminService({
     boards: options.boards,
     taxonomy: options.taxonomy,
@@ -382,15 +378,28 @@ export function createAdminServiceForPaseo(paseo: Paseo, options: CreateOrchestr
     resolveCliPath: options.resolveCliPath ? () => options.resolveCliPath!(paseo) : undefined,
     now: options.now,
     loadRepos: async () => {
-      const listed = await api?.projects?.list?.().catch(() => null);
-      return (listed?.projects ?? []).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath }));
+      const projects = await paseoHostGateway.listProjects(paseo);
+      return projects.map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath }));
     },
     loadWorkspaces: async () => {
-      const listed = await api?.workspaces?.list?.({ page: { limit: 200 } }).catch(() => null);
-      return (listed?.entries ?? []).flatMap(entry => {
-        const cwd = entry.workspaceDirectory ?? entry.projectRootPath ?? "";
-        if (!cwd) return [];
-        return [{ workspaceId: entry.id, projectId: entry.projectId ?? null, name: entry.title ?? entry.name ?? null, cwd, status: entry.status ?? null }];
+      const listed = await paseoHostGateway.listWorkspaces(paseo, {
+        pageLimit: 200,
+        includeInternal: true,
+        bypassCache: true,
+      });
+      return listed.workspaces.flatMap(entry => {
+        const id = typeof entry.id === "string" ? entry.id : "";
+        const cwd =
+          (typeof entry.workspaceDirectory === "string" && entry.workspaceDirectory)
+          || (typeof entry.projectRootPath === "string" && entry.projectRootPath)
+          || "";
+        if (!id || !cwd) return [];
+        const projectId = typeof entry.projectId === "string" ? entry.projectId : null;
+        const name =
+          (typeof entry.title === "string" ? entry.title : null)
+          ?? (typeof entry.name === "string" ? entry.name : null);
+        const status = typeof entry.status === "string" ? entry.status : null;
+        return [{ workspaceId: id, projectId, name, cwd, status }];
       });
     },
     resolvePluginDirs: () => resolvePluginDirs(paseo as Parameters<typeof resolvePluginDirs>[0]),

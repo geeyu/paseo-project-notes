@@ -3,16 +3,28 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  alreadyBoundIdempotentGuard,
+  createDefaultAutoBindGuards,
+  createDefaultPoolTargetResolvers,
   ensureSpaceProject,
+  evaluateAutoBindGuards,
+  explicitTargetPoolResolver,
+  gitRepoPoolTargetResolver,
+  heuristicPoolTargetResolver,
+  managedOrInternalPathGuard,
+  resolvePoolTargetChain,
   resolveSpaceProjectAction,
   syncWorkspaceTaskStatsMetadata,
+  taskPoolTargetResolver,
+  userUnassignedGuard,
 } from "../server/auto-project";
-import { LaunchService, syntheticLinkLaunchId } from "../server/launch";
+import { LaunchService, LaunchStore } from "../server/launch";
 import { LinkStore } from "../server/links";
 import { PromptStore } from "../server/prompt-store";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore, applyTaxonomyOperation } from "../server/taxonomy";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 import { PROJECT_ACTION_TIMELINE_KIND, WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import {
@@ -38,6 +50,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 
 afterEach(async () => {
   while (openStores.length) openStores.pop()!.close();
+  closeUnifiedDb();
   while (tempDirs.length) {
     const dir = tempDirs.pop()!;
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -188,80 +201,33 @@ describe("1. shared/tree.ts: 4-level WorkNode tree, Rollup %, cycle detection, p
   });
 });
 
-describe("2. PromptStore: one-time legacy SQLite migration preserving UUIDs, CRUD & requestId idempotency", () => {
-  it("migrates legacy kind='prompt' items from boards.sqlite once with original UUIDs, supports full CRUD, and enforces requestId idempotency", async () => {
+describe("2. PromptStore: SQLite WAL v2 CRUD, expectedRevision guard & requestId idempotency", () => {
+  it("supports full CRUD purely via PromptStore in SQLite WAL v2 and rejects kind='prompt' writes on BoardStore", async () => {
     const root = await makeTempDir("pn-prompts-");
     const boards = new BoardStore(path.join(root, "boards"));
     openStores.push(boards);
 
-    // Seed legacy boards.sqlite with 2 prompts (1 active, 1 deleted) + 1 normal task
-    const legacyActive = await boards.write({
-      projectId: INBOX_PROJECT_ID,
-      requestId: "seed-legacy-prompt-1",
-      operation: {
-        type: "create",
-        fields: {
-          kind: "prompt",
-          title: "Legacy Code Review",
-          body: "Review {{file}} for regressions",
-          status: "todo",
-          priority: "normal",
-          pinned: true,
-          tags: ["review", "quality"],
+    // SQLite v2 hard invariant: prompts must go through PromptStore, never BoardStore.
+    await expect(
+      boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "reject-board-prompt-1",
+        operation: {
+          type: "create",
+          fields: {
+            kind: "prompt",
+            title: "Disallowed Board Prompt",
+            body: "",
+            status: "todo",
+            priority: "normal",
+            pinned: false,
+          },
         },
-      },
-    });
-    const legacyTrashed = await boards.write({
-      projectId: "prj_old",
-      requestId: "seed-legacy-prompt-2",
-      operation: {
-        type: "create",
-        fields: {
-          kind: "prompt",
-          title: "Legacy Archived Macro",
-          body: "Old template",
-          status: "todo",
-          priority: "normal",
-          pinned: false,
-        },
-      },
-    });
-    await boards.write({
-      projectId: "prj_old",
-      requestId: "seed-legacy-prompt-2-del",
-      operation: { type: "delete", id: legacyTrashed.itemId, expectedRevision: 1 },
-    });
-    await boards.write({
-      projectId: INBOX_PROJECT_ID,
-      requestId: "seed-normal-task-1",
-      operation: {
-        type: "create",
-        fields: { kind: "task", title: "Not a prompt", body: "", status: "todo", priority: "normal", pinned: false },
-      },
-    });
+      }),
+    ).rejects.toThrow("PromptStore");
 
-    // First read performs one-time migration preserving exact UUIDs
-    const store = new PromptStore(root, boards);
-    const activeOnly = await store.read();
-    expect(activeOnly.migratedLegacyAt).toBeTruthy();
-    expect(activeOnly.prompts).toHaveLength(1);
-    expect(activeOnly.prompts[0]).toMatchObject({
-      id: legacyActive.itemId,
-      title: "Legacy Code Review",
-      body: "Review {{file}} for regressions",
-      pinned: true,
-      tags: ["review", "quality"],
-    });
-
-    const withDeleted = await store.read({ includeDeleted: true });
-    expect(withDeleted.prompts.map(p => p.id).sort()).toEqual([legacyActive.itemId, legacyTrashed.itemId].sort());
-    expect(withDeleted.prompts.find(p => p.id === legacyTrashed.itemId)?.deletedAt).not.toBeNull();
-
-    // Fresh PromptStore instance does not re-migrate or duplicate
-    const reopened = new PromptStore(root, boards);
-    const reread = await reopened.read({ includeDeleted: true });
-    expect(reread.prompts).toHaveLength(2);
-    expect(reread.migratedLegacyAt).toBe(activeOnly.migratedLegacyAt);
+    const store = new PromptStore(root);
+    expect((await store.read()).prompts).toEqual([]);
 
     // Idempotent create with requestId
     const createInput = {
@@ -271,21 +237,22 @@ describe("2. PromptStore: one-time legacy SQLite migration preserving UUIDs, CRU
         fields: { title: "Release Notes", body: "Summarize {{version}}", tags: ["release"], pinned: false },
       },
     };
-    const created = await reopened.write(createInput);
+    const created = await store.write(createInput);
     expect(created.replayed).toBe(false);
-    const replayed = await reopened.write(createInput);
+    const replayed = await store.write(createInput);
     expect(replayed.replayed).toBe(true);
     expect(replayed.promptId).toBe(created.promptId);
 
     // Reusing requestId for a different payload throws
     await expect(
-      reopened.write({
+      store.write({
         requestId: "prompt-create-idem-1",
         operation: { type: "create", fields: { title: "Conflicting Prompt", body: "x", tags: [], pinned: false } },
       }),
     ).rejects.toThrow();
 
-    // Update, expectedRevision guard, delete, restore, purge
+    // Reopened PromptStore sees persisted SQLite state without JSON mirrors
+    const reopened = new PromptStore(root);
     const updated = await reopened.write({
       requestId: "prompt-update-001",
       operation: { type: "update", id: created.promptId, expectedRevision: 1, fields: { pinned: true, title: "Release Notes v2" } },
@@ -323,49 +290,6 @@ describe("2. PromptStore: one-time legacy SQLite migration preserving UUIDs, CRU
       operation: { type: "purge", id: created.promptId, expectedRevision: 5 },
     });
     expect(await reopened.get(created.promptId)).toBeNull();
-  });
-
-  it("skips a single malformed legacy prompt row without blocking migration or migratedLegacyAt", async () => {
-    const root = await makeTempDir("pn-prompts-corrupt-row-");
-    const boards = new BoardStore(path.join(root, "boards"));
-    openStores.push(boards);
-
-    const goodPrompt = await boards.write({
-      projectId: INBOX_PROJECT_ID,
-      requestId: "seed-good-prompt",
-      operation: {
-        type: "create",
-        fields: { kind: "prompt", title: "Valid Prompt", body: "Run checks", status: "todo", priority: "normal", pinned: false },
-      },
-    });
-    const corruptPrompt = await boards.write({
-      projectId: INBOX_PROJECT_ID,
-      requestId: "seed-corrupt-prompt",
-      operation: {
-        type: "create",
-        fields: { kind: "prompt", title: "Soon Corrupt", body: "", status: "todo", priority: "normal", pinned: false },
-      },
-    });
-
-    // Corrupt only one legacy prompt row directly in SQLite (invalid non-UUID id / empty title).
-    const { DatabaseSync } = await import("node:sqlite");
-    boards.close();
-    const db = new DatabaseSync(boards.dbPath);
-    try {
-      const row = db.prepare("SELECT item_json FROM items WHERE item_id = ?").get(corruptPrompt.itemId) as { item_json: string };
-      const parsed = JSON.parse(row.item_json) as Record<string, unknown>;
-      parsed.title = "";
-      db.prepare("UPDATE items SET item_json = ? WHERE item_id = ?").run(JSON.stringify(parsed), corruptPrompt.itemId);
-    } finally {
-      db.close();
-    }
-
-    const reopenedBoards = new BoardStore(path.join(root, "boards"));
-    openStores.push(reopenedBoards);
-    const promptStore = new PromptStore(root, reopenedBoards);
-    const file = await promptStore.read();
-    expect(file.migratedLegacyAt).toBeTruthy();
-    expect(file.prompts.map(p => p.id)).toEqual([goodPrompt.itemId]);
   });
 });
 
@@ -750,16 +674,167 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
     expect((await boards.getItem(taskA.itemId))?.item.poolId).toBe(poolA.id);
     expect((await boards.getItem(taskLaunchOnly.itemId))?.item.poolId).toBe(poolA.id);
     expect((await boards.getItem(taskRefC.itemId))?.item.poolId).toBe(poolC.id);
+
+    // SQLite WAL v2 invariant: LinkStore.setSpaceProject atomically keeps workspaces.pool_id in sync.
+    const db = openUnifiedDb(path.dirname(links.file));
+    const wsRow = db.prepare("SELECT pool_id FROM workspaces WHERE workspace_id = ?").get("wks_safe") as { pool_id: string | null } | undefined;
+    expect(wsRow?.pool_id).toBe(poolA.id);
+  });
+
+  it("evaluates AutoBindGuard[] specifications and resolves PoolTargetResolver[] chain in strict priority order", async () => {
+    const { boards, taxonomy, links, stateBus } = await makeAutoProjectFixture();
+    const deps = { taxonomy, links, boards, stateBus };
+
+    const tax0 = await taxonomy.write(0, v => applyTaxonomyOperation(v, { type: "pool.create", name: "Explicit Pool", color: "blue" }));
+    const tax1 = await taxonomy.write(tax0.revision, v => applyTaxonomyOperation(v, { type: "pool.create", name: "Task Pool", color: "green" }));
+    const tax2 = await taxonomy.write(tax1.revision, v => applyTaxonomyOperation(v, { type: "pool.create", name: "Repo Pool", color: "amber" }));
+    const repoPoolRaw = tax2.pools.find(p => p.name === "Repo Pool")!;
+    const tax3 = await taxonomy.write(tax2.revision, v => applyTaxonomyOperation(v, { type: "pool.update", id: repoPoolRaw.id, repoIds: ["prj_repo"] }));
+    const explicitPool = tax3.pools.find(p => p.name === "Explicit Pool")!;
+    const taskPool = tax3.pools.find(p => p.name === "Task Pool")!;
+    const repoPool = tax3.pools.find(p => p.name === "Repo Pool")!;
+
+    // 1. AutoBindGuard[] specifications return explicit { allow: true } | { allow: false, reason }.
+    expect(createDefaultAutoBindGuards().map(g => g.id)).toEqual([
+      "user-unassigned",
+      "already-bound-idempotent",
+      "managed-or-internal-path",
+    ]);
+    const emptyWsCtx = { repoId: null, repoName: null, repoRootPath: null, workspaceDirectory: null, workspaceName: null, metadata: null };
+    expect(userUnassignedGuard.evaluate({
+      workspaceId: "wks_1",
+      hasExplicitTarget: false,
+      previousPool: null,
+      wsCtx: { ...emptyWsCtx, metadata: { [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: true } },
+      resolvedRepoId: "prj_repo",
+      resolvedCwd: "/srv/repos/app",
+      gitRootName: null,
+    })).toMatchObject({ allow: false, reason: "user_unassigned" });
+    expect(alreadyBoundIdempotentGuard.evaluate({
+      workspaceId: "wks_1",
+      hasExplicitTarget: false,
+      previousPool: repoPool,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: null,
+      resolvedCwd: "/srv/repos/app",
+      gitRootName: null,
+    })).toMatchObject({ allow: false, reason: "already_bound" });
+    expect(managedOrInternalPathGuard.evaluate({
+      workspaceId: "wks_1",
+      hasExplicitTarget: false,
+      previousPool: null,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: null,
+      resolvedCwd: "/home/geeyu/.paseo/workspaces/wks_1",
+      gitRootName: null,
+    })).toMatchObject({ allow: false, reason: "managed_or_internal_path" });
+    expect(evaluateAutoBindGuards(createDefaultAutoBindGuards(), {
+      workspaceId: "wks_1",
+      hasExplicitTarget: false,
+      previousPool: null,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: "prj_repo",
+      resolvedCwd: "/srv/repos/app",
+      gitRootName: null,
+    })).toEqual({ allow: true });
+
+    // 2. PoolTargetResolver[] Chain: explicit workspace link -> task pool -> git repo mapping -> heuristic match.
+    const chain = createDefaultPoolTargetResolvers();
+    expect(chain.map(r => r.id)).toEqual([
+      "explicit-workspace-link",
+      "task-pool",
+      "git-repo-mapping",
+      "heuristic-match",
+    ]);
+
+    const taskInPool = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "chain-task-pool-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "Chain Task", body: "", status: "doing", priority: "normal", pinned: false, poolId: taskPool.id },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_chain", toType: "task", toId: taskInPool.itemId });
+
+    // (a) Explicit workspace metadata link wins over task pool & repo mapping
+    const byExplicitWsLink = await resolvePoolTargetChain(chain, {
+      deps,
+      workspaceId: "wks_chain",
+      pools: tax3.pools,
+      explicitPoolId: null,
+      explicitName: null,
+      hasExplicitTarget: false,
+      wsCtx: { ...emptyWsCtx, metadata: { [WORKSPACE_META_KEYS.POOL_ID]: explicitPool.id } },
+      resolvedRepoId: "prj_repo",
+      repoNameFromPaseo: "Repo Pool",
+      gitRootName: null,
+      cwdName: "heuristic-dir",
+      resolvedWorkspaceName: null,
+    });
+    expect(byExplicitWsLink).toMatchObject({ matchedPool: explicitPool, source: "explicit_workspace_link" });
+
+    // (b) Task pool wins over git repo mapping when no explicit link exists
+    const byTaskPool = await resolvePoolTargetChain(chain, {
+      deps,
+      workspaceId: "wks_chain",
+      pools: tax3.pools,
+      explicitPoolId: null,
+      explicitName: null,
+      hasExplicitTarget: false,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: "prj_repo",
+      repoNameFromPaseo: "Repo Pool",
+      gitRootName: null,
+      cwdName: "heuristic-dir",
+      resolvedWorkspaceName: null,
+    });
+    expect(byTaskPool).toMatchObject({ matchedPool: taskPool, source: "task_pool" });
+
+    // (c) Git repo mapping wins over heuristic match when no linked task pool exists
+    const byGitRepo = await resolvePoolTargetChain([explicitTargetPoolResolver, taskPoolTargetResolver, gitRepoPoolTargetResolver, heuristicPoolTargetResolver], {
+      deps,
+      workspaceId: "wks_no_tasks",
+      pools: tax3.pools,
+      explicitPoolId: null,
+      explicitName: null,
+      hasExplicitTarget: false,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: "prj_repo",
+      repoNameFromPaseo: null,
+      gitRootName: null,
+      cwdName: "heuristic-dir",
+      resolvedWorkspaceName: null,
+    });
+    expect(byGitRepo).toMatchObject({ matchedPool: repoPool, source: "git_repo_mapping" });
+
+    // (d) Heuristic fallback derives a clean pool name from cwd when nothing else matches
+    const byHeuristic = await resolvePoolTargetChain(chain, {
+      deps,
+      workspaceId: "wks_no_tasks",
+      pools: tax3.pools,
+      explicitPoolId: null,
+      explicitName: null,
+      hasExplicitTarget: false,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: null,
+      repoNameFromPaseo: null,
+      gitRootName: null,
+      cwdName: "brand-new-service",
+      resolvedWorkspaceName: null,
+    });
+    expect(byHeuristic).toMatchObject({ matchedPool: null, derivedName: "brand-new-service", source: "heuristic_name_derivation" });
   });
 });
 
-describe("4. LaunchService.records() unified link-* ledger & unbindWorkspace space_task cleanup", () => {
-  it("synthesizes deterministic link-* records from links.json, deduplicates real journals, and cleans space_task edges on unbind", async () => {
+describe("4. LaunchService.records() SQLite execution_runs ledger + linkedWorkspaceIds & real bind/unbind cleanup", () => {
+  it("separates real execution_runs from entity_links(space_task) without synthesizing link-* records and cleans both on unbind", async () => {
     const root = await makeTempDir("pn-launch-ledger-");
     const boards = new BoardStore(path.join(root, "boards"));
     openStores.push(boards);
     const links = new LinkStore({ file: path.join(root, "links.json") });
     const launchesDir = path.join(root, "launches");
+    const launchStore = new LaunchStore(launchesDir);
     const launches = new LaunchService(boards, { list: async () => [] } as never, launchesDir, { links });
 
     const t1 = await boards.write({
@@ -779,54 +854,69 @@ describe("4. LaunchService.records() unified link-* ledger & unbindWorkspace spa
       },
     });
 
-    // Link both tasks to wks_unified purely via links.json (no launch journal files exist).
+    // Link both tasks to wks_unified purely via entity_links(space_task) (zero execution_runs rows yet).
     await links.link({ relation: "space_task", fromType: "space", fromId: "wks_unified", toType: "task", toId: t1.itemId });
     await links.link({ relation: "space_task", fromType: "space", fromId: "wks_unified", toType: "task", toId: t2.itemId });
 
-    const synId1 = syntheticLinkLaunchId("wks_unified", t1.itemId);
-    const synId2 = syntheticLinkLaunchId("wks_unified", t2.itemId);
-    expect(synId1).toMatch(/^link-[a-f0-9]{16}$/);
-
-    // Both tasks surface automatically through the unified LaunchService.records() ledger!
+    // Unified ledger NEVER synthesizes fake link-* records; exposes clean linkedWorkspaceIdsByItem instead.
     const allRecs = await launches.records();
-    expect(allRecs.records.map(r => r.launchId).sort()).toEqual([synId1, synId2].sort());
-    expect(allRecs.records.every(r => r.stage === "started" && r.bound === true && r.workspaceId === "wks_unified")).toBe(true);
+    expect(allRecs.records).toEqual([]);
+    expect(allRecs.records.some(r => r.launchId.startsWith("link-"))).toBe(false);
+    expect(allRecs.linkedWorkspaceIdsByItem).toEqual({
+      [t1.itemId]: ["wks_unified"],
+      [t2.itemId]: ["wks_unified"],
+    });
 
-    // When a real launch journal exists for (wks_unified, t1), it deduplicates so t1 appears ONCE (real journal wins).
-    await mkdir(launchesDir, { recursive: true });
-    await writeFile(
-      path.join(launchesDir, "launch-real-t1.json"),
-      JSON.stringify({
-        launchId: "launch-real-t1",
-        inputHash: "h-t1",
-        stage: "started",
-        workspaceId: "wks_unified",
-        agentId: "ag_real_1",
-        error: null,
-        itemId: t1.itemId,
-        sourceProjectId: INBOX_PROJECT_ID,
-        createdAt: "2026-12-25T12:00:00.000Z",
-        archivedAt: null,
-      }),
-    );
-    const deduped = await launches.records();
-    const t1Records = deduped.records.filter(r => r.itemId === t1.itemId);
-    expect(t1Records).toHaveLength(1);
-    expect(t1Records[0]!.launchId).toBe("launch-real-t1");
-    expect(t1Records[0]!.agentId).toBe("ag_real_1");
+    // When a real execution_run exists in SQLite for t1, records() surfaces it alongside linkedWorkspaceIds.
+    await launchStore.upsert({
+      launchId: "launch-real-t1",
+      inputHash: "h-t1",
+      stage: "started",
+      workspaceId: "wks_unified",
+      agentId: "ag_real_1",
+      error: null,
+      itemId: t1.itemId,
+      sourceProjectId: INBOX_PROJECT_ID,
+      createdAt: "2026-12-25T12:00:00.000Z",
+      archivedAt: null,
+    });
+    const withReal = await launches.records();
+    expect(withReal.records).toHaveLength(1);
+    expect(withReal.records[0]).toMatchObject({
+      launchId: "launch-real-t1",
+      itemId: t1.itemId,
+      agentId: "ag_real_1",
+      workspaceId: "wks_unified",
+    });
 
-    // Per-item query returns the synthetic link-* record for t2.
-    const t2Records = await launches.records({ itemId: t2.itemId });
-    expect(t2Records.records).toHaveLength(1);
-    expect(t2Records.records[0]!.launchId).toBe(synId2);
+    // Per-item query for t2 returns empty execution_runs + clean linkedWorkspaceIds.
+    const t2Ledger = await launches.records({ itemId: t2.itemId });
+    expect(t2Ledger.records).toEqual([]);
+    expect(t2Ledger.linkedWorkspaceIds).toEqual(["wks_unified"]);
 
-    // unbind(link-*) removes the underlying space_task edge cleanly and drops the synthetic record.
-    const unbound = await launches.unbind(synId2);
-    expect(unbound).toEqual({ workspaceId: "wks_unified" });
-    expect(await links.list({ relation: "space_task", fromId: "wks_unified", toId: t2.itemId })).toEqual([]);
+    // Binding t2 to wks_bound creates a real bound execution_runs row + space_task edge; unbind() deletes both via SQLite.
+    const mockPaseo = {
+      workspaces: {
+        list: vi.fn(async () => ({
+          entries: [{ id: "wks_bound", name: "Bound Space", title: "Bound Space", status: "idle", projectId: null }],
+        })),
+      },
+      agents: { list: vi.fn(async () => ({ entries: [] })) },
+    } as never;
+    const bound = await launches.bind({ itemId: t2.itemId, sourceProjectId: INBOX_PROJECT_ID, workspaceId: "wks_bound" }, mockPaseo);
+    expect(bound.launchId).toMatch(/^bind-[a-f0-9]{16}$/);
+    expect(bound.bound).toBe(true);
+    expect((await launches.records({ itemId: t2.itemId })).records.map(r => r.launchId)).toEqual([bound.launchId]);
+    expect((await launches.records({ itemId: t2.itemId })).linkedWorkspaceIds).toEqual(["wks_bound", "wks_unified"]);
+
+    const unbound = await launches.unbind(bound.launchId);
+    expect(unbound).toEqual({ workspaceId: "wks_bound" });
+    expect(await launchStore.read(bound.launchId)).toBeNull();
+    expect(await links.list({ relation: "space_task", fromId: "wks_bound", toId: t2.itemId })).toEqual([]);
     expect((await launches.records({ itemId: t2.itemId })).records).toEqual([]);
+    expect((await launches.records({ itemId: t2.itemId })).linkedWorkspaceIds).toEqual(["wks_unified"]);
 
-    // Re-unbinding an already-removed link-* ID throws cleanly.
-    await expect(launches.unbind(synId2)).rejects.toThrow();
+    // Re-unbinding an already-removed bound ID throws cleanly.
+    await expect(launches.unbind(bound.launchId)).rejects.toThrow();
   });
 });

@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AdminService } from "../server/admin-service";
 import { LinkStore } from "../server/links";
+import { PromptStore } from "../server/prompt-store";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
+import { closeUnifiedDb } from "../server/unified-db";
 import { t as i18nT } from "../shared/i18n";
 import type { NoteFields, WriteBoardInput } from "../shared/schema";
 
@@ -14,6 +16,7 @@ const roots: string[] = [];
 const stores: BoardStore[] = [];
 afterEach(async () => {
   for (const store of stores.splice(0)) store.close();
+  closeUnifiedDb();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 
@@ -57,7 +60,7 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
   });
 
   it("rejects missing, trashed, prompt, self-referencing, and cyclic parentId with serverStore.invalidParent", async () => {
-    const { write, create } = await fixture();
+    const { root, write, create } = await fixture();
     const invalidParent = i18nT("serverStore.invalidParent") || "Invalid parent task";
 
     // Missing parent UUID
@@ -68,11 +71,16 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
     await write({ type: "delete", id: trashed.itemId, expectedRevision: 1 });
     await expect(create("挂在回收站父节点下", { parentId: trashed.itemId })).rejects.toThrow(invalidParent);
 
-    // Prompt cannot be parent or have a parent
+    // Prompts are rejected by BoardStore and PromptStore IDs cannot be used as task parents
     const elsewhere = await create("有效任务");
-    const promptItem = await create("旧版指令", { kind: "prompt" });
-    await expect(create("挂在指令下", { parentId: promptItem.itemId })).rejects.toThrow(invalidParent);
-    await expect(create("指令带父节点", { kind: "prompt", parentId: elsewhere.itemId })).rejects.toThrow(invalidParent);
+    await expect(create("指令进任务表", { kind: "prompt" })).rejects.toThrow(/Prompts must be stored via PromptStore/);
+    await expect(create("指令带父节点", { kind: "prompt", parentId: elsewhere.itemId })).rejects.toThrow(/Prompts must be stored via PromptStore/);
+    const prompts = new PromptStore(root);
+    const promptRes = await prompts.write({
+      requestId: "parent-prompt-1",
+      operation: { type: "create", fields: { title: "独立指令", body: "内容", tags: [], pinned: false } },
+    });
+    await expect(create("挂在指令下", { parentId: promptRes.promptId })).rejects.toThrow(invalidParent);
 
     // Self-reference
     const alone = await create("自指节点");
@@ -88,8 +96,8 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
     await expect(write({ type: "update", id: n1.itemId, expectedRevision: 1, fields: { parentId: n3.itemId } })).rejects.toThrow(invalidParent);
   });
 
-  it("supports cross-board subtasks, detects cross-board cycles, and promotes cross-board children on delete/purge/prompt-demotion", async () => {
-    const { store, projectId, write, create } = await fixture();
+  it("supports cross-board subtasks, detects cross-board cycles, and promotes cross-board children on delete/purge", async () => {
+    const { root, store, projectId, write, create } = await fixture();
     const invalidParent = i18nT("serverStore.invalidParent") || "Invalid parent task";
 
     // Board A: grandparent -> parent; Board B: crossChild (parentId = parent) -> grandChild (parentId = crossChild)
@@ -116,11 +124,15 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
       write({ type: "update", id: gp.itemId, expectedRevision: 1, fields: { parentId: backToBoardA.itemId } }),
     ).rejects.toThrow(invalidParent);
 
-    // Reject creating cross-board child under a trashed or prompt item in Board A.
-    const promptInA = await create("A板指令", { kind: "prompt" });
+    // Reject creating cross-board child under a PromptStore item.
+    const prompts = new PromptStore(root);
+    const promptInStore = await prompts.write({
+      requestId: "parent-prompt-2",
+      operation: { type: "create", fields: { title: "A板指令", body: "", tags: [], pinned: false } },
+    });
     await expect(
       write(
-        { type: "create", fields: { kind: "task", title: "跨板挂指令", body: "", status: "todo", priority: "normal", pinned: false, parentId: promptInA.itemId } },
+        { type: "create", fields: { kind: "task", title: "跨板挂指令", body: "", status: "todo", priority: "normal", pinned: false, parentId: promptInStore.promptId } },
         "board-b",
       ),
     ).rejects.toThrow(invalidParent);
@@ -138,14 +150,17 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
       revision: 2,
     });
 
-    // Converting a task's kind from `task` -> `prompt` promotes both same-board and cross-board direct children!
+    // BoardStore forbids converting a task into a prompt (`prompts` live in PromptStore); deleting `gp` promotes both local & cross-board children!
     const localChildOfGp = await create("A板直接子任务", { parentId: gp.itemId });
-    await write({ type: "update", id: gp.itemId, expectedRevision: 1, fields: { kind: "prompt" } });
-    const afterPromptA = await store.read(projectId);
-    const afterPromptB = await store.read("board-b");
-    expect(afterPromptA.items.find(e => e.id === gp.itemId)).toMatchObject({ kind: "prompt", parentId: null });
-    expect(afterPromptA.items.find(e => e.id === localChildOfGp.itemId)?.parentId).toBeNull();
-    expect(afterPromptB.items.find(e => e.id === crossChild.itemId)?.parentId).toBeNull();
+    await expect(
+      write({ type: "update", id: gp.itemId, expectedRevision: 1, fields: { kind: "prompt" } }),
+    ).rejects.toThrow(/Prompts must be stored via PromptStore/);
+    await write({ type: "delete", id: gp.itemId, expectedRevision: 1 });
+    const afterDeleteGpA = await store.read(projectId);
+    const afterDeleteGpB = await store.read("board-b");
+    expect(afterDeleteGpA.items.find(e => e.id === gp.itemId)?.deletedAt).not.toBeNull();
+    expect(afterDeleteGpA.items.find(e => e.id === localChildOfGp.itemId)?.parentId).toBeNull();
+    expect(afterDeleteGpB.items.find(e => e.id === crossChild.itemId)?.parentId).toBeNull();
 
     // Cross-board purge also promotes dangling active children in another board and invalidates that board's cache.
     const purgeParent = await create("跨板待purge父");
@@ -161,10 +176,7 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
     store.close();
     const db = new DatabaseSync(store.dbPath);
     try {
-      const row = db.prepare("SELECT item_json FROM items WHERE project_id = ? AND item_id = ?").get("board-b", purgeChildB.itemId) as { item_json: string };
-      const parsed = JSON.parse(row.item_json) as Record<string, unknown>;
-      parsed.parentId = purgeParent.itemId;
-      db.prepare("UPDATE items SET item_json = ? WHERE project_id = ? AND item_id = ?").run(JSON.stringify(parsed), "board-b", purgeChildB.itemId);
+      db.prepare("UPDATE tasks SET parent_id = ? WHERE board_id = ? AND id = ?").run(purgeParent.itemId, "board-b", purgeChildB.itemId);
     } finally {
       db.close();
     }
@@ -250,10 +262,7 @@ describe("infinite-depth WorkNode task hierarchy (parentId)", () => {
     const db = new DatabaseSync(store.dbPath);
     try {
       for (const [cid, pid] of [[childOfPurge.itemId, trashedForPurge.itemId], [childOfEmpty.itemId, trashedForEmpty.itemId]] as const) {
-        const row = db.prepare("SELECT item_json FROM items WHERE project_id = ? AND item_id = ?").get(projectId, cid) as { item_json: string };
-        const parsed = JSON.parse(row.item_json) as Record<string, unknown>;
-        parsed.parentId = pid;
-        db.prepare("UPDATE items SET item_json = ? WHERE project_id = ? AND item_id = ?").run(JSON.stringify(parsed), projectId, cid);
+        db.prepare("UPDATE tasks SET parent_id = ? WHERE board_id = ? AND id = ?").run(pid, projectId, cid);
       }
     } finally {
       db.close();

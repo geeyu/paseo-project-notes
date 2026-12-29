@@ -2,8 +2,12 @@ import type { BoardItem } from "../../shared/schema";
 import { WORKSPACE_META_KEYS } from "../../shared/space-checklist";
 import type { DaemonWorkspaceSnapshot } from "../daemon-rpc";
 import type { LinkIndex } from "../links";
+import {
+  paseoHostGateway,
+  type HostAgentSnapshot,
+  type HostWorkspaceSnapshot,
+} from "../paseo-host-gateway";
 import type { BoardStore } from "../store";
-import { withTimeout } from "../timeout";
 import { agentPriorityScore, agentRecency } from "./blockers";
 import {
   isRecord,
@@ -13,35 +17,83 @@ import {
   type RawWorkspace,
 } from "./types";
 
+function hostWorkspaceSnapshotToRaw(snap: HostWorkspaceSnapshot): RawWorkspace | "internal" | null {
+  if (snap.internal === true) return "internal";
+  if (!snap.found) return null;
+  return {
+    id: snap.id,
+    name: snap.name,
+    title: snap.title,
+    projectId: snap.projectId,
+    workspaceDirectory: snap.workspaceDirectory,
+    projectRootPath: snap.projectRootPath,
+    status: snap.status,
+    archivedAt: snap.archivedAt,
+    archivingAt: snap.archivingAt,
+    internal: snap.internal,
+    metadata: snap.metadata,
+  };
+}
+
+function recordToRawWorkspace(raw: Record<string, unknown>, fallbackId?: string): RawWorkspace | "internal" | null {
+  if (raw.internal === true) return "internal";
+  const id = nonEmptyString(raw.id) ?? (fallbackId ? nonEmptyString(fallbackId) : null);
+  if (!id) return null;
+  const dir = nonEmptyString(raw.workspaceDirectory) ?? nonEmptyString(raw.directory);
+  return {
+    id,
+    name: nonEmptyString(raw.name),
+    title: nonEmptyString(raw.title),
+    projectId: nonEmptyString(raw.projectId),
+    workspaceDirectory: dir,
+    projectRootPath: nonEmptyString(raw.projectRootPath),
+    status: nonEmptyString(raw.status),
+    attention: nonEmptyString(raw.attention),
+    attentionReason: nonEmptyString(raw.attentionReason),
+    activityAt: nonEmptyString(raw.activityAt),
+    statusEnteredAt: nonEmptyString(raw.statusEnteredAt),
+    updatedAt: nonEmptyString(raw.updatedAt),
+    archivedAt: nonEmptyString(raw.archivedAt),
+    archivingAt: nonEmptyString(raw.archivingAt),
+    internal: typeof raw.internal === "boolean" ? raw.internal : undefined,
+    metadata: isRecord(raw.metadata) ? raw.metadata : null,
+  };
+}
+
+function hostAgentSnapshotToRaw(snap: HostAgentSnapshot): RawAgent {
+  return {
+    id: snap.id,
+    workspaceId: snap.workspaceId,
+    title: snap.title,
+    status: snap.status,
+    attention: snap.attention,
+    attentionReason: nonEmptyString(snap.raw.attentionReason) ?? snap.attention,
+    attentionTimestamp: nonEmptyString(snap.raw.attentionTimestamp),
+    pendingPermissions: snap.pendingPermissions,
+    pendingPermissionCount: snap.pendingPermissionCount,
+    lastError: snap.raw.lastError,
+    archivedAt: snap.archivedAt,
+    background: snap.background,
+    parentAgentId: snap.parentAgentId,
+    labels: snap.labels ?? null,
+    metadata: snap.metadata ?? null,
+    lastUserMessageAt: snap.lastUserMessageAt,
+    updatedAt: snap.updatedAt,
+    createdAt: snap.createdAt,
+  };
+}
+
+/** Hydrates one workspace via `PaseoHostGateway` (zero raw SDK probing). */
 export async function fetchPaseoWorkspaceById(
   paseo: unknown,
   workspaceId: string,
 ): Promise<RawWorkspace | "internal" | null> {
-  if (!isRecord(paseo) || !isRecord(paseo.workspaces) || typeof paseo.workspaces.ref !== "function") return null;
-  try {
-    const ref = (paseo.workspaces.ref as (id: string) => unknown)(workspaceId);
-    if (!isRecord(ref) || typeof ref.refresh !== "function") return null;
-    const refreshed = await withTimeout(Promise.resolve((ref.refresh as () => unknown)()), 1_500);
-    const raw = isRecord(refreshed)
-      ? refreshed
-      : typeof ref.current === "function"
-        ? (ref.current as () => unknown)()
-        : null;
-    if (!isRecord(raw)) return null;
-    if (raw.internal === true) return "internal";
-    const id = nonEmptyString(raw.id) ?? workspaceId;
-    const dir =
-      nonEmptyString(raw.workspaceDirectory)
-      ?? nonEmptyString(raw.directory)
-      ?? (typeof ref.directory === "string" && ref.directory.trim() ? ref.directory.trim() : null);
-    return {
-      ...(raw as unknown as RawWorkspace),
-      id,
-      ...(dir ? { workspaceDirectory: dir } : {}),
-    };
-  } catch {
-    return null;
-  }
+  const snap = await paseoHostGateway.hydrateWorkspace(paseo, workspaceId, {
+    strategy: "ref-first",
+    timeoutMs: 1_500,
+    includeDaemonFallback: false,
+  });
+  return hostWorkspaceSnapshotToRaw(snap);
 }
 
 export function fromDaemonSnapshot(snap: DaemonWorkspaceSnapshot): RawWorkspace | null {
@@ -61,77 +113,45 @@ export function fromDaemonSnapshot(snap: DaemonWorkspaceSnapshot): RawWorkspace 
   };
 }
 
+/** Hydrates one agent via `PaseoHostGateway.inspectAgent` (zero raw SDK probing). */
 export async function fetchPaseoAgentById(paseo: unknown, agentId: string): Promise<RawAgent | null> {
-  if (!isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.ref !== "function") return null;
-  try {
-    const ref = (paseo.agents.ref as (id: string) => unknown)(agentId);
-    if (!isRecord(ref)) return null;
-    const read = typeof ref.refresh === "function" ? ref.refresh : typeof ref.get === "function" ? ref.get : null;
-    if (!read) return null;
-    const raw = await withTimeout(Promise.resolve((read as () => unknown).call(ref)), 1_500);
-    if (!isRecord(raw)) return null;
-    const candidate = isRecord(raw.agent) ? raw.agent : raw;
-    const id = nonEmptyString(candidate.id) ?? agentId;
-    return { ...(candidate as unknown as RawAgent), id };
-  } catch {
-    return null;
-  }
+  const snap = await paseoHostGateway.inspectAgent(paseo, agentId, {
+    timeoutMs: 1_500,
+    fallbackToList: false,
+  });
+  return snap ? hostAgentSnapshotToRaw(snap) : null;
 }
 
+/** Lists workspaces via `PaseoHostGateway.listWorkspaces` (zero raw SDK probing). */
 export async function listPaseoWorkspaces(paseo: unknown): Promise<RawWorkspace[]> {
-  if (!isRecord(paseo) || !isRecord(paseo.workspaces) || typeof paseo.workspaces.list !== "function") return [];
-  try {
-    const result = (await withTimeout(
-      Promise.resolve((paseo.workspaces.list as (arg: unknown) => unknown)({ page: { limit: 200 } })),
-      4_000,
-    )) as { entries?: unknown[] } | null;
-    if (!Array.isArray(result?.entries)) return [];
-    const list: RawWorkspace[] = [];
-    for (const raw of result.entries) {
-      if (!isRecord(raw)) continue;
-      const id = nonEmptyString(raw.id);
-      if (!id || raw.internal === true) continue;
-      list.push(raw as unknown as RawWorkspace);
-    }
-    return list;
-  } catch {
-    return [];
+  const listed = await paseoHostGateway
+    .listWorkspaces(paseo, { pageLimit: 200, timeoutMs: 4_000 })
+    .catch(() => ({ workspaces: [], ok: false }));
+  const out: RawWorkspace[] = [];
+  for (const entry of listed.workspaces) {
+    const normalized = recordToRawWorkspace(entry);
+    if (normalized && normalized !== "internal") out.push(normalized);
   }
+  return out;
 }
 
+/** Lists non-archived agents via `PaseoHostGateway.listAgents` (zero raw SDK probing). */
 export async function listPaseoAgentsWithStatus(
   paseo: unknown,
   workspaceId?: string,
 ): Promise<{ ok: boolean; agents: RawAgent[] }> {
-  if (!isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.list !== "function") {
-    return { ok: false, agents: [] };
-  }
-  try {
-    const result = (await withTimeout(
-      Promise.resolve(
-        (paseo.agents.list as (arg: unknown) => unknown)({
-          filter: {
-            includeArchived: false,
-            ...(workspaceId ? { workspaceId } : {}),
-          },
-          page: { limit: 200 },
-        }),
-      ),
-      4_000,
-    )) as { entries?: unknown[] } | null;
-    if (!Array.isArray(result?.entries)) return { ok: false, agents: [] };
-    const list: RawAgent[] = [];
-    for (const rawEntry of result.entries) {
-      if (!isRecord(rawEntry)) continue;
-      const candidate = isRecord(rawEntry.agent) ? rawEntry.agent : rawEntry;
-      const id = nonEmptyString(candidate.id);
-      if (!id) continue;
-      list.push(candidate as unknown as RawAgent);
-    }
-    return { ok: true, agents: list };
-  } catch {
-    return { ok: false, agents: [] };
-  }
+  const listed = await paseoHostGateway
+    .listAgents(paseo, {
+      includeArchived: false,
+      ...(workspaceId ? { workspaceId } : {}),
+      pageLimit: 200,
+      timeoutMs: 4_000,
+    })
+    .catch(() => ({ agents: [], ok: false }));
+  return {
+    ok: listed.ok,
+    agents: listed.agents.map(hostAgentSnapshotToRaw),
+  };
 }
 
 export async function listPaseoAgents(paseo: unknown, workspaceId?: string): Promise<RawAgent[]> {

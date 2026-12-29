@@ -2,12 +2,12 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import {
   Image,
   PanResponder,
-  Platform,
   View,
   type GestureResponderEvent,
   type NativeTouchEvent,
 } from "react-native";
 import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN } from "../../shared/canvas/runtime-protocol";
+import { isWeb } from "../platform/capabilities";
 import { fitScale } from "./preview";
 
 export interface ImageStageHandle {
@@ -135,7 +135,7 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
       setNativeProps?: (props: Record<string, unknown>) => void;
     } | null;
     if (!node) return false;
-    if (Platform?.OS === "web" && node.style) {
+    if (isWeb() && node.style) {
       node.style.transform = `translate3d(${next.x}px, ${next.y}px, 0) scale(${next.scale})`;
       return true;
     }

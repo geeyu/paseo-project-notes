@@ -58,6 +58,11 @@ import {
   waiting,
   type DeferredRuntimeContext,
 } from "./ledger-mirror";
+import {
+  applyDeferredEvent,
+  transitionStoredMessage,
+  type DeferredSendClaimSnapshot,
+} from "./state-machine";
 
 export interface DeliverySchedulerHooks {
   ensureHostQueueSubscription(api: DeferredPaseo, agentId: string): void;
@@ -216,10 +221,13 @@ export class DeferredDelivery {
     this.ctx.sendingIds.add(message.messageId);
     try {
       await this.ctx.changeLedger((store) => {
-        const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
-        if (!entry || entry.held || entry.hostQueued) return;
-        entry.firstAttemptAt ??= at;
-        entry.lastAttemptAt = at;
+        const entry = transitionStoredMessage(
+          store,
+          message.messageId,
+          { type: "record_attempt", at },
+          (candidate) => !candidate.held && !candidate.hostQueued,
+        );
+        if (!entry) return;
         if (!store.sends.some((send) => send.messageId === entry.sendId)) store.sends.push({ agentId: entry.agentId, messageId: entry.sendId, recordedAt: at });
       });
       const result = await enqueueToHostQueue(api, message.agentId, message.text, message.sendId, SEND_TIMEOUT_MS);
@@ -231,8 +239,7 @@ export class DeferredDelivery {
         });
       } else {
         await this.ctx.changeLedger((store) => {
-          const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
-          if (entry && !entry.held) entry.hostQueued = true;
+          transitionStoredMessage(store, message.messageId, { type: "mark_host_queued" }, (candidate) => !candidate.held);
         });
         this.hooks.ensureHostQueueSubscription(api, message.agentId);
       }
@@ -241,8 +248,11 @@ export class DeferredDelivery {
       if (requestOutcome(error)) {
         this.ctx.log("native queue handoff outcome unknown; held for the user", { agentId: message.agentId, messageId: message.messageId });
         await this.ctx.changeLedger((store) => {
-          const entry = store.messages.find((candidate) => candidate.messageId === message.messageId);
-          if (entry) Object.assign(entry, { held: NOTES.unknown, heldAt: this.ctx.now(), outcome: "unknown" });
+          transitionStoredMessage(store, message.messageId, {
+            type: "hold_unknown",
+            note: NOTES.unknown,
+            at: this.ctx.now(),
+          });
         });
       } else {
         this.ctx.log("native queue handoff fell back to plugin queue", { agentId: message.agentId, messageId: message.messageId, error: errorText(error) });
@@ -368,10 +378,14 @@ export class DeferredDelivery {
       const stopped = (error as { pluginStopped?: unknown } | null)?.pluginStopped === true;
       this.ctx.log(unknown ? "send outcome unknown; held for the user" : "send failed; held for the user", { agentId, messageId, error: errorText(error) });
       await this.ctx.changeLedger((store) => {
-        const entry = store.messages.find((candidate) => candidate.messageId === messageId);
-        if (!entry) return;
-        Object.assign(entry, { held: unknown ? NOTES.unknown : stopped ? NOTES.stopped : NOTES.failed(failureText(error)), heldAt: this.ctx.now(), sendingAt: null, outcome: unknown ? "unknown" : "failed" });
-        if (stopped) Object.assign(entry, { outcome: null, firstAttemptAt: null, lastAttemptAt: null });
+        const at = this.ctx.now();
+        if (stopped) {
+          transitionStoredMessage(store, messageId, { type: "hold_stopped", note: NOTES.stopped, at });
+        } else if (unknown) {
+          transitionStoredMessage(store, messageId, { type: "hold_unknown", note: NOTES.unknown, at, clearSending: true });
+        } else {
+          transitionStoredMessage(store, messageId, { type: "hold_failed", note: NOTES.failed(failureText(error)), at, clearSending: true });
+        }
       });
       this.hooks.schedule(this.ctx.pollMs);
       const view = await viewMessageById(this.ctx, messageId);
@@ -390,10 +404,12 @@ export class DeferredDelivery {
     if (!head || head.nextAt > this.ctx.now()) return;
     if (head.direct) {
       await this.ctx.changeLedger((store) => {
-        const message = store.messages.find((entry) => entry.messageId === head.messageId);
-        if (message && message.direct && !message.held && !this.ctx.sendingIds.has(message.messageId)) {
-          Object.assign(message, { held: NOTES.unknown, heldAt: this.ctx.now(), sendingAt: null, outcome: "unknown" });
-        }
+        transitionStoredMessage(
+          store,
+          head.messageId,
+          { type: "hold_unknown", note: NOTES.unknown, at: this.ctx.now(), clearSending: true },
+          (message) => message.direct && !message.held && !this.ctx.sendingIds.has(message.messageId),
+        );
       });
       return;
     }
@@ -405,8 +421,12 @@ export class DeferredDelivery {
       if (failures >= MAX_LOCK_ERRORS) {
         this.lockErrors.delete(agentId);
         await this.ctx.changeLedger((store) => {
-          const message = store.messages.find((entry) => entry.messageId === head.messageId);
-          if (message && !message.held) Object.assign(message, { held: NOTES.lockHeld, heldAt: this.ctx.now() });
+          transitionStoredMessage(
+            store,
+            head.messageId,
+            { type: "hold_reason", note: NOTES.lockHeld, at: this.ctx.now() },
+            (message) => !message.held,
+          );
         });
       }
       return;
@@ -420,7 +440,7 @@ export class DeferredDelivery {
     };
     if (this.ctx.isStopped()) return void releaseLock();
     let claimed: DeferredMessage | null = null;
-    let undo: Pick<DeferredMessage, "sendingAt" | "firstAttemptAt" | "lastAttemptAt"> | null = null;
+    let undo: DeferredSendClaimSnapshot | null = null;
     try {
       const agent = await snapshotAgent(paseo, agentId);
       if (!agent || agent.archivedAt) return void (await settleAgentMessages(this.ctx, agentId, "discarded"));
@@ -442,25 +462,36 @@ export class DeferredDelivery {
       }
       const claimedAt = this.ctx.now();
       claimed = await this.ctx.changeLedger((store) => {
-        const message = store.messages.find((entry) => entry.messageId === head.messageId);
+        const index = store.messages.findIndex((entry) => entry.messageId === head.messageId);
+        const message = index >= 0 ? store.messages[index]! : null;
         if (!message || message.held || message.direct || message.hostQueued || waiting(message, claimedAt)) return null;
         if (message.sendingAt === null && current !== message.baseline) {
           if (own !== true) {
-            for (const other of store.messages) {
+            const heldAt = this.ctx.now();
+            for (let i = 0; i < store.messages.length; i++) {
+              const other = store.messages[i]!;
               if (other.agentId !== agentId || other.held || other.direct || other.hostQueued || other.sendingAt !== null || other.baseline === current || waiting(other, claimedAt)) continue;
               const scheduled = other.notBefore !== undefined;
-              Object.assign(other, { held: own === false ? (scheduled ? NOTES.movedOnScheduled : NOTES.movedOn) : scheduled ? NOTES.unsureScheduled : NOTES.unsure, heldAt: this.ctx.now() });
+              const reason = own === false
+                ? (scheduled ? NOTES.movedOnScheduled : NOTES.movedOn)
+                : (scheduled ? NOTES.unsureScheduled : NOTES.unsure);
+              store.messages[i] = applyDeferredEvent(other, { type: "hold_reason", note: reason, at: heldAt });
             }
             return null;
           }
-          for (const other of store.messages) if (other.agentId === agentId && !other.held && !other.direct && other.sendingAt === null) other.baseline = current;
+          for (let i = 0; i < store.messages.length; i++) {
+            const other = store.messages[i]!;
+            if (other.agentId === agentId && !other.held && !other.direct && other.sendingAt === null) {
+              store.messages[i] = applyDeferredEvent(other, { type: "advance_baseline", baseline: current });
+            }
+          }
         }
-        undo = { sendingAt: message.sendingAt, firstAttemptAt: message.firstAttemptAt, lastAttemptAt: message.lastAttemptAt };
-        if (message.sendingAt === null) message.sendingAt = claimedAt;
-        message.firstAttemptAt ??= claimedAt;
-        message.lastAttemptAt = claimedAt;
-        if (!store.sends.some((send) => send.messageId === message.sendId)) store.sends.push({ agentId, messageId: message.sendId, recordedAt: this.ctx.now() });
-        return { ...message };
+        const latest = store.messages[index]!;
+        undo = { sendingAt: latest.sendingAt, firstAttemptAt: latest.firstAttemptAt, lastAttemptAt: latest.lastAttemptAt };
+        const next = applyDeferredEvent(latest, { type: "claim_send", at: claimedAt });
+        store.messages[index] = next;
+        if (!store.sends.some((send) => send.messageId === next.sendId)) store.sends.push({ agentId, messageId: next.sendId, recordedAt: this.ctx.now() });
+        return { ...next };
       });
       if (!claimed) return;
       lock.record(claimed.sendId);
@@ -469,8 +500,7 @@ export class DeferredDelivery {
         const { messageId } = claimed;
         const before = undo;
         if (before) await this.ctx.changeLedger((store) => {
-          const message = store.messages.find((entry) => entry.messageId === messageId);
-          if (message) Object.assign(message, before);
+          transitionStoredMessage(store, messageId, { type: "clear_sending", restore: before });
         });
         return;
       }
@@ -491,19 +521,19 @@ export class DeferredDelivery {
         const messageId = claimed.messageId;
         this.ctx.log("delivery outcome unknown; held for the user", { agentId, messageId });
         await this.ctx.changeLedger((store) => {
-          const message = store.messages.find((entry) => entry.messageId === messageId);
-          if (message) Object.assign(message, { held: NOTES.unknown, heldAt: this.ctx.now(), outcome: "unknown" });
+          transitionStoredMessage(store, messageId, { type: "hold_unknown", note: NOTES.unknown, at: this.ctx.now() });
         });
         return;
       }
       if (!claimed) return void this.ctx.log("could not read the agent; will retry", error);
       const messageId = claimed.messageId;
       await this.ctx.changeLedger((store) => {
-        const message = store.messages.find((entry) => entry.messageId === messageId);
-        if (!message) return;
-        message.attempts += 1;
-        if (message.attempts >= MAX_ATTEMPTS) Object.assign(message, { held: NOTES.failedRepeatedly(failureText(error)), heldAt: this.ctx.now(), outcome: "failed" });
-        else message.nextAt = this.ctx.now() + Math.min(60_000, 1_000 * 2 ** message.attempts);
+        transitionStoredMessage(store, messageId, {
+          type: "retry_backoff",
+          at: this.ctx.now(),
+          maxAttempts: MAX_ATTEMPTS,
+          failureNote: NOTES.failedRepeatedly(failureText(error)),
+        });
       });
       this.ctx.log("send failed; will retry", error);
     } finally {

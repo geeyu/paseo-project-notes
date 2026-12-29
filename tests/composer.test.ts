@@ -6,6 +6,7 @@ import type { PaseoApi } from "../client/paseo-types";
 import { interpolateTemplate, quickNoteFields, templateVariables, composerAttachmentsRpc } from "../shared/composer";
 import { checkPromptSend } from "../client/composer-send";
 import { BoardStore } from "../server/store";
+import { PromptStore } from "../server/prompt-store";
 import { ProjectDirectory } from "../server/dashboard";
 import { ComposerLibrary } from "../server/composer";
 
@@ -81,24 +82,40 @@ describe("safe prompt delivery", () => {
 });
 
 describe("composer library", () => {
-  let directory = "", store: BoardStore, projects: ProjectDirectory, library: ComposerLibrary;
+  let directory = "", store: BoardStore, promptStore: PromptStore, projects: ProjectDirectory, library: ComposerLibrary;
   const paseo = { projects: { list: async () => ({ projects: [{ projectId: "p1", projectDisplayName: "示例项目", projectRootPath: "/example/project" }] }), subscribe: () => () => {} } } as unknown as PaseoApi;
-  const fields = { kind: "prompt" as const, title: "发布检查", body: "检查 {{项目}}", status: "todo" as const, priority: "normal" as const, pinned: false };
-  beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), "notes-composer-")); store = new BoardStore(directory); projects = new ProjectDirectory(); library = new ComposerLibrary(store, projects); });
+  const promptFields = { title: "发布检查", body: "检查 {{项目}}", tags: [] as string[], pinned: false };
+  const taskFields = { kind: "task" as const, title: "发布任务", body: "检查 {{项目}}", status: "todo" as const, priority: "normal" as const, pinned: false };
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "notes-composer-"));
+    store = new BoardStore(directory);
+    promptStore = new PromptStore(directory);
+    projects = new ProjectDirectory();
+    library = new ComposerLibrary(store, projects, promptStore);
+  });
   afterEach(async () => { projects.stop(); await rm(directory, { recursive: true, force: true }); });
   it("searches current note content and project names while hiding trash", async () => {
-    const created = await store.write({ projectId: "p1", requestId: "create-first", operation: { type: "create", fields } });
-    const first = await library.search(paseo, "示例", true);
-    expect(first.items.map(item => item.title)).toEqual(["发布检查"]);
-    await store.write({ projectId: "p1", requestId: "edit-first", operation: { type: "update", id: created.itemId, expectedRevision: 1, fields: { body: "核对回归" } } });
+    const createdTask = await store.write({ projectId: "p1", requestId: "create-task-first", operation: { type: "create", fields: taskFields } });
+    const createdPrompt = await promptStore.write({ requestId: "create-prompt-first", operation: { type: "create", fields: promptFields } });
+    const byProject = await library.search(paseo, "示例", false);
+    expect(byProject.items.map(item => item.title)).toEqual(["发布任务"]);
+    expect((await library.search(paseo, "{{项目}}", true)).items.map(item => item.title)).toEqual(["发布检查"]);
+
+    await promptStore.write({ requestId: "edit-prompt-first", operation: { type: "update", id: createdPrompt.promptId, expectedRevision: 1, fields: { body: "核对回归" } } });
     expect((await library.search(paseo, "{{项目}}", true)).items).toEqual([]);
     expect((await library.search(paseo, "回归", true)).items).toHaveLength(1);
-    await store.write({ projectId: "p1", requestId: "delete-first", operation: { type: "delete", id: created.itemId, expectedRevision: 2 } });
+    await promptStore.write({ requestId: "delete-prompt-first", operation: { type: "delete", id: createdPrompt.promptId, expectedRevision: 2 } });
     expect((await library.search(paseo, "", true)).items).toEqual([]);
+
+    await store.write({ projectId: "p1", requestId: "edit-task-first", operation: { type: "update", id: createdTask.itemId, expectedRevision: 1, fields: { body: "核对回归" } } });
+    expect((await library.search(paseo, "{{项目}}", false)).items).toEqual([]);
+    expect((await library.search(paseo, "回归", false)).items).toHaveLength(1);
+    await store.write({ projectId: "p1", requestId: "delete-task-first", operation: { type: "delete", id: createdTask.itemId, expectedRevision: 2 } });
+    expect((await library.search(paseo, "", false)).items).toEqual([]);
   });
   it("returns host-valid draft attachments for all note kinds, with provenance and template hints", async () => {
-    await store.write({ projectId: "p1", requestId: "create-prompt", operation: { type: "create", fields } });
-    await store.write({ projectId: "p1", requestId: "create-idea", operation: { type: "create", fields: { ...fields, kind: "idea", title: "随手想法", body: "稍后处理" } } });
+    await promptStore.write({ requestId: "create-prompt", operation: { type: "create", fields: promptFields } });
+    await store.write({ projectId: "p1", requestId: "create-idea", operation: { type: "create", fields: { ...taskFields, kind: "idea", title: "随手想法", body: "稍后处理" } } });
     const payload = composerAttachmentsRpc.output.parse(await library.attachments(paseo, ""));
     expect(payload.items).toHaveLength(2);
     expect(payload.items.every(item => item.text.startsWith("来源：记录 #") && item.url.startsWith("paseo-notes://note/"))).toBe(true);
@@ -106,7 +123,9 @@ describe("composer library", () => {
     expect((await library.search(paseo, "", true)).items).toHaveLength(1);
   });
   it("caps large result sets and gives pinned prompts priority", async () => {
-    for (let i = 0; i < 42; i++) await store.write({ projectId: "p1", requestId: `create-note-${i}`, operation: { type: "create", fields: { ...fields, title: `提示词 ${i}`, pinned: i === 0 } } });
+    for (let i = 0; i < 42; i++) {
+      await promptStore.write({ requestId: `create-note-${i}`, operation: { type: "create", fields: { ...promptFields, title: `提示词 ${i}`, pinned: i === 0 } } });
+    }
     const found = await library.search(paseo, "", true);
     expect(found.items).toHaveLength(40);
     expect(found.truncated).toBe(true);
@@ -114,17 +133,19 @@ describe("composer library", () => {
   });
 
   it("returns immediately without blocking on slow project listing for inbox prompts or stale-while-revalidate caches", async () => {
-    await store.write({ projectId: "__inbox__", requestId: "inbox-prompt-1", operation: { type: "create", fields: { ...fields, title: "随手指令" } } });
+    await promptStore.write({ requestId: "global-prompt-1", operation: { type: "create", fields: { ...promptFields, title: "随手指令" } } });
+    await store.write({ projectId: "__inbox__", requestId: "inbox-task-1", operation: { type: "create", fields: { ...taskFields, status: "inbox", title: "随手记录" } } });
     const hangingPaseo = { projects: { list: vi.fn(() => new Promise(() => {})), subscribe: () => () => {} } } as unknown as PaseoApi;
-    const inboxOnly = await library.search(hangingPaseo, "", true);
-    expect(inboxOnly.items.map(item => item.title)).toEqual(["随手指令"]);
-    expect(inboxOnly.items[0]!.projectName).toBe("未归属项目");
+    const promptOnly = await library.search(hangingPaseo, "", true);
+    expect(promptOnly.items.map(item => item.title)).toEqual(["随手指令"]);
+    const inboxAndPrompt = await library.search(hangingPaseo, "", false);
+    expect(inboxAndPrompt.items.find(item => item.title === "随手记录")?.projectName).toBe("未归属项目");
 
     // Once project names have been cached once, an invalidation refreshes in the background without stalling search.
-    await store.write({ projectId: "p1", requestId: "proj-prompt-1", operation: { type: "create", fields: { ...fields, title: "项目指令" } } });
-    await library.search(paseo, "", true);
+    await store.write({ projectId: "p1", requestId: "proj-task-1", operation: { type: "create", fields: { ...taskFields, title: "项目任务" } } });
+    await library.search(paseo, "", false);
     projects.invalidate();
-    const fastStale = await library.search(hangingPaseo, "", true);
-    expect(fastStale.items.map(item => item.title)).toContain("项目指令");
+    const fastStale = await library.search(hangingPaseo, "", false);
+    expect(fastStale.items.map(item => item.title)).toContain("项目任务");
   });
 });

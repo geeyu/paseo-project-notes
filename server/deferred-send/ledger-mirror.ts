@@ -1,4 +1,3 @@
-import { basename, dirname } from "node:path";
 import type { SendTarget } from "../../shared/send-plan";
 import { addDefaults, t, type Params } from "../../shared/i18n";
 import { kitDeferredServer } from "../../shared/locales/kit/zh-CN.json";
@@ -17,7 +16,7 @@ import {
 } from "../deferred-ledger";
 import type { AgentLockPool } from "../deferred-lock";
 import { OutcomeUnknown, READ_TIMEOUT_MS, errorText, within } from "../deferred-timeline";
-import { openUnifiedDb, writeStateDocument } from "../unified-db";
+import { transitionStoredMessage } from "./state-machine";
 
 addDefaults({ kitDeferredServer });
 
@@ -140,19 +139,6 @@ const STATUSES: readonly SendTarget["status"][] = ["initializing", "idle", "runn
 
 export const answerFor = (view: DeferredView): "sent" | "sending" | "held" | "existing" =>
   view.state === "sent" ? "sent" : view.state === "sending" ? "sending" : view.state === "held" ? "held" : "existing";
-
-/** Best-effort mirror of the JSON deferred-send ledger into the unified SQLite WAL database. */
-export function mirrorLedgerToUnifiedDb(ledgerFile: string, store: DeferredStore): void {
-  try {
-    const rootDir = dirname(ledgerFile);
-    const base = basename(ledgerFile);
-    const namespace = base === "deferred-send.json" ? "deferred_send" : `deferred_send:${base}`;
-    const db = openUnifiedDb(rootDir);
-    writeStateDocument(db, namespace, store);
-  } catch {
-    /* Mirroring to unified SQLite WAL is best-effort and must never fail an already-committed ledger write. */
-  }
-}
 
 export async function snapshotAgent(
   paseo: DeferredPaseo,
@@ -321,9 +307,17 @@ export async function evaluateDeliveryGuard(
   await ctx.changeLedger((store) => {
     const message = store.messages.find((entry) => entry.messageId === head.messageId);
     if (!message || message.held || message.direct || ctx.sendingIds.has(message.messageId)) return;
-    if ("unknown" in found) Object.assign(message, { held: NOTES.guardHeld(found.unknown), heldAt: ctx.now() });
-    else if (message.lastAttemptAt !== null) settleMessage(ctx, store, message, "maybe-sent", NOTES.refusedAfterTry(found.reason));
-    else settleMessage(ctx, store, message, "discarded", NOTES.refused(found.reason));
+    if ("unknown" in found) {
+      transitionStoredMessage(store, head.messageId, {
+        type: "hold_guard",
+        note: NOTES.guardHeld(found.unknown),
+        at: ctx.now(),
+      });
+    } else if (message.lastAttemptAt !== null) {
+      settleMessage(ctx, store, message, "maybe-sent", NOTES.refusedAfterTry(found.reason));
+    } else {
+      settleMessage(ctx, store, message, "discarded", NOTES.refused(found.reason));
+    }
   });
   return false;
 }

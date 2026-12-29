@@ -10,7 +10,6 @@ import {
 } from "../deferred-host-queue";
 import {
   DAY,
-  MAX_PRIOR_IDS,
   type DeferredPaseo,
   type DeferredReceipt,
   type DeferredView,
@@ -45,6 +44,7 @@ import {
   waitsFrom,
   type DeferredRuntimeContext,
 } from "./ledger-mirror";
+import { transitionStoredMessage } from "./state-machine";
 
 /** One-shot timer that segments delays beyond Node's 32-bit `setTimeout` limit, with `unref()` and `cancel()`. */
 function scheduleSegmentedTimer(atMs: number, cb: () => void): { cancel: () => void } {
@@ -274,19 +274,30 @@ export class DeferredWatcher {
         : null;
       if (wait) {
         await this.ctx.changeLedger((store) => {
-          const current = store.messages.find((entry) => entry.messageId === messageId);
-          if (current?.held && !this.ctx.sendingIds.has(messageId)) Object.assign(current, { held: wait, heldAt: this.ctx.now() });
+          transitionStoredMessage(
+            store,
+            messageId,
+            { type: "hold_reason", note: wait, at: this.ctx.now() },
+            (current) => Boolean(current.held) && !this.ctx.sendingIds.has(messageId),
+          );
         });
         return viewMessageById(this.ctx, messageId);
       }
       sendId = randomUUID();
     }
     await this.ctx.changeLedger((store) => {
-      const current = store.messages.find((entry) => entry.messageId === messageId);
-      if (!current || this.ctx.sendingIds.has(messageId)) return;
-      const fresh = sendId !== current.sendId ? { sendId, priorIds: [...current.priorIds, current.sendId].slice(-MAX_PRIOR_IDS) } : {};
-      Object.assign(current, { held: null, heldAt: null, attempts: 0, nextAt: 0, sendingAt: null, baseline: agent.lastUserMessageAt ?? null, direct: false, outcome: null, ...fresh });
-      if (options.now && current.notBefore !== undefined) current.notBefore = this.ctx.now();
+      transitionStoredMessage(
+        store,
+        messageId,
+        {
+          type: "resume",
+          at: this.ctx.now(),
+          baseline: agent.lastUserMessageAt ?? null,
+          nextSendId: sendId,
+          immediate: options.now === true,
+        },
+        () => !this.ctx.sendingIds.has(messageId),
+      );
     });
     if (!busy(agent) && (options.now || !waiting(message, this.ctx.now()))) {
       await briefly(this.deliverAgent(message.agentId), Math.min(this.ctx.answerWaitMs, Math.max(0, deadline - Date.now())));

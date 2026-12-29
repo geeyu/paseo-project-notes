@@ -183,7 +183,16 @@ describe("compiled share runtime & language toggles", () => {
 
   it("keeps every share-runtime TypeScript source file free of setInterval", async () => {
     const dir = path.resolve(import.meta.dirname, "../client/canvas/share-runtime");
-    for (const file of ["index.ts", "markdown.ts", "lightbox.ts", "palette.ts"]) {
+    for (const file of [
+      "index.ts",
+      "router.ts",
+      "deck-stage.ts",
+      "demo-controller.ts",
+      "spatial-controller.ts",
+      "markdown.ts",
+      "lightbox.ts",
+      "palette.ts",
+    ]) {
       const src = await readFile(path.join(dir, file), "utf8");
       expect(src, `${file} must not use setInterval`).not.toContain("setInterval");
     }

@@ -1,30 +1,22 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
-import type {
-  Anchor,
-  Comment,
-  CommentStatus,
-  DesignBaseline,
-  DesignDecision,
-  DesignRevisionSnapshot,
-  DesignWorkflowFile,
-} from "../../shared/canvas/design";
-import type { ArtboardView, DesignView, RunDesignGateOutput } from "../../shared/canvas/rpc";
+import type { DesignWorkflowFile } from "../../shared/canvas/design";
+import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
+import { deriveWorkflowMenuFlags } from "../../shared/canvas/workflow-presenter";
+import { elevationStyle, fontSize, radius, SingleLineText, space } from "../kit";
+import { useCanvasSession, useCanvasUi } from "./canvas-context";
 import {
-  MOBILE_FONT as font,
   MobileCommentDialog,
   MobileCommentDraftOverlay,
   MobileConfirmDialog,
   MobileGateResultDialog,
   MobileHistoryDialog,
   MobilePendingCommentsSheet,
-  type ConfirmKind,
 } from "./mobile-dialogs";
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
 import type { MobileCanvasMode } from "./mobile-overview";
 import type { ViewMode } from "./mobile-page-canvas";
-import { WEB_NOWRAP_TEXT } from "./shared-views";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -66,11 +58,29 @@ export interface BuildMobileMoreActionsParams {
 
 /** Builds the categorized mobile overflow menu (View / Review / Manage). */
 export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): MobileMoreAction[] {
-  const { t, mode, activeBoard, viewMode, grayscale, motionSlow, motionReduced, gateBusy, gateResult, hasManifest, isReadOnly, workflow, starter, actionBusy, publishing, refreshing } = params;
+  const {
+    t,
+    mode,
+    activeBoard,
+    viewMode,
+    grayscale,
+    motionSlow,
+    motionReduced,
+    gateBusy,
+    gateResult,
+    hasManifest,
+    isReadOnly,
+    workflow,
+    starter,
+    actionBusy,
+    publishing,
+    refreshing,
+  } = params;
   const actions: MobileMoreAction[] = [];
   const sectionView = t("mobileSectionView");
   const sectionReview = t("mobileSectionReview");
   const sectionManage = t("mobileSectionManage");
+  const flags = deriveWorkflowMenuFlags({ workflow: workflow ?? null, isReadOnly, starter });
 
   const isInteractiveArtboard = mode?.kind === "artboard" && activeBoard?.kind !== "image";
 
@@ -128,7 +138,7 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
     key: "run-gate",
     section: sectionReview,
     label: gateBusy ? t("gateRunning") : gateResult ? t("gateViewResult") : t("desktopGateShort"),
-    hint: gateResult ? (gateResult.summary || t("gateCleanSummary")) : undefined,
+    hint: gateResult ? gateResult.summary || t("gateCleanSummary") : undefined,
     icon: gateResult ? "FileCheck2" : "ShieldCheck",
     disabled: gateBusy || !hasManifest,
     onPress: gateResult ? params.onOpenGateResult : params.onRunGate,
@@ -140,7 +150,7 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
     icon: "History",
     onPress: params.onOpenHistory,
   });
-  if (!isReadOnly && workflow?.state === "drafting" && starter) {
+  if (flags.showConfirmDesignInMenu) {
     actions.push({
       key: "confirm-design",
       section: sectionReview,
@@ -150,7 +160,7 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
       onPress: params.onConfirmApprove,
     });
   }
-  if (!isReadOnly && (workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")) {
+  if (flags.showStartRevision) {
     actions.push({
       key: "start-revision",
       section: sectionReview,
@@ -160,7 +170,7 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
       onPress: params.onStartRevision,
     });
   }
-  if (!isReadOnly && workflow?.state === "revising") {
+  if (flags.showDiscardRevision) {
     actions.push({
       key: "discard-revision",
       section: sectionReview,
@@ -194,10 +204,22 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
     });
   }
   if (params.onSwitchDesign) {
-    actions.push({ key: "switch-design", section: sectionManage, label: t("menuSwitchDesign"), icon: "Layers", onPress: params.onSwitchDesign });
+    actions.push({
+      key: "switch-design",
+      section: sectionManage,
+      label: t("menuSwitchDesign"),
+      icon: "Layers",
+      onPress: params.onSwitchDesign,
+    });
   }
   if (params.onRenameDesign) {
-    actions.push({ key: "rename-design", section: sectionManage, label: t("renameDesign"), icon: "Pencil", onPress: params.onRenameDesign });
+    actions.push({
+      key: "rename-design",
+      section: sectionManage,
+      label: t("renameDesign"),
+      icon: "Pencil",
+      onPress: params.onRenameDesign,
+    });
   }
   actions.push({
     key: "refresh",
@@ -208,7 +230,13 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
     onPress: params.onRefresh,
   });
   if (params.onOpenLibrary) {
-    actions.push({ key: "library", section: sectionManage, label: t("menuOpenLibrary"), icon: "Library", onPress: params.onOpenLibrary });
+    actions.push({
+      key: "library",
+      section: sectionManage,
+      label: t("menuOpenLibrary"),
+      icon: "Library",
+      onPress: params.onOpenLibrary,
+    });
   }
   return actions;
 }
@@ -254,9 +282,9 @@ export function MobileImmersivePill({
       }}
     >
       {pagePosition ? (
-        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foregroundMuted, fontSize: font.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+        <SingleLineText style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
           {pagePosition}
-        </Text>
+        </SingleLineText>
       ) : null}
       <Pressable
         accessibilityRole="button"
@@ -266,16 +294,16 @@ export function MobileImmersivePill({
         style={({ pressed }) => ({
           flexShrink: 0,
           minHeight: 32,
-          paddingHorizontal: 8,
+          paddingHorizontal: space.sm,
           borderRadius: 14,
           backgroundColor: pressed ? colors.surface2 : colors.surface0,
           alignItems: "center",
           justifyContent: "center",
         })}
       >
-        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: font.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+        <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
           {zoomLabel}
-        </Text>
+        </SingleLineText>
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -290,14 +318,14 @@ export function MobileImmersivePill({
           backgroundColor: colors.accent,
           flexDirection: "row",
           alignItems: "center",
-          gap: 4,
+          gap: space.xs,
           opacity: pressed ? 0.8 : 1,
         })}
       >
         <Icon name="Minimize2" size={13} color={colors.accentForeground} />
-        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: font.meta, fontWeight: "600" }}>
+        <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.meta, fontWeight: "600" }}>
           {t("mobileImmersiveExit")}
-        </Text>
+        </SingleLineText>
       </Pressable>
     </View>
   );
@@ -317,230 +345,178 @@ export function MobileInlineNotice({
   if (!notice) return null;
   const { colors } = theme;
   return (
-    <View style={{ pointerEvents: "box-none", position: "absolute", left: 12, right: 12, bottom: 96, zIndex: 90, elevation: 12 }}>
+    <View style={{ pointerEvents: "box-none", position: "absolute", left: space.md, right: space.md, bottom: 96, zIndex: 90 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("inlineNotice")}
         onPress={onDismiss}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 10,
-          paddingHorizontal: 12,
-          paddingVertical: 10,
-          borderRadius: 10,
-          borderWidth: 1,
-          borderColor:
-            notice.variant === "error"
-              ? colors.statusDanger
-              : notice.variant === "warning"
-                ? colors.statusWarning
-                : colors.statusSuccess,
-          backgroundColor: colors.surface2,
-          shadowColor: "#000",
-          shadowOpacity: 0.18,
-          shadowRadius: 8,
-          shadowOffset: { width: 0, height: 2 },
-        }}
+        style={[
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: space.md,
+            paddingVertical: 10,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor:
+              notice.variant === "error"
+                ? colors.statusDanger
+                : notice.variant === "warning"
+                  ? colors.statusWarning
+                  : colors.statusSuccess,
+            backgroundColor: colors.surface2,
+          },
+          elevationStyle("md", theme),
+        ]}
       >
-        <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: font.small, fontWeight: "600" }}>
+        <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
           {notice.message}
         </Text>
-        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foregroundMuted, fontSize: font.meta }}>
-          {t("close")}
-        </Text>
+        <SingleLineText style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("close")}</SingleLineText>
       </Pressable>
     </View>
   );
 }
 
-export interface MobileCanvasOverlaysProps {
-  theme: PluginTheme;
-  t: Translate;
-  showChrome: boolean;
-  current: DesignView | null;
-  mode: MobileCanvasMode | null;
-  openDecisionCount: number;
-  drawerOpen: boolean;
-  menuOpen: boolean;
-  moreActions: MobileMoreAction[];
-  historyOpen: boolean;
-  historyWorkflow: DesignWorkflowFile | undefined;
-  historyComments: readonly Comment[];
-  historyRevisions: readonly DesignRevisionSnapshot[];
-  viewingVersion: string | null;
-  confirm: ConfirmKind | null;
-  workflow: DesignWorkflowFile | undefined;
-  activeBaseline: string | null;
-  activeBaselineRecord: DesignBaseline | null;
-  confirmVersion: string;
-  blocking: DesignDecision[];
-  confirmBusy: boolean;
-  confirmError: string | null;
-  draft: { text: string; anchor: Anchor; canExpand?: boolean; canShrink?: boolean } | null;
-  savingDraft: boolean;
-  draftError: string | null;
-  openComment: Comment | null;
-  isReadOnly: boolean;
-  commentBusy: boolean;
-  commentError: string | null;
-  gateOpen: boolean;
-  gateResult: RunDesignGateOutput | null;
-  artboards: ArtboardView[];
-  gateBusy: boolean;
-  commentsOpen: boolean;
-  pendingComments: Comment[];
-  activeBoard: ArtboardView | null;
-  openTotal: number;
-  agentId: string | null;
-  sendDisabledReason: string | null;
-  sendingComments: boolean;
-  commentsError: string | null;
-  onCloseDrawer(): void;
-  onSelectOverview(): void;
-  onSelectArtboard(id: string): void;
-  onSelectReport(id: string): void;
-  onCloseMenu(): void;
-  onSelectVersion(version: string | null): void;
-  onCloseHistory(): void;
-  onCloseConfirm(): void;
-  onCancelConfirm(): void;
-  onResolveDecisions(): void;
-  onConfirmAction(kind: ConfirmKind): void;
-  onPickStep(delta: 1 | -1): void;
-  onCloseDraft(): void;
-  onCancelDraft(): void;
-  onChangeDraftText(text: string): void;
-  onSubmitDraft(): void;
-  onUpdateComment(id: string, patch: { body?: string; status?: CommentStatus }): Promise<boolean>;
-  onDeleteComment(id: string): Promise<void>;
-  onCloseComment(): void;
-  onRerunGate(): void;
-  onAttachGateReport?(): void;
-  onOpenGateReport(reportId: string): void;
-  onCloseGate(): void;
-  onCloseComments(): void;
-  onLocateComment(comment: Comment): void;
-  onAddAnotherComment(): void;
-  onSendPendingComments(): void;
-}
+/** Zero-prop mobile overlay orchestrator reading state and callbacks directly from CanvasSessionContext & CanvasUiContext. */
+export function MobileCanvasOverlays() {
+  const session = useCanvasSession();
+  const uiCtx = useCanvasUi();
+  const ui = uiCtx.mobile!;
+  const {
+    theme,
+    t,
+    displayedView: current,
+    workflow,
+    activeBaseline,
+    activeBaselineRecord,
+    workingVersion,
+    openDecisionCount,
+    blockingDecisions,
+    isReadOnly,
+    artboards,
+    pendingComments,
+    agentId,
+    sendDisabledReason,
+    gateBusy,
+    gateResult,
+  } = session;
 
-export function MobileCanvasOverlays(props: MobileCanvasOverlaysProps) {
-  const { theme, t } = props;
   return (
     <>
-      {props.showChrome && props.current ? (
+      {ui.showChrome && current ? (
         <>
           <MobileNavDrawer
-            open={props.drawerOpen}
+            open={ui.drawerOpen}
             theme={theme}
             t={t}
-            view={props.current}
-            active={props.mode}
-            openDecisions={props.openDecisionCount}
-            onClose={props.onCloseDrawer}
-            onSelectOverview={props.onSelectOverview}
-            onSelectArtboard={props.onSelectArtboard}
-            onSelectReport={props.onSelectReport}
+            view={current}
+            active={ui.mode}
+            openDecisions={openDecisionCount}
+            onClose={ui.onCloseDrawer}
+            onSelectOverview={ui.onSelectOverview}
+            onSelectArtboard={ui.onSelectArtboard}
+            onSelectReport={ui.onSelectReport}
           />
           <MobileMoreMenu
-            open={props.menuOpen}
+            open={ui.menuOpen}
             theme={theme}
             title={t("more")}
             closeLabel={t("close")}
-            actions={props.moreActions}
-            onClose={props.onCloseMenu}
+            actions={ui.moreActions}
+            onClose={ui.onCloseMenu}
           />
         </>
       ) : null}
 
       <MobileHistoryDialog
-        open={props.historyOpen}
+        open={ui.historyOpen}
         theme={theme}
         t={t}
-        workflow={props.historyWorkflow}
-        activeBaseline={props.historyWorkflow?.activeBaseline ?? null}
-        comments={props.historyComments}
-        revisions={props.historyRevisions}
-        viewingVersion={props.viewingVersion}
-        onSelectVersion={props.onSelectVersion}
-        onClose={props.onCloseHistory}
+        workflow={ui.historyWorkflow}
+        activeBaseline={ui.historyWorkflow?.activeBaseline ?? null}
+        comments={ui.historyComments}
+        revisions={ui.historyRevisions}
+        viewingVersion={ui.viewingVersion}
+        onSelectVersion={ui.onSelectVersion}
+        onClose={ui.onCloseHistory}
       />
 
       <MobileConfirmDialog
         theme={theme}
         t={t}
-        confirm={props.confirm}
-        workflow={props.workflow}
-        activeBaseline={props.activeBaseline}
-        activeBaselineRecord={props.activeBaselineRecord}
-        confirmVersion={props.confirmVersion}
-        blocking={props.blocking}
-        busy={props.confirmBusy}
-        error={props.confirmError}
-        onClose={props.onCloseConfirm}
-        onCancel={props.onCancelConfirm}
-        onResolveDecisions={props.onResolveDecisions}
-        onConfirm={props.onConfirmAction}
+        confirm={uiCtx.confirm}
+        workflow={workflow ?? undefined}
+        activeBaseline={activeBaseline}
+        activeBaselineRecord={activeBaselineRecord}
+        confirmVersion={workingVersion}
+        blocking={blockingDecisions}
+        busy={uiCtx.confirmBusy}
+        error={uiCtx.confirmError}
+        onClose={uiCtx.cancelConfirm}
+        onCancel={uiCtx.cancelConfirm}
+        onResolveDecisions={ui.onResolveDecisions}
+        onConfirm={(kind) => uiCtx.executeConfirm(kind)}
       />
 
       <MobileCommentDraftOverlay
         theme={theme}
         t={t}
-        draft={props.draft}
-        saving={props.savingDraft}
-        error={props.draftError}
-        onPickStep={props.onPickStep}
-        onClose={props.onCloseDraft}
-        onCancel={props.onCancelDraft}
-        onChangeText={props.onChangeDraftText}
-        onSubmit={props.onSubmitDraft}
+        draft={ui.draft}
+        saving={ui.savingDraft}
+        error={ui.draftError}
+        onPickStep={ui.onPickStep}
+        onClose={ui.onCloseDraft}
+        onCancel={ui.onCancelDraft}
+        onChangeText={ui.onChangeDraftText}
+        onSubmit={ui.onSubmitDraft}
       />
 
       <MobileCommentDialog
         theme={theme}
         t={t}
-        comment={props.openComment}
-        readOnly={props.isReadOnly}
-        busy={props.commentBusy}
-        error={props.commentError}
-        onUpdate={props.onUpdateComment}
-        onDelete={props.onDeleteComment}
-        onClose={props.onCloseComment}
+        comment={ui.openComment}
+        readOnly={isReadOnly}
+        busy={ui.commentBusy}
+        error={ui.commentError}
+        onUpdate={ui.onUpdateComment}
+        onDelete={ui.onDeleteComment}
+        onClose={ui.onCloseComment}
       />
 
       <MobileGateResultDialog
-        open={props.gateOpen}
+        open={ui.gateOpen}
         theme={theme}
         t={t}
-        result={props.gateResult}
-        artboards={props.artboards}
-        busy={props.gateBusy}
-        onRerun={props.onRerunGate}
-        onAttachReport={props.onAttachGateReport}
-        onOpenReport={props.onOpenGateReport}
-        onLocateArtboard={props.onSelectArtboard}
-        onClose={props.onCloseGate}
+        result={gateResult}
+        artboards={artboards}
+        busy={gateBusy}
+        onRerun={ui.onRerunGate}
+        onAttachReport={ui.onAttachGateReport}
+        onOpenReport={ui.onOpenGateReport}
+        onLocateArtboard={ui.onSelectArtboard}
+        onClose={ui.onCloseGate}
       />
 
       <MobilePendingCommentsSheet
-        open={props.commentsOpen}
+        open={ui.commentsOpen}
         theme={theme}
         t={t}
-        pendingComments={props.pendingComments}
-        allComments={props.current?.comments ?? []}
-        artboards={props.artboards}
-        activeBoard={props.activeBoard}
-        openTotal={props.openTotal}
-        agentId={props.agentId}
-        sendDisabledReason={props.sendDisabledReason}
-        isReadOnly={props.isReadOnly}
-        sending={props.sendingComments}
-        error={props.commentsError}
-        onClose={props.onCloseComments}
-        onLocate={props.onLocateComment}
-        onAddAnother={props.onAddAnotherComment}
-        onSend={props.onSendPendingComments}
+        pendingComments={pendingComments}
+        allComments={current?.comments ?? []}
+        artboards={artboards}
+        activeBoard={ui.activeBoard}
+        openTotal={ui.openTotal}
+        agentId={agentId}
+        sendDisabledReason={sendDisabledReason}
+        isReadOnly={isReadOnly}
+        sending={ui.sendingComments}
+        error={ui.commentsError}
+        onClose={ui.onCloseComments}
+        onLocate={ui.onLocateComment}
+        onAddAnother={ui.onAddAnotherComment}
+        onSend={ui.onSendPendingComments}
       />
     </>
   );

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { create } from "react-test-renderer";
+import { environmentManager, notifyManager } from "@tanstack/react-query";
 import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import type { AgentDirectory } from "../client/agent-directory";
@@ -24,7 +25,10 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
 });
 
-const { ChatNoteFooter } = await import("../client/chat-footer");
+const { ChatNoteFooter, disposeDialogQueryClient } = await import("../client/chat-footer");
+
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
 
 const theme = {
   colors: {
@@ -76,6 +80,7 @@ const press = async (tree: ReturnType<typeof create>, label: string) => {
 
 describe("chat footer Space-anchored design UX", () => {
   beforeEach(() => {
+    disposeDialogQueryClient();
     bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
   });
 

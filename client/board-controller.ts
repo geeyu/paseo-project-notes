@@ -2,67 +2,124 @@ import { t } from "../shared/text";
 import * as paseoClient from "@getpaseo/plugin/client";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { INBOX_PROJECT_ID, searchItemsRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
-import { effectiveItemPoolId } from "../shared/display-labels";
+import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  INBOX_PROJECT_ID,
+  searchItemsRpc,
+  writeBoardRpc,
+  type BoardItem,
+  type BoardProject,
+  type BoardSnapshot,
+  type NoteFields,
+  type TaskStatus,
+  type UnavailableBoard,
+} from "../shared/board";
+import { effectiveItemPoolId, resolvePoolDisplayName, sanitizeDesignLabel } from "../shared/display-labels";
 import { NO_REPO_ID, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
+import { collectTags } from "../shared/organize";
 import { promptsReadRpc, type PromptItem, type PromptsFile } from "../shared/prompts";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
-import { spaceDismissNeedsYouRpc, spaceInboxRpc, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
-import { indexWorkTreeRollups } from "../shared/tree";
-import type { BoardPatchInput, DashboardData } from "./sync";
-import { collectTags } from "../shared/organize";
-import type { Editor } from "./editor";
-import { itemKey, type ArchiveTab } from "./ui";
-import { useForeground } from "./use-foreground";
-import { useBoardQuickPrompts } from "./board-quick";
-import type { AgentDirectory } from "./agent-directory";
-import { LIVE_PHASES, launchEntries, primaryLaunch } from "./launch-status";
-import type { QuickStore } from "./quick-store";
-import { useLaunchLinks } from "./launch-ui";
-import { DESIGN_BATCH, useDesignStatus } from "./design";
-import { designLibraryListRpc } from "../shared/report-rpc";
-import type { DesignLibraryEntryView } from "../shared/report";
-import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
-import type { NotesFilters } from "./store";
-import { openPromptScreen, openSpaceCockpit, openSpaceWorkspace, resolveHostId } from "./primitives/host-bridge";
-import { invalidateProjectNotesQueries, markOwnMutationRequestId, queryKeys } from "./queries/keys";
-import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
+import { designLibraryListRpc, reportExportRpc, reportListRpc } from "../shared/report-rpc";
 import {
-  boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, countWorkViews, createProjectLookup,
-  designIdsOf, errorText, filterBoardHierarchy, filterSearched, filterVisibleItems, groupByStatus,
-  indexItems, inferDraftFields, isInboxItem, isWorkItem, normalizeBoardView, poolIdOf, poolLabelOf,
-  repoOptionsOf, reposForPool, rootDraft, selectWorkScopedItems, selectedItemsOf, splitItems, syncStateOf, unavailableText,
+  defaultShareHostConfig,
+  toReportExportRpcInput,
+  type AttachedReportSummary,
+  type DesignLibraryEntryView,
+  type ExportRecord,
+  type ShareHostCandidate,
+  type ShareHostConfig,
+} from "../shared/report-schema";
+import { spaceDismissNeedsYouRpc, spaceInboxRpc, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
+import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
+import { indexWorkTreeRollups } from "../shared/tree";
+import type { AgentDirectory } from "./agent-directory";
+import type { PerformBoardWrite } from "./board-actions";
+import type {
+  BoardActionsContextValue,
+  BoardDataContextValue,
+  BoardOverlayContextValue,
+} from "./board-context";
+import { useBoardControllerActions } from "./board-controller-actions";
+import { useBoardQuickPrompts } from "./board-quick";
+import {
+  boardViewFlags,
+  boundRepoIds,
+  collectLaunchIds,
+  computeStats,
+  countKinds,
+  countWorkViews,
+  createProjectLookup,
+  designIdsOf,
+  errorText,
+  filterBoardHierarchy,
+  filterSearched,
+  filterVisibleItems,
+  groupByStatus,
+  indexItems,
+  inferDraftFields,
+  isInboxItem,
+  isWorkItem,
+  normalizeBoardView,
+  poolIdOf,
+  poolLabelOf,
+  repoOptionsOf,
+  reposForPool,
+  rootDraft,
+  selectWorkScopedItems,
+  selectedItemsOf,
+  splitItems,
+  syncStateOf,
+  unavailableText,
   type BoardView,
 } from "./board-selectors";
+import { DESIGN_BATCH, useDesignStatus } from "./design";
+import type { Editor } from "./editor";
+import { copyShareUrl, displayShareUrl } from "./export";
+import { LIVE_PHASES, launchEntries, primaryLaunch } from "./launch-status";
+import { useLaunchLinks } from "./launch-ui";
+import { getTaskMutationService, nextMutationRequestId } from "./mutations/task-mutation-service";
 import {
-  useBoardControllerActions,
+  activeDesignFocus,
+  createInitialOverlayState,
+  isAnyOverlayOpen,
+  isPoolManagerOpen,
+  isPrimaryOverlayBlocked,
+  overlayReducer,
+  type DesignCreatePrefill,
   type DesignFocusRequest,
   type DoneConfirmation,
-  type Sheet,
-} from "./board-controller-actions";
+  type ExportPreset,
+} from "./overlay-state";
+import {
+  openPromptScreen,
+  openSpaceCockpit,
+  openSpaceWorkspace,
+  resolveHostId,
+  type ResolvedDesignAuthorityRef,
+} from "./primitives/host-bridge";
+import { invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
+import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
+import type { QuickStore } from "./quick-store";
+import type { NotesFilters } from "./store";
+import type { DashboardData } from "./sync";
+import { itemKey, type ArchiveTab } from "./ui";
+import { useForeground } from "./use-foreground";
 import { useWorkbenchActions, useWorkbenchSelector } from "./workbench-state";
 
 export { compareItems, errorText, unavailableText, BOARD_MIN_WIDTH, type BoardView } from "./board-selectors";
 export { useBoardDashboard } from "./board-dashboard";
-export type { DesignFocusRequest, DoneConfirmation, Sheet };
+export type { DesignCreatePrefill, DesignFocusRequest, DoneConfirmation, ExportPreset };
 
 /** Live copies the resident plugin keeps for the board: the agent directory and the quick prompt list. */
 export interface NotesServices {
   directory: AgentDirectory;
   quick: QuickStore;
-  /** Opens a Space workspace in Paseo; falls back to `navigation.openWorkspace`. */
   openWorkspace?: (workspaceId: string) => void;
-  /** Opens the resident Boot Bundle's DesignDialog when mounted; returns false if no dialog host is active. */
   openDesignDialog?: (itemId: string, agentId?: string) => boolean;
-  /** Opens the resident Boot Bundle's latest Space design dialog; returns false if no dialog host is active. */
   openLatestDesignDialog?: (workspaceId: string, agentId?: string, itemId?: string) => boolean;
-  /** Keeps the composer's prompt-library pill in step with the live PromptStore count. */
   setPromptCount?: (count: number, hostId?: string) => void;
-  /** Opens the resident Boot Bundle's TaskDialog when mounted; returns false if no dialog host is active. */
   openTaskDialog?: (itemId: string, agentId?: string) => boolean;
-  /** Opens Paseo's Space Cockpit panel on the specified tab, injected by index.client.tsx. */
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
 }
 
@@ -79,16 +136,13 @@ const NO_UNAVAILABLE: UnavailableBoard[] = [];
 const NO_POOLS: Pool[] = [];
 const NO_FILTERS: SavedFilter[] = [];
 const NO_DESIGNS: DesignLibraryEntryView[] = [];
+const NO_ATTACHED_REPORTS: AttachedReportSummary[] = [];
 const NO_PROMPTS: PromptItem[] = [];
 const NO_INBOX_SPACES: readonly SpaceInboxEntry[] = [];
 const EMPTY_NEEDS_IDS: ReadonlySet<string> = new Set();
 const NEEDS_PHASES = new Set(["needs", "check", "failed"]);
 
-let localRequestSequence = 0;
-function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
-
-// Module-level capability check so React hooks are NEVER called conditionally or inside try/catch,
-// while tolerating Vitest namespace mocks that omit optional exports.
+// Module-level capability check so React hooks are NEVER called conditionally or inside try/catch.
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | null {
   try {
     const value = paseoClient[name];
@@ -102,6 +156,7 @@ const useSafePaseo: () => ReturnType<typeof paseoClient.usePaseo> | null = rawUs
 
 export interface BoardControllerInput {
   host: HostProps["host"];
+  layout: HostProps["layout"];
   navigation?: HostProps["navigation"];
   openScreen?: HostProps["openScreen"];
   services?: NotesServices;
@@ -111,12 +166,27 @@ export interface BoardControllerInput {
   width: number;
   visible: boolean;
   dashboard: UseQueryResult<DashboardData, Error>;
-  queryKey: readonly unknown[];
-  patchBoard: (board: BoardPatchInput) => void;
   onIncludeTrashChange?: (includeTrash: boolean) => void;
 }
 
-export function useBoardController({ host, navigation, openScreen, services, params, defaultProjectId, compact, width, visible, dashboard: board, queryKey, patchBoard, onIncludeTrashChange }: BoardControllerInput) {
+export function useBoardController({
+  host,
+  layout,
+  navigation,
+  openScreen,
+  services,
+  params,
+  defaultProjectId,
+  compact,
+  width,
+  visible,
+  dashboard: board,
+  onIncludeTrashChange,
+}: BoardControllerInput): {
+  data: BoardDataContextValue;
+  actions: BoardActionsContextValue;
+  overlay: BoardOverlayContextValue;
+} {
   const hostId = resolveHostId(host);
   const write = useRpc(writeBoardRpc);
   const loadSearchItems = useRpc(searchItemsRpc);
@@ -126,16 +196,39 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const undoTaskTransitionRpcCall = useRpc(undoTaskTransitionRpc);
   const readPromptsRpc = useRpc(promptsReadRpc);
   const unbindWorkspace = useRpc(unbindWorkspaceRpc);
+  const exportReport = useRpc(reportExportRpc);
+  const listReports = useRpc(reportListRpc);
+  const loadLibrary = useRpc(designLibraryListRpc);
+  const loadTaxonomy = useRpc(readTaxonomyRpc);
+  const saveTaxonomy = useRpc(writeTaxonomyRpc);
+
   const paseo = useSafePaseo();
   const toast = useToast();
-  const queryClient = useQueryClient();
-  const mounted = useRef(true);
-  const inFlight = useRef(false);
-  const starting = useRef(new Set<string>());
-  const lastRequest = useRef<{ fingerprint: string; id: string } | null>(null);
-  const focusInboxCaptureRef = useRef<(() => void) | null>(null);
+  const queryClient = usePluginQueryClient();
+  const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
 
-  // Unified host-bridge handle for zero-coupling cross-surface navigation (prompts, cockpit, workspace).
+  const mounted = useRef(true);
+  const starting = useRef(new Set<string>());
+  const lastRequest = useRef(new Map<string, { fingerprint: string; id: string }>());
+  const focusInboxCaptureRef = useRef<(() => void) | null>(null);
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => mutationService.getBusyKeys());
+  useEffect(() => {
+    setBusyKeys(mutationService.getBusyKeys());
+    return mutationService.subscribeBusy(() => {
+      if (mounted.current) setBusyKeys(mutationService.getBusyKeys());
+    });
+  }, [mutationService]);
+
   const hostBridge = useMemo(() => ({
     host,
     id: hostId,
@@ -145,7 +238,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     services,
   }), [host, hostId, navigation, openScreen, services]);
 
-  // Fine-grained WorkbenchState selector (excludes treeCollapsedIds / treeCollapsedGroupIds / treeGroupByPool so tree folding never re-renders the Board).
+  // Fine-grained WorkbenchState selector (includes persisted `filterBarOpen` to fix filterBarOpen amnesia).
   const wbActions = useWorkbenchActions(hostId);
   const wb = useWorkbenchSelector(
     hostId,
@@ -158,6 +251,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
       boardLayout: state.boardLayout,
       boardFlatMode: state.boardFlatMode,
       treeIncludeInbox: state.treeIncludeInbox,
+      filterBarOpen: state.filterBarOpen,
       search: state.search,
       includeTrash: state.includeTrash,
       kind: state.kind,
@@ -171,86 +265,65 @@ export function useBoardController({ host, navigation, openScreen, services, par
       && a.boardLayout === b.boardLayout
       && a.boardFlatMode === b.boardFlatMode
       && a.treeIncludeInbox === b.treeIncludeInbox
+      && a.filterBarOpen === b.filterBarOpen
       && a.search === b.search
       && a.includeTrash === b.includeTrash
       && a.kind === b.kind,
   );
 
-  const search = wb.search;
-  const setSearch = wbActions.setSearch;
+  const {
+    patch: wbPatch,
+    resetFilters: wbResetFilters,
+    switchView: wbSwitchView,
+    setSearch: wbSetSearch,
+    store: wbStore,
+  } = wbActions;
 
-  // Combined filter view for legacy helpers (`activeFilterList`, `filterVisibleItems`).
-  const filters = useMemo<NotesFilters>(() => ({
-    kind: wb.kind,
-    poolId: wb.poolId,
-    workType: wb.workType ?? "all",
-    priority: wb.priority ?? "all",
-    includeTrash: wb.includeTrash,
-  }), [wb.kind, wb.includeTrash, wb.poolId, wb.workType, wb.priority]);
-
-  const wbPatch = wbActions.patch;
-  const wbResetFilters = wbActions.resetFilters;
-  const wbSwitchView = wbActions.switchView;
-  const wbSetSearch = wbActions.setSearch;
-  const wbStore = wbActions.store;
-
+  // `WorkbenchState` directly satisfies `NotesFilters` (zero wrapper adapter / translation noise).
+  const filters: NotesFilters = wb;
   const setFilters = useCallback((patch: Partial<NotesFilters>) => {
-    const patchObj: Partial<typeof wb> = {};
-    let hasWb = false;
-    if ("poolId" in patch) { patchObj.poolId = patch.poolId ?? null; hasWb = true; }
-    if ("workType" in patch) { patchObj.workType = patch.workType && patch.workType !== "all" ? patch.workType : null; hasWb = true; }
-    if ("priority" in patch) { patchObj.priority = patch.priority === "high" ? "high" : null; hasWb = true; }
-    if ("kind" in patch && patch.kind !== undefined) { patchObj.kind = patch.kind; hasWb = true; }
-    if ("includeTrash" in patch && patch.includeTrash !== undefined) { patchObj.includeTrash = patch.includeTrash; hasWb = true; }
-    if (hasWb) wbPatch(patchObj);
+    const next: Partial<typeof wb> = {};
+    let hasChange = false;
+    if ("poolId" in patch) { next.poolId = patch.poolId ?? null; hasChange = true; }
+    if ("workType" in patch) { next.workType = patch.workType && patch.workType !== "all" ? patch.workType : null; hasChange = true; }
+    if ("priority" in patch) { next.priority = patch.priority === "high" ? "high" : null; hasChange = true; }
+    if ("kind" in patch && patch.kind !== undefined) { next.kind = patch.kind; hasChange = true; }
+    if ("includeTrash" in patch && patch.includeTrash !== undefined) { next.includeTrash = patch.includeTrash; hasChange = true; }
+    if (hasChange) wbPatch(next);
   }, [wbPatch]);
 
+  // ── Two-slot Overlay State Machine (replaces all 22 scattered modal booleans/objects) ─────────
+  const [overlayState, dispatchOverlay] = useReducer(
+    overlayReducer,
+    params?.view === "quick" ? ({ kind: "quickPrompts" } as const) : null,
+    createInitialOverlayState,
+  );
+
   const [activeSavedFilterId, setActiveSavedFilterId] = useState<string | null>(null);
-
-  const clearFilters = useCallback(() => {
-    setActiveSavedFilterId(null);
-    wbResetFilters();
-    wbPatch({ boardFlatMode: false });
-    wbSetSearch("");
-  }, [wbResetFilters, wbPatch, wbSetSearch]);
-
-  const [designFocus, setDesignFocus] = useState<DesignFocusRequest | null>(null);
-  const [exportOpen, setExportOpen] = useState(false);
-  const [confirmDone, setConfirmDone] = useState<DoneConfirmation | null>(null);
-  const [archiveTab, setArchiveTab] = useState<ArchiveTab | null>(null);
-  useEffect(() => {
-    onIncludeTrashChange?.(archiveTab !== null || wb.includeTrash);
-  }, [archiveTab, wb.includeTrash, onIncludeTrashChange]);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
-  const [sheet, setSheet] = useState<Sheet | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [manageOpen, setManageOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
-  const [moving, setMoving] = useState<BoardItem[] | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [cardMenu, setCardMenu] = useState<BoardItem | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [startingSpace, setStartingSpace] = useState(false);
   const [capturingInbox, setCapturingInbox] = useState(false);
-  const [launchItem, setLaunchItem] = useState<BoardItem | null>(null);
-  const [launchOpen, setLaunchOpen] = useState(false);
-  const [bindItem, setBindItem] = useState<BoardItem | null>(null);
-  const [purgeItem, setPurgeItem] = useState<BoardItem | null>(null);
   const [purging, setPurging] = useState(false);
   const [savingEditor, setSavingEditor] = useState(false);
   const savingEditorRef = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
+
+  const archiveOpen = overlayState.primary?.kind === "archive";
+  useEffect(() => {
+    onIncludeTrashChange?.(archiveOpen || wb.includeTrash);
+  }, [archiveOpen, wb.includeTrash, onIncludeTrashChange]);
 
   const view: BoardView = wb.view;
   const boardLayout = wb.boardLayout === "kanban";
   const boardFlatMode = wb.boardFlatMode;
   const treeIncludeInbox = wb.treeIncludeInbox;
-  const filterBarTouchedRef = useRef(false);
-  const [filterBarOpen, setFilterBarOpenState] = useState<boolean>(() => !compact);
-  useEffect(() => {
-    if (!filterBarTouchedRef.current) setFilterBarOpenState(!compact);
-  }, [compact]);
   const needsOnly = wb.needsOnly;
+  const filterBarOpen = wb.filterBarOpen ?? !compact;
 
   const setBoardLayout = useCallback((kanban: boolean) => {
     wbPatch({ boardLayout: kanban ? "kanban" : "list" });
@@ -263,9 +336,10 @@ export function useBoardController({ host, navigation, openScreen, services, par
     wbPatch({ treeIncludeInbox: next });
   }, [wbPatch, wbStore]);
   const setFilterBarOpen = useCallback((value: boolean | ((prev: boolean) => boolean)) => {
-    filterBarTouchedRef.current = true;
-    setFilterBarOpenState(prev => (typeof value === "function" ? value(prev) : value));
-  }, []);
+    const current = wbStore.getState().filterBarOpen ?? !compactRef.current;
+    const next = typeof value === "function" ? value(current) : value;
+    wbPatch({ filterBarOpen: next });
+  }, [wbPatch, wbStore]);
   const toggleNeedsOnly = useCallback(() => {
     wbPatch({ needsOnly: !wbStore.getState().needsOnly });
   }, [wbPatch, wbStore]);
@@ -273,13 +347,20 @@ export function useBoardController({ host, navigation, openScreen, services, par
     setActiveSavedFilterId(null);
     wbPatch({ poolId });
   }, [wbPatch]);
-
-  const designView = view === "designs";
+  const clearFilters = useCallback(() => {
+    setActiveSavedFilterId(null);
+    wbResetFilters();
+    wbPatch({ boardFlatMode: false });
+    wbSetSearch("");
+  }, [wbResetFilters, wbPatch, wbSetSearch]);
+  const resetViewFilters = clearFilters;
+  const switchView = useCallback((next: BoardView) => {
+    wbSwitchView(next);
+  }, [wbSwitchView]);
 
   const openPromptsScreen = useCallback(() => {
     openPromptScreen(hostBridge);
   }, [hostBridge]);
-
   const openSpaceCockpitEntry = useCallback((opts?: { tab?: "space" | "global"; workspaceId?: string | null }) => {
     if (opts?.workspaceId) {
       openSpaceCockpit(hostBridge, { tab: opts.tab ?? "space", workspaceId: opts.workspaceId, poolId: wb.poolId });
@@ -288,7 +369,6 @@ export function useBoardController({ host, navigation, openScreen, services, par
     openSpaceCockpit(hostBridge, { tab: opts?.tab ?? "global", poolId: wb.poolId });
   }, [hostBridge, wb.poolId]);
 
-  // Respond when route params switch view or pool explicitly (tracks params object ref so repeat openScreen calls re-apply).
   const appliedViewNav = useRef<{ params: unknown; rawView: string; pool: string | null } | null>(null);
   useEffect(() => {
     const rawView = typeof params?.view === "string" ? params.view : null;
@@ -297,7 +377,12 @@ export function useBoardController({ host, navigation, openScreen, services, par
       appliedViewNav.current = null;
       return;
     }
-    if (appliedViewNav.current && appliedViewNav.current.params === params && appliedViewNav.current.rawView === (rawView ?? "") && appliedViewNav.current.pool === rawPool) {
+    if (
+      appliedViewNav.current
+      && appliedViewNav.current.params === params
+      && appliedViewNav.current.rawView === (rawView ?? "")
+      && appliedViewNav.current.pool === rawPool
+    ) {
       return;
     }
     appliedViewNav.current = { params, rawView: rawView ?? "", pool: rawPool };
@@ -306,30 +391,22 @@ export function useBoardController({ host, navigation, openScreen, services, par
       return;
     }
     const mapped = rawView ? normalizeBoardView(rawView) : null;
-    if (mapped && rawPool) {
-      wbPatch({ view: mapped, poolId: rawPool });
-    } else if (mapped) {
-      wbSwitchView(mapped);
-    } else if (rawPool) {
-      wbPatch({ poolId: rawPool });
-    }
+    if (mapped && rawPool) wbPatch({ view: mapped, poolId: rawPool });
+    else if (mapped) wbSwitchView(mapped);
+    else if (rawPool) wbPatch({ poolId: rawPool });
   }, [params, hostBridge, wbPatch, wbSwitchView]);
 
-  // Only an explicit refresh shows 同步中; background polls must not re-render the board.
-  const [refreshing, setRefreshing] = useState(false);
-  const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => { patchBoard(result); } });
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-
-  // What the agents each note started are doing (cards, detail): the shared directory plus the plugin's launch records.
-  const openAgent = useMemo(() => navigation?.openAgent ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : undefined, [navigation, hostId]);
+  const openAgent = useMemo(
+    () => (navigation?.openAgent ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : undefined),
+    [navigation, hostId],
+  );
   const openWorkspace = useCallback((workspaceId: string) => {
     openSpaceWorkspace(hostBridge, workspaceId);
   }, [hostBridge]);
   const launches = useLaunchLinks({ directory: services?.directory, hostId, enabled: visible, open: openAgent });
 
-  // Decoupled global PromptStore query (fetches deleted prompts only while QuickManager is open).
-  const [needDeletedPrompts, setNeedDeletedPrompts] = useState(params?.view === "quick");
-  const promptsKey = useMemo(() => [...queryKeys.prompts(hostId), needDeletedPrompts ? "all" : "active"] as const, [hostId, needDeletedPrompts]);
+  const quickOpen = overlayState.primary?.kind === "quickPrompts";
+  const promptsKey = useMemo(() => [...queryKeys.prompts(hostId), quickOpen ? "all" : "active"] as const, [hostId, quickOpen]);
   const promptsQuery = useQuery<PromptsFile | null>({
     queryKey: promptsKey,
     enabled: visible,
@@ -339,7 +416,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     placeholderData: keepPreviousData,
     queryFn: async () => {
       try {
-        return await readPromptsRpc({ includeDeleted: needDeletedPrompts });
+        return await readPromptsRpc({ includeDeleted: quickOpen });
       } catch {
         return null;
       }
@@ -348,11 +425,15 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const allPrompts = promptsQuery.data?.prompts ?? NO_PROMPTS;
   const activePrompts = useMemo(() => allPrompts.filter(item => item.deletedAt === null), [allPrompts]);
 
-  // The library: pools and their repository bindings. Separate from the dashboard (it changes rarely) but invalidated with it.
   const taxKey = useMemo(() => queryKeys.taxonomy(hostId), [hostId]);
-  const loadTaxonomy = useRpc(readTaxonomyRpc);
-  const saveTaxonomy = useRpc(writeTaxonomyRpc);
-  const taxonomy = useQuery({ queryKey: taxKey, enabled: visible, retry: false, staleTime: Infinity, refetchOnWindowFocus: false, queryFn: () => loadTaxonomy({}) });
+  const taxonomy = useQuery({
+    queryKey: taxKey,
+    enabled: visible,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    queryFn: () => loadTaxonomy({}),
+  });
   const pools = taxonomy.data?.pools ?? NO_POOLS;
   const filters$ = taxonomy.data?.filters ?? NO_FILTERS;
   const applyTaxonomy = async (operation: TaxonomyOperation) => {
@@ -365,59 +446,86 @@ export function useBoardController({ host, navigation, openScreen, services, par
         void invalidateProjectNotesQueries(queryClient, hostId, { includeDesigns: true, includeTaxonomy: true });
       }
       return true;
-    } catch (error) { if (mounted.current) setOperationError(errorText(error)); return false; }
+    } catch (error) {
+      if (mounted.current) setOperationError(errorText(error));
+      return false;
+    }
   };
 
-  const perform = async (projectId: string, operation: WriteBoardInput["operation"], key: string | null = null) => {
-    if (inFlight.current) return null;
-    inFlight.current = true;
-    setOperationError(null); setPendingKey(key);
+  // Unified per-item queued write routed through `TaskMutationService` (zero global `inFlight` mutex!).
+  const perform: PerformBoardWrite = useCallback(async (projectId, operation, options) => {
+    const key = options?.key ?? null;
+    setOperationError(null);
+    if (key) setPendingKey(key);
+    const queueKey = ("id" in operation && typeof operation.id === "string") ? operation.id : projectId;
     const fingerprint = JSON.stringify({ projectId, operation });
-    if (lastRequest.current?.fingerprint !== fingerprint) lastRequest.current = { fingerprint, id: requestId() };
-    const reqId = lastRequest.current.id;
-    markOwnMutationRequestId(hostId, reqId);
+    const existingReq = lastRequest.current.get(queueKey);
+    const reqId = existingReq?.fingerprint === fingerprint
+      ? existingReq.id
+      : nextMutationRequestId("notes");
+    if (existingReq?.fingerprint !== fingerprint) {
+      lastRequest.current.set(queueKey, { fingerprint, id: reqId });
+    }
     try {
-      const result = await mutation.mutateAsync({
+      const result = await mutationService.writeBoard({
+        queryClient,
+        hostId,
         projectId,
+        queueKey,
         requestId: reqId,
         operation,
-        ...(operation.type !== "emptyTrash" ? { compactResponse: true } : {}),
+        execute: write,
+        optimisticPatch: options?.optimisticPatch,
       });
-      lastRequest.current = null;
-      return result;
+      if (lastRequest.current.get(queueKey)?.id === reqId) {
+        lastRequest.current.delete(queueKey);
+      }
+      return result ? result.response : null;
     } catch (error) {
       if (mounted.current) setOperationError(errorText(error));
       return null;
-    } finally { inFlight.current = false; if (mounted.current) setPendingKey(null); }
-  };
+    } finally {
+      if (mounted.current && key) {
+        setPendingKey(current => (current === key ? null : current));
+      }
+    }
+  }, [mutationService, queryClient, hostId, write]);
 
-  const copy = async (value: string) => {
-    try { await copyText(value); toast.show(t("board.copied"), { variant: "success" }); }
-    catch (error) { setOperationError(t("board.copyFailed", { error: errorText(error) })); }
-  };
-
-  const refresh = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
+  const copy = useCallback(async (value: string) => {
     try {
-      await Promise.all([board.refetch(), taxonomy.refetch(), spaceInboxQuery.refetch(), promptsQuery.refetch()]);
-    } finally { if (mounted.current) setRefreshing(false); }
-  };
+      await copyText(value);
+      toast.show(t("board.copied"), { variant: "success" });
+    } catch (error) {
+      setOperationError(t("board.copyFailed", { error: errorText(error) }));
+    }
+  }, [toast]);
 
   const projects = board.data?.projects ?? NO_PROJECTS;
   const repos = useMemo(() => repoOptionsOf(projects), [projects]);
   const boards = board.data?.boards ?? NO_BOARDS;
 
-  // 一键发送: the list the pills show, its manager, and keeping it in line with PromptStore & notes.
-  const { quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, changeQuick, dropQuick, quickFor, quickNote } = useBoardQuickPrompts({
-    services, boards, prompts: allPrompts, params, hasData: Boolean(board.data), mounted, setFilters, setOperationError, t, toast,
+  const setQuickOpen = useCallback((open: boolean) => {
+    if (open) dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "quickPrompts" } });
+    else dispatchOverlay({ type: "CLOSE_PRIMARY" });
+  }, []);
+
+  const { quickList, quickBusy, quickError, setQuickError, changeQuick, dropQuick, quickFor, quickNote } = useBoardQuickPrompts({
+    services,
+    boards,
+    prompts: allPrompts,
+    params,
+    hasData: Boolean(board.data),
+    mounted,
+    quickOpen,
+    onQuickOpenChange: setQuickOpen,
+    setFilters,
+    setOperationError,
+    t,
+    toast,
   });
-  useEffect(() => {
-    setNeedDeletedPrompts(quickOpen);
-  }, [quickOpen]);
 
   const unavailable = board.data?.unavailable ?? NO_UNAVAILABLE;
-  const projectOf = useMemo(() => createProjectLookup(projects, { inbox: t("board.inbox"), unnamed: t("board.unnamedProject") }), [projects, t]);
+  const projectOf = useMemo(() => createProjectLookup(projects, { inbox: t("board.inbox"), unnamed: t("board.unnamedProject") }), [projects]);
   const projectName = useCallback((projectId: string) => projectOf(projectId).name, [projectOf]);
   const poolOf = useCallback(poolIdOf, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
@@ -425,7 +533,6 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const reposFor = useCallback((poolId: string | null | undefined) => {
     const ids = boundRepoIds(poolId, poolById, repos);
     if (ids.length > 0) return reposForPool(poolId, poolById, repos);
-    // For a 0-repo pool (or unassigned Inbox), expose all available repos alongside the projectless option.
     return repos;
   }, [poolById, repos]);
   const defaultRepoFor = useCallback((poolId: string | null | undefined) => {
@@ -434,16 +541,13 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }, [poolById, repos]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = activeSavedFilterId ? filterById.get(activeSavedFilterId) ?? null : null;
-  const poolLabel = useCallback((item: BoardItem) => poolLabelOf(item, poolById, (id) => id === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, t]);
-  // Cache stable ScopeProject objects per poolId so memoized NoteCard / NoteRow never break shallow equality.
+  const poolLabel = useCallback((item: BoardItem) => poolLabelOf(item, poolById, id => (id === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject"))), [poolById]);
   const poolProjectCache = useMemo(() => {
     const map = new Map<string, BoardProject>();
-    for (const pool of pools) {
-      map.set(pool.id, { id: pool.id, name: pool.name, path: "" });
-    }
+    for (const pool of pools) map.set(pool.id, { id: pool.id, name: pool.name, path: "" });
     map.set(INBOX_PROJECT_ID, { id: INBOX_PROJECT_ID, name: t("board.inbox"), path: "" });
     return map;
-  }, [pools, t]);
+  }, [pools]);
   const asProject = useCallback((item: BoardItem): BoardProject => {
     const id = poolOf(item);
     const existing = poolProjectCache.get(id);
@@ -452,15 +556,17 @@ export function useBoardController({ host, navigation, openScreen, services, par
     poolProjectCache.set(id, standIn);
     return standIn;
   }, [poolOf, poolProjectCache, poolLabel]);
+
   const allItems = useMemo(() => boards.flatMap(snapshot => snapshot.items), [boards]);
   const knownTags = useMemo(() => collectTags(allItems).map(entry => entry.tag), [allItems]);
   const { activeItems, trashedItems, counts } = useMemo(() => splitItems(allItems), [allItems]);
+  const activeWorkItems = useMemo(() => activeItems.filter(isWorkItem), [activeItems]);
+  const activeTasks = useMemo(() => activeItems.filter(item => isWorkItem(item) && !isInboxItem(item)), [activeItems]);
   const trashCount = useMemo(
     () => (trashedItems.length > 0 ? trashedItems.length : boards.reduce((sum, snapshot) => sum + (snapshot.trashCount ?? 0), 0)),
     [trashedItems.length, boards],
   );
 
-  // Clear deleted pool/saved-filter references safely once taxonomy loads.
   useEffect(() => {
     if (!taxonomy.data) return;
     if (wb.poolId !== null && wb.poolId !== INBOX_PROJECT_ID && !pools.some(pool => pool.id === wb.poolId)) wbPatch({ poolId: null });
@@ -470,8 +576,6 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const stats = useMemo(() => computeStats(activeItems, poolOf), [activeItems, poolOf]);
   const workCounts = useMemo(() => countWorkViews(activeItems), [activeItems]);
   const kindCounts = useMemo(() => countKinds(activeItems), [activeItems]);
-
-  // Sync decoupled PromptStore active count to the composer pill (falls back to legacy board prompt count when store RPC absent).
   const promptCount = promptsQuery.data ? activePrompts.length : kindCounts.prompt;
   useEffect(() => {
     if (!promptsQuery.data && !board.data) return;
@@ -485,19 +589,26 @@ export function useBoardController({ host, navigation, openScreen, services, par
       appliedTask.current = null;
       return;
     }
-    if ((appliedTask.current !== null && appliedTask.current.params === params && appliedTask.current.itemId === itemId) || params?.view === "design" || params?.view === "designs" || Boolean(params?.design)) return;
+    if (
+      (appliedTask.current !== null && appliedTask.current.params === params && appliedTask.current.itemId === itemId)
+      || params?.view === "design"
+      || params?.view === "designs"
+      || Boolean(params?.design)
+    ) {
+      return;
+    }
     const item = allItems.find(entry => entry.id === itemId && entry.deletedAt === null && isWorkItem(entry));
     if (!item) return;
     appliedTask.current = { params, itemId };
     setOperationError(null);
     const explicitPool = typeof params?.pool === "string" && params.pool.trim() ? params.pool.trim() : null;
     wbPatch({ view: isInboxItem(item) ? "inbox" : "board", poolId: explicitPool ?? effectiveItemPoolId(item), kind: "all", includeTrash: false });
-    setSheet({ mode: "detail", key: itemKey(item) });
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "detail", key: itemKey(item) } });
   }, [params, allItems, wbPatch]);
 
   const [needsTick, setNeedsTick] = useState(0);
   const foreground = useForeground();
-  useEffect(() => foreground && launches?.directory ? launches.directory.subscribe(() => setNeedsTick(value => value + 1)) : undefined, [foreground, launches?.directory]);
+  useEffect(() => (foreground && launches?.directory ? launches.directory.subscribe(() => setNeedsTick(value => value + 1)) : undefined), [foreground, launches?.directory]);
   const launchPhaseOf = useCallback((item: BoardItem) => {
     if (!launches?.directory) return null;
     return primaryLaunch(launchEntries(launches.directory, item.id, launches.records(item.id)))?.phase ?? null;
@@ -511,10 +622,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     if (prev.size === next.size) {
       let same = true;
       for (const id of next) {
-        if (!prev.has(id)) {
-          same = false;
-          break;
-        }
+        if (!prev.has(id)) { same = false; break; }
       }
       if (same) return prev;
     }
@@ -523,13 +631,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }, [activeItems, launches, launchPhaseOf, needsTick]);
   const effectiveNeedsIds = needsOnly ? needsIds : EMPTY_NEEDS_IDS;
 
-  // Debouncing is owned by `ToolbarSearchField` so typing never re-renders the Board per keystroke.
+  const search = wb.search;
   const settledSearch = search;
   const needle = settledSearch.trim().toLowerCase();
-
-  // Compatibility kind axis for legacy helpers/dialogs: inbox items map to "task" (status="inbox") on create.
-  const kind: NoteKind = "task";
-
   const workViewKind: "tree" | "board" | "inbox" = view === "tree" ? "tree" : view === "inbox" ? "inbox" : "board";
   const scoped = useMemo(() => selectWorkScopedItems({
     activeItems,
@@ -544,7 +648,11 @@ export function useBoardController({ host, navigation, openScreen, services, par
     poolOf,
   }), [activeItems, trashedItems, wb.includeTrash, workViewKind, treeIncludeInbox, wb.poolId, needsOnly, activeFilter, effectiveNeedsIds, poolOf]);
 
-  const sheetItem = sheet?.mode === "detail" ? allItems.find(item => itemKey(item) === sheet.key) ?? null : null;
+  const primaryDetailKey = overlayState.primary?.kind === "detail" ? overlayState.primary.key : null;
+  const sheetItem = useMemo(
+    () => (primaryDetailKey !== null ? allItems.find(item => itemKey(item) === primaryDetailKey) ?? null : null),
+    [primaryDetailKey, allItems],
+  );
   const designIds = useMemo(() => {
     const paramItem = typeof params?.design === "string" && params.design && typeof params?.itemId === "string" ? params.itemId : null;
     return designIdsOf(scoped, DESIGN_BATCH, sheetItem, paramItem);
@@ -552,8 +660,8 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const designs = useDesignStatus(hostId, designIds);
 
   const designParam = typeof params?.design === "string" && params.design ? params.design : null;
+  const designFocus = activeDesignFocus(overlayState);
   const wantsDesignLibrary = view === "designs" || designFocus !== null || params?.view === "design" || params?.view === "designs" || Boolean(designParam);
-  const loadLibrary = useRpc(designLibraryListRpc);
   const designLibrary = useQuery({
     queryKey: queryKeys.designLibrary(hostId, "board"),
     enabled: visible && wantsDesignLibrary,
@@ -563,12 +671,48 @@ export function useBoardController({ host, navigation, openScreen, services, par
     queryFn: () => loadLibrary({ filter: "designs", includeComments: false }),
   });
   const rawDesigns = designLibrary.data?.designs ?? NO_DESIGNS;
+  const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports"), [rawDesigns]);
+  const activeGalleryDesigns = useMemo(() => galleryDesigns.filter(design => !design.archived), [galleryDesigns]);
+  const attachedReports = designLibrary.data?.attachedReports ?? NO_ATTACHED_REPORTS;
+
+  const poolNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [id, pool] of poolById) map.set(id, pool.name);
+    return map;
+  }, [poolById]);
+  const designPoolName = useCallback((design: DesignLibraryEntryView) => {
+    const direct = design.poolName && design.poolName !== INBOX_PROJECT_ID && design.poolName !== NO_REPO_ID ? design.poolName : null;
+    if (!direct && (!design.poolId || design.poolId === INBOX_PROJECT_ID || design.poolId === NO_REPO_ID)) return "";
+    return resolvePoolDisplayName(design.poolId, {
+      poolName: direct,
+      lookup: poolNameMap,
+      fallback: t("board.unnamedProject"),
+    }) ?? t("board.unnamedProject");
+  }, [poolNameMap]);
+  const designCountForFilter = useMemo(
+    () => activeGalleryDesigns.filter(design => wb.poolId === null || design.poolId === wb.poolId).length,
+    [activeGalleryDesigns, wb.poolId],
+  );
+  const activeDesignCountsByPool = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const design of activeGalleryDesigns) {
+      if (!design.poolId || design.poolId === INBOX_PROJECT_ID || design.poolId === NO_REPO_ID) continue;
+      map.set(design.poolId, (map.get(design.poolId) ?? 0) + 1);
+    }
+    return map;
+  }, [activeGalleryDesigns]);
 
   const { boardView, mobileBoard, showPool, activePoolId, isSpacesView } = boardViewFlags({
-    view, kind, includeTrash: wb.includeTrash, compact, boardLayout, width, poolId: wb.poolId, activeFilter,
+    view,
+    kind: "task",
+    includeTrash: wb.includeTrash,
+    compact,
+    boardLayout,
+    width,
+    poolId: wb.poolId,
+    activeFilter,
   });
 
-  // Zero-polling Space Inbox query without heavy body text (invalidated reactively by the host state subscription).
   const inboxPoolId = isSpacesView ? null : (activePoolId ?? null);
   const spaceInboxKey = useMemo(() => queryKeys.spaceInbox(hostId, null, inboxPoolId), [hostId, inboxPoolId]);
   const spaceInboxQuery = useQuery<SpaceInboxSnapshot | null>({
@@ -587,6 +731,17 @@ export function useBoardController({ host, navigation, openScreen, services, par
   });
   const spaceInbox = spaceInboxQuery.data ?? null;
   const inboxSpaces = spaceInbox?.spaces ?? NO_INBOX_SPACES;
+  const activeSpacesCount = useMemo(() => inboxSpaces.filter(entry => !entry.archived).length, [inboxSpaces]);
+
+  const refresh = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([board.refetch(), taxonomy.refetch(), spaceInboxQuery.refetch(), promptsQuery.refetch()]);
+    } finally {
+      if (mounted.current) setRefreshing(false);
+    }
+  }, [refreshing, board, taxonomy, spaceInboxQuery, promptsQuery]);
 
   const hasTruncatedBody = useMemo(() => scoped.some(item => item.bodyTruncated === true), [scoped]);
   const searchTrimmed = settledSearch.trim();
@@ -624,24 +779,20 @@ export function useBoardController({ host, navigation, openScreen, services, par
     }
     return extras.length > 0 ? [...local, ...extras] : local;
   }, [indexed, needle, remoteSearchIds]);
+
   const visibleItems = useMemo(() => {
-    const effectiveFilters = view === "inbox" ? { ...filters, workType: "all" as const } : filters;
+    const effectiveFilters = view === "inbox" ? { ...filters, workType: null } : filters;
     return filterVisibleItems(searched, effectiveFilters, poolOf);
   }, [searched, filters, poolOf, view]);
 
-  // Notion-style Rollups & Parent Breadcrumbs computed over all active WorkNodes so progress stays accurate under any filter.
-  const activeWorkItems = useMemo(() => activeItems.filter(isWorkItem), [activeItems]);
   const workRollups = useMemo(() => indexWorkTreeRollups(activeWorkItems), [activeWorkItems]);
   const parentTitles = useMemo(() => new Map(allItems.map(item => [item.id, item.title])), [allItems]);
-
-  // Board dual-mode hierarchy: top-level only (default) vs flattened all levels.
   const boardVisibleItems = useMemo(
     () => (view === "board" ? filterBoardHierarchy(visibleItems, boardFlatMode) : visibleItems),
     [view, visibleItems, boardFlatMode],
   );
   const byStatus = useMemo(() => groupByStatus(boardVisibleItems), [boardVisibleItems]);
 
-  // Active space count per item (for `shouldConfirmMarkDone` & detailSpace).
   const activeSpacesByItemId = useMemo(() => {
     const map = new Map<string, SpaceInboxEntry[]>();
     for (const entry of inboxSpaces) {
@@ -658,29 +809,36 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const needsDoneConfirm = useCallback((item: BoardItem): boolean => {
     const inboxActiveSpaces = activeSpacesByItemId.get(item.id)?.length ?? 0;
     const launchActiveSpaces = launches?.records(item.id)?.filter(r => !r.archivedAt && Boolean(r.workspaceId)).length ?? 0;
-    const activeSpaceCount = inboxActiveSpaces + launchActiveSpaces;
     const phase = launchPhaseOf(item);
-    const hasRunningAgent = Boolean(phase && LIVE_PHASES.has(phase));
-    return shouldConfirmMarkDone({ activeSpaceCount, hasRunningAgent });
+    return shouldConfirmMarkDone({
+      activeSpaceCount: inboxActiveSpaces + launchActiveSpaces,
+      hasRunningAgent: Boolean(phase && LIVE_PHASES.has(phase)),
+    });
   }, [activeSpacesByItemId, launches, launchPhaseOf]);
 
+  // ── Overlay helpers backed by `overlayReducer` ────────────────────────────────────────────────
+  const openDesignFocus = useCallback((focus: DesignFocusRequest, stackOverDetail = false) => {
+    dispatchOverlay({ type: "OPEN_DESIGN", focus, stackOverDetail });
+  }, []);
+  const closeDesignFocus = useCallback(() => {
+    dispatchOverlay({ type: "CLOSE_DESIGN" });
+  }, []);
   const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    setDesignFocus({ noteId: itemId, slug, artboardId, reportId: null });
-  }, [designs, toast]);
+    openDesignFocus({ noteId: itemId, slug, artboardId, reportId: null }, true);
+  }, [designs, toast, openDesignFocus]);
   const openDesignArtboard = useCallback((itemId: string, artboardId: string, slug: string | null = null) => {
     openDesign(itemId, artboardId, slug);
   }, [openDesign]);
   const openDesignReport = useCallback((itemId: string, reportId: string, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    setDesignFocus({ noteId: itemId, slug, artboardId: null, reportId });
-  }, [designs, toast]);
+    openDesignFocus({ noteId: itemId, slug, artboardId: null, reportId }, true);
+  }, [designs, toast, openDesignFocus]);
   const openDesignEntry = useCallback((entry: DesignLibraryEntryView, reportId: string | null = null, artboardId: string | null = null) => {
-    setDesignFocus({ design: entry, reportId, artboardId });
-  }, []);
-  const closeDesignFocus = useCallback(() => setDesignFocus(null), []);
+    openDesignFocus({ design: entry, reportId, artboardId }, true);
+  }, [openDesignFocus]);
 
   const designItem = typeof params?.itemId === "string" ? params.itemId : "";
   const parsedDesignRef = designParam && designParam.includes("/")
@@ -707,36 +865,58 @@ export function useBoardController({ host, navigation, openScreen, services, par
     if (parsedDesignRef) {
       const matched = rawDesigns.find(entry => entry.key === parsedDesignRef.key && entry.slug === parsedDesignRef.slug);
       if (matched) {
-        setDesignFocus({ design: matched, reportId: paramReport, artboardId: paramArtboard });
+        openDesignFocus({ design: matched, reportId: paramReport, artboardId: paramArtboard });
         return;
       }
     }
     if (designItem || paramSlug || paramReport || paramArtboard) {
-      setDesignFocus({ ...(designItem ? { noteId: designItem } : {}), slug: paramSlug, reportId: paramReport, artboardId: paramArtboard });
+      openDesignFocus({ ...(designItem ? { noteId: designItem } : {}), slug: paramSlug, reportId: paramReport, artboardId: paramArtboard });
     }
-  }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, parsedDesignRef, rawDesigns, designLibrary.isPending, wbSwitchView]);
+  }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, parsedDesignRef, rawDesigns, designLibrary.isPending, wbSwitchView, openDesignFocus]);
 
-  const editor = sheet?.mode === "editor" ? sheet.editor : null;
+  const editor = overlayState.primary?.kind === "editor" ? overlayState.primary.editor : null;
   const editorParentLabel = useMemo(() => {
     const pid = editor?.fields.parentId;
-    if (!pid) return undefined;
-    return parentTitles.get(pid);
+    return pid ? parentTitles.get(pid) : undefined;
   }, [editor?.fields.parentId, parentTitles]);
-  const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
+  const latestEditorItem = useMemo(
+    () => (editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null),
+    [editor?.original, editor?.projectId, allItems],
+  );
   const editorChangedElsewhere = Boolean(!savingEditor && !savingEditorRef.current && editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
 
-  useEffect(() => { if (sheet?.mode === "detail" && board.data && !sheetItem) setSheet(null); }, [sheet, sheetItem, board.data]);
-  const editorRepos = reposFor(editor?.fields.poolId);
+  useEffect(() => {
+    if (overlayState.primary?.kind === "detail" && board.data && !sheetItem) {
+      dispatchOverlay({ type: "CLOSE_PRIMARY" });
+    }
+  }, [overlayState.primary, sheetItem, board.data]);
+  const editorRepos = useMemo(() => reposFor(editor?.fields.poolId), [reposFor, editor?.fields.poolId]);
 
-  const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
-  const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
+  const openSection = useCallback((key: string) => setClosedSections(current => {
+    if (!current.has(key)) return current;
+    const next = new Set(current);
+    next.delete(key);
+    return next;
+  }), []);
+  const toggleSection = useCallback((key: string) => setClosedSections(current => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  }), []);
 
+  const openDetail = useCallback((item: BoardItem) => {
+    setOperationError(null);
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "detail", key: itemKey(item) } });
+  }, []);
+  const openEditor = useCallback((nextEditor: Editor, returnTo: string | null) => {
+    setOperationError(null);
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "editor", editor: nextEditor, returnTo } });
+  }, []);
   const openCreate = useCallback((status: TaskStatus = wbStore.getState().view === "inbox" ? "inbox" : "todo", options?: { returnTo?: string | null; parentId?: string | null; poolId?: string | null }) => {
     setOperationError(null);
     const currentWb = wbStore.getState();
-    const filedPool = options?.poolId !== undefined
-      ? options.poolId
-      : activeFilter?.poolId ?? currentWb.poolId ?? null;
+    const filedPool = options?.poolId !== undefined ? options.poolId : activeFilter?.poolId ?? currentWb.poolId ?? null;
     const draft = rootDraft({
       kind: "task",
       status,
@@ -748,9 +928,11 @@ export function useBoardController({ host, navigation, openScreen, services, par
     });
     if (currentWb.workType) draft.fields = { ...draft.fields, workType: currentWb.workType };
     if (currentWb.priority === "high") draft.fields = { ...draft.fields, priority: "high" };
-    setSheet({ mode: "editor", returnTo: options?.returnTo ?? null, editor: { original: null, ...draft } });
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "editor", returnTo: options?.returnTo ?? null, editor: { original: null, ...draft } } });
   }, [wbStore, activeFilter, defaultProjectId, projects, defaultRepoFor]);
 
+  const overlayStateRef = useRef(overlayState);
+  overlayStateRef.current = overlayState;
   const createSubtask = useCallback((parent: BoardItem) => {
     setOperationError(null);
     const parentPoolId = effectiveItemPoolId(parent);
@@ -765,71 +947,93 @@ export function useBoardController({ host, navigation, openScreen, services, par
       defaultRepoFor,
     });
     if (parent.repoId) draft.fields = { ...draft.fields, repoId: parent.repoId };
-    setSheet(current => ({
-      mode: "editor",
-      returnTo: current?.mode === "detail" ? current.key : null,
-      editor: { original: null, ...draft },
-    }));
+    const returnTo = overlayStateRef.current.primary?.kind === "detail" ? overlayStateRef.current.primary.key : null;
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "editor", returnTo, editor: { original: null, ...draft } } });
   }, [projects, defaultRepoFor]);
 
-  const closeSheet = () => {
-    if (sheet?.mode === "editor" && inFlight.current) return;
-    setSheet(null);
+  const closePrimary = useCallback((restoreReturnTo = false) => {
+    if (overlayStateRef.current.primary?.kind === "editor" && savingEditorRef.current) return;
+    dispatchOverlay({ type: "CLOSE_PRIMARY", restoreReturnTo });
     setOperationError(null);
-  };
-  const cancelEditor = () => {
-    if (sheet?.mode === "editor" && sheet.returnTo) { setSheet({ mode: "detail", key: sheet.returnTo }); setOperationError(null); return; }
-    closeSheet();
-  };
-  const backFromDetail = () => { closeSheet(); };
-  const dismissSheet = () => {
-    if (sheet?.mode === "editor") { if (!inFlight.current) cancelEditor(); return; }
-    closeSheet();
-  };
-  const closeLaunch = (open: boolean) => setLaunchOpen(open);
-  const chooseAgent = (item: BoardItem) => { setLaunchItem(item); setLaunchOpen(true); };
-  const openMenu = () => setMenuOpen(true);
-
-  const switchView = useCallback((next: BoardView) => {
-    wbSwitchView(next);
-  }, [wbSwitchView]);
-
-  const openDetail = useCallback((item: BoardItem) => {
-    const key = itemKey(item);
-    setOperationError(null);
-    setSheet({ mode: "detail", key });
   }, []);
-
-  const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
+  const cancelEditor = useCallback(() => {
+    if (savingEditorRef.current) return;
+    dispatchOverlay({ type: "CLOSE_PRIMARY", restoreReturnTo: true });
+    setOperationError(null);
+  }, []);
+  const dismissPrimary = useCallback(() => {
+    if (overlayStateRef.current.primary?.kind === "editor") {
+      cancelEditor();
+      return;
+    }
+    closePrimary(true);
+  }, [cancelEditor, closePrimary]);
+  const closeDetailIfKey = useCallback((key: string) => {
+    dispatchOverlay({ type: "CLOSE_DETAIL_IF_KEY", key });
+  }, []);
+  const updateDraft = useCallback((fields: Partial<Editor["fields"]>) => {
+    dispatchOverlay({ type: "UPDATE_EDITOR_DRAFT", fields });
+  }, []);
+  const replaceEditor = useCallback((nextEditor: Editor) => {
+    dispatchOverlay({ type: "REPLACE_EDITOR", editor: nextEditor });
+  }, []);
+  const openDesignCreate = useCallback((prefill: DesignCreatePrefill | null = null, preserveReturnTo = false) => {
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "designCreate", prefill }, preserveReturnTo });
+  }, []);
+  const closeDesignCreate = useCallback(() => {
+    dispatchOverlay({ type: "CLOSE_PRIMARY", restoreReturnTo: true });
+  }, []);
+  const openPoolManager = useCallback(() => { dispatchOverlay({ type: "OPEN_POOL_MANAGER" }); }, []);
+  const closePoolManager = useCallback(() => {
+    dispatchOverlay({ type: "CLOSE_POOL_MANAGER" });
+    setOperationError(null);
+  }, []);
+  const openArchive = useCallback((tab: ArchiveTab) => { dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "archive", tab } }); }, []);
+  const openExport = useCallback((preset: ExportPreset | null = null) => { dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "export", preset } }); }, []);
+  const openQuickPrompts = useCallback(() => {
+    setQuickError(null);
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "quickPrompts" } });
+  }, [setQuickError]);
+  const openLaunch = useCallback((item: BoardItem) => { dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "launch", item } }); }, []);
+  const openOnboarding = useCallback(() => { dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "onboarding" } }); }, []);
+  const openBoardMenu = useCallback(() => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "board" } }); }, []);
+  const openViewMenu = useCallback(() => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "view" } }); }, []);
+  const openDetailMenu = useCallback(() => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "detail" } }); }, []);
+  const openCardMenu = useCallback((item: BoardItem) => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "cardMenu", item } }); }, []);
+  const openDesignCardMenu = useCallback((design: DesignLibraryEntryView, step: "menu" | "status") => {
+    dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "designCardMenu", design, step } });
+  }, []);
+  const openConfirmDone = useCallback((confirm: DoneConfirmation) => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "confirm", confirm } }); }, []);
+  const openConfirmPurge = useCallback((item: BoardItem) => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "purge", item } }); }, []);
+  const openMove = useCallback((items: BoardItem[]) => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "popover", target: "move", items } }); }, []);
+  const openReparent = useCallback((item: BoardItem) => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "popover", target: "reparent", item } }); }, []);
+  const openBindWorkspace = useCallback((item: BoardItem) => { dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "popover", target: "bindWorkspace", item } }); }, []);
+  const closeSub = useCallback(() => { dispatchOverlay({ type: "CLOSE_SUB" }); }, []);
+  const closeAll = useCallback(() => { dispatchOverlay({ type: "CLOSE_ALL" }); }, []);
+  const setExternalOverlay = useCallback((id: string, open: boolean) => { dispatchOverlay({ type: "SET_EXTERNAL_OVERLAY", id, open }); }, []);
 
   const commitEdit = async (projectId: string, id: string, expectedRevision: number, fields: NoteFields, returnTo: string | null) => {
     if (savingEditorRef.current) return;
     savingEditorRef.current = true;
     setSavingEditor(true);
     try {
-      const result = await perform(projectId, { type: "update", id, expectedRevision, fields });
+      const result = await perform(
+        projectId,
+        { type: "update", id, expectedRevision, fields },
+        { key: `${projectId}:${id}`, optimisticPatch: { itemId: id, projectId, fields } },
+      );
       if (!result || !mounted.current) return;
       setOperationError(null);
       wbPatch({ includeTrash: false });
       if (fields.kind === "task") openSection(`status:${fields.status}`);
-      setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
+      if (returnTo) dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "detail", key: returnTo } });
+      else dispatchOverlay({ type: "CLOSE_PRIMARY" });
       toast.show(t("board.saved"), { variant: "success" });
     } finally {
       savingEditorRef.current = false;
       if (mounted.current) setSavingEditor(false);
     }
   };
-
-  const resetViewFilters = useCallback(() => {
-    setActiveSavedFilterId(null);
-    wbResetFilters();
-    wbPatch({ boardFlatMode: false });
-    wbSetSearch("");
-  }, [wbResetFilters, wbPatch, wbSetSearch]);
-
-  const shortcutsBlocked = !visible || sheet !== null || confirmDone !== null || designFocus !== null
-    || exportOpen || archiveTab !== null || manageOpen || cardMenu !== null || menuOpen
-    || launchOpen || bindItem !== null || purgeItem !== null || quickOpen || moving !== null;
 
   const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = useCallback((id: string) => setSelectedIds(current => {
@@ -840,20 +1044,74 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }), []);
 
   const controllerActions = useBoardControllerActions({
-    hostId, queryClient, queryKey, mounted, inFlight, starting, t, toast, perform, copy, paseo,
-    orchestrate, unbindWorkspace, dismissNeedsYouRpc, undoTaskTransitionRpc: undoTaskTransitionRpcCall,
-    projects, repos, pools, boards, allItems, rawDesigns, designs, spaceInbox, inboxPoolId,
-    poolId: wb.poolId, defaultProjectId, boardView, sheet, sheetItem, setSheet, closeSheet,
-    openDetail, openCreate, createSubtask, switchView, openAgent, openWorkspace, openDesign,
-    openDesignEntry, setDesignFocus, poolOf, poolLabel, repoIdsFor, defaultRepoFor, needsDoneConfirm,
-    commitEdit, dropQuick, launches, selectedItems, setSelectedIds, moving, setMoving, bulkBusy,
-    setBulkBusy, confirmDone, setConfirmDone, purgeItem, setPurgeItem, purging, setPurging,
-    startingSpace, setStartingSpace, capturingInbox, setCapturingInbox, setOperationError, setPendingKey,
+    env: { hostId, queryClient, mounted, starting, t, toast, paseo, defaultProjectId },
+    rpc: {
+      mutationService,
+      perform,
+      copy,
+      orchestrate,
+      unbindWorkspace,
+      dismissNeedsYou: dismissNeedsYouRpc,
+      undoTaskTransition: undoTaskTransitionRpcCall,
+      commitEdit,
+      dropQuick,
+    },
+    data: {
+      projects,
+      repos,
+      pools,
+      boards,
+      allItems,
+      rawDesigns,
+      designs,
+      spaceInbox,
+      inboxPoolId,
+      poolId: wb.poolId,
+      boardView,
+      launches,
+      selectedItems,
+      poolOf,
+      poolLabel,
+      repoIdsFor,
+      defaultRepoFor,
+      needsDoneConfirm,
+    },
+    overlay: {
+      state: overlayState,
+      sheetItem,
+      openDetail,
+      openEditor,
+      openCreate,
+      createSubtask,
+      closePrimary: () => closePrimary(false),
+      closeDetailIfKey,
+      closeSub,
+      openConfirmDone,
+      openDesignFocus,
+      openDesign,
+      openDesignEntry,
+    },
+    ui: {
+      switchView,
+      openAgent,
+      openWorkspace,
+      setSelectedIds,
+      bulkBusy,
+      setBulkBusy,
+      purging,
+      setPurging,
+      startingSpace,
+      setStartingSpace,
+      capturingInbox,
+      setCapturingInbox,
+      setOperationError,
+      setPendingKey,
+    },
   });
 
   const save = async (start = false, override?: NoteFields, askAgent = false, workflowId?: string, profileId?: string) => {
-    if (sheet?.mode !== "editor") return;
-    const { editor: draft, returnTo } = sheet;
+    if (overlayState.primary?.kind !== "editor") return;
+    const { editor: draft, returnTo } = overlayState.primary;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const creating = draft.original === null;
     const draftFields = override ? { ...draft.fields, ...override } : draft.fields;
@@ -873,10 +1131,11 @@ export function useBoardController({ host, navigation, openScreen, services, par
         if (!result || !mounted.current) return;
         wbPatch({ includeTrash: false });
         if (fields.kind === "task") openSection(`status:${fields.status}`);
-        setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
+        if (returnTo) dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "detail", key: returnTo } });
+        else dispatchOverlay({ type: "CLOSE_PRIMARY" });
         if (start) {
           const created = result.item ?? result.board.items.find(item => item.id === result.itemId);
-          if (created && askAgent) chooseAgent(created);
+          if (created && askAgent) openLaunch(created);
           else if (created) void controllerActions.startNote(created, workflowId, profileId);
         } else toast.show(t("library.saved"), { variant: "success" });
       } finally {
@@ -886,11 +1145,76 @@ export function useBoardController({ host, navigation, openScreen, services, par
       return;
     }
     if (draft.original!.kind === "task" && draft.original!.status !== "done" && fields.status === "done" && needsDoneConfirm(draft.original!)) {
-      setConfirmDone({ kind: "editor", projectId: draft.projectId, id: draft.original!.id, expectedRevision: draft.original!.revision, fields, returnTo });
+      openConfirmDone({ kind: "editor", projectId: draft.projectId, id: draft.original!.id, expectedRevision: draft.original!.revision, fields, returnTo });
       return;
     }
     await commitEdit(draft.projectId, draft.original!.id, draft.original!.revision, fields, returnTo);
   };
+
+  const promoteToDesign = useCallback((item: BoardItem) => {
+    openDesignCreate({
+      initialBrief: [item.title, item.body].filter(Boolean).join("\n\n"),
+      defaultNoteId: item.id,
+      defaultPoolId: effectiveItemPoolId(item) ?? wb.poolId,
+    }, false);
+  }, [openDesignCreate, wb.poolId]);
+
+  const openAuthorityDesign = useCallback((item: BoardItem, target: ResolvedDesignAuthorityRef) => {
+    const matched = rawDesigns.find(entry =>
+      (target.key && entry.key === target.key && entry.slug === target.slug)
+      || entry.slug === target.slug,
+    );
+    if (matched) { openDesignEntry(matched); return; }
+    if (target.key && target.slug) {
+      openDesignEntry({
+        key: target.key,
+        slug: target.slug,
+        title: sanitizeDesignLabel({ title: target.matched?.title, slug: target.slug, key: target.key }, t("boot.designLabel")),
+        commit: "",
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        archived: false,
+        artboards: [],
+        artboardRefs: [],
+        live: true,
+      });
+      return;
+    }
+    openDesign(item.id, null, target.slug);
+  }, [rawDesigns, openDesignEntry, openDesign]);
+
+  const shareDesignQuick = useCallback(async (design: DesignLibraryEntryView) => {
+    const busyId = `${design.key}/${design.slug}`;
+    if (sharingDesignKey) return;
+    setSharingDesignKey(busyId);
+    try {
+      type ReportListCache = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[] };
+      let listData = queryClient.getQueryData<ReportListCache>(queryKeys.reportExports(hostId));
+      if (!listData) listData = await listReports({}).catch(() => undefined);
+      const shareConfig = listData?.shareConfig ?? defaultShareHostConfig();
+      const hostCandidates = listData?.hostCandidates ?? [];
+      const title = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("designs.cardUntitled"));
+      const result = await exportReport(toReportExportRpcInput({
+        scope: { kind: "design", key: design.key, slug: design.slug },
+        title,
+        mode: "lan",
+        ...(shareConfig.mode === "local" ? { local: true } : {}),
+      }));
+      void queryClient.invalidateQueries({ queryKey: queryKeys.reportExports(hostId) });
+      const formatted = displayShareUrl(result.url, shareConfig, hostCandidates);
+      const copied = await copyShareUrl(formatted);
+      if (copied) {
+        toast.show(t("reportExport.doneAndCopiedToast"), { variant: "success" });
+      } else {
+        openExport({ key: design.key, slug: design.slug, title });
+        toast.show(t("reportExport.doneToast"), { variant: "success" });
+      }
+    } catch (failure) {
+      toast.show(t("reportExport.shareFailedToast", { message: errorText(failure) }), { variant: "error" });
+    } finally {
+      if (mounted.current) setSharingDesignKey(null);
+    }
+  }, [sharingDesignKey, queryClient, hostId, listReports, exportReport, toast, openExport]);
 
   const detailSpace = useMemo(() => {
     if (!sheetItem) return null;
@@ -907,34 +1231,279 @@ export function useBoardController({ host, navigation, openScreen, services, par
 
   const syncState = syncStateOf(board, refreshing);
   const selectionPool = activePoolId ? poolById.get(activePoolId) ?? null : null;
+  const createHere = wb.poolId !== null
+    ? (selectionPool?.name ?? null)
+    : activeFilter?.poolId
+      ? poolById.get(activeFilter.poolId)?.name ?? null
+      : null;
 
-  return {
-    hostId, board, taxonomy, mutation, refreshing, syncState, refresh, errorText, copy, setFilters,
-    taxonomyData: taxonomy.data, applyTaxonomy, pools, filters, filters$, filterById, activeFilter, setActiveSavedFilterId,
-    needsOnly, toggleNeedsOnly, setPoolScope, selectionPool, activePoolId, stats, needsCount: needsIds.size,
-    boardLayout, setBoardLayout, boardFlatMode, setBoardFlatMode, treeIncludeInbox, setTreeIncludeInbox,
-    compact, width, visible, kind, counts, kindCounts, workCounts, activeItems, activeWorkItems, trashedItems, trashCount, allItems,
-    visibleItems, boardVisibleItems, scoped, byStatus, workRollups, parentTitles,
-    boardView, mobileBoard, showPool, isSpacesView,
-    projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
-    search, setSearch, needle, settledSearch, clearFilters, resetViewFilters, filterBarOpen, setFilterBarOpen, shortcutsBlocked, confirmDone, setConfirmDone,
-    detailSpace, detailOnOpenSpace, openSpaceCockpitEntry,
-    designs, designIds, designLibrary, rawDesigns, designFocus, setDesignFocus, openDesignEntry, closeDesignFocus, openDesign, openDesignArtboard, openDesignReport,
-    view, designView, switchView,
-    promptsQuery, allPrompts, activePrompts, promptCount, openPromptsScreen,
-    exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
-    closedSections, openSection, toggleSection,
-    sheet, setSheet, sheetItem, editor, editorParentLabel, editorRepos, editorChangedElsewhere, latestEditorItem,
-    spaceInbox, spaceInboxQuery, startingSpace, capturingInbox, focusInboxCaptureRef,
-    openCreate, createSubtask, closeSheet, cancelEditor, backFromDetail, dismissSheet, updateDraft, save,
-    launchItem, launchOpen, closeLaunch, chooseAgent,
-    bindItem, setBindItem, purgeItem, setPurgeItem, purging,
-    operationError, setOperationError, pendingKey, selectedIds, setSelectedIds, selectedItems, toggleSelect,
-    moving, setMoving, bulkBusy, cardMenu, setCardMenu,
-    launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote, changeQuick, quickFor,
-    openDetail, unavailable, unavailableText,
-    ...controllerActions,
-  };
+  // Clean 1-line overlay derivations!
+  const anyOverlayOpen = isAnyOverlayOpen(overlayState);
+  const shortcutsBlocked = !visible || anyOverlayOpen;
+  const primaryBlocked = isPrimaryOverlayBlocked(overlayState);
+  const poolManagerOpen = isPoolManagerOpen(overlayState);
+  const activePeekKey = overlayState.primary?.kind === "detail" ? overlayState.primary.key : null;
+
+  const hasServices = Boolean(services);
+  const needsCount = needsIds.size;
+  const designView = view === "designs";
+
+  const data = useMemo<BoardDataContextValue>(() => ({
+    hostId,
+    host,
+    layout,
+    navigation,
+    hasServices,
+    compact,
+    width,
+    visible,
+    board,
+    taxonomyData: taxonomy.data,
+    syncState,
+    refreshing,
+    savingEditor,
+    unavailable,
+    unavailableText,
+    errorText,
+    pools,
+    repos,
+    projects,
+    poolById,
+    filters$,
+    activeFilter,
+    selectionPool,
+    activePoolId,
+    wb,
+    filters,
+    view,
+    designView,
+    boardView,
+    mobileBoard,
+    showPool,
+    isSpacesView,
+    boardLayout,
+    boardFlatMode,
+    treeIncludeInbox,
+    needsOnly,
+    needsCount,
+    filterBarOpen,
+    search,
+    needle,
+    settledSearch,
+    stats,
+    counts,
+    workCounts,
+    allItems,
+    activeItems,
+    activeWorkItems,
+    activeTasks,
+    trashedItems,
+    trashCount,
+    visibleItems,
+    boardVisibleItems,
+    scoped,
+    byStatus,
+    workRollups,
+    parentTitles,
+    knownTags,
+    designs,
+    designLibrary,
+    rawDesigns,
+    activeGalleryDesigns,
+    attachedReports,
+    designCountForFilter,
+    activeDesignCountsByPool,
+    designPoolName,
+    sharingDesignKey,
+    spaceInbox,
+    spaceInboxQuery,
+    activeSpacesCount,
+    promptsQuery,
+    allPrompts,
+    activePrompts,
+    promptCount,
+    launches,
+    quickList,
+    quickBusy,
+    quickError,
+    operationError,
+    pendingKey,
+    busyKeys,
+    bulkBusy,
+    purging,
+    startingSpace,
+    capturingInbox,
+    selectedIds,
+    selectedItems,
+    closedSections,
+    createHere,
+    focusInboxCaptureRef,
+    projectOf,
+    projectName,
+    poolOf,
+    poolLabel,
+    asProject,
+    repoIdsFor,
+    reposFor,
+    defaultRepoFor,
+    quickNote,
+    quickFor,
+    filing: controllerActions.filing,
+  }), [
+    hostId, host, layout, navigation, hasServices, compact, width, visible, board, taxonomy.data,
+    syncState, refreshing, savingEditor, unavailable, pools, repos, projects, poolById, filters$,
+    activeFilter, selectionPool, activePoolId, wb, filters, view, designView, boardView, mobileBoard,
+    showPool, isSpacesView, boardLayout, boardFlatMode, treeIncludeInbox, needsOnly, needsCount,
+    filterBarOpen, search, needle, settledSearch, stats, counts, workCounts, allItems, activeItems,
+    activeWorkItems, activeTasks, trashedItems, trashCount, visibleItems, boardVisibleItems, scoped,
+    byStatus, workRollups, parentTitles, knownTags, designs, designLibrary, rawDesigns,
+    activeGalleryDesigns, attachedReports, designCountForFilter, activeDesignCountsByPool,
+    designPoolName, sharingDesignKey, spaceInbox, spaceInboxQuery, activeSpacesCount, promptsQuery,
+    allPrompts, activePrompts, promptCount, launches, quickList, quickBusy, quickError,
+    operationError, pendingKey, busyKeys, bulkBusy, purging, startingSpace, capturingInbox,
+    selectedIds, selectedItems, closedSections, createHere, projectOf, projectName, poolOf,
+    poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, quickNote, quickFor,
+    controllerActions.filing,
+  ]);
+
+  const actions = useMemo<BoardActionsContextValue>(() => ({
+    refresh,
+    switchView,
+    setSearch: wbSetSearch,
+    setFilters,
+    setPoolScope,
+    setActiveSavedFilterId,
+    toggleNeedsOnly,
+    setBoardLayout,
+    setBoardFlatMode,
+    setTreeIncludeInbox,
+    setFilterBarOpen,
+    clearFilters,
+    resetViewFilters,
+    openSection,
+    toggleSection,
+    toggleSelect,
+    setSelectedIds,
+    setOperationError,
+    copy,
+    applyTaxonomy,
+    actions: controllerActions.actions,
+    save,
+    commitEdit,
+    updateItem: controllerActions.updateItem,
+    bulkChange: controllerActions.bulkChange,
+    requestBulkDone: controllerActions.requestBulkDone,
+    bulkDelete: controllerActions.bulkDelete,
+    moveSelected: controllerActions.moveSelected,
+    reparentItem: controllerActions.reparentItem,
+    promoteItem: controllerActions.promoteItem,
+    demoteItem: controllerActions.demoteItem,
+    stablePromote: controllerActions.stablePromote,
+    stableDemote: controllerActions.stableDemote,
+    stableReparent: controllerActions.stableReparent,
+    quickCaptureInbox: controllerActions.quickCaptureInbox,
+    moveInboxToTodo: controllerActions.moveInboxToTodo,
+    attachInboxToParent: controllerActions.attachInboxToParent,
+    changeItemPool: controllerActions.changeItemPool,
+    undoAutoTransition: controllerActions.undoAutoTransition,
+    restoreVersion: controllerActions.restoreVersion,
+    repairHistory: controllerActions.repairHistory,
+    confirmPurge: controllerActions.confirmPurge,
+    actionPurge: controllerActions.actionPurge,
+    actionEmptyTrash: controllerActions.actionEmptyTrash,
+    startNote: controllerActions.startNote,
+    startInboxItem: controllerActions.startInboxItem,
+    submitConfirmDone: controllerActions.submitConfirmDone,
+    unbindWorkspaceFrom: controllerActions.unbindWorkspaceFrom,
+    dismissNeedsYou: controllerActions.dismissNeedsYou,
+    dismissAllNeedsYou: controllerActions.dismissAllNeedsYou,
+    openNeedsYou: controllerActions.openNeedsYou,
+    openInboxSpace: controllerActions.openInboxSpace,
+    instantStartSpace: controllerActions.instantStartSpace,
+    openAgent,
+    openWorkspace,
+    openPromptsScreen,
+    openSpaceCockpitEntry,
+    openDesign,
+    openDesignArtboard,
+    openDesignReport,
+    openDesignEntry,
+    openAuthorityDesign,
+    promoteToDesign,
+    shareDesignQuick,
+    changeQuick,
+    setQuickError,
+  }), [
+    refresh, switchView, wbSetSearch, setFilters, setPoolScope, toggleNeedsOnly, setBoardLayout,
+    setBoardFlatMode, setTreeIncludeInbox, setFilterBarOpen, clearFilters, resetViewFilters,
+    openSection, toggleSection, toggleSelect, copy, applyTaxonomy, controllerActions, save,
+    commitEdit, openAgent, openWorkspace, openPromptsScreen, openSpaceCockpitEntry, openDesign,
+    openDesignArtboard, openDesignReport, openDesignEntry, openAuthorityDesign, promoteToDesign,
+    shareDesignQuick, changeQuick, setQuickError,
+  ]);
+
+  const overlay = useMemo<BoardOverlayContextValue>(() => ({
+    state: overlayState,
+    primary: overlayState.primary,
+    sub: overlayState.sub,
+    anyOverlayOpen,
+    shortcutsBlocked,
+    primaryBlocked,
+    poolManagerOpen,
+    activePeekKey,
+    sheetItem,
+    editor,
+    editorParentLabel,
+    editorRepos,
+    editorChangedElsewhere,
+    latestEditorItem,
+    detailSpace,
+    detailOnOpenSpace,
+    openDetail,
+    openCreate,
+    createSubtask,
+    openEditor,
+    updateDraft,
+    replaceEditor,
+    closePrimary,
+    cancelEditor,
+    dismissPrimary,
+    openDesignFocus,
+    closeDesignFocus,
+    openDesignCreate,
+    closeDesignCreate,
+    openPoolManager,
+    closePoolManager,
+    openArchive,
+    openExport,
+    openQuickPrompts,
+    openLaunch,
+    openOnboarding,
+    openBoardMenu,
+    openViewMenu,
+    openDetailMenu,
+    openCardMenu,
+    openDesignCardMenu,
+    openConfirmDone,
+    openConfirmPurge,
+    openMove,
+    openReparent,
+    openBindWorkspace,
+    closeSub,
+    closeAll,
+    setExternalOverlay,
+  }), [
+    overlayState, anyOverlayOpen, shortcutsBlocked, primaryBlocked, poolManagerOpen, activePeekKey,
+    sheetItem, editor, editorParentLabel, editorRepos, editorChangedElsewhere, latestEditorItem,
+    detailSpace, detailOnOpenSpace, openDetail, openCreate, createSubtask, openEditor, updateDraft,
+    replaceEditor, closePrimary, cancelEditor, dismissPrimary, openDesignFocus, closeDesignFocus,
+    openDesignCreate, closeDesignCreate, openPoolManager, closePoolManager, openArchive, openExport,
+    openQuickPrompts, openLaunch, openOnboarding, openBoardMenu, openViewMenu, openDetailMenu,
+    openCardMenu, openDesignCardMenu, openConfirmDone, openConfirmPurge, openMove, openReparent,
+    openBindWorkspace, closeSub, closeAll, setExternalOverlay,
+  ]);
+
+  return { data, actions, overlay };
 }
 
 export type BoardController = ReturnType<typeof useBoardController>;

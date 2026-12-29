@@ -1,4 +1,7 @@
+import path from "node:path";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import { t } from "../shared/i18n";
+import type { BoardItem } from "../shared/schema";
 import {
   WORKSPACE_META_KEYS,
   type ProjectActionTimelineData,
@@ -10,6 +13,7 @@ import {
   enqueueWorkspaceOp,
   syncWorkspaceMetadataSafe,
   syncWorkspaceTaskStatsMetadata,
+  writePendingProjectAction,
   type PaseoWorkspaceSyncHost,
   type PendingProjectActionPayload,
 } from "./workspace-sync";
@@ -28,6 +32,7 @@ import {
   nonEmptyString,
   resolveGitWorktreeRepoName,
   sanitizePoolName,
+  type PaseoWorkspaceContext,
   type PoolColor,
 } from "./auto-project/classifier";
 import {
@@ -74,6 +79,10 @@ export interface EnsureSpaceProjectInput {
   agentId?: string | null;
   emitCard?: boolean;
   paseo?: unknown;
+  /** Optional override guards for testing or custom policy composition. */
+  guards?: readonly AutoBindGuard[];
+  /** Optional override resolver chain for testing or custom pool routing. */
+  resolvers?: readonly PoolTargetResolver[];
 }
 
 export interface EnsureSpaceProjectResult {
@@ -94,33 +103,296 @@ export interface EnsureSpaceProjectResult {
   cardAppended: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// 1. AutoBindGuard[] Specification Pattern
+// ---------------------------------------------------------------------------
+
+export type AutoBindGuardResult =
+  | { allow: true }
+  | {
+      allow: false;
+      reason: string;
+      status?: EnsureSpaceProjectResult["status"];
+      syncPoolMetadata?: boolean;
+    };
+
+export interface AutoBindGuardContext {
+  readonly workspaceId: string;
+  readonly hasExplicitTarget: boolean;
+  readonly previousPool: Pool | null;
+  readonly wsCtx: PaseoWorkspaceContext;
+  readonly resolvedRepoId: string | null;
+  readonly resolvedCwd: string | null;
+  readonly gitRootName: string | null;
+  readonly env?: Record<string, string | undefined>;
+}
+
+export interface AutoBindGuard {
+  readonly id: string;
+  evaluate(ctx: AutoBindGuardContext): AutoBindGuardResult;
+}
+
+/** Honors explicit user unassign/undo (`POOL_UNASSIGNED_BY_USER`) when no explicit target was supplied. */
+export const userUnassignedGuard: AutoBindGuard = {
+  id: "user-unassigned",
+  evaluate(ctx) {
+    if (!ctx.hasExplicitTarget && ctx.wsCtx.metadata?.[WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER] === true) {
+      return { allow: false, reason: "user_unassigned", status: "skipped" };
+    }
+    return { allow: true };
+  },
+};
+
+/** Keeps Spaces with an existing valid pool binding idempotent when no explicit switch was requested. */
+export const alreadyBoundIdempotentGuard: AutoBindGuard = {
+  id: "already-bound-idempotent",
+  evaluate(ctx) {
+    if (!ctx.hasExplicitTarget && ctx.previousPool) {
+      return { allow: false, reason: "already_bound", status: "already_bound", syncPoolMetadata: true };
+    }
+    return { allow: true };
+  },
+};
+
+/** Keeps internal/projectless managed directories unbound until explicitly assigned (real Git worktrees still proceed). */
+export const managedOrInternalPathGuard: AutoBindGuard = {
+  id: "managed-or-internal-path",
+  evaluate(ctx) {
+    if (
+      !ctx.hasExplicitTarget
+      && !ctx.resolvedRepoId
+      && !ctx.gitRootName
+      && (isInternalOrManagedPath(ctx.resolvedCwd, ctx.env) || isPaseoWorktreePath(ctx.resolvedCwd, ctx.env))
+    ) {
+      return { allow: false, reason: "managed_or_internal_path", status: "skipped" };
+    }
+    return { allow: true };
+  },
+};
+
+export function createDefaultAutoBindGuards(): AutoBindGuard[] {
+  return [userUnassignedGuard, alreadyBoundIdempotentGuard, managedOrInternalPathGuard];
+}
+
+export function evaluateAutoBindGuards(
+  guards: readonly AutoBindGuard[],
+  ctx: AutoBindGuardContext,
+): AutoBindGuardResult {
+  for (const guard of guards) {
+    const verdict = guard.evaluate(ctx);
+    if (!verdict.allow) return verdict;
+  }
+  return { allow: true };
+}
+
+// ---------------------------------------------------------------------------
+// 2. PoolTargetResolver[] Chain of Responsibility
+// ---------------------------------------------------------------------------
+
+export interface PoolTargetResolution {
+  matchedPool: Pool | null;
+  derivedName: string | null;
+  source: string;
+}
+
+export interface PoolResolveContext {
+  readonly deps: AutoProjectDeps;
+  readonly workspaceId: string;
+  readonly pools: readonly Pool[];
+  readonly explicitPoolId: string | null;
+  readonly explicitName: string | null;
+  readonly hasExplicitTarget: boolean;
+  readonly wsCtx: PaseoWorkspaceContext;
+  readonly resolvedRepoId: string | null;
+  readonly repoNameFromPaseo: string | null;
+  readonly gitRootName: string | null;
+  readonly cwdName: string | null;
+  readonly resolvedWorkspaceName: string | null;
+}
+
+export interface PoolTargetResolver {
+  readonly id: string;
+  resolve(ctx: PoolResolveContext): Promise<PoolTargetResolution | null> | PoolTargetResolution | null;
+}
+
+/** Step 1: Explicit target (`poolId` / `name`) or explicit workspace metadata `POOL_ID` link. */
+export const explicitTargetPoolResolver: PoolTargetResolver = {
+  id: "explicit-workspace-link",
+  resolve(ctx) {
+    if (ctx.explicitPoolId) {
+      const matched = ctx.pools.find(pool => pool.id === ctx.explicitPoolId) ?? null;
+      if (!matched && !ctx.explicitName) {
+        throw new Error(t("tree.poolMissing"));
+      }
+      if (matched) {
+        return { matchedPool: matched, derivedName: matched.name, source: "explicit_pool_id" };
+      }
+    }
+    if (ctx.explicitName) {
+      const matched = findPoolByName(ctx.pools, ctx.explicitName);
+      return {
+        matchedPool: matched,
+        derivedName: matched?.name ?? ctx.explicitName,
+        source: matched ? "explicit_name_match" : "explicit_name_new",
+      };
+    }
+    if (!ctx.hasExplicitTarget) {
+      const metaPoolId = nonEmptyString(ctx.wsCtx.metadata?.[WORKSPACE_META_KEYS.POOL_ID]);
+      if (metaPoolId) {
+        const matched = ctx.pools.find(pool => pool.id === metaPoolId) ?? null;
+        if (matched) {
+          return { matchedPool: matched, derivedName: matched.name, source: "explicit_workspace_link" };
+        }
+      }
+    }
+    return null;
+  },
+};
+
+/** Step 2: Unambiguous canonical pool of active tasks already linked to this Space. */
+export const taskPoolTargetResolver: PoolTargetResolver = {
+  id: "task-pool",
+  async resolve(ctx) {
+    if (ctx.hasExplicitTarget) return null;
+    const [linkIndex, launchTaskIds] = await Promise.all([
+      ctx.deps.links.snapshotIndex().catch(() => null),
+      ctx.deps.launches ? ctx.deps.launches.taskIdsForWorkspace(ctx.workspaceId).catch(() => []) : Promise.resolve([]),
+    ]);
+    const taskIds = [...new Set([
+      ...(linkIndex?.tasksBySpace.get(ctx.workspaceId) ?? []),
+      ...launchTaskIds,
+    ])];
+    if (taskIds.length === 0) return null;
+
+    let itemsMap: Map<string, { item: BoardItem; projectId: string }>;
+    if (typeof ctx.deps.boards.getItemsByIds === "function") {
+      itemsMap = await ctx.deps.boards.getItemsByIds(taskIds, { includeDeleted: false }).catch(() => new Map());
+    } else if (typeof ctx.deps.boards.getItem === "function") {
+      const found = await Promise.all(taskIds.map(id => ctx.deps.boards.getItem(id).catch(() => null)));
+      itemsMap = new Map();
+      for (const entry of found) {
+        if (entry && entry.item.deletedAt === null) itemsMap.set(entry.item.id, entry);
+      }
+    } else {
+      return null;
+    }
+
+    const poolById = new Map(ctx.pools.map(pool => [pool.id, pool]));
+    const matchedPoolIds = new Set<string>();
+    for (const taskId of taskIds) {
+      const entry = itemsMap.get(taskId);
+      if (!entry || entry.item.deletedAt !== null || entry.item.kind !== "task") continue;
+      const canonicalPoolId = effectiveItemPoolId(entry.item);
+      if (canonicalPoolId && poolById.has(canonicalPoolId)) {
+        matchedPoolIds.add(canonicalPoolId);
+      }
+    }
+    if (matchedPoolIds.size === 1) {
+      const onlyPoolId = [...matchedPoolIds][0]!;
+      const matched = poolById.get(onlyPoolId)!;
+      return { matchedPool: matched, derivedName: matched.name, source: "task_pool" };
+    }
+    return null;
+  },
+};
+
+/** Step 3: Repository-to-pool mapping (`repoId`, Paseo repo name, or Git worktree main repo name). */
+export const gitRepoPoolTargetResolver: PoolTargetResolver = {
+  id: "git-repo-mapping",
+  resolve(ctx) {
+    if (ctx.hasExplicitTarget) return null;
+    const matched =
+      findUniquePoolByRepo(ctx.pools, ctx.resolvedRepoId)
+      ?? findPoolByName(ctx.pools, ctx.repoNameFromPaseo)
+      ?? findPoolByName(ctx.pools, ctx.gitRootName);
+    if (!matched) return null;
+    return { matchedPool: matched, derivedName: matched.name, source: "git_repo_mapping" };
+  },
+};
+
+/**
+ * Step 4: Heuristic match by non-managed directory name or repo-backed workspace name,
+ * and clean project name derivation (never synthesizing a pool from an ad-hoc projectless chat title).
+ */
+export const heuristicPoolTargetResolver: PoolTargetResolver = {
+  id: "heuristic-match",
+  resolve(ctx) {
+    if (ctx.hasExplicitTarget) return null;
+    const matched =
+      findPoolByName(ctx.pools, ctx.cwdName)
+      ?? (ctx.resolvedRepoId ? findPoolByName(ctx.pools, ctx.resolvedWorkspaceName) : null);
+    if (matched) {
+      return { matchedPool: matched, derivedName: matched.name, source: "heuristic_pool_match" };
+    }
+    const derivedName = ctx.repoNameFromPaseo ?? ctx.gitRootName ?? ctx.cwdName;
+    if (!derivedName) return null;
+    return { matchedPool: null, derivedName, source: "heuristic_name_derivation" };
+  },
+};
+
+export function createDefaultPoolTargetResolvers(): PoolTargetResolver[] {
+  return [
+    explicitTargetPoolResolver,
+    taskPoolTargetResolver,
+    gitRepoPoolTargetResolver,
+    heuristicPoolTargetResolver,
+  ];
+}
+
+export async function resolvePoolTargetChain(
+  resolvers: readonly PoolTargetResolver[],
+  ctx: PoolResolveContext,
+): Promise<PoolTargetResolution | null> {
+  for (const resolver of resolvers) {
+    const resolved = await resolver.resolve(ctx);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Space Project Binding Orchestrator
+// ---------------------------------------------------------------------------
+
+function skippedResult(
+  previousPoolId: string | null,
+  previousPoolName: string | null,
+  status: EnsureSpaceProjectResult["status"] = "skipped",
+): EnsureSpaceProjectResult {
+  return {
+    status,
+    poolId: previousPoolId,
+    poolName: previousPoolName,
+    previousPoolId,
+    previousPoolName,
+    createdPool: false,
+    migratedTasks: 0,
+    cardAppended: false,
+  };
+}
+
 /**
  * Tiered automatic Space -> logical project (pool) creation, binding, and mid-session switching.
- * - Unbound Space or `confidence === "high"`: applies immediately, syncs metadata, migrates unlocked Space tasks,
- *   and emits a 1-click undoable `mode: "applied"` timeline card when an agent is available (or persists
- *   `PENDING_PROJECT_ACTION` in workspace metadata so the first agent open flushes it).
- * - Already bound to a different project with `confidence === "low"`: makes zero mutations and emits a 1-click
- *   `mode: "proposal"` confirmation card (or queues `PENDING_PROJECT_ACTION` when no agent exists yet).
+ * Uses `AutoBindGuard[]` specifications and an ordered `PoolTargetResolver[]` Chain of Responsibility.
+ * `LinkStore.setSpaceProject` atomically updates both `entity_links(space_project)` and `workspaces.pool_id`
+ * in SQLite WAL v2 (zero JSON mirrors or split `SpaceStore` drift).
  */
 export async function ensureSpaceProject(
   deps: AutoProjectDeps,
   input: EnsureSpaceProjectInput,
 ): Promise<EnsureSpaceProjectResult> {
   const workspaceId = input.workspaceId.trim();
-  if (!workspaceId) {
-    return {
-      status: "skipped",
-      poolId: null,
-      poolName: null,
-      previousPoolId: null,
-      previousPoolName: null,
-      createdPool: false,
-      migratedTasks: 0,
-      cardAppended: false,
-    };
-  }
+  if (!workspaceId) return skippedResult(null, null, "skipped");
 
   const paseoHost = input.paseo as PaseoWorkspaceSyncHost | undefined;
+  const guards = input.guards ?? createDefaultAutoBindGuards();
+  const resolvers = input.resolvers ?? createDefaultPoolTargetResolvers();
+  const outboxRootDir = deps.rootDir
+    ?? (typeof deps.links?.file === "string" && deps.links.file.trim() ? path.dirname(deps.links.file) : undefined);
+  const outboxOptions = {
+    ...(deps.env ? { env: deps.env } : {}),
+    ...(outboxRootDir ? { rootDir: outboxRootDir } : {}),
+  };
 
   return enqueueWorkspaceOp(workspaceId, async () => {
     const [taxonomy, currentLinkedPoolId, wsCtx] = await Promise.all([
@@ -138,14 +410,15 @@ export async function ensureSpaceProject(
     const explicitUnassign = input.poolId === null && !explicitName;
     const hasExplicitTarget = Boolean(explicitPoolId || explicitName || explicitUnassign);
 
-    // Explicit unbind (`poolId: null`): clear space_project and record POOL_UNASSIGNED_BY_USER so auto-binding stays silent.
+    // Explicit unbind (`poolId: null`): clear space_project (atomically clearing workspaces.pool_id)
+    // and mark POOL_UNASSIGNED_BY_USER so auto-binding stays silent.
     if (explicitUnassign) {
       const migrateTasks = input.migrateSpaceTasks !== false;
       await deps.links.setSpaceProject(workspaceId, null);
+      await writePendingProjectAction(paseoHost, workspaceId, null, outboxOptions).catch(() => undefined);
       await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
         [WORKSPACE_META_KEYS.POOL_ID]: null,
         [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: true,
-        [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
       });
       const migrated = previousPoolId !== null && migrateTasks
         ? await migrateSpaceEntitiesToPool(deps, workspaceId, null, {
@@ -165,20 +438,6 @@ export async function ensureSpaceProject(
       };
     }
 
-    // Honor explicit user unassign/undo: never silently rebind when no explicit target was supplied.
-    if (!hasExplicitTarget && wsCtx.metadata?.[WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER] === true) {
-      return {
-        status: "skipped",
-        poolId: previousPoolId,
-        poolName: previousPoolName,
-        previousPoolId,
-        previousPoolName,
-        createdPool: false,
-        migratedTasks: 0,
-        cardAppended: false,
-      };
-    }
-
     const resolvedRepoId = nonEmptyString(input.repoId) ?? wsCtx.repoId;
     const resolvedCwd = nonEmptyString(input.cwd) ?? wsCtx.workspaceDirectory;
     const resolvedWorkspaceName = sanitizePoolName(input.workspaceName) ?? sanitizePoolName(wsCtx.workspaceName);
@@ -186,101 +445,55 @@ export async function ensureSpaceProject(
     const gitRootName = await resolveGitWorktreeRepoName(resolvedCwd, deps.env);
     const cwdName = cleanDirBasename(resolvedCwd, deps.env);
 
-    // When no explicit switch target was requested and the Space already has a valid pool binding, stay idempotent.
-    if (!hasExplicitTarget && previousPool) {
-      await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
-        [WORKSPACE_META_KEYS.POOL_ID]: previousPool.id,
-      });
-      return {
-        status: "already_bound",
-        poolId: previousPool.id,
-        poolName: previousPool.name,
-        previousPoolId,
-        previousPoolName,
-        createdPool: false,
-        migratedTasks: 0,
-        cardAppended: false,
-      };
-    }
-
-    // Internal / projectless managed directories stay unbound until explicitly assigned (real Git worktrees resolved via `.git` still proceed).
-    if (
-      !hasExplicitTarget
-      && !resolvedRepoId
-      && !gitRootName
-      && (isInternalOrManagedPath(resolvedCwd, deps.env) || isPaseoWorktreePath(resolvedCwd, deps.env))
-    ) {
-      return {
-        status: "skipped",
-        poolId: previousPoolId,
-        poolName: previousPoolName,
-        previousPoolId,
-        previousPoolName,
-        createdPool: false,
-        migratedTasks: 0,
-        cardAppended: false,
-      };
-    }
-
-    // 1. Target pool resolution priority: explicit poolId -> explicit name -> repoId -> cwd match.
-    let matchedPool: Pool | null = null;
-    if (explicitPoolId) {
-      matchedPool = pools.find(pool => pool.id === explicitPoolId) ?? null;
-      if (!matchedPool && !explicitName) {
-        throw new Error(t("tree.poolMissing"));
+    // Stage 1: Evaluate AutoBindGuard[] specifications.
+    const guardVerdict = evaluateAutoBindGuards(guards, {
+      workspaceId,
+      hasExplicitTarget,
+      previousPool,
+      wsCtx,
+      resolvedRepoId,
+      resolvedCwd,
+      gitRootName,
+      env: deps.env,
+    });
+    if (!guardVerdict.allow) {
+      if (guardVerdict.syncPoolMetadata && previousPool) {
+        await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
+          [WORKSPACE_META_KEYS.POOL_ID]: previousPool.id,
+        });
       }
-    }
-    if (!matchedPool && explicitName) {
-      matchedPool = findPoolByName(pools, explicitName);
-    }
-    if (!matchedPool && !hasExplicitTarget) {
-      matchedPool =
-        findUniquePoolByRepo(pools, resolvedRepoId)
-        ?? findPoolByName(pools, repoNameFromPaseo)
-        ?? findPoolByName(pools, gitRootName)
-        ?? findPoolByName(pools, cwdName)
-        ?? (resolvedRepoId ? findPoolByName(pools, resolvedWorkspaceName) : null);
+      return skippedResult(previousPoolId, previousPoolName, guardVerdict.status ?? "skipped");
     }
 
-    // Explicit target resolves to the pool already bound to this Space.
+    // Stage 2: Resolve target pool via ordered PoolTargetResolver[] Chain of Responsibility.
+    const resolved = await resolvePoolTargetChain(resolvers, {
+      deps,
+      workspaceId,
+      pools,
+      explicitPoolId,
+      explicitName,
+      hasExplicitTarget,
+      wsCtx,
+      resolvedRepoId,
+      repoNameFromPaseo,
+      gitRootName,
+      cwdName,
+      resolvedWorkspaceName,
+    });
+    const matchedPool = resolved?.matchedPool ?? null;
+    const derivedName = resolved?.derivedName ?? null;
+
+    // Target resolves to the pool already bound to this Space.
     if (matchedPool && previousPool && matchedPool.id === previousPool.id) {
       await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
         [WORKSPACE_META_KEYS.POOL_ID]: previousPool.id,
         ...(hasExplicitTarget ? { [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: null } : {}),
       });
-      return {
-        status: "already_bound",
-        poolId: previousPool.id,
-        poolName: previousPool.name,
-        previousPoolId,
-        previousPoolName,
-        createdPool: false,
-        migratedTasks: 0,
-        cardAppended: false,
-      };
+      return skippedResult(previousPool.id, previousPool.name, "already_bound");
     }
 
-    // 2. Clean project name derivation when no existing pool matched.
-    // Never synthesize a new project pool from an ad-hoc projectless chat title (`resolvedWorkspaceName`);
-    // auto-creation requires an explicit target or a verified repository / non-managed directory name.
-    const derivedName =
-      matchedPool?.name
-      ?? explicitName
-      ?? repoNameFromPaseo
-      ?? gitRootName
-      ?? cwdName;
-
     if (!matchedPool && !derivedName) {
-      return {
-        status: "skipped",
-        poolId: previousPoolId,
-        poolName: previousPoolName,
-        previousPoolId,
-        previousPoolName,
-        createdPool: false,
-        migratedTasks: 0,
-        cardAppended: false,
-      };
+      return skippedResult(previousPoolId, previousPoolName, "skipped");
     }
 
     const confidence = input.confidence ?? "high";
@@ -294,7 +507,7 @@ export async function ensureSpaceProject(
       return findLatestInteractiveAgentId(input.paseo, workspaceId);
     };
 
-    // 3. Low-confidence mid-session project switch -> emit proposal card without mutating persisted state.
+    // Stage 3: Low-confidence mid-session switch -> emit proposal card without mutating persisted state.
     if (isSwitch && confidence === "low") {
       const cardKind: ProjectActionTimelineData["kind"] = matchedPool ? "switch_pool" : "create_and_switch_pool";
       const targetName = matchedPool?.name ?? derivedName!;
@@ -315,6 +528,7 @@ export async function ensureSpaceProject(
             reason: input.reason,
             migrateSpaceTasks: migrateTasks,
             migratedTasks: 0,
+            ...outboxOptions,
           })
         : false;
       return {
@@ -329,17 +543,16 @@ export async function ensureSpaceProject(
       };
     }
 
-    // 4. High-confidence or unbound Space -> create/bind pool immediately, sync metadata, migrate unlocked tasks.
+    // Stage 4: High-confidence or unbound Space -> create/bind pool atomically in SQLite, sync metadata, migrate unlocked tasks.
     const repoIdsToBind = [...new Set([...(input.repoIds ?? []), ...(resolvedRepoId ? [resolvedRepoId] : [])].map(s => s.trim()).filter(Boolean))];
     let targetPool: Pool;
     let createdPool = false;
 
     if (matchedPool) {
       targetPool = matchedPool;
-      // Bind explicit extra repoIds onto an existing matched pool when caller supplied `input.repoIds`.
-      if (input.repoIds && input.repoIds.length > 0 && input.repoIds.some(id => !matchedPool!.repoIds.includes(id))) {
+      if (input.repoIds && input.repoIds.length > 0 && input.repoIds.some(id => !matchedPool.repoIds.includes(id))) {
         const latest = await deps.taxonomy.read();
-        const fresh = latest.pools.find(p => p.id === matchedPool!.id);
+        const fresh = latest.pools.find(p => p.id === matchedPool.id);
         if (fresh) {
           const merged = [...new Set([...fresh.repoIds, ...input.repoIds])].slice(0, 20);
           const updated = await deps.taxonomy.write(latest.revision, value =>
@@ -396,6 +609,7 @@ export async function ensureSpaceProject(
           reason: input.reason,
           migrateSpaceTasks: cardMigrateTasks,
           migratedTasks: migrated.migratedTasks,
+          ...outboxOptions,
         })
       : false;
 

@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import {
@@ -21,7 +21,8 @@ import { t } from "../shared/text";
 import { EditorForm, editorFor, type Editor } from "./editor";
 import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, errorMessage, fontSize, hairline, iconSize, space, toneColor } from "./kit";
-import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
+import { getTaskMutationService, nextMutationRequestId } from "./mutations/task-mutation-service";
+import { getPluginQueryClient, invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 
 type WorkType = NonNullable<NoteFields["workType"]>;
 
@@ -66,11 +67,6 @@ export interface TaskCreateSheetProps {
   onCreated?: (result: TaskCreateResult) => void;
   onOpenAgent?: (agentId: string) => void;
   onOpenWorkspace?: (workspaceId: string) => void;
-}
-
-let sheetReqSeq = 0;
-function nextRequestId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${(++sheetReqSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function deriveTitle(title: string, body: string): string {
@@ -159,22 +155,12 @@ export function buildSpinoffDraft(
 }
 
 /**
- * Reuses the host `QueryClient` when mounted inside Paseo; when rendered standalone (e.g. unit tests),
- * allocates a strictly component-scoped `QueryClient` and clears it on unmount (zero module singleton leaks).
+ * Reuses the ancestor `QueryClient` when mounted inside Paseo; otherwise wraps children in the
+ * single shared plugin-level `QueryClient` (`getPluginQueryClient()`).
  */
 function SheetQueryBoundary({ children }: { children: ReactNode }) {
   const existing = useContext(QueryClientContext);
-  const localRef = useRef<QueryClient | null>(null);
-  if (!existing && !localRef.current) {
-    localRef.current = new QueryClient({
-      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
-    });
-  }
-  useEffect(() => () => {
-    localRef.current?.clear();
-    localRef.current = null;
-  }, []);
-  return existing ? <>{children}</> : <QueryClientProvider client={localRef.current!}>{children}</QueryClientProvider>;
+  return existing ? <>{children}</> : <QueryClientProvider client={getPluginQueryClient()}>{children}</QueryClientProvider>;
 }
 
 /**
@@ -201,7 +187,8 @@ export function TaskCreateSheet({
 }: TaskCreateSheetProps) {
   useI18n({ full: true });
   const { colors } = theme;
-  const hostQueryClient = useContext(QueryClientContext);
+  const queryClient = usePluginQueryClient();
+  const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
   const writeBoard = useRpc(writeBoardRpc);
   const bindWorkspace = useRpc(bindWorkspaceRpc);
   const orchestrate = useRpc(orchestrateRpc);
@@ -263,10 +250,9 @@ export function TaskCreateSheet({
   };
 
   const invalidateAfterMutation = (itemId: string) => {
-    if (!hostQueryClient) return;
-    void invalidateProjectNotesQueries(hostQueryClient, hostId, { itemId });
+    void invalidateProjectNotesQueries(queryClient, hostId, { itemId });
     if (mode === "subtask" && initialDraft?.parentId) {
-      void hostQueryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, initialDraft.parentId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, initialDraft.parentId) });
     }
   };
 
@@ -336,17 +322,27 @@ export function TaskCreateSheet({
           poolId: fields.poolId ?? null,
           repoId: safeRepoId,
         };
-        const updated = await writeBoard({
+        const updated = await mutationService.writeBoard({
+          queryClient,
+          hostId,
           projectId: editingItem.projectId,
-          requestId: nextRequestId("edit"),
+          queueKey: editingItem.id,
+          requestId: nextMutationRequestId("edit"),
+          compactResponse: true,
+          execute: writeBoard,
           operation: {
             type: "update",
             id: editingItem.id,
             expectedRevision: editingItem.revision,
             fields: nextFields,
           },
+          optimisticPatch: {
+            itemId: editingItem.id,
+            projectId: editingItem.projectId,
+            fields: nextFields,
+          },
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !updated) return;
         invalidateAfterMutation(updated.itemId);
         toast.show(t("peek.savedNotice"), { variant: "success" });
         onCreated?.({ itemId: updated.itemId, projectId: editingItem.projectId });
@@ -366,11 +362,17 @@ export function TaskCreateSheet({
           repoId: safeRepoId,
           parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
         };
-        const created = await writeBoard({
+        const created = await mutationService.writeBoard({
+          queryClient,
+          hostId,
           projectId: targetProjectId,
-          requestId: nextRequestId("create"),
+          queueKey: targetProjectId,
+          requestId: nextMutationRequestId("create"),
+          compactResponse: true,
+          execute: writeBoard,
           operation: { type: "create", fields: createFields },
         });
+        if (!created) return;
         createdItem = { itemId: created.itemId, projectId: targetProjectId };
         createdItemRef.current = createdItem;
         if (!mountedRef.current) return;
@@ -438,11 +440,17 @@ export function TaskCreateSheet({
           repoId: safeRepoId,
           parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
         };
-        const created = await writeBoard({
+        const created = await mutationService.writeBoard({
+          queryClient,
+          hostId,
           projectId: targetProjectId,
-          requestId: nextRequestId("create-start"),
+          queueKey: targetProjectId,
+          requestId: nextMutationRequestId("create-start"),
+          compactResponse: true,
+          execute: writeBoard,
           operation: { type: "create", fields: createFields },
         });
+        if (!created) return;
         createdItem = { itemId: created.itemId, projectId: targetProjectId };
         createdItemRef.current = createdItem;
         invalidateAfterMutation(createdItem.itemId);
@@ -450,7 +458,7 @@ export function TaskCreateSheet({
       }
 
       const receipt = await orchestrate({
-        launchId: nextRequestId("launch"),
+        launchId: nextMutationRequestId("launch"),
         sourceProjectId: createdItem.projectId,
         itemId: createdItem.itemId,
         projectId: createdItem.projectId,

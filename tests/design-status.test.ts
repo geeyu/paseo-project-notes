@@ -3,10 +3,14 @@ import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesignStatusService } from "../server/design-status";
-import { designLibraryRoot } from "../server/design-library";
+import { designLibraryRoot, updateDesignMeta } from "../server/design-library";
+import { closeUnifiedDb } from "../server/unified-db";
 
 const homes: string[] = [];
-afterEach(async () => { await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); });
+afterEach(async () => {
+  closeUnifiedDb();
+  await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true })));
+});
 
 const itemId = "11111111-1111-4111-8111-111111111111";
 const otherId = "22222222-2222-4222-8222-222222222222";
@@ -146,24 +150,23 @@ describe("design status", () => {
     expect((await service.status([itemId], { activeAgentIds: new Set(["agent-zombie"]) }))[itemId]!.needsDevSync).toBe(true);
   });
 
-  it("follows design-meta.json explicit rebinding and unbinding of noteId", async () => {
+  it("follows design_records explicit rebinding and unbinding of noteId", async () => {
     const root = await home();
     await seedDesign(root);
-    const metaFile = join(root, "plugin-data", "paseo-project-notes", "design-meta.json");
-    await mkdir(join(root, "plugin-data", "paseo-project-notes"), { recursive: true });
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
-      await writeFile(metaFile, JSON.stringify({ [`${key}/checkout`]: { noteId: otherId } }));
+      await updateDesignMeta(key, "checkout", { noteId: otherId });
       const service = new DesignStatusService({ root: () => root });
       const rebound = await service.status([itemId, otherId]);
       expect(rebound[itemId]).toBeNull();
       expect(rebound[otherId]).toMatchObject({ key, slug: "checkout" });
-      await writeFile(metaFile, JSON.stringify({ [`${key}/checkout`]: { noteId: null } }));
+      await updateDesignMeta(key, "checkout", { noteId: null });
       const unbound = await service.status([itemId, otherId]);
       expect(unbound[itemId]).toBeNull();
       expect(unbound[otherId]).toBeNull();
     } finally {
+      closeUnifiedDb();
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }
   });

@@ -1,21 +1,21 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { Comment, DesignWorkflowFile } from "../../shared/canvas/design";
 import type { DesignView, RunDesignGateOutput } from "../../shared/canvas/rpc";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
+import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { isWeb } from "../platform/capabilities";
+import type { DesktopCommentFilter } from "./canvas-context";
 import {
   CanvasCommentResolutionBox,
   CanvasGateIssueRow,
   CanvasGateSummaryHeader,
-  WEB_NOWRAP_TEXT,
 } from "./shared-views";
 import { formatAnchorChip, formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
 
-export type DesktopCommentFilter = "pending" | "resolved" | "current" | "all";
+export type { DesktopCommentFilter };
 
-const WEB_OUTLINE_NONE = Platform?.OS === "web" ? ({ outlineStyle: "none" } as object) : {};
+const WEB_OUTLINE_NONE = isWeb() ? ({ outlineStyle: "none" } as object) : {};
 
 export function buildReviewSummaryMarkdown(
   view: DesignView,
@@ -101,7 +101,7 @@ export function DesktopCommentsTab({
 
   return (
     <>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 3, borderRadius: 8, backgroundColor: colors.surface0 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs, padding: 3, borderRadius: radius.md, backgroundColor: colors.surface0 }}>
         {(
           [
             { key: "pending" as const, label: t("desktopCommentsFilterPending"), count: openComments.length },
@@ -120,30 +120,22 @@ export function DesktopCommentsTab({
               flexGrow: 1,
               flexShrink: 0,
               minHeight: 28,
-              paddingHorizontal: 8,
+              paddingHorizontal: space.sm,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "center",
               gap: 3,
-              borderRadius: 6,
+              borderRadius: radius.sm,
               backgroundColor: commentFilter === filter.key ? colors.surface2 : "transparent",
             }}
           >
-            <Text
-              style={{
-                ...WEB_NOWRAP_TEXT,
-                flexShrink: 0,
-                color: commentFilter === filter.key ? colors.foreground : muted,
-                fontSize: FONT.meta,
-                fontWeight: commentFilter === filter.key ? "600" : "400",
-              }}
-            >
+            <SingleLineText style={{ color: commentFilter === filter.key ? colors.foreground : muted, fontSize: fontSize.meta, fontWeight: commentFilter === filter.key ? "600" : "400" }}>
               {filter.label}
-            </Text>
+            </SingleLineText>
             {filter.count > 0 ? (
-              <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
+              <SingleLineText style={{ color: muted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
                 {filter.count}
-              </Text>
+              </SingleLineText>
             ) : null}
           </Pressable>
         ))}
@@ -158,8 +150,8 @@ export function DesktopCommentsTab({
             alignItems: "center",
             gap: 6,
             minHeight: 30,
-            paddingHorizontal: 8,
-            borderRadius: 8,
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface0,
@@ -178,7 +170,7 @@ export function DesktopCommentsTab({
               minWidth: 0,
               minHeight: 26,
               color: colors.foreground,
-              fontSize: FONT.meta,
+              fontSize: fontSize.meta,
               ...WEB_OUTLINE_NONE,
             }}
           />
@@ -203,10 +195,10 @@ export function DesktopCommentsTab({
               flexShrink: 0,
               flexDirection: "row",
               alignItems: "center",
-              gap: 4,
+              gap: space.xs,
               minHeight: 30,
-              paddingHorizontal: 8,
-              borderRadius: 8,
+              paddingHorizontal: space.sm,
+              borderRadius: radius.md,
               borderWidth: 1,
               borderColor: summaryCopied ? toneColor(theme, "success", "line") : colors.border,
               backgroundColor: summaryCopied
@@ -217,17 +209,9 @@ export function DesktopCommentsTab({
             })}
           >
             <Icon name={summaryCopied ? "Check" : "Copy"} size={13} color={summaryCopied ? success : muted} />
-            <Text
-              style={{
-                ...WEB_NOWRAP_TEXT,
-                flexShrink: 0,
-                color: summaryCopied ? success : colors.foreground,
-                fontSize: FONT.meta,
-                fontWeight: "600",
-              }}
-            >
+            <SingleLineText style={{ color: summaryCopied ? success : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
               {summaryCopied ? t("drawerSummaryCopied") : t("drawerCopySummary")}
-            </Text>
+            </SingleLineText>
           </Pressable>
         ) : null}
       </View>
@@ -249,7 +233,7 @@ export function DesktopCommentsTab({
               style={{
                 padding: 9,
                 gap: 6,
-                borderRadius: 8,
+                borderRadius: radius.md,
                 backgroundColor: colors.surface0,
                 borderWidth: 1,
                 borderColor: colors.border,
@@ -259,43 +243,36 @@ export function DesktopCommentsTab({
                 accessibilityRole="button"
                 accessibilityLabel={t("desktopCommentLocate", { number: comment.number ?? 0 })}
                 onPress={() => onLocateComment(comment.id, comment.anchor.artboardId)}
-                style={{ gap: 4 }}
+                style={{ gap: space.xs }}
               >
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                  <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
                     {`#${comment.number ?? "?"}`}
-                  </Text>
-                  <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: accentText, fontSize: FONT.meta }}>
+                  </SingleLineText>
+                  <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: accentText, fontSize: fontSize.meta }}>
                     {artboard?.title ?? comment.anchor.artboardId}
                   </Text>
-                  <Text
-                    style={{
-                      ...WEB_NOWRAP_TEXT,
-                      flexShrink: 0,
-                      color: comment.status === "resolved" ? success : comment.status === "sent" ? accentText : warning,
-                      fontSize: FONT.meta,
-                    }}
-                  >
+                  <SingleLineText style={{ color: comment.status === "resolved" ? success : comment.status === "sent" ? accentText : warning, fontSize: fontSize.meta }}>
                     {statusText}
-                  </Text>
+                  </SingleLineText>
                 </View>
                 <View
                   style={{
                     alignSelf: "flex-start",
                     maxWidth: "100%",
                     paddingHorizontal: 6,
-                    paddingVertical: 2,
-                    borderRadius: 6,
+                    paddingVertical: space.xxs,
+                    borderRadius: radius.sm,
                     backgroundColor: colors.surface1,
                     borderWidth: 1,
                     borderColor: colors.border,
                   }}
                 >
-                  <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: muted, fontSize: FONT.meta }}>
+                  <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: muted, fontSize: fontSize.meta }}>
                     {anchorLabel}
                   </Text>
                 </View>
-                <Text style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>
+                <Text style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>
                   {comment.body}
                 </Text>
               </Pressable>
@@ -308,7 +285,7 @@ export function DesktopCommentsTab({
                   compact
                 />
               ) : comment.status === "resolved" && resolvedTime ? (
-                <Text style={{ color: muted, fontSize: FONT.meta }}>
+                <Text style={{ color: muted, fontSize: fontSize.meta }}>
                   {t("desktopCommentResolvedAt", { time: resolvedTime })}
                 </Text>
               ) : null}
@@ -321,16 +298,16 @@ export function DesktopCommentsTab({
                     style={{
                       flexShrink: 0,
                       minHeight: 26,
-                      paddingHorizontal: 8,
+                      paddingHorizontal: space.sm,
                       justifyContent: "center",
-                      borderRadius: 6,
+                      borderRadius: radius.sm,
                       borderWidth: 1,
                       borderColor: colors.border,
                     }}
                   >
-                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                    <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
                       {comment.status === "resolved" ? t("reopen") : t("resolve")}
-                    </Text>
+                    </SingleLineText>
                   </Pressable>
                 ) : null}
                 {!isReadOnly ? (
@@ -341,16 +318,16 @@ export function DesktopCommentsTab({
                     style={{
                       flexShrink: 0,
                       minHeight: 26,
-                      paddingHorizontal: 8,
+                      paddingHorizontal: space.sm,
                       justifyContent: "center",
-                      borderRadius: 6,
+                      borderRadius: radius.sm,
                       borderWidth: 1,
                       borderColor: colors.border,
                     }}
                   >
-                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: danger, fontSize: FONT.meta, fontWeight: "600" }}>
+                    <SingleLineText style={{ color: danger, fontSize: fontSize.meta, fontWeight: "600" }}>
                       {t("delete")}
-                    </Text>
+                    </SingleLineText>
                   </Pressable>
                 ) : null}
               </View>
@@ -358,7 +335,7 @@ export function DesktopCommentsTab({
           );
         })
       ) : (
-        <Text style={{ color: muted, fontSize: FONT.small }}>
+        <Text style={{ color: muted, fontSize: fontSize.small }}>
           {commentQuery.trim() ? t("commandPaletteEmpty") : t("desktopCommentsEmpty")}
         </Text>
       )}
@@ -407,26 +384,26 @@ export function DesktopGateTab({
         <View
           style={{
             padding: 14,
-            borderRadius: 12,
+            borderRadius: radius.lg,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface0,
           }}
         >
-          <Text style={{ color: muted, fontSize: FONT.small }}>{t("gateRunning")}</Text>
+          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("gateRunning")}</Text>
         </View>
       ) : !gateResult ? (
         <View
           style={{
             padding: 14,
             gap: 10,
-            borderRadius: 12,
+            borderRadius: radius.lg,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface0,
           }}
         >
-          <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
             {t("gateReportTitle")}
           </Text>
           <Pressable
@@ -439,14 +416,14 @@ export function DesktopGateTab({
               minHeight: 32,
               alignItems: "center",
               justifyContent: "center",
-              borderRadius: 8,
+              borderRadius: radius.md,
               backgroundColor: colors.accent,
               opacity: !view?.manifest || actionBusy !== null ? 0.5 : 1,
             }}
           >
-            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
+            <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
               {t("desktopGateShort")}
-            </Text>
+            </SingleLineText>
           </Pressable>
         </View>
       ) : (
@@ -454,8 +431,8 @@ export function DesktopGateTab({
           <View
             style={{
               padding: 10,
-              gap: 8,
-              borderRadius: 12,
+              gap: space.sm,
+              borderRadius: radius.lg,
               borderWidth: 1,
               borderColor: gateResult.passed ? toneColor(theme, "success", "line") : toneColor(theme, "danger", "line"),
               backgroundColor: colors.surface0,
@@ -473,16 +450,16 @@ export function DesktopGateTab({
                   minHeight: 26,
                   paddingHorizontal: 9,
                   justifyContent: "center",
-                  borderRadius: 6,
+                  borderRadius: radius.sm,
                   borderWidth: 1,
                   borderColor: colors.border,
                   backgroundColor: colors.surface1,
                   opacity: actionBusy ? 0.5 : 1,
                 }}
               >
-                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t("gateRerun")}
-                </Text>
+                </SingleLineText>
               </Pressable>
               {!isReadOnly ? (
                 <Pressable
@@ -495,16 +472,16 @@ export function DesktopGateTab({
                     minHeight: 26,
                     paddingHorizontal: 9,
                     justifyContent: "center",
-                    borderRadius: 6,
+                    borderRadius: radius.sm,
                     borderWidth: 1,
                     borderColor: colors.border,
                     backgroundColor: colors.surface1,
                     opacity: actionBusy ? 0.5 : 1,
                   }}
                 >
-                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+                  <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
                     {t("gateAttachReport")}
-                  </Text>
+                  </SingleLineText>
                 </Pressable>
               ) : null}
               {gateResult.reportId ? (
@@ -517,22 +494,22 @@ export function DesktopGateTab({
                     minHeight: 26,
                     paddingHorizontal: 9,
                     justifyContent: "center",
-                    borderRadius: 6,
+                    borderRadius: radius.sm,
                     borderWidth: 1,
                     borderColor: colors.border,
                     backgroundColor: colors.surface1,
                   }}
                 >
-                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+                  <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
                     {t("gateViewReport")}
-                  </Text>
+                  </SingleLineText>
                 </Pressable>
               ) : null}
             </View>
           </View>
 
           {gateCategories.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("desktopCommentsFilterAll")}
@@ -541,17 +518,17 @@ export function DesktopGateTab({
                 style={{
                   flexShrink: 0,
                   minHeight: 24,
-                  paddingHorizontal: 8,
+                  paddingHorizontal: space.sm,
                   justifyContent: "center",
-                  borderRadius: 999,
+                  borderRadius: radius.full,
                   borderWidth: 1,
                   borderColor: gateCategoryFilter === null ? colors.accent : colors.border,
                   backgroundColor: gateCategoryFilter === null ? colors.surface2 : colors.surface0,
                 }}
               >
-                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: gateCategoryFilter === null ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                <SingleLineText style={{ color: gateCategoryFilter === null ? colors.foreground : muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {`${t("desktopCommentsFilterAll")} (${gateResult.issues.length})`}
-                </Text>
+                </SingleLineText>
               </Pressable>
               {gateCategories.map(([cat, count]) => {
                 const on = gateCategoryFilter === cat;
@@ -565,17 +542,17 @@ export function DesktopGateTab({
                     style={{
                       flexShrink: 0,
                       minHeight: 24,
-                      paddingHorizontal: 8,
+                      paddingHorizontal: space.sm,
                       justifyContent: "center",
-                      borderRadius: 999,
+                      borderRadius: radius.full,
                       borderWidth: 1,
                       borderColor: on ? colors.accent : colors.border,
                       backgroundColor: on ? colors.surface2 : colors.surface0,
                     }}
                   >
-                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: on ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                    <SingleLineText style={{ color: on ? colors.foreground : muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                       {`${cat} (${count})`}
-                    </Text>
+                    </SingleLineText>
                   </Pressable>
                 );
               })}
@@ -583,7 +560,7 @@ export function DesktopGateTab({
           ) : null}
 
           {filteredGateIssues.length === 0 ? (
-            <Text style={{ color: muted, fontSize: FONT.small }}>
+            <Text style={{ color: muted, fontSize: fontSize.small }}>
               {t("gateNoIssues", { count: gateResult.artboardCount })}
             </Text>
           ) : (

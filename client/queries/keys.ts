@@ -1,6 +1,6 @@
 import * as paseoClient from "@getpaseo/plugin/client";
-import { QueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { QueryClient, QueryClientContext } from "@tanstack/react-query";
+import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { watchWorkspaceStateSub, type WorkspaceStateEvent } from "../../shared/workspace-state-sub";
 
 export type WorkspaceStateEventWithMeta = WorkspaceStateEvent & {
@@ -8,16 +8,36 @@ export type WorkspaceStateEventWithMeta = WorkspaceStateEvent & {
   totals?: Record<string, number>;
 };
 
-let sharedFallbackQueryClient: QueryClient | null = null;
+const PLUGIN_QC_SLOT = "__paseoProjectNotesQueryClientV1";
+type GlobalWithPluginQc = typeof globalThis & { [PLUGIN_QC_SLOT]?: QueryClient | null };
 
-/** Shared singleton fallback QueryClient for surfaces mounted outside a host QueryClientProvider. */
-export function getSharedFallbackQueryClient(): QueryClient {
-  if (!sharedFallbackQueryClient) {
-    sharedFallbackQueryClient = new QueryClient({
+/** Single shared plugin-level QueryClient singleton (shared across lazy client chunks). */
+export function getPluginQueryClient(): QueryClient {
+  const g = globalThis as GlobalWithPluginQc;
+  if (!g[PLUGIN_QC_SLOT]) {
+    g[PLUGIN_QC_SLOT] = new QueryClient({
       defaultOptions: { queries: { gcTime: 60_000, retry: false } },
     });
   }
-  return sharedFallbackQueryClient;
+  return g[PLUGIN_QC_SLOT]!;
+}
+
+/** Clears and releases the shared plugin QueryClient on plugin unload or test cleanup. */
+export function disposePluginQueryClient(): void {
+  const g = globalThis as GlobalWithPluginQc;
+  g[PLUGIN_QC_SLOT]?.clear();
+  g[PLUGIN_QC_SLOT] = null;
+}
+
+/** Reads the ancestor QueryClient when mounted inside `<QueryClientProvider>`, else returns `getPluginQueryClient()`. */
+export function usePluginQueryClient(): QueryClient {
+  const existing = useContext(QueryClientContext);
+  return existing ?? getPluginQueryClient();
+}
+
+/** Shared singleton fallback QueryClient alias preserved for legacy callers. */
+export function getSharedFallbackQueryClient(): QueryClient {
+  return getPluginQueryClient();
 }
 
 const OWN_REQUEST_MAX = 32;
@@ -74,6 +94,10 @@ export const queryKeys = {
     ["project-notes", "search", hostId, query] as const,
   taskContext: (hostId: string, itemId: string) =>
     ["project-notes", "task-context", hostId, itemId] as const,
+  chatFooter: (hostId: string, workspaceId: string, itemId?: string | null) =>
+    ["project-notes", "chat-footer", hostId, workspaceId, itemId ?? "__space__"] as const,
+  chatFooterDesignStatus: (hostId: string, itemId: string) =>
+    ["project-notes", "chat-footer-design", hostId, itemId] as const,
   dashboard: (hostId: string) => ["project-notes", "dashboard", hostId] as const,
   taxonomy: (hostId: string) => ["project-notes", "taxonomy", hostId] as const,
   designs: (hostId: string, scope?: string) =>

@@ -14,6 +14,7 @@ import {
   turnDigestTimelineSchema,
 } from "../../shared/space-checklist-schema";
 import { t } from "../../shared/text";
+import { syncSingleTaskDesignsToPool } from "../admin/board-ops";
 import * as canvasStore from "../canvas/store";
 import { paseoHostGateway, type PaseoHostGateway } from "../paseo-host-gateway";
 import { transitionTaskState, type TaskLifecycleEvent } from "../statechart";
@@ -142,6 +143,9 @@ export class PlanApplier {
           createdId = written.itemId;
           persisted = true;
           await this.deps.links.syncSpaceToTask(probe.workspaceId, written.itemId).catch(() => undefined);
+          if (poolId !== null) {
+            await syncSingleTaskDesignsToPool(this.deps.links, written.itemId, poolId, this.env()).catch(() => undefined);
+          }
           const createdItem = written.board.items.find(i => i.id === written.itemId);
           if (createdItem) probe.linkedTasks.unshift(createdItem);
         }
@@ -300,6 +304,10 @@ export class PlanApplier {
           },
         }).catch(() => null);
         if (!written) continue;
+        if (Object.prototype.hasOwnProperty.call(patch, "poolId")) {
+          const nextPoolId = (patch.poolId as string | null | undefined) ?? null;
+          await syncSingleTaskDesignsToPool(this.deps.links, fresh.id, nextPoolId, this.env()).catch(() => undefined);
+        }
         if (appliedFrom && appliedTo) {
           runOutcome.taskTransitions.push({
             projectId: fresh.projectId,

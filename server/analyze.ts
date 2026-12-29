@@ -9,6 +9,7 @@ import { paseoHome, pluginDataRoot } from "./store";
 import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
 import { loadLaunchOptions } from "./launch";
 import { budget, providerCatalog } from "./launch-presets";
+import { paseoHostGateway } from "./paseo-host-gateway";
 
 import { withTimeout } from "./timeout";
 import { t } from "../shared/text";
@@ -227,24 +228,10 @@ function extractMetadataGenerationProviders(raw: unknown): MetadataGenerationPro
 }
 
 async function readMetadataGenerationProviders(paseo: Paseo): Promise<MetadataGenerationProviderEntry[]> {
-  const api = paseo as unknown as {
-    config?: { get?: () => Promise<{ config?: unknown }> };
-    daemon?: { config?: unknown; getConfig?: () => Promise<unknown> };
-  };
-  try {
-    if (typeof api.config?.get === "function") {
-      const res = await api.config.get();
-      const fromConfig = extractMetadataGenerationProviders(res?.config ?? res);
-      if (fromConfig.length > 0) return fromConfig;
-    }
-  } catch { /* fallback below */ }
-  try {
-    if (api.daemon) {
-      const daemonCfg = typeof api.daemon.getConfig === "function" ? await api.daemon.getConfig() : api.daemon.config;
-      const fromDaemon = extractMetadataGenerationProviders(daemonCfg);
-      if (fromDaemon.length > 0) return fromDaemon;
-    }
-  } catch { /* fallback below */ }
+  for (const cfg of await paseoHostGateway.readHostConfigs(paseo)) {
+    const providers = extractMetadataGenerationProviders(cfg);
+    if (providers.length > 0) return providers;
+  }
   try {
     const disk: unknown = JSON.parse(await readFile(join(paseoHome(), "config.json"), "utf8"));
     return extractMetadataGenerationProviders(disk);

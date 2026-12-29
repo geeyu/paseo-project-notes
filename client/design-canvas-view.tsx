@@ -1,5 +1,5 @@
 import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest } from "../shared/client-chunk";
@@ -13,6 +13,7 @@ import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk
 import { currentTextSource } from "./i18n-client";
 import type { CallRpc } from "./canvas/types";
 import { toneColor } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { createRpcDispatcher } from "./primitives/host-bridge";
 
 addDefaults({ kitLazy });
@@ -46,7 +47,7 @@ export type DesignChunkVariant = "desktop" | "mobile";
 
 /** Selects the desktop workbench chunk on wide web layouts and the lightweight mobile viewer chunk elsewhere. */
 export function designChunkVariant(compact?: boolean): DesignChunkVariant {
-  return Platform.OS !== "web" || compact ? "mobile" : "desktop";
+  return !isWeb() || compact ? "mobile" : "desktop";
 }
 
 function manifestFor(variant: DesignChunkVariant): ClientChunkManifest {

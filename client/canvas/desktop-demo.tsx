@@ -1,13 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
 import { fromRuntimeSchema, HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type LinkTitle, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
+import { elevationStyle, fontSize, radius, space, toneColor } from "../kit";
+import { getWebDocument, isWeb, subscribeWebWindowEvent } from "../platform/capabilities";
+import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
+import { useOptionalCanvasUi } from "./canvas-context";
 import { createPresentationInk, INK_PALETTE, type PresentationInkController, type PresentationInkTool } from "./presentation-ink";
 import { buildSrcdoc } from "./runtime";
+import { WEB_SCROLL_Y } from "./shared-views";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type ArtboardItem = DesignView["artboards"][number];
@@ -32,11 +35,15 @@ export interface DesktopDemoProps {
  *   Replay, live `prefers-reduced-motion` simulation, Reset State, Copy Demo Link, Exit).
  */
 export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, onCopyDemoLink, onExit }: DesktopDemoProps) {
+  const uiCtx = useOptionalCanvasUi();
+  const handleTopEscape = uiCtx?.desktop?.handleTopEscape;
   const { colors } = theme;
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
   const accentSoft = toneColor(theme, "accent", "soft");
   const accentLine = toneColor(theme, "accent", "line");
+  const cardElevation = elevationStyle("lg", theme);
+  const pillElevation = elevationStyle("md", theme);
 
   const htmlBoards = useMemo(
     () => view.artboards.filter(board => board.kind !== "image" && typeof board.html === "string"),
@@ -73,10 +80,11 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
   const inkRef = useRef<PresentationInkController | null>(null);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const doc = getWebDocument();
+    if (!doc) return;
     const host = stageRef.current as unknown as HTMLElement | null;
     if (!host || typeof host.append !== "function") return;
-    const ctrl = createPresentationInk(host, document, {
+    const ctrl = createPresentationInk(host, doc, {
       onChange(next) {
         setInkTool(next.tool);
         setInkColor(next.color);
@@ -186,15 +194,43 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     onExit();
   }, [closeSubMenus, motionMenuOpen, onExit, pickerOpen, toolsMenuOpen]);
 
-  // Listen for iframe runtime protocol messages (hello, ready, navigate, dc-state-update, Escape)
-  // and top-level demo shortcuts (Esc, L laser, D pen, C clear).
+  // Top-level demo shortcuts via shared LIFO key scope (Esc, L laser, D pen, C clear).
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.PRESENT,
+    (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        handleDemoEscape();
+        return true;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.targetIsEditable) return false;
+      const lower = event.key.toLowerCase();
+      if (lower === "l") {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleInk("laser");
+        return true;
+      }
+      if (lower === "d") {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleInk("pen");
+        return true;
+      }
+      if (lower === "c" && (inkRef.current?.getTool() !== "off" || inkRef.current?.hasStrokes())) {
+        event.preventDefault();
+        event.stopPropagation();
+        inkRef.current?.clear();
+        return true;
+      }
+      return false;
+    },
+    true,
+  );
+
+  // Listen for iframe runtime protocol messages (hello, ready, navigate, dc-state-update, Escape).
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
-    const isInputTarget = (target: EventTarget | null) => {
-      const el = target as HTMLElement | null;
-      const tag = el?.tagName ?? "";
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
-    };
     const onMessage = (event: MessageEvent) => {
       const frameWin = iframeRef.current?.contentWindow;
       if (!frameWin || event.source !== frameWin) return;
@@ -220,43 +256,12 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
         sharedStateRef.current = { ...msg.state };
         setStateKeysCount(Object.keys(sharedStateRef.current).length);
       } else if (msg.type === "key" && msg.key === "Escape") {
+        if (handleTopEscape?.()) return;
         handleDemoEscape();
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.key === "Escape") {
-        // Let higher-priority confirm dialogs, menus, command palette, or Paseo #overlay-root modals handle Escape first.
-        if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], [data-testid="command-palette"], [data-testid="topbar-menu-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) {
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        handleDemoEscape();
-        return;
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey || isInputTarget(event.target)) return;
-      const lower = event.key.toLowerCase();
-      if (lower === "l") {
-        event.preventDefault();
-        toggleInk("laser");
-      } else if (lower === "d") {
-        event.preventDefault();
-        toggleInk("pen");
-      } else if (lower === "c" && (inkRef.current?.getTool() !== "off" || inkRef.current?.hasStrokes())) {
-        event.preventDefault();
-        inkRef.current?.clear();
-      }
-    };
-    window.addEventListener("message", onMessage);
-    const keyTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : window;
-    keyTarget.addEventListener("keydown", onKeyDown as EventListener, false);
-    return () => {
-      window.removeEventListener("message", onMessage);
-      keyTarget.removeEventListener("keydown", onKeyDown as EventListener, false);
-    };
-  }, [handleDemoEscape, linkTitles, navigateTo, postToFrame, reduced, speed, toggleInk]);
+    return subscribeWebWindowEvent("message", onMessage);
+  }, [handleDemoEscape, handleTopEscape, linkTitles, navigateTo, postToFrame, reduced, speed]);
 
   const srcDoc = useMemo(() => {
     if (!activeBoard?.html) return "";
@@ -273,11 +278,11 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
 
   if (!activeBoard) {
     return (
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, backgroundColor: colors.surface0 }}>
-        <Text style={{ color: muted, fontSize: FONT.body }}>{t("overviewNoStages")}</Text>
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: space.md, backgroundColor: colors.surface0 }}>
+        <Text style={{ color: muted, fontSize: fontSize.body }}>{t("overviewNoStages")}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("demoExit")} onPress={onExit}
-          style={{ minHeight: 34, paddingHorizontal: 14, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-          <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{t("demoExit")}</Text>
+          style={{ minHeight: 34, paddingHorizontal: 14, justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("demoExit")}</Text>
         </Pressable>
       </View>
     );
@@ -323,18 +328,20 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
         justifyContent: viewport === "mobile" ? "center" : "flex-start",
         padding: viewport === "mobile" ? 16 : 0,
       }}>
-        <View style={viewport === "mobile" ? {
-          width: 390,
-          height: "100%",
-          maxHeight: 844,
-          borderRadius: 24,
-          overflow: "hidden",
-          borderWidth: 1,
-          borderColor: colors.border,
-          backgroundColor: "#ffffff",
-          boxShadow: "0 20px 50px rgba(15, 23, 42, 0.22)",
-        } as object : { flex: 1, minHeight: 0, width: "100%" }}>
-          {Platform.OS === "web" ? createElement("iframe", {
+        <View style={viewport === "mobile" ? [
+          {
+            width: 390,
+            height: "100%",
+            maxHeight: 844,
+            borderRadius: 24,
+            overflow: "hidden",
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: "#ffffff",
+          },
+          cardElevation,
+        ] : { flex: 1, minHeight: 0, width: "100%" }}>
+          {isWeb() ? createElement("iframe", {
             key: iframeKey,
             ref: iframeRef,
             title: activeBoard.title,
@@ -356,24 +363,25 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
       ) : null}
 
       {pickerOpen && htmlBoards.length > 1 ? (
-        <View style={{
-          position: "absolute" as never,
-          bottom: 64,
-          left: "50%" as never,
-          transform: [{ translateX: -140 }],
-          width: 280,
-          maxHeight: 280,
-          overflowY: "auto" as never,
-          overflowX: "hidden" as never,
-          padding: 6,
-          gap: 2,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: colors.border,
-          backgroundColor: colors.surface1,
-          zIndex: 80,
-          boxShadow: "0 14px 36px rgba(15, 23, 42, 0.22)",
-        } as object}>
+        <View style={[
+          {
+            position: "absolute" as never,
+            bottom: 64,
+            left: "50%" as never,
+            transform: [{ translateX: -140 }],
+            width: 280,
+            maxHeight: 280,
+            ...WEB_SCROLL_Y,
+            padding: 6,
+            gap: space.xxs,
+            borderRadius: radius.lg,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface1,
+            zIndex: 80,
+          },
+          cardElevation,
+        ]}>
           {htmlBoards.map((board, index) => {
             const selected = board.id === activeBoard.id;
             return (
@@ -407,7 +415,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
       {!capsuleCollapsed ? (
         <View
           testID="demo-motion-menu"
-          style={
+          style={[
             {
               display: motionMenuOpen ? "flex" : "none",
               position: "absolute" as never,
@@ -417,17 +425,17 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
               flexDirection: "row",
               alignItems: "center",
               flexWrap: "wrap",
-              gap: 4,
-              paddingHorizontal: 8,
+              gap: space.xs,
+              paddingHorizontal: space.sm,
               paddingVertical: 6,
-              borderRadius: 12,
+              borderRadius: radius.lg,
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
               zIndex: 80,
-              boxShadow: "0 14px 36px rgba(15, 23, 42, 0.22)",
-            } as object
-          }
+            },
+            cardElevation,
+          ]}
         >
           {SPEEDS.map((rate) =>
             pillBtn(`spd-${rate}`, `${rate}×`, speed === rate && !reduced, () => {
@@ -444,7 +452,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
       {toolsMenuOpen && !capsuleCollapsed ? (
         <View
           testID="demo-tools-menu"
-          style={
+          style={[
             {
               position: "absolute" as never,
               bottom: 64,
@@ -452,17 +460,17 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
               transform: [{ translateX: -90 }],
               flexDirection: "row",
               alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 8,
+              gap: space.xs,
+              paddingHorizontal: space.sm,
               paddingVertical: 6,
-              borderRadius: 12,
+              borderRadius: radius.lg,
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
               zIndex: 80,
-              boxShadow: "0 14px 36px rgba(15, 23, 42, 0.22)",
-            } as object
-          }
+            },
+            cardElevation,
+          ]}
         >
           {pillBtn(
             "reset",
@@ -501,40 +509,44 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
             accessibilityRole="button"
             accessibilityLabel={t("demoExpandBar")}
             onPress={() => setCapsuleCollapsed(false)}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              height: 32,
-              paddingHorizontal: 12,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface1,
-              boxShadow: "0 10px 28px rgba(15, 23, 42, 0.2)",
-            } as object}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                height: 32,
+                paddingHorizontal: space.md,
+                borderRadius: radius.full,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.surface1,
+              },
+              pillElevation,
+            ]}
           >
             <Icon name="Play" size={12} color={accentText} />
-            <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t("demoModeLabel")}</Text>
+            <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("demoModeLabel")}</Text>
           </Pressable>
         ) : (
           <View
             testID="demo-floating-capsule"
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 4,
-              maxWidth: "96%",
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-              borderRadius: 14,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface1,
-              boxShadow: "0 12px 32px rgba(15, 23, 42, 0.22)",
-            } as object}
+            style={[
+              {
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: space.xs,
+                maxWidth: "96%",
+                paddingHorizontal: space.sm,
+                paddingVertical: 5,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.surface1,
+              },
+              pillElevation,
+            ]}
           >
             {htmlBoards.length > 1 ? <>
               {pillBtn("back", "", false, goBack, { icon: "ChevronLeft", disabled: cursor <= 0, ariaLabel: t("demoHistoryBack") })}

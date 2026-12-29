@@ -1,9 +1,9 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { readDashboardRpc } from "../shared/board";
 import { currentLanguage } from "../shared/i18n";
-import { queryKeys } from "./queries/keys";
+import { queryKeys, usePluginQueryClient } from "./queries/keys";
 import { mergeDashboard, patchDashboard, pollInterval, type BoardPatchInput, type DashboardData } from "./sync";
 
 export interface UseBoardDashboardOptions {
@@ -16,7 +16,7 @@ export interface UseBoardDashboardOptions {
 /** The shared dashboard query with summary projection, incremental delta sync, and push-aware polling. */
 export function useBoardDashboard(hostId: string, visible: boolean, options?: UseBoardDashboardOptions) {
   const loadDashboard = useRpc(readDashboardRpc);
-  const queryClient = useQueryClient();
+  const queryClient = usePluginQueryClient();
   const language = currentLanguage();
   const includeTrash = Boolean(options?.includeTrash);
   const liveConnected = Boolean(options?.liveConnected);

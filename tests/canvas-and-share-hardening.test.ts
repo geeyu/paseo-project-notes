@@ -11,6 +11,7 @@ import {
   useDesignSession,
 } from "../client/canvas/use-design-session";
 import { invalidateProjectNotesQueries, queryKeys } from "../client/queries/keys";
+import { resetKeyScopes } from "../client/platform/key-scope";
 import { renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
 import { renderShareHubHtml } from "../shared/share-hub-html";
 import type { ArtboardConnection } from "../shared/canvas/design";
@@ -446,6 +447,7 @@ describe("desktop-demo atomic history, Escape layering, slow motion, and accessi
         }
       },
     };
+    resetKeyScopes();
 
     const onExit = vi.fn();
     const onCopyDemoLink = vi.fn();
@@ -541,6 +543,7 @@ describe("desktop-demo atomic history, Escape layering, slow motion, and accessi
 
       await act(async () => renderer.unmount());
     } finally {
+      resetKeyScopes();
       if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
       else (globalThis as Record<string, unknown>).window = previousWindow;
     }

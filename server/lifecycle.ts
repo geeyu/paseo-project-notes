@@ -1,20 +1,24 @@
 import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/board";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import type { LaunchRecord } from "../shared/launch";
 import type { LifecycleSettings } from "../shared/lifecycle";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
-import { checkGitWorkspaceClean, resolveWorkspaceCwd, type GitWorkspaceCheckResult, type PaseoArchiveCheckHost } from "./git-gate";
+import { checkGitWorkspaceClean, resolveWorkspaceCwd, type GitWorkspaceCheckResult } from "./git-gate";
 import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import type { TransactionalOutbox } from "./outbox";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
-import type { BoardStore } from "./store";
+import type { WorkspaceStateBus } from "./state-bus";
+import { pluginDataRoot, type BoardStore } from "./store";
+import { openUnifiedDb, registerAfterCommit, withUnifiedTx } from "./unified-db";
 import {
   isAgentMidTurn,
   isBotManagedWorkerIdentity,
@@ -27,7 +31,11 @@ import {
   type TaskLifecycleAction,
   type TaskLifecycleState,
 } from "./statechart";
-import { enqueueWorkspaceOp, type PaseoWorkspaceSyncHost } from "./workspace-sync";
+import {
+  OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+  enqueueWorkspaceOp,
+  type PaseoWorkspaceSyncHost,
+} from "./workspace-sync";
 import { t } from "../shared/text";
 
 const AGENT_LIFECYCLE_INSPECT_TIMEOUT_MS = 800;
@@ -74,9 +82,19 @@ export interface TaskLifecycleDeps {
   unarchiveAgent?: (agentId: string) => Promise<void>;
   /** Optional read-only git archive safety probe override (defaults to `checkGitWorkspaceClean`). */
   checkGit?: (cwd: string) => Promise<GitWorkspaceCheckResult>;
-  /** Optional SQLite Transactional Outbox for durable post-transition state broadcasts. */
+  /** Optional SQLite Transactional Outbox for durable external Paseo host projections (`workspace.sync_stats`). */
   outbox?: Pick<TransactionalOutbox, "enqueue">;
-  /** Optional hook to schedule retryable workspace task-stats sync via Transactional Outbox. */
+  /** Optional in-memory state bus notified strictly via `registerAfterCommit` (never persisted in `outbox_events`). */
+  stateBus?: WorkspaceStateBus;
+  /** Optional SQLite DB handle for atomic `withUnifiedTx` outbox + `registerAfterCommit` dispatch. */
+  db?: DatabaseSync;
+  /** Optional data root directory override for opening the unified SQLite database. */
+  rootDir?: string;
+  /** Optional environment override for unified DB resolution. */
+  env?: Record<string, string | undefined>;
+  /** Optional callback notifying the container of the live Paseo host handle before draining host outbox events. */
+  onHostObserved?: (paseo: LifecyclePaseo, workspaceId: string) => void;
+  /** Optional fallback hook to schedule workspace task-stats sync when `outbox` is not supplied directly. */
   onWorkspaceStatsChanged?: (paseo: LifecyclePaseo, workspaceId: string) => void;
 }
 
@@ -87,7 +105,7 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
     for (const item of board.items) {
       if (item.kind !== "task" || item.deletedAt !== null || item.status === "done") continue;
       const belongs = mode === "per-pool"
-        ? (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length))
+        ? effectiveItemPoolId(item) === (entry.poolId ?? entry.key.slice("pool:".length))
         : mode === "per-repo"
           ? Boolean(entry.projectId) && (item.repoId ?? null) === entry.projectId
           : false;
@@ -201,20 +219,34 @@ export class TaskLifecycle {
   private notifyWorkspaceMutation(
     paseo: LifecyclePaseo,
     workspaceId: string | null | undefined,
-    action: string,
+    _action: string,
   ): void {
     const cleanWsId = typeof workspaceId === "string" ? workspaceId.trim() : "";
     if (!cleanWsId || cleanWsId === "*") return;
-    this.deps.onWorkspaceStatsChanged?.(paseo, cleanWsId);
-    try {
-      this.deps.outbox?.enqueue(
-        "state_bus.emit",
-        { workspaceIds: [cleanWsId, "*"], kind: "launch" },
-        { dedupeKey: `state_bus:launch:lifecycle:${action}:${cleanWsId}` },
-      );
-    } catch {
-      /* never fail a lifecycle transition on outbox persistence */
+    this.deps.onHostObserved?.(paseo, cleanWsId);
+    if (this.deps.outbox) {
+      try {
+        const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(this.deps.env), this.deps.env);
+        withUnifiedTx(db, () => {
+          this.deps.outbox!.enqueue(
+            OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+            { workspaceId: cleanWsId },
+            { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${cleanWsId}`, db },
+          );
+          if (this.deps.stateBus) {
+            registerAfterCommit(db, () => {
+              this.deps.stateBus!.emit([cleanWsId, "*"], "launch");
+            });
+          }
+        });
+      } catch {
+        // Fallback to direct in-memory emission if outbox DB is unavailable during teardown.
+        this.deps.stateBus?.emit([cleanWsId, "*"], "launch");
+      }
+      return;
     }
+    this.deps.onWorkspaceStatsChanged?.(paseo, cleanWsId);
+    this.deps.stateBus?.emit([cleanWsId, "*"], "launch");
   }
 
   /** Loads only the requested task IDs via indexed lookup, with safe fallbacks for minimal test mocks. */
@@ -543,7 +575,7 @@ export class TaskLifecycle {
     candidateAgentIds?: readonly string[],
   ): Promise<{ safe: boolean; cwd: string | null; check: GitWorkspaceCheckResult | null }> {
     const resolved = await resolveWorkspaceCwd(
-      paseo as unknown as PaseoArchiveCheckHost,
+      paseo,
       workspaceId,
       candidateAgentIds && candidateAgentIds.length > 0 ? { candidateAgentIds } : undefined,
     );

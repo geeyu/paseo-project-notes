@@ -1,10 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useRef, useState, type RefObject } from "react";
-import { Platform } from "react-native";
 import type { Comment } from "../../shared/canvas/design";
 import type { Picked } from "../../shared/canvas/runtime-protocol";
-import { toneColor } from "../kit";
+import { elevationStyle, toneColor } from "../kit";
+import { getWebViewportSize, hasWebDocument, subscribeWebWindowEvent } from "../platform/capabilities";
 import { computeFloatingPopoverPosition } from "./canvas-popover";
 import type { PresentTranslate, ScreenBox } from "./present-slide";
 
@@ -49,16 +49,6 @@ export interface PresentCommentPopoverProps {
 const DEFAULT_POPOVER_WIDTH = 320;
 const DEFAULT_POPOVER_HEIGHT = 240;
 
-function readWebViewport(): { width: number; height: number } {
-  if (Platform?.OS === "web" && typeof window !== "undefined") {
-    return {
-      width: window.innerWidth || 1280,
-      height: window.innerHeight || 800,
-    };
-  }
-  return { width: 1280, height: 800 };
-}
-
 function formatTargetChip(
   target: { dcId?: string; tag: string; text: string; rect: { width: number; height: number } },
   t: PresentTranslate,
@@ -97,18 +87,16 @@ export function PresentCommentPopover({
   onSetEditing,
 }: PresentCommentPopoverProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const [viewport, setViewport] = useState(readWebViewport);
+  const [viewport, setViewport] = useState(() => getWebViewportSize());
   const [measuredSize, setMeasuredSize] = useState({ width: DEFAULT_POPOVER_WIDTH, height: DEFAULT_POPOVER_HEIGHT });
 
-  const isWebActive = Boolean(popover && Platform?.OS === "web" && typeof document !== "undefined");
+  const isWebActive = Boolean(popover && hasWebDocument());
 
   useEffect(() => {
-    if (!isWebActive || typeof window === "undefined") return;
-    const syncViewport = () => setViewport(readWebViewport());
+    if (!isWebActive) return;
+    const syncViewport = () => setViewport(getWebViewportSize());
     syncViewport();
-    if (typeof window.addEventListener !== "function") return;
-    window.addEventListener("resize", syncViewport);
-    return () => window.removeEventListener("resize", syncViewport);
+    return subscribeWebWindowEvent("resize", syncViewport);
   }, [isWebActive]);
 
   useEffect(() => {
@@ -130,7 +118,7 @@ export function PresentCommentPopover({
     viewport.height,
   ]);
 
-  if (!popover || Platform?.OS !== "web" || typeof document === "undefined") return null;
+  if (!popover || !hasWebDocument()) return null;
   if (popover.kind === "existing" && !activeExistingComment) return null;
 
   const { colors } = theme;
@@ -143,6 +131,7 @@ export function PresentCommentPopover({
   const successSoft = toneColor(theme, "success", "soft");
   const successLine = toneColor(theme, "success", "line");
   const danger = colors.statusDanger ?? accentText;
+  const cardShadow = (elevationStyle("lg", theme) as { boxShadow?: string }).boxShadow;
 
   const pos = computeFloatingPopoverPosition({
     anchor: popover.anchorRect,
@@ -546,7 +535,7 @@ export function PresentCommentPopover({
           borderRadius: "12px",
           border: `1px solid ${colors.border}`,
           backgroundColor: colors.surface1,
-          boxShadow: "0 16px 40px rgba(15, 23, 42, 0.24)",
+          ...(cardShadow ? { boxShadow: cardShadow } : {}),
           pointerEvents: "auto",
           fontFamily: "inherit",
         },

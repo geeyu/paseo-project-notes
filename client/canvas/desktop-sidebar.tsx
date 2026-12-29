@@ -1,66 +1,48 @@
-import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
-import type { DesignView } from "../../shared/canvas/rpc";
 import { changeMarkKey, pendingChangeOf } from "../../shared/canvas/view";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
-import { formatReportKindLabel, splitChapterNumber, type WorkflowTranslate } from "./use-design-workflow";
+import { changeKindTone } from "../../shared/canvas/workflow-presenter";
+import { fontSize, radius, space, toneColor } from "../kit";
+import { useCanvasSession, useCanvasUi } from "./canvas-context";
+import { CanvasCountBadge, WEB_SCROLL_Y } from "./shared-views";
+import { formatReportKindLabel, splitChapterNumber } from "./use-design-workflow";
 
-export interface DesktopSidebarProps {
-  theme: PluginTheme;
-  t: WorkflowTranslate;
-  leftOpen: boolean;
-  modeKind: "overview" | "present" | "board" | "demo" | "compare" | "report";
-  activeReportId: string | null;
-  baselineVersion: string | null;
-  selectedArtboard: string | null;
-  totalArtboards: number;
-  displayedArtboards: readonly DesignView["artboards"][number][];
-  groups: readonly { stage: DesignView["stages"][number]; artboards: readonly DesignView["artboards"][number][] }[];
-  other: readonly DesignView["artboards"][number][];
-  reports: readonly AttachedReportMeta[];
-  workflow: DesignWorkflowFile | null;
-  openDecisionCount: number;
-  openByArtboard: ReadonlyMap<string, number>;
-  onToggleLeft(): void;
-  onOpenOverview(): void;
-  onOpenPresent?(): void;
-  onOpenAllBoards?(): void;
-  onSelectArtboard(artboardId: string): void;
-  onOpenReport(reportId: string): void;
-}
+export function DesktopSidebar() {
+  const session = useCanvasSession();
+  const ui = useCanvasUi().desktop!;
+  const {
+    theme,
+    t,
+    displayedView,
+    groups,
+    other,
+    reports,
+    workflow,
+    openDecisionCount,
+    openByArtboard,
+  } = session;
+  const {
+    leftOpen,
+    mode,
+    baselineVersion,
+    selectedArtboard,
+    toggleLeft,
+    openOverview,
+    openBoard,
+    selectCatalogArtboard,
+    openReport,
+  } = ui;
 
-export function DesktopSidebar({
-  theme,
-  t,
-  leftOpen,
-  modeKind,
-  activeReportId,
-  baselineVersion,
-  selectedArtboard,
-  totalArtboards,
-  displayedArtboards,
-  groups,
-  other,
-  reports,
-  workflow,
-  openDecisionCount,
-  openByArtboard,
-  onToggleLeft,
-  onOpenOverview,
-  onOpenAllBoards,
-  onSelectArtboard,
-  onOpenReport,
-}: DesktopSidebarProps) {
+  const displayedArtboards = displayedView?.artboards ?? [];
+  const totalArtboards = displayedArtboards.length;
+  const activeReportId = mode.kind === "report" ? mode.id : null;
   const colors = theme.colors;
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
   const warning = colors.statusWarning ?? accentText;
-  const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
+
   const [searchQuery, setSearchQuery] = useState("");
   const trimmedQuery = searchQuery.trim().toLowerCase();
 
@@ -103,11 +85,11 @@ export function DesktopSidebar({
         position: "relative" as never,
         flexDirection: "row",
         alignItems: "center",
-        gap: 8,
+        gap: space.sm,
         minHeight: options?.compact ? 30 : 34,
         paddingHorizontal: 10,
-        paddingVertical: options?.compact ? 4 : 6,
-        borderRadius: 8,
+        paddingVertical: options?.compact ? space.xs : 6,
+        borderRadius: radius.md,
         backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
       })}
     >
@@ -115,10 +97,10 @@ export function DesktopSidebar({
         <View
           style={{
             position: "absolute" as never,
-            left: 2,
+            left: space.xxs,
             width: 3,
             height: 14,
-            borderRadius: 2,
+            borderRadius: space.xxs,
             backgroundColor: accentMark,
           }}
         />
@@ -126,7 +108,7 @@ export function DesktopSidebar({
       {options?.leading}
       <Text
         numberOfLines={1}
-        style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}
+        style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: active ? "600" : "400" }}
       >
         {options?.displayLabel ?? label}
       </Text>
@@ -139,7 +121,7 @@ export function DesktopSidebar({
       style={{
         width: 18,
         color: active ? accentText : muted,
-        fontSize: FONT.meta,
+        fontSize: fontSize.meta,
         fontWeight: active ? "700" : "600",
         fontVariant: ["tabular-nums"],
       }}
@@ -148,59 +130,33 @@ export function DesktopSidebar({
     </Text>
   );
 
-  const countBadge = (count: number, tone: "warning" | "neutral" = "neutral") =>
-    count > 0 ? (
-      <View
-        style={{
-          minWidth: 20,
-          height: 18,
-          paddingHorizontal: 6,
-          borderRadius: 9,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: tone === "warning" ? toneColor(theme, "warning", "soft") : colors.surface2,
-        }}
-      >
-        <Text
-          style={{
-            color: tone === "warning" ? toneColor(theme, "warning", "text") : muted,
-            fontSize: FONT.meta,
-            fontWeight: "600",
-            fontVariant: ["tabular-nums"],
-          }}
-        >
-          {count}
-        </Text>
-      </View>
-    ) : null;
-
   const commentBadge = (count: number) =>
     count > 0 ? (
       <View
         style={{
           height: 18,
           paddingHorizontal: 5,
-          borderRadius: 5,
+          borderRadius: radius.sm - 1,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor: toneColor(theme, "warning", "soft"),
         }}
       >
-        <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+        <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
           {t("desktopCommentBadge", { count })}
         </Text>
       </View>
     ) : null;
 
   const markBadge = (kind: "added" | "modified" | "deprecated") => {
-    const tone = kind === "added" ? "success" : kind === "deprecated" ? "danger" : "info";
+    const tone = changeKindTone(kind);
     return (
       <View
         key={kind}
         style={{
           height: 18,
           paddingHorizontal: 5,
-          borderRadius: 5,
+          borderRadius: radius.sm - 1,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor: toneColor(theme, tone, "soft"),
@@ -208,7 +164,7 @@ export function DesktopSidebar({
           borderColor: toneColor(theme, tone, "line"),
         }}
       >
-        <Text style={{ color: toneColor(theme, tone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>
+        <Text style={{ color: toneColor(theme, tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
           {t(changeMarkKey(kind))}
         </Text>
       </View>
@@ -230,16 +186,16 @@ export function DesktopSidebar({
           flexDirection: "row",
           alignItems: "center",
           justifyContent: leftOpen ? "space-between" : "center",
-          paddingHorizontal: leftOpen ? 12 : 0,
+          paddingHorizontal: leftOpen ? space.md : 0,
           borderBottomWidth: 1,
           borderBottomColor: colors.border,
         }}
       >
         {leftOpen ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
-            <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text>
+            <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text>
             {totalArtboards > 0 ? (
-              <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>
+              <Text style={{ color: muted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>
                 {t("overviewStageMeta", { count: totalArtboards })}
               </Text>
             ) : null}
@@ -248,11 +204,11 @@ export function DesktopSidebar({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={leftOpen ? t("desktopCollapseCatalog") : t("desktopExpandCatalog")}
-          onPress={onToggleLeft}
+          onPress={toggleLeft}
           style={({ pressed }) => ({
             width: 28,
             height: 28,
-            borderRadius: 6,
+            borderRadius: radius.sm,
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: pressed ? colors.surface2 : "transparent",
@@ -263,16 +219,16 @@ export function DesktopSidebar({
       </View>
 
       {leftOpen ? (
-        <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 8, paddingVertical: 10, gap: 2, ...webScrollY }}>
+        <View style={{ flex: 1, minHeight: 0, paddingHorizontal: space.sm, paddingVertical: 10, gap: space.xxs, ...WEB_SCROLL_Y }}>
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
               gap: 6,
               minHeight: 30,
-              paddingHorizontal: 8,
+              paddingHorizontal: space.sm,
               marginBottom: 6,
-              borderRadius: 8,
+              borderRadius: radius.md,
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: colors.surface0,
@@ -291,7 +247,7 @@ export function DesktopSidebar({
                 minWidth: 0,
                 minHeight: 26,
                 color: colors.foreground,
-                fontSize: FONT.meta,
+                fontSize: fontSize.meta,
                 outlineStyle: "none" as never,
               }}
             />
@@ -306,23 +262,23 @@ export function DesktopSidebar({
               </Pressable>
             ) : null}
           </View>
-          {navRow("overview", t("catalogOverview"), modeKind === "overview" && !baselineVersion, onOpenOverview, {
+          {navRow("overview", t("catalogOverview"), mode.kind === "overview" && !baselineVersion, openOverview, {
             leading: (
-              <Icon name="FileText" size={14} color={modeKind === "overview" && !baselineVersion ? accentMark : muted} />
+              <Icon name="FileText" size={14} color={mode.kind === "overview" && !baselineVersion ? accentMark : muted} />
             ),
-            trailing: countBadge(openDecisionCount, "warning"),
+            trailing: <CanvasCountBadge theme={theme} count={openDecisionCount} tone="warning" />,
           })}
 
           {noSearchMatches ? (
             <View style={{ paddingHorizontal: 10, paddingVertical: 14 }}>
-              <Text style={{ color: muted, fontSize: FONT.meta }}>{t("commandPaletteEmpty")}</Text>
+              <Text style={{ color: muted, fontSize: fontSize.meta }}>{t("commandPaletteEmpty")}</Text>
             </View>
           ) : null}
 
           {filtered.groups.length > 0 || filtered.other.length > 0 ? (
             <>
-              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
-              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: space.sm, marginHorizontal: 6 }} />
+              <Text style={{ paddingHorizontal: 10, marginBottom: space.xs, color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                 {t("overviewStagesTitle")}
               </Text>
             </>
@@ -338,10 +294,10 @@ export function DesktopSidebar({
               return (
                 <View
                   key={stage.id}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30, paddingHorizontal: 10, opacity: 0.45 }}
+                  style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 30, paddingHorizontal: 10, opacity: 0.45 }}
                 >
                   {stageParsed.num ? chapterIndex(stageParsed.num, false) : null}
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: FONT.small }}>
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: fontSize.small }}>
                     {stageParsed.label}
                   </Text>
                 </View>
@@ -350,7 +306,7 @@ export function DesktopSidebar({
             if (artboards.length === 1) {
               const artboard = artboards[0]!;
               const active =
-                (modeKind === "board" || modeKind === "present") && !baselineVersion && selectedArtboard === artboard.id;
+                (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
               const artboardParsed = splitChapterNumber(artboard.title);
               const num = artboardParsed.num ?? stageParsed.num;
               const displayLabel = artboardParsed.num ? artboardParsed.label : artboard.title;
@@ -358,12 +314,12 @@ export function DesktopSidebar({
               const artboardChange = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
               if (artboardChange) combinedMarks.add(artboardChange.kind);
               const artboardComments = openByArtboard.get(artboard.id) ?? 0;
-              return navRow(`board:${artboard.id}`, artboard.title, active, () => onSelectArtboard(artboard.id), {
+              return navRow(`board:${artboard.id}`, artboard.title, active, () => selectCatalogArtboard(artboard.id), {
                 displayLabel,
                 leading: num ? chapterIndex(num, active) : <Icon name="Frame" size={13} color={active ? accentMark : muted} />,
                 trailing:
                   combinedMarks.size > 0 || artboardComments > 0 ? (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
                       {[...combinedMarks].map((kind) => markBadge(kind))}
                       {commentBadge(artboardComments)}
                     </View>
@@ -371,45 +327,45 @@ export function DesktopSidebar({
               });
             }
             return (
-              <View key={stage.id} style={{ gap: 2, marginTop: 8 }}>
+              <View key={stage.id} style={{ gap: space.xxs, marginTop: space.sm }}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={stage.title}
                   onPress={() => {
                     const first = artboards[0]?.id;
-                    if (first) onSelectArtboard(first);
-                    else onOpenAllBoards?.();
+                    if (first) selectCatalogArtboard(first);
+                    else openBoard(null);
                   }}
                   style={({ pressed }) => ({
                     flexDirection: "row",
                     alignItems: "center",
-                    gap: 8,
+                    gap: space.sm,
                     minHeight: 26,
                     paddingHorizontal: 10,
-                    borderRadius: 6,
+                    borderRadius: radius.sm,
                     backgroundColor: pressed ? colors.surface2 : "transparent",
                   })}
                 >
                   {stageParsed.num ? chapterIndex(stageParsed.num, false) : null}
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                     {stageParsed.label}
                   </Text>
                   {[...stageOnlyMarks].map((kind) => markBadge(kind))}
-                  <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"], opacity: 0.75 }}>
+                  <Text style={{ color: muted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"], opacity: 0.75 }}>
                     {artboards.length}
                   </Text>
                 </Pressable>
-                <View style={{ marginLeft: 16, paddingLeft: 8, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 2 }}>
+                <View style={{ marginLeft: space.lg, paddingLeft: space.sm, borderLeftWidth: 1, borderLeftColor: colors.border, gap: space.xxs }}>
                   {artboards.map((artboard) => {
                     const active =
-                      (modeKind === "board" || modeKind === "present") && !baselineVersion && selectedArtboard === artboard.id;
+                      (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                     const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
                     const artboardComments = openByArtboard.get(artboard.id) ?? 0;
-                    return navRow(`board:${artboard.id}`, artboard.title, active, () => onSelectArtboard(artboard.id), {
+                    return navRow(`board:${artboard.id}`, artboard.title, active, () => selectCatalogArtboard(artboard.id), {
                       compact: true,
                       trailing:
                         change || artboardComments > 0 ? (
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
                             {change ? markBadge(change.kind) : null}
                             {commentBadge(artboardComments)}
                           </View>
@@ -422,22 +378,22 @@ export function DesktopSidebar({
           })}
 
           {filtered.other.length > 0 ? (
-            <View style={{ gap: 2, marginTop: filtered.groups.length > 0 ? 8 : 0 }}>
+            <View style={{ gap: space.xxs, marginTop: filtered.groups.length > 0 ? space.sm : 0 }}>
               {filtered.groups.length > 0 ? (
-                <Text style={{ paddingHorizontal: 10, marginBottom: 2, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+                <Text style={{ paddingHorizontal: 10, marginBottom: space.xxs, color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t("catalogOther")}
                 </Text>
               ) : null}
               {filtered.other.map((artboard) => {
                 const active =
-                  (modeKind === "board" || modeKind === "present") && !baselineVersion && selectedArtboard === artboard.id;
+                  (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                 const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
                 const artboardComments = openByArtboard.get(artboard.id) ?? 0;
-                return navRow(`other:${artboard.id}`, artboard.title, active, () => onSelectArtboard(artboard.id), {
+                return navRow(`other:${artboard.id}`, artboard.title, active, () => selectCatalogArtboard(artboard.id), {
                   leading: <Icon name="Frame" size={13} color={active ? accentMark : muted} />,
                   trailing:
                     change || artboardComments > 0 ? (
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
                         {change ? markBadge(change.kind) : null}
                         {commentBadge(artboardComments)}
                       </View>
@@ -449,17 +405,17 @@ export function DesktopSidebar({
 
           {filtered.reports.length > 0 ? (
             <>
-              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
-              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: space.sm, marginHorizontal: 6 }} />
+              <Text style={{ paddingHorizontal: 10, marginBottom: space.xs, color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                 {t("catalogReports", { count: filtered.reports.length })}
               </Text>
               {filtered.reports.map((report) => {
-                const active = modeKind === "report" && !baselineVersion && activeReportId === report.id;
-                return navRow(`report:${report.id}`, report.title, active, () => onOpenReport(report.id), {
+                const active = mode.kind === "report" && !baselineVersion && activeReportId === report.id;
+                return navRow(`report:${report.id}`, report.title, active, () => openReport(report.id), {
                   leading: <Icon name="FileCheck2" size={14} color={active ? accentMark : muted} />,
                   trailing: (
-                    <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
-                      <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "500" }}>
+                    <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: space.xs, backgroundColor: colors.surface2 }}>
+                      <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "500" }}>
                         {formatReportKindLabel(report.kind, t)}
                       </Text>
                     </View>
@@ -472,57 +428,45 @@ export function DesktopSidebar({
       ) : (
         <View
           testID="collapsed-catalog-rail"
-          style={{ flex: 1, minHeight: 0, alignItems: "center", paddingVertical: 8, gap: 4, ...webScrollY }}
+          style={{ flex: 1, minHeight: 0, alignItems: "center", paddingVertical: space.sm, gap: space.xs, ...WEB_SCROLL_Y }}
         >
-          {[
-            {
-              key: "rail-overview",
-              label: t("catalogOverview"),
-              icon: "FileText" as const,
-              active: modeKind === "overview" && !baselineVersion,
-              dot: openDecisionCount > 0,
-              onPress: onOpenOverview,
-            },
-          ].map((item) => (
-            <Pressable
-              key={item.key}
-              accessibilityRole="button"
-              accessibilityLabel={item.label}
-              onPress={item.onPress}
-              style={({ pressed }) => ({
-                position: "relative" as never,
-                width: 32,
-                height: 32,
-                borderRadius: 8,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: item.active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
-                borderWidth: 1,
-                borderColor: item.active ? toneColor(theme, "accent", "line") : "transparent",
-              })}
-            >
-              <Icon name={item.icon} size={15} color={item.active ? accentMark : muted} />
-              {item.dot ? (
-                <View
-                  style={{
-                    position: "absolute" as never,
-                    top: 4,
-                    right: 4,
-                    width: 6,
-                    height: 6,
-                    borderRadius: 3,
-                    backgroundColor: warning,
-                  }}
-                />
-              ) : null}
-            </Pressable>
-          ))}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("catalogOverview")}
+            onPress={openOverview}
+            style={({ pressed }) => ({
+              position: "relative" as never,
+              width: 32,
+              height: 32,
+              borderRadius: radius.md,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: mode.kind === "overview" && !baselineVersion ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
+              borderWidth: 1,
+              borderColor: mode.kind === "overview" && !baselineVersion ? toneColor(theme, "accent", "line") : "transparent",
+            })}
+          >
+            <Icon name="FileText" size={15} color={mode.kind === "overview" && !baselineVersion ? accentMark : muted} />
+            {openDecisionCount > 0 ? (
+              <View
+                style={{
+                  position: "absolute" as never,
+                  top: space.xs,
+                  right: space.xs,
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: warning,
+                }}
+              />
+            ) : null}
+          </Pressable>
           {displayedArtboards.length > 0 ? (
             <>
-              <View style={{ width: 20, height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
+              <View style={{ width: 20, height: 1, backgroundColor: colors.border, marginVertical: space.xs }} />
               {displayedArtboards.map((artboard, idx) => {
                 const active =
-                  (modeKind === "board" || modeKind === "present") && !baselineVersion && selectedArtboard === artboard.id;
+                  (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                 const parsed = splitChapterNumber(artboard.title);
                 const num = parsed.num ?? String(idx + 1).padStart(2, "0");
                 const hasComments = (openByArtboard.get(artboard.id) ?? 0) > 0;
@@ -531,12 +475,12 @@ export function DesktopSidebar({
                     key={artboard.id}
                     accessibilityRole="button"
                     accessibilityLabel={artboard.title}
-                    onPress={() => onSelectArtboard(artboard.id)}
+                    onPress={() => selectCatalogArtboard(artboard.id)}
                     style={({ pressed }) => ({
                       position: "relative" as never,
                       width: 32,
                       height: 30,
-                      borderRadius: 7,
+                      borderRadius: radius.sm + 1,
                       alignItems: "center",
                       justifyContent: "center",
                       backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
@@ -547,7 +491,7 @@ export function DesktopSidebar({
                     <Text
                       style={{
                         color: active ? accentText : muted,
-                        fontSize: FONT.meta,
+                        fontSize: fontSize.meta,
                         fontWeight: "700",
                         fontVariant: ["tabular-nums"],
                       }}
@@ -574,19 +518,19 @@ export function DesktopSidebar({
           ) : null}
           {reports.length > 0 ? (
             <>
-              <View style={{ width: 20, height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
+              <View style={{ width: 20, height: 1, backgroundColor: colors.border, marginVertical: space.xs }} />
               {reports.map((report) => {
-                const active = modeKind === "report" && !baselineVersion && activeReportId === report.id;
+                const active = mode.kind === "report" && !baselineVersion && activeReportId === report.id;
                 return (
                   <Pressable
                     key={report.id}
                     accessibilityRole="button"
                     accessibilityLabel={report.title}
-                    onPress={() => onOpenReport(report.id)}
+                    onPress={() => openReport(report.id)}
                     style={({ pressed }) => ({
                       width: 32,
                       height: 30,
-                      borderRadius: 7,
+                      borderRadius: radius.sm + 1,
                       alignItems: "center",
                       justifyContent: "center",
                       backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",

@@ -2,19 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // These behavioral suites bind Chinese in setup; locale I/O and settings are covered by i18n.test.ts.
 vi.mock("../server/i18n-server", () => ({ createLocaleService: () => ({ dispose() {}, ready: Promise.resolve() }) }));
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginRpcContract, RpcOutput } from "@getpaseo/plugin";
 import type { input as ZodInput } from "zod";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
-import { writeBoardRpc, type NoteFields } from "../shared/board";
+import { LaunchStore } from "../server/launch-store";
+import { SpaceStore } from "../server/space-store";
 import { BoardStore } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
+import { WorkflowStore } from "../server/workflows";
+import { writeBoardRpc, type NoteFields } from "../shared/board";
 import { launchRpc, launchStatusRpc, type LaunchInput } from "../shared/launch";
 
 type Paseo = PluginHandlerContext["paseo"];
-const fields: NoteFields = { kind: "task", title: "事件唤醒", body: "正文", status: "todo", priority: "normal", pinned: false };
+const POOL_ID = "pool:events-queue";
+const fields: NoteFields = { kind: "task", title: "事件唤醒", body: "正文", status: "todo", priority: "normal", pinned: false, poolId: POOL_ID };
 const now = "2026-12-17T00:00:00.000Z";
 
 function fakePaseo() {
@@ -110,11 +115,14 @@ let home = "";
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "project-notes-launch-events-"));
   process.env.PASEO_HOME = home;
-  await mkdir(join(home, "plugin-data/paseo-project-notes"), { recursive: true });
-  await writeFile(join(home, "plugin-data/paseo-project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
-  await writeFile(join(home, "plugin-data/paseo-project-notes/workflows.json"), JSON.stringify({ revision: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1 } }));
+  const dataRoot = join(home, "plugin-data", "paseo-project-notes");
+  await mkdir(dataRoot, { recursive: true });
+  await new WorkflowStore(dataRoot).write({ space: { mode: "per-pool", isolation: "local", concurrent: 1 } });
 });
-afterEach(async () => { await rm(home, { recursive: true, force: true }); });
+afterEach(async () => {
+  closeUnifiedDb();
+  await rm(home, { recursive: true, force: true });
+});
 
 describe("agent event driven queue", () => {
   it("advances a queued page when an agent event reports a non-running state, and disposes the subscription", async () => {
@@ -140,10 +148,10 @@ describe("agent event driven queue", () => {
     h.agents[0]!.status = "idle";
     for (const listener of h.agentListeners) listener({ kind: "upsert", agent: { id: h.agents[0]!.id, status: "idle", archivedAt: null } });
 
-    const journal = join(home, "plugin-data/paseo-project-notes/launches/launch-events-0002.json");
+    const launchStore = new LaunchStore(join(home, "plugin-data", "paseo-project-notes", "launches"));
     await vi.waitFor(async () => {
-      const record = JSON.parse(await readFile(journal, "utf8"));
-      expect(record.stage).toBe("started");
+      const record = await launchStore.read("launch-events-0002");
+      expect(record?.stage).toBe("started");
     });
     expect(h.agents).toHaveLength(2);
     await cleanup();
@@ -155,26 +163,44 @@ describe("agent event driven queue", () => {
     const created = await new BoardStore().write({ projectId: "__inbox__", requestId: "events-seed-queued", operation: { type: "create", fields } });
     const itemId = created.itemId;
     const projectNotes = join(home, "plugin-data", "paseo-project-notes");
-    await writeFile(join(projectNotes, "spaces.json"), JSON.stringify({
-      version: 1,
-      entries: { "pool:__inbox__": { key: "pool:__inbox__", workspaceId: "wks_queued", title: "随手记", projectId: "__inbox__", poolId: "__inbox__", isolation: "local", state: "active", createdAt: now, updatedAt: now } },
-      log: [],
-    }));
-    const launches = join(projectNotes, "launches");
-    await mkdir(launches, { recursive: true });
-    await writeFile(join(launches, "launch-events-queued.json"), JSON.stringify({
-      launchId: "launch-events-queued", inputHash: "seed", stage: "queued", workspaceId: "wks_queued", spaceId: "wks_queued", agentId: null, error: null,
-      itemId, sourceProjectId: "__inbox__", projectId: "prj_git", isolation: "local", createdAt: now,
-    }));
-    await writeFile(join(launches, "launch-events-queued.queued.json"), JSON.stringify(launchInput("launch-events-queued", itemId)));
+    await new SpaceStore(projectNotes).update(current => {
+      current.entries[`pool:${POOL_ID}`] = {
+        key: `pool:${POOL_ID}`,
+        workspaceId: "wks_queued",
+        title: "随手记",
+        projectId: "prj_git",
+        poolId: POOL_ID,
+        isolation: "local",
+        state: "active",
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+    const launchStore = new LaunchStore(join(projectNotes, "launches"));
+    await launchStore.upsert({
+      launchId: "launch-events-queued",
+      inputHash: "seed",
+      stage: "queued",
+      workspaceId: "wks_queued",
+      spaceId: "wks_queued",
+      agentId: null,
+      error: null,
+      itemId,
+      sourceProjectId: "__inbox__",
+      projectId: "prj_git",
+      isolation: "local",
+      createdAt: now,
+    });
+    await launchStore.saveQueuedInput(launchInput("launch-events-queued", itemId));
+
     const { cleanup, hooks, fireHook } = host(h.paseo);
     // Loading the plugin registered the hooks before any RPC ever hands over the daemon context.
     expect(hooks.has("agent.turn.after")).toBe(true);
     expect(h.agentListeners.size).toBe(0);
     await fireHook("agent.turn.after", { agent: { id: "agent-other" }, turnId: null, outcome: { kind: "completed" } });
     await vi.waitFor(async () => {
-      const record = JSON.parse(await readFile(join(launches, "launch-events-queued.json"), "utf8"));
-      expect(record.stage).toBe("started");
+      const record = await launchStore.read("launch-events-queued");
+      expect(record?.stage).toBe("started");
     });
     expect(h.agents).toHaveLength(1);
     expect(h.agentListeners.size).toBe(1);

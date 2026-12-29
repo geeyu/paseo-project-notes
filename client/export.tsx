@@ -3,16 +3,17 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { openExternalLink } from "./open-url";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import {
   defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
 } from "../shared/report-schema";
 import { reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
 import { Badge, Banner, Button, Chip, EmptyState, InlineInput, Segmented, Skeleton, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
-import { queryKeys } from "./queries/keys";
+import { copyTextToClipboard, readWebLocationHostname, webViewportMaxHeight } from "./platform/capabilities";
+import { queryKeys, usePluginQueryClient } from "./queries/keys";
 
 type ShareMode = "lan" | "static";
 const SHARE_MODES: readonly ShareMode[] = ["lan", "static"];
@@ -24,8 +25,7 @@ type ReportListData = { exports: ExportRecord[]; shareConfig: ShareHostConfig; h
  */
 export function displayShareUrl(rawUrl: string, config?: ShareHostConfig, candidates: readonly ShareHostCandidate[] = []): string {
   if (config) return formatShareUrl(rawUrl, config, candidates);
-  if (Platform?.OS !== "web") return rawUrl;
-  const hostname = globalThis.location?.hostname;
+  const hostname = readWebLocationHostname();
   if (!hostname || hostname === "localhost" || hostname === "127.0.0.1" || !isShareHostUsable(hostname)) return rawUrl;
   try {
     const url = new URL(rawUrl);
@@ -39,21 +39,7 @@ export function displayShareUrl(rawUrl: string, config?: ShareHostConfig, candid
 
 /** Copies a share link via Paseo's clipboard helper with a Web Clipboard API fallback. */
 export async function copyShareUrl(url: string): Promise<boolean> {
-  if (!url) return false;
-  try {
-    if (typeof copyText === "function") {
-      await copyText(url);
-      return true;
-    }
-  } catch { /* fall through to web clipboard */ }
-  try {
-    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-    if (clipboard?.writeText) {
-      await clipboard.writeText(url);
-      return true;
-    }
-  } catch { /* clipboard unavailable */ }
-  return false;
+  return copyTextToClipboard(url, typeof copyText === "function" ? copyText : undefined);
 }
 
 type ExportPanelProps = { theme: PluginTheme; hostId?: string; compact?: boolean; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null };
@@ -70,7 +56,7 @@ function ExportPanelContent({ theme, hostId = "default", compact = false, open, 
   const exportsQueryKey = queryKeys.reportExports(resolvedHostId);
   const { height: windowHeight } = useWindowDimensions();
   const toast = useToast();
-  const queryClient = useQueryClient();
+  const queryClient = usePluginQueryClient();
   const exportReport = useRpc(reportExportRpc);
   const listReports = useRpc(reportListRpc);
   const stopReport = useRpc(reportStopRpc);
@@ -342,7 +328,7 @@ function ExportPanelContent({ theme, hostId = "default", compact = false, open, 
   </View> : null;
   return <Modal title={single ? t("reportExport.singleTitle") : t("reportExport.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-      <View style={Platform.OS === "web" ? { maxHeight: "85vh" as never } : { maxHeight: Math.max(320, Math.round(windowHeight * 0.85)) }}>
+      <View style={webViewportMaxHeight(windowHeight, 0.85, 320)}>
         {error ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
         <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
           {single ? <>{singleBody}{addressSettings}</> : <>{activeBody}{addressSettings}</>}

@@ -1,37 +1,37 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, type BigIntStats } from "node:fs";
-import { readFile, rename, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
-import PQueue from "p-queue";
 import {
   EMPTY_LINKS,
   isValidLinkEndpoints,
   linkEdgeId,
   linkEdgeSchema,
-  linksFileSchema,
   type LinkEdge,
   type LinkEntityType,
   type LinkRelation,
   type LinkRole,
   type LinksFile,
 } from "../shared/links";
-import { statKey } from "./atomic-io";
-import { pluginDataRoot } from "./store";
+import { pluginDataRoot } from "./store/schema";
 import {
-  getStateDocumentMeta,
-  migrateJsonDocumentIfNeeded,
+  bumpMetaRevision,
+  enqueueUnifiedDbWrite,
+  getMetaWithUpdatedAt,
+  isInUnifiedTx,
   openUnifiedDb,
-  readStateDocument,
-  readStateDocumentVersion,
-  setStateDocumentMeta,
+  recordDomainEvent,
+  registerAfterCommit,
   unifiedDbPath,
   withUnifiedTx,
-  writeStateDocument,
 } from "./unified-db";
 
 const MAX_LINK_EDGES = 20_000;
-const cachedLinks = new LRUCache<string, { key: string; file: LinksFile; index: LinkIndex }>({ max: 32 });
+const LINKS_REVISION_KEY = "links_revision";
+const SPACES_REVISION_KEY = "spaces_revision";
+
+const cachedLinks = new LRUCache<string, { cacheKey: string; file: LinksFile; index: LinkIndex }>({ max: 32 });
 
 /** Generates a stable decoupled design folder key (`dsn-<8hex>`), independent of tasks or workspaces. */
 export function generateDesignKey(): string {
@@ -60,225 +60,247 @@ export interface UpsertLinkInput {
   agentId?: string;
 }
 
-function isEnoent(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+interface EntityLinkRow {
+  id: string;
+  relation: string;
+  from_type: string;
+  from_id: string;
+  to_type: string;
+  to_id: string;
+  role: string | null;
+  agent_id: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
-function linksNamespaceFor(filePath: string): string {
-  const base = path.basename(filePath);
-  return base === "links.json" ? "links" : `links:${base}`;
+function rowToEdge(row: EntityLinkRow): LinkEdge {
+  return {
+    id: row.id,
+    relation: row.relation as LinkRelation,
+    fromType: row.from_type as LinkEntityType,
+    fromId: row.from_id,
+    toType: row.to_type as LinkEntityType,
+    toId: row.to_id,
+    ...(row.role ? { role: row.role as LinkRole } : {}),
+    ...(row.agent_id ? { agentId: row.agent_id } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function readAllEdgesFromDb(db: DatabaseSync): LinkEdge[] {
+  const rows = db
+    .prepare(
+      `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
+       FROM entity_links
+       ORDER BY rowid ASC`,
+    )
+    .all() as unknown as EntityLinkRow[];
+  return rows.map(rowToEdge);
+}
+
+function countEdgesInDb(db: DatabaseSync): number {
+  const row = db.prepare("SELECT COUNT(*) AS cnt FROM entity_links").get() as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
 }
 
 /**
- * First-class relation graph backed by unified SQLite WAL (`boards.sqlite`, namespace `links`),
- * serialized in-process with `p-queue` (`concurrency: 1`) and lossless auto-migration from legacy `links.json`.
+ * Atomically keeps `workspaces.pool_id` (and `payload_json.poolId` for managed Space entries)
+ * synchronized with `entity_links` `space_project` mutations inside the active SQLite transaction.
+ */
+function syncWorkspacePoolIdInTx(
+  db: DatabaseSync,
+  workspaceId: string,
+  poolId: string | null,
+  nowIso: string,
+): void {
+  const existing = db
+    .prepare("SELECT space_key, pool_id, payload_json FROM workspaces WHERE workspace_id = ?")
+    .get(workspaceId) as { space_key: string | null; pool_id: string | null; payload_json: string | null } | undefined;
+
+  if (poolId !== null) {
+    if (!existing) {
+      db.prepare(
+        `INSERT INTO workspaces (workspace_id, pool_id, state, created_at, updated_at)
+         VALUES (?, ?, 'active', ?, ?)`,
+      ).run(workspaceId, poolId, nowIso, nowIso);
+      return;
+    }
+    let nextPayloadJson = existing.payload_json;
+    let payloadChanged = false;
+    if (existing.payload_json) {
+      try {
+        const parsed = JSON.parse(existing.payload_json) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.poolId !== poolId) {
+          parsed.poolId = poolId;
+          parsed.updatedAt = nowIso;
+          nextPayloadJson = JSON.stringify(parsed);
+          payloadChanged = true;
+        }
+      } catch {
+        /* preserve unreadable payload_json */
+      }
+    }
+    if (existing.pool_id !== poolId || payloadChanged) {
+      db.prepare(
+        "UPDATE workspaces SET pool_id = ?, payload_json = ?, updated_at = ? WHERE workspace_id = ?",
+      ).run(poolId, nextPayloadJson, nowIso, workspaceId);
+      if (existing.space_key !== null) {
+        bumpMetaRevision(db, SPACES_REVISION_KEY, nowIso);
+      }
+    }
+    return;
+  }
+
+  if (!existing) return;
+  let nextPayloadJson = existing.payload_json;
+  let payloadChanged = false;
+  if (existing.payload_json) {
+    try {
+      const parsed = JSON.parse(existing.payload_json) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.poolId != null) {
+        delete parsed.poolId;
+        parsed.updatedAt = nowIso;
+        nextPayloadJson = JSON.stringify(parsed);
+        payloadChanged = true;
+      }
+    } catch {
+      /* preserve unreadable payload_json */
+    }
+  }
+  if (existing.pool_id !== null || payloadChanged) {
+    db.prepare(
+      "UPDATE workspaces SET pool_id = NULL, payload_json = ?, updated_at = ? WHERE workspace_id = ?",
+    ).run(nextPayloadJson, nowIso, workspaceId);
+    if (existing.space_key !== null) {
+      bumpMetaRevision(db, SPACES_REVISION_KEY, nowIso);
+    }
+  }
+}
+
+function buildFilterWhere(filter: LinkFilter): { clause: string; params: string[] } {
+  const parts: string[] = [];
+  const params: string[] = [];
+  if (filter.relation) {
+    parts.push("relation = ?");
+    params.push(filter.relation);
+  }
+  if (filter.fromType) {
+    parts.push("from_type = ?");
+    params.push(filter.fromType);
+  }
+  if (filter.fromId) {
+    parts.push("from_id = ?");
+    params.push(filter.fromId);
+  }
+  if (filter.toType) {
+    parts.push("to_type = ?");
+    params.push(filter.toType);
+  }
+  if (filter.toId) {
+    parts.push("to_id = ?");
+    params.push(filter.toId);
+  }
+  return { clause: parts.join(" AND "), params };
+}
+
+/**
+ * First-class relation graph backed directly by the normalized `entity_links` SQLite WAL v2 table
+ * (`boards.sqlite`), with DB-enforced single-project cardinality (`uq_entity_links_space_project`,
+ * `uq_entity_links_design_project`), atomic `workspaces.pool_id` synchronization, `domain_events`
+ * audit logging, and an O(1) revision-keyed `LinkIndex` cache.
  */
 export class LinkStore {
   readonly file: string;
   private readonly rootDir: string;
   private readonly env?: Record<string, string | undefined>;
-  private readonly namespace: string;
-  private readonly queue = new PQueue({ concurrency: 1 });
-  /** Set once `state_document_meta` exists and legacy `links.json` was observed absent, skipping hot-path stat(). */
-  private legacyMigratedAbsent = false;
 
   constructor(options: { file?: string; env?: Record<string, string | undefined> } = {}) {
     this.env = options.env;
     this.file = path.resolve(options.file ?? linksFilePath(options.env));
     this.rootDir = path.dirname(this.file);
-    this.namespace = linksNamespaceFor(this.file);
   }
 
-  private cacheKeyPrefix(): string {
-    return `${this.rootDir}\0${this.namespace}`;
+  private dbPath(): string {
+    return unifiedDbPath(this.rootDir, this.env);
   }
 
-  private async statLegacyFile(): Promise<BigIntStats | null> {
-    try {
-      const info = await stat(this.file, { bigint: true });
-      return info.isFile() ? info : null;
-    } catch (error) {
-      if (isEnoent(error)) return null;
-      throw error;
-    }
+  private resolveDb(db?: DatabaseSync): DatabaseSync {
+    return db ?? openUnifiedDb(this.rootDir, this.env);
   }
 
-  private async importExternalJsonIfNeeded(quarantineCorrupt: boolean): Promise<void> {
-    if (this.legacyMigratedAbsent) return;
-    const legacyInfo = await this.statLegacyFile();
-    if (!legacyInfo) {
-      if (existsSync(unifiedDbPath(this.rootDir, this.env))) {
-        const db = openUnifiedDb(this.rootDir, this.env);
-        if (getStateDocumentMeta(db, this.namespace)) {
-          this.legacyMigratedAbsent = true;
-        }
-      }
-      return;
-    }
-
-    const db = openUnifiedDb(this.rootDir, this.env);
-    const existingVersion = readStateDocumentVersion(db, this.namespace);
-    if (!existingVersion) {
-      try {
-        const migrated = await migrateJsonDocumentIfNeeded(
-          db,
-          this.namespace,
-          this.file,
-          raw => linksFileSchema.parse(raw),
-          { backupLegacy: true },
-        );
-        cachedLinks.delete(this.cacheKeyPrefix());
-        if (migrated.migrated && migrated.backupPath) {
-          this.legacyMigratedAbsent = true;
-        }
-        return;
-      } catch (error) {
-        if (isEnoent(error)) return;
-        if (quarantineCorrupt) {
-          await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
-          cachedLinks.delete(this.cacheKeyPrefix());
-        }
-        return;
-      }
-    }
-
-    // If a hand-edited or externally written `links.json` appeared after migration, re-import it atomically.
-    const meta = getStateDocumentMeta(db, this.namespace);
-    const key = statKey(legacyInfo);
-    if (meta?.lastStatKey === key) return;
-    try {
-      const raw = await readFile(this.file, "utf8");
-      const parsed = linksFileSchema.parse(JSON.parse(raw));
-      const nowIso = new Date().toISOString();
-      const updated = withUnifiedTx(db, () => {
-        if (getStateDocumentMeta(db, this.namespace)?.lastStatKey === key) return false;
-        writeStateDocument(db, this.namespace, parsed, { updatedAt: nowIso });
-        setStateDocumentMeta(db, this.namespace, this.file, key, nowIso);
-        return true;
-      });
-      if (updated) cachedLinks.delete(this.cacheKeyPrefix());
-    } catch (error) {
-      if (isEnoent(error)) return;
-      if (quarantineCorrupt) {
-        await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
-        cachedLinks.delete(this.cacheKeyPrefix());
-      }
-    }
+  private enqueueWrite<T>(fn: () => T): Promise<T> {
+    return enqueueUnifiedDbWrite(this.dbPath(), async () => fn());
   }
 
-  private async loadCached(): Promise<{ file: LinksFile; index: LinkIndex }> {
-    const cacheId = this.cacheKeyPrefix();
-    if (!this.legacyMigratedAbsent) {
-      const dbExists = existsSync(unifiedDbPath(this.rootDir, this.env));
-      const legacyInfo = await this.statLegacyFile();
-
-      if (!dbExists && !legacyInfo) {
-        const cached = cachedLinks.get(cacheId);
-        if (cached?.key === "missing") return cached;
-        const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-        cachedLinks.set(cacheId, entry);
-        return entry;
-      }
-
-      if (legacyInfo) {
-        await this.importExternalJsonIfNeeded(false);
-      } else if (dbExists) {
-        const db = openUnifiedDb(this.rootDir, this.env);
-        if (getStateDocumentMeta(db, this.namespace)) {
-          this.legacyMigratedAbsent = true;
-        }
-      }
-
-      if (!existsSync(unifiedDbPath(this.rootDir, this.env))) {
-        return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-      }
-    }
-
-    const db = openUnifiedDb(this.rootDir, this.env);
-    const meta = readStateDocumentVersion(db, this.namespace);
-    if (!meta) {
-      const entry = { key: "empty", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-      cachedLinks.set(cacheId, entry);
-      return entry;
-    }
-
-    const versionKey = `v${meta.version}:${meta.updatedAt}`;
-    const cached = cachedLinks.get(cacheId);
-    if (cached?.key === versionKey) return cached;
-
-    const doc = readStateDocument<unknown>(db, this.namespace);
-    if (!doc) {
-      const entry = { key: "empty", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-      cachedLinks.set(cacheId, entry);
-      return entry;
-    }
-    try {
-      const parsed = linksFileSchema.parse(doc.payload);
-      const entry = { key: `v${doc.version}:${doc.updatedAt}`, file: parsed, index: buildLinkIndex(parsed) };
-      cachedLinks.set(cacheId, entry);
-      return entry;
-    } catch {
-      cachedLinks.delete(cacheId);
-      return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-    }
-  }
-
-  async read(): Promise<LinksFile> {
-    const loaded = await this.loadCached();
-    return structuredClone(loaded.file);
-  }
-
-  private readFromDbLocked(): LinksFile {
-    const db = openUnifiedDb(this.rootDir, this.env);
-    const ver = readStateDocumentVersion(db, this.namespace);
-    if (!ver) return { ...EMPTY_LINKS, edges: [] };
-    const cacheId = this.cacheKeyPrefix();
-    const cached = cachedLinks.get(cacheId);
-    if (cached?.key === `v${ver.version}:${ver.updatedAt}`) {
-      return { ...cached.file, edges: cached.file.edges.slice() };
-    }
-    const doc = readStateDocument<unknown>(db, this.namespace);
-    if (!doc) return { ...EMPTY_LINKS, edges: [] };
-    try {
-      const parsed = linksFileSchema.parse(doc.payload);
-      return { ...parsed, edges: parsed.edges.slice() };
-    } catch {
-      return { ...EMPTY_LINKS, edges: [] };
-    }
-  }
-
-  private mutate<T>(fn: (file: LinksFile, nowIso: string) => { changed: boolean; result: T }): Promise<T> {
-    return this.queue.add(async () => {
-      await this.importExternalJsonIfNeeded(true);
-      const db = openUnifiedDb(this.rootDir, this.env);
-      return withUnifiedTx(db, () => {
-        const current = this.readFromDbLocked();
-        const nowIso = new Date().toISOString();
-        const { changed, result } = fn(current, nowIso);
-        if (changed) {
-          if (current.edges.length > MAX_LINK_EDGES) {
-            throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
-          }
-          current.revision += 1;
-          current.updatedAt = nowIso;
-          const written = writeStateDocument(db, this.namespace, current, { updatedAt: nowIso });
-          if (!this.legacyMigratedAbsent && !getStateDocumentMeta(db, this.namespace)) {
-            setStateDocumentMeta(db, this.namespace, null, null, nowIso);
-            this.legacyMigratedAbsent = true;
-          }
-          cachedLinks.set(this.cacheKeyPrefix(), {
-            key: `v${written.version}:${written.updatedAt}`,
-            file: current,
-            index: buildLinkIndex(current),
-          });
-        }
-        return result;
-      });
+  private scheduleCacheInvalidation(db: DatabaseSync): void {
+    const key = this.dbPath();
+    registerAfterCommit(db, () => {
+      cachedLinks.delete(key);
     });
   }
 
+  private loadCached(): { file: LinksFile; index: LinkIndex } {
+    const dbPath = this.dbPath();
+    if (!existsSync(dbPath)) {
+      const cached = cachedLinks.get(dbPath);
+      if (cached?.cacheKey === "missing") return cached;
+      const entry = { cacheKey: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      cachedLinks.set(dbPath, entry);
+      return entry;
+    }
+
+    const db = openUnifiedDb(this.rootDir, this.env);
+    const inTx = isInUnifiedTx(db);
+    const meta = getMetaWithUpdatedAt(db, LINKS_REVISION_KEY);
+
+    if (meta) {
+      const cacheKey = `${meta.value}:${meta.updatedAt}`;
+      if (!inTx) {
+        const cached = cachedLinks.get(dbPath);
+        if (cached?.cacheKey === cacheKey) return cached;
+      }
+      const revision = Number.parseInt(meta.value, 10);
+      const edges = readAllEdgesFromDb(db);
+      const file: LinksFile = {
+        version: 1,
+        revision: Number.isFinite(revision) ? revision : 0,
+        edges,
+        updatedAt: meta.updatedAt,
+      };
+      const entry = { cacheKey, file, index: buildLinkIndex(file) };
+      if (!inTx) cachedLinks.set(dbPath, entry);
+      return entry;
+    }
+
+    const count = countEdgesInDb(db);
+    if (count === 0) {
+      if (!inTx) {
+        const cached = cachedLinks.get(dbPath);
+        if (cached?.cacheKey === "0:empty") return cached;
+      }
+      const entry = { cacheKey: "0:empty", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      if (!inTx) cachedLinks.set(dbPath, entry);
+      return entry;
+    }
+
+    const edges = readAllEdgesFromDb(db);
+    const file: LinksFile = {
+      version: 1,
+      revision: 0,
+      edges,
+      updatedAt: edges[edges.length - 1]?.updatedAt ?? EMPTY_LINKS.updatedAt,
+    };
+    return { file, index: buildLinkIndex(file) };
+  }
+
+  async read(): Promise<LinksFile> {
+    const loaded = this.loadCached();
+    return structuredClone(loaded.file);
+  }
+
   async list(filter: LinkFilter = {}): Promise<LinkEdge[]> {
-    const { file, index } = await this.loadCached();
+    const { file, index } = this.loadCached();
     const candidates = filter.fromId
       ? (index.edgesByFromId.get(filter.fromId) ?? [])
       : filter.toId
@@ -293,41 +315,90 @@ export class LinkStore {
     return matched;
   }
 
-  /** Idempotently creates or updates an edge. `design_project` and `space_project` keep at most one project per entity. */
-  async link(input: UpsertLinkInput): Promise<{ edge: LinkEdge; created: boolean }> {
+  /**
+   * Synchronously idempotently creates or updates an edge inside an active or new SQLite transaction.
+   * Enforces single-project cardinality (`space_project`, `design_project`) and atomically syncs
+   * `workspaces.pool_id` for `space_project` mutations.
+   */
+  linkInTx(input: UpsertLinkInput, db?: DatabaseSync): { edge: LinkEdge; created: boolean } {
     const fromId = input.fromId.trim();
     const toId = input.toId.trim();
     if (!fromId || !toId) throw new Error("link endpoints must be non-empty");
     if (!isValidLinkEndpoints(input.relation, input.fromType, input.toType)) {
       throw new Error(`Invalid link endpoints for ${input.relation}: ${input.fromType} -> ${input.toType}`);
     }
-    return this.mutate<{ edge: LinkEdge; created: boolean }>((file, nowIso) => {
+
+    const targetDb = this.resolveDb(db);
+    return withUnifiedTx(targetDb, () => {
+      const nowIso = new Date().toISOString();
       const id = linkEdgeId(input.relation, fromId, toId);
       let changed = false;
+
       if (input.relation === "design_project" || input.relation === "space_project") {
-        const before = file.edges.length;
-        file.edges = file.edges.filter(
-          edge => !(edge.relation === input.relation && edge.fromId === fromId && edge.toId !== toId),
-        );
-        if (file.edges.length !== before) changed = true;
+        const deleted = targetDb
+          .prepare("DELETE FROM entity_links WHERE relation = ? AND from_id = ? AND to_id != ?")
+          .run(input.relation, fromId, toId);
+        if (Number(deleted.changes) > 0) changed = true;
       }
-      const index = file.edges.findIndex(edge => edge.id === id);
-      if (index >= 0) {
-        const existing = file.edges[index]!;
+
+      const existingRow = targetDb
+        .prepare(
+          `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
+           FROM entity_links WHERE id = ?`,
+        )
+        .get(id) as EntityLinkRow | undefined;
+
+      if (existingRow) {
+        const existing = rowToEdge(existingRow);
         const nextRole = input.role ?? existing.role;
         const nextAgent = input.agentId ?? existing.agentId;
+        let edge = existing;
+
         if (nextRole !== existing.role || nextAgent !== existing.agentId) {
-          const updated = linkEdgeSchema.parse({
+          edge = linkEdgeSchema.parse({
             ...existing,
             ...(nextRole ? { role: nextRole } : {}),
             ...(nextAgent ? { agentId: nextAgent } : {}),
             updatedAt: nowIso,
           });
-          file.edges[index] = updated;
-          return { changed: true, result: { edge: { ...updated }, created: false } };
+          targetDb
+            .prepare("UPDATE entity_links SET role = ?, agent_id = ?, updated_at = ? WHERE id = ?")
+            .run(edge.role ?? null, edge.agentId ?? null, nowIso, id);
+          changed = true;
         }
-        return { changed, result: { edge: { ...existing }, created: false } };
+
+        if (input.relation === "space_project") {
+          syncWorkspacePoolIdInTx(targetDb, fromId, toId, nowIso);
+        }
+
+        if (changed) {
+          bumpMetaRevision(targetDb, LINKS_REVISION_KEY, nowIso);
+          recordDomainEvent(targetDb, {
+            eventType: "link.updated",
+            aggregateType: "link",
+            aggregateId: edge.id,
+            actor: "system",
+            payload: {
+              relation: edge.relation,
+              fromType: edge.fromType,
+              fromId: edge.fromId,
+              toType: edge.toType,
+              toId: edge.toId,
+              ...(edge.role ? { role: edge.role } : {}),
+              ...(edge.agentId ? { agentId: edge.agentId } : {}),
+            },
+            createdAt: nowIso,
+          });
+          this.scheduleCacheInvalidation(targetDb);
+        }
+
+        return { edge: { ...edge }, created: false };
       }
+
+      if (countEdgesInDb(targetDb) >= MAX_LINK_EDGES) {
+        throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
+      }
+
       const edge = linkEdgeSchema.parse({
         id,
         relation: input.relation,
@@ -340,25 +411,156 @@ export class LinkStore {
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      file.edges.push(edge);
-      return { changed: true, result: { edge: { ...edge }, created: true } };
+
+      targetDb
+        .prepare(
+          `INSERT INTO entity_links
+             (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          edge.id,
+          edge.relation,
+          edge.fromType,
+          edge.fromId,
+          edge.toType,
+          edge.toId,
+          edge.role ?? null,
+          edge.agentId ?? null,
+          edge.createdAt,
+          edge.updatedAt,
+        );
+
+      if (input.relation === "space_project") {
+        syncWorkspacePoolIdInTx(targetDb, fromId, toId, nowIso);
+      }
+
+      bumpMetaRevision(targetDb, LINKS_REVISION_KEY, nowIso);
+      recordDomainEvent(targetDb, {
+        eventType: "link.created",
+        aggregateType: "link",
+        aggregateId: edge.id,
+        actor: "system",
+        payload: {
+          relation: edge.relation,
+          fromType: edge.fromType,
+          fromId: edge.fromId,
+          toType: edge.toType,
+          toId: edge.toId,
+          ...(edge.role ? { role: edge.role } : {}),
+          ...(edge.agentId ? { agentId: edge.agentId } : {}),
+        },
+        createdAt: nowIso,
+      });
+      this.scheduleCacheInvalidation(targetDb);
+      return { edge: { ...edge }, created: true };
+    });
+  }
+
+  /** Idempotently creates or updates an edge. `design_project` and `space_project` keep at most one project per entity. */
+  async link(
+    input: UpsertLinkInput,
+    options?: { inTx?: (db: DatabaseSync) => void },
+  ): Promise<{ edge: LinkEdge; created: boolean }> {
+    const fromId = input.fromId.trim();
+    const toId = input.toId.trim();
+    if (!fromId || !toId) throw new Error("link endpoints must be non-empty");
+    if (!isValidLinkEndpoints(input.relation, input.fromType, input.toType)) {
+      throw new Error(`Invalid link endpoints for ${input.relation}: ${input.fromType} -> ${input.toType}`);
+    }
+    return this.enqueueWrite(() => {
+      const db = openUnifiedDb(this.rootDir, this.env);
+      return withUnifiedTx(db, () => {
+        const result = this.linkInTx(input, db);
+        options?.inTx?.(db);
+        return result;
+      });
+    });
+  }
+
+  /**
+   * Synchronously removes all edges matching `filter` inside an active or new SQLite transaction.
+   * Requires at least one filter field so accidental empty calls never wipe the graph.
+   */
+  unlinkInTx(filter: LinkFilter, db?: DatabaseSync): { removed: number; removedEdges: LinkEdge[] } {
+    if (!filter.relation && !filter.fromType && !filter.fromId && !filter.toType && !filter.toId) {
+      throw new Error("unlink requires at least one filter field");
+    }
+
+    const targetDb = this.resolveDb(db);
+    return withUnifiedTx(targetDb, () => {
+      const { clause, params } = buildFilterWhere(filter);
+      const rows = targetDb
+        .prepare(
+          `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
+           FROM entity_links
+           WHERE ${clause}
+           ORDER BY rowid ASC`,
+        )
+        .all(...params) as unknown as EntityLinkRow[];
+
+      if (rows.length === 0) {
+        return { removed: 0, removedEdges: [] };
+      }
+
+      const nowIso = new Date().toISOString();
+      const removedEdges = rows.map(rowToEdge);
+      targetDb.prepare(`DELETE FROM entity_links WHERE ${clause}`).run(...params);
+
+      for (const edge of removedEdges) {
+        if (edge.relation === "space_project") {
+          syncWorkspacePoolIdInTx(targetDb, edge.fromId, null, nowIso);
+        }
+      }
+
+      bumpMetaRevision(targetDb, LINKS_REVISION_KEY, nowIso);
+      if (removedEdges.length <= 50) {
+        for (const edge of removedEdges) {
+          recordDomainEvent(targetDb, {
+            eventType: "link.removed",
+            aggregateType: "link",
+            aggregateId: edge.id,
+            actor: "system",
+            payload: {
+              relation: edge.relation,
+              fromType: edge.fromType,
+              fromId: edge.fromId,
+              toType: edge.toType,
+              toId: edge.toId,
+            },
+            createdAt: nowIso,
+          });
+        }
+      } else {
+        recordDomainEvent(targetDb, {
+          eventType: "link.bulk_removed",
+          aggregateType: "link",
+          aggregateId: filter.fromId ?? filter.toId ?? filter.relation ?? "bulk",
+          actor: "system",
+          payload: { filter, removed: removedEdges.length },
+          createdAt: nowIso,
+        });
+      }
+      this.scheduleCacheInvalidation(targetDb);
+      return { removed: removedEdges.length, removedEdges };
     });
   }
 
   /** Removes all edges matching the filter; requires at least one filter field so accidental empty calls never wipe the graph. */
-  async unlink(filter: LinkFilter): Promise<{ removed: number; removedEdges: LinkEdge[] }> {
+  async unlink(
+    filter: LinkFilter,
+    options?: { inTx?: (db: DatabaseSync) => void },
+  ): Promise<{ removed: number; removedEdges: LinkEdge[] }> {
     if (!filter.relation && !filter.fromType && !filter.fromId && !filter.toType && !filter.toId) {
       throw new Error("unlink requires at least one filter field");
     }
-    return this.mutate<{ removed: number; removedEdges: LinkEdge[] }>((file) => {
-      const removedEdges: LinkEdge[] = [];
-      const kept: LinkEdge[] = [];
-      for (const edge of file.edges) {
-        if (matchesFilter(edge, filter)) removedEdges.push(edge);
-        else kept.push(edge);
-      }
-      file.edges = kept;
-      return { changed: removedEdges.length > 0, result: { removed: removedEdges.length, removedEdges } };
+    return this.enqueueWrite(() => {
+      const db = openUnifiedDb(this.rootDir, this.env);
+      return withUnifiedTx(db, () => {
+        const result = this.unlinkInTx(filter, db);
+        options?.inTx?.(db);
+        return result;
+      });
     });
   }
 
@@ -379,42 +581,80 @@ export class LinkStore {
     return index.projectBySpace.get(trimmed) ?? null;
   }
 
-  /** Replaces a Space's single optional project (`space_project`); `null` unbinds it. */
-  async setSpaceProject(workspaceId: string, poolId: string | null): Promise<void> {
+  /**
+   * Synchronously replaces a Space's single optional project (`space_project`) and atomically syncs
+   * `workspaces.pool_id` inside the active or new SQLite transaction; `null` unbinds it.
+   */
+  setSpaceProjectInTx(workspaceId: string, poolId: string | null, db?: DatabaseSync): void {
     const fromId = workspaceId.trim();
     if (!fromId) throw new Error("workspaceId must be non-empty");
     const nextPool = poolId?.trim() || null;
     if (!nextPool) {
-      await this.unlink({ relation: "space_project", fromType: "space", fromId });
+      const targetDb = this.resolveDb(db);
+      withUnifiedTx(targetDb, () => {
+        const { removed } = this.unlinkInTx({ relation: "space_project", fromType: "space", fromId }, targetDb);
+        if (removed === 0) {
+          syncWorkspacePoolIdInTx(targetDb, fromId, null, new Date().toISOString());
+        }
+      });
       return;
     }
-    await this.link({ relation: "space_project", fromType: "space", fromId, toType: "project", toId: nextPool });
+    this.linkInTx({ relation: "space_project", fromType: "space", fromId, toType: "project", toId: nextPool }, db);
+  }
+
+  /** Replaces a Space's single optional project (`space_project`); `null` unbinds it. */
+  async setSpaceProject(
+    workspaceId: string,
+    poolId: string | null,
+    options?: { inTx?: (db: DatabaseSync) => void },
+  ): Promise<void> {
+    const fromId = workspaceId.trim();
+    if (!fromId) throw new Error("workspaceId must be non-empty");
+    await this.enqueueWrite(() => {
+      const db = openUnifiedDb(this.rootDir, this.env);
+      withUnifiedTx(db, () => {
+        this.setSpaceProjectInTx(fromId, poolId, db);
+        options?.inTx?.(db);
+      });
+    });
   }
 
   /** Replaces a design's linked task list atomically. */
   async setDesignTasks(designId: string, taskIds: readonly string[], role: LinkRole = "primary"): Promise<LinkEdge[]> {
     const clean = [...new Set(taskIds.map(id => id.trim()).filter(Boolean))];
-    return this.mutate<LinkEdge[]>((file, nowIso) => {
-      const existingByTask = new Map<string, LinkEdge>();
-      const kept: LinkEdge[] = [];
-      let changed = false;
-      for (const edge of file.edges) {
-        if (edge.relation === "design_task" && edge.fromId === designId) {
+    return this.enqueueWrite(() => {
+      const db = openUnifiedDb(this.rootDir, this.env);
+      return withUnifiedTx(db, () => {
+        const nowIso = new Date().toISOString();
+        const existingRows = db
+          .prepare(
+            `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
+             FROM entity_links
+             WHERE relation = 'design_task' AND from_id = ?
+             ORDER BY rowid ASC`,
+          )
+          .all(designId) as unknown as EntityLinkRow[];
+        const existingByTask = new Map<string, LinkEdge>();
+        const cleanSet = new Set(clean);
+        let changed = false;
+
+        for (const row of existingRows) {
+          const edge = rowToEdge(row);
           existingByTask.set(edge.toId, edge);
-          if (!clean.includes(edge.toId)) changed = true;
-        } else {
-          kept.push(edge);
+          if (!cleanSet.has(edge.toId)) {
+            db.prepare("DELETE FROM entity_links WHERE id = ?").run(edge.id);
+            changed = true;
+          }
         }
-      }
-      const nextEdges: LinkEdge[] = [];
-      for (const taskId of clean) {
-        const existing = existingByTask.get(taskId);
-        if (existing) {
-          nextEdges.push(existing);
-        } else {
-          changed = true;
-          nextEdges.push(
-            linkEdgeSchema.parse({
+
+        const toInsert: LinkEdge[] = [];
+        const nextEdges: LinkEdge[] = [];
+        for (const taskId of clean) {
+          const existing = existingByTask.get(taskId);
+          if (existing) {
+            nextEdges.push(existing);
+          } else {
+            const edge = linkEdgeSchema.parse({
               id: linkEdgeId("design_task", designId, taskId),
               relation: "design_task",
               fromType: "design",
@@ -424,12 +664,53 @@ export class LinkStore {
               role,
               createdAt: nowIso,
               updatedAt: nowIso,
-            }),
-          );
+            });
+            toInsert.push(edge);
+            nextEdges.push(edge);
+            changed = true;
+          }
         }
-      }
-      file.edges = [...kept, ...nextEdges];
-      return { changed, result: nextEdges };
+
+        if (toInsert.length > 0) {
+          if (countEdgesInDb(db) + toInsert.length > MAX_LINK_EDGES) {
+            throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
+          }
+          const insertStmt = db.prepare(
+            `INSERT INTO entity_links
+               (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (const edge of toInsert) {
+            insertStmt.run(
+              edge.id,
+              edge.relation,
+              edge.fromType,
+              edge.fromId,
+              edge.toType,
+              edge.toId,
+              edge.role ?? null,
+              edge.agentId ?? null,
+              edge.createdAt,
+              edge.updatedAt,
+            );
+          }
+        }
+
+        if (changed) {
+          bumpMetaRevision(db, LINKS_REVISION_KEY, nowIso);
+          recordDomainEvent(db, {
+            eventType: "link.design_tasks_set",
+            aggregateType: "link",
+            aggregateId: designId,
+            actor: "system",
+            payload: { designId, taskIds: clean, role },
+            createdAt: nowIso,
+          });
+          this.scheduleCacheInvalidation(db);
+        }
+
+        return nextEdges;
+      });
     });
   }
 
@@ -453,14 +734,34 @@ export class LinkStore {
     options: { extraDesignRefs?: readonly string[]; role?: LinkRole } = {},
   ): Promise<{ syncedDesignIds: string[]; totalLinks: number }> {
     const role = options.role ?? "primary";
-    return this.mutate<{ syncedDesignIds: string[]; totalLinks: number }>((file, nowIso) => {
-      let changed = false;
-      const ensure = (relation: LinkRelation, fromType: LinkEntityType, fromId: string, toType: LinkEntityType, toId: string, edgeRole?: LinkRole) => {
-        const id = linkEdgeId(relation, fromId, toId);
-        if (file.edges.some(edge => edge.id === id)) return;
-        changed = true;
-        file.edges.push(
-          linkEdgeSchema.parse({
+    return this.enqueueWrite(() => {
+      const db = openUnifiedDb(this.rootDir, this.env);
+      return withUnifiedTx(db, () => {
+        const nowIso = new Date().toISOString();
+        let changed = false;
+        let currentCount = countEdgesInDb(db);
+
+        const existsStmt = db.prepare("SELECT 1 FROM entity_links WHERE id = ?");
+        const insertStmt = db.prepare(
+          `INSERT INTO entity_links
+             (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        const ensure = (
+          relation: LinkRelation,
+          fromType: LinkEntityType,
+          fromId: string,
+          toType: LinkEntityType,
+          toId: string,
+          edgeRole?: LinkRole,
+        ) => {
+          const id = linkEdgeId(relation, fromId, toId);
+          if (existsStmt.get(id)) return;
+          if (currentCount >= MAX_LINK_EDGES) {
+            throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
+          }
+          const edge = linkEdgeSchema.parse({
             id,
             relation,
             fromType,
@@ -470,117 +771,219 @@ export class LinkStore {
             ...(edgeRole ? { role: edgeRole } : {}),
             createdAt: nowIso,
             updatedAt: nowIso,
-          }),
-        );
-      };
+          });
+          insertStmt.run(
+            edge.id,
+            edge.relation,
+            edge.fromType,
+            edge.fromId,
+            edge.toType,
+            edge.toId,
+            edge.role ?? null,
+            edge.agentId ?? null,
+            edge.createdAt,
+            edge.updatedAt,
+          );
+          currentCount += 1;
+          changed = true;
+        };
 
-      ensure("space_task", "space", workspaceId, "task", taskId);
+        ensure("space_task", "space", workspaceId, "task", taskId);
 
-      const designSet = new Set<string>();
-      for (const edge of file.edges) {
-        if (edge.relation === "design_space" && edge.toId === workspaceId) designSet.add(edge.fromId);
-      }
-      for (const ref of options.extraDesignRefs ?? []) {
-        const trimmed = ref.trim();
-        if (!trimmed) continue;
-        designSet.add(trimmed);
-        ensure("design_space", "design", trimmed, "space", workspaceId);
-      }
+        const designSet = new Set<string>();
+        const existingDesignRows = db
+          .prepare("SELECT from_id FROM entity_links WHERE relation = 'design_space' AND to_id = ?")
+          .all(workspaceId) as Array<{ from_id: string }>;
+        for (const row of existingDesignRows) designSet.add(row.from_id);
 
-      const syncedDesignIds = [...designSet].sort();
-      for (const designId of syncedDesignIds) {
-        ensure("design_task", "design", designId, "task", taskId, role);
+        for (const ref of options.extraDesignRefs ?? []) {
+          const trimmed = ref.trim();
+          if (!trimmed) continue;
+          designSet.add(trimmed);
+          ensure("design_space", "design", trimmed, "space", workspaceId);
+        }
+
+        const syncedDesignIds = [...designSet].sort();
+        for (const designId of syncedDesignIds) {
+          ensure("design_task", "design", designId, "task", taskId, role);
+        }
+
+        if (changed) {
+          bumpMetaRevision(db, LINKS_REVISION_KEY, nowIso);
+          recordDomainEvent(db, {
+            eventType: "link.space_task_synced",
+            aggregateType: "link",
+            aggregateId: `${workspaceId}->${taskId}`,
+            actor: "system",
+            payload: { workspaceId, taskId, syncedDesignIds },
+            createdAt: nowIso,
+          });
+          this.scheduleCacheInvalidation(db);
+        }
+
+        return { syncedDesignIds, totalLinks: syncedDesignIds.length + 1 };
+      });
+    });
+  }
+
+  /** Synchronously drops every edge referencing a deleted design inside an active or new SQLite transaction. */
+  removeDesignLinksInTx(designId: string, db?: DatabaseSync): number {
+    const targetDb = this.resolveDb(db);
+    return withUnifiedTx(targetDb, () => {
+      const nowIso = new Date().toISOString();
+      const res = targetDb
+        .prepare(
+          `DELETE FROM entity_links
+           WHERE (from_type = 'design' AND from_id = ?) OR (to_type = 'design' AND to_id = ?)`,
+        )
+        .run(designId, designId);
+      const removed = Number(res.changes);
+      if (removed > 0) {
+        bumpMetaRevision(targetDb, LINKS_REVISION_KEY, nowIso);
+        recordDomainEvent(targetDb, {
+          eventType: "link.design_links_removed",
+          aggregateType: "link",
+          aggregateId: designId,
+          actor: "system",
+          payload: { designId, removed },
+          createdAt: nowIso,
+        });
+        this.scheduleCacheInvalidation(targetDb);
       }
-      return {
-        changed,
-        result: { syncedDesignIds, totalLinks: syncedDesignIds.length + 1 },
-      };
+      return removed;
     });
   }
 
   /** Drops every edge referencing a deleted design in one atomic transaction. */
   async removeDesignLinks(designId: string): Promise<number> {
-    return this.mutate<number>((file) => {
-      const before = file.edges.length;
-      file.edges = file.edges.filter(
-        edge => !((edge.fromType === "design" && edge.fromId === designId) || (edge.toType === "design" && edge.toId === designId)),
-      );
-      const removed = before - file.edges.length;
-      return { changed: removed > 0, result: removed };
-    });
+    return this.enqueueWrite(() => this.removeDesignLinksInTx(designId));
   }
 
   /**
    * Atomically migrates `space_task`, `space_project`, and `design_space` edges from an archived/rebuilt
-   * workspace to its replacement workspace, deduplicating against any already-existing edges on `toWorkspaceId`.
+   * workspace to its replacement workspace, deduplicating against any already-existing edges on `toWorkspaceId`
+   * and atomically syncing `workspaces.pool_id` for both workspaces.
    */
   async migrateWorkspaceLinks(fromWorkspaceId: string, toWorkspaceId: string): Promise<number> {
     const fromId = fromWorkspaceId.trim();
     const toId = toWorkspaceId.trim();
     if (!fromId || !toId || fromId === toId) return 0;
-    return this.mutate<number>((file, nowIso) => {
-      const isMigratedEdge = (edge: LinkEdge): boolean =>
-        (edge.relation === "space_task" && edge.fromType === "space" && edge.fromId === fromId)
-        || (edge.relation === "space_project" && edge.fromType === "space" && edge.fromId === fromId)
-        || (edge.relation === "design_space" && edge.toType === "space" && edge.toId === fromId);
 
-      const seenIds = new Set<string>();
-      let targetHasSpaceProject = false;
-      for (const edge of file.edges) {
-        if (isMigratedEdge(edge)) continue;
-        seenIds.add(edge.id);
-        if (edge.relation === "space_project" && edge.fromType === "space" && edge.fromId === toId) {
-          targetHasSpaceProject = true;
-        }
-      }
+    return this.enqueueWrite(() => {
+      const db = openUnifiedDb(this.rootDir, this.env);
+      return withUnifiedTx(db, () => {
+        const nowIso = new Date().toISOString();
+        const rows = db
+          .prepare(
+            `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
+             FROM entity_links
+             WHERE (relation = 'space_task' AND from_type = 'space' AND from_id = ?)
+                OR (relation = 'space_project' AND from_type = 'space' AND from_id = ?)
+                OR (relation = 'design_space' AND to_type = 'space' AND to_id = ?)
+             ORDER BY rowid ASC`,
+          )
+          .all(fromId, fromId, fromId) as unknown as EntityLinkRow[];
 
-      const nextEdges: LinkEdge[] = [];
-      let migrated = 0;
-      let changed = false;
+        if (rows.length === 0) return 0;
 
-      for (const edge of file.edges) {
-        if (!isMigratedEdge(edge)) {
-          nextEdges.push(edge);
-          continue;
-        }
-        changed = true;
-        if (edge.relation === "space_task") {
-          const nextId = linkEdgeId("space_task", toId, edge.toId);
-          if (!seenIds.has(nextId)) {
-            seenIds.add(nextId);
-            nextEdges.push({ ...edge, id: nextId, fromId: toId, updatedAt: nowIso });
-            migrated += 1;
+        let targetHasSpaceProject = Boolean(
+          db
+            .prepare("SELECT 1 FROM entity_links WHERE relation = 'space_project' AND from_id = ? LIMIT 1")
+            .get(toId),
+        );
+
+        const deleteStmt = db.prepare("DELETE FROM entity_links WHERE id = ?");
+        const existsStmt = db.prepare("SELECT 1 FROM entity_links WHERE id = ?");
+        const insertStmt = db.prepare(
+          `INSERT INTO entity_links
+             (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        let migrated = 0;
+
+        for (const row of rows) {
+          const edge = rowToEdge(row);
+          deleteStmt.run(edge.id);
+
+          if (edge.relation === "space_task") {
+            const nextId = linkEdgeId("space_task", toId, edge.toId);
+            if (!existsStmt.get(nextId)) {
+              insertStmt.run(
+                nextId,
+                "space_task",
+                "space",
+                toId,
+                edge.toType,
+                edge.toId,
+                edge.role ?? null,
+                edge.agentId ?? null,
+                edge.createdAt,
+                nowIso,
+              );
+              migrated += 1;
+            }
+          } else if (edge.relation === "space_project") {
+            syncWorkspacePoolIdInTx(db, fromId, null, nowIso);
+            const nextId = linkEdgeId("space_project", toId, edge.toId);
+            if (!targetHasSpaceProject && !existsStmt.get(nextId)) {
+              targetHasSpaceProject = true;
+              insertStmt.run(
+                nextId,
+                "space_project",
+                "space",
+                toId,
+                "project",
+                edge.toId,
+                edge.role ?? null,
+                edge.agentId ?? null,
+                edge.createdAt,
+                nowIso,
+              );
+              syncWorkspacePoolIdInTx(db, toId, edge.toId, nowIso);
+              migrated += 1;
+            }
+          } else if (edge.relation === "design_space") {
+            const nextId = linkEdgeId("design_space", edge.fromId, toId);
+            if (!existsStmt.get(nextId)) {
+              insertStmt.run(
+                nextId,
+                "design_space",
+                edge.fromType,
+                edge.fromId,
+                "space",
+                toId,
+                edge.role ?? null,
+                edge.agentId ?? null,
+                edge.createdAt,
+                nowIso,
+              );
+              migrated += 1;
+            }
           }
-        } else if (edge.relation === "space_project") {
-          const nextId = linkEdgeId("space_project", toId, edge.toId);
-          if (!seenIds.has(nextId) && !targetHasSpaceProject) {
-            seenIds.add(nextId);
-            targetHasSpaceProject = true;
-            nextEdges.push({ ...edge, id: nextId, fromId: toId, updatedAt: nowIso });
-            migrated += 1;
-          }
-        } else {
-          // design_space
-          const nextId = linkEdgeId("design_space", edge.fromId, toId);
-          if (!seenIds.has(nextId)) {
-            seenIds.add(nextId);
-            nextEdges.push({ ...edge, id: nextId, toId, updatedAt: nowIso });
-            migrated += 1;
-          }
         }
-      }
 
-      if (changed) file.edges = nextEdges;
-      return { changed, result: migrated };
+        bumpMetaRevision(db, LINKS_REVISION_KEY, nowIso);
+        recordDomainEvent(db, {
+          eventType: "link.workspace_migrated",
+          aggregateType: "link",
+          aggregateId: `${fromId}->${toId}`,
+          actor: "system",
+          payload: { fromWorkspaceId: fromId, toWorkspaceId: toId, migrated },
+          createdAt: nowIso,
+        });
+        this.scheduleCacheInvalidation(db);
+        return migrated;
+      });
     });
   }
 
   /**
-   * Convenience query helpers cached by SQLite document version so repeated reads on unchanged state are O(1).
+   * Convenience query helpers cached by `schema_meta('links_revision')` so repeated reads on unchanged state are O(1).
    * Treat the returned `LinkIndex` as a readonly view (do not mutate its maps).
    */
   async snapshotIndex(): Promise<LinkIndex> {
-    return (await this.loadCached()).index;
+    return this.loadCached().index;
   }
 }
 

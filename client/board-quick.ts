@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem, BoardSnapshot } from "../shared/board";
 import type { PromptItem } from "../shared/prompts";
 import type { QuickEntry } from "../shared/quick";
@@ -20,6 +20,8 @@ export interface UseBoardQuickPromptsInput {
   params?: { view?: string };
   hasData: boolean;
   mounted: { readonly current: boolean };
+  quickOpen: boolean;
+  onQuickOpenChange: (open: boolean) => void;
   setFilters: (filters: { kind: "prompt" }) => void;
   setOperationError: (error: string | null) => void;
   t: Translate;
@@ -36,35 +38,64 @@ function computeQuickCorrections(
   return fromBoards ?? fromPrompts;
 }
 
-/** 一键发送 prompt list: manager state, sync with the live PromptStore & notes, and per-item toggle state. */
-export function useBoardQuickPrompts({ services, boards, prompts, params, hasData, mounted, setFilters, setOperationError, t, toast }: UseBoardQuickPromptsInput) {
-  const quickList = useQuickList(services?.quick), saveQuick = useQuickSave(services?.quick);
+/** 一键发送 prompt list: manager state (backed by OverlayState), sync with the live PromptStore & notes, and per-item toggle state. */
+export function useBoardQuickPrompts({
+  services,
+  boards,
+  prompts,
+  params,
+  hasData,
+  mounted,
+  quickOpen,
+  onQuickOpenChange,
+  setFilters,
+  setOperationError,
+  t,
+  toast,
+}: UseBoardQuickPromptsInput) {
+  const quickList = useQuickList(services?.quick);
+  const saveQuick = useQuickSave(services?.quick);
   const quickRefs = useMemo(() => new Set(quickList.map(quickRef)), [quickList]);
-  const [quickOpen, setQuickOpen] = useState(params?.view === "quick");
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
-  useEffect(() => { if (params?.view === "quick") { setFilters({ kind: "prompt" }); setQuickOpen(true); } }, [params?.view, setFilters]);
+  useEffect(() => {
+    if (params?.view === "quick") {
+      setFilters({ kind: "prompt" });
+      onQuickOpenChange(true);
+    }
+  }, [params?.view, setFilters, onQuickOpenChange]);
+
+  const quickBusyRef = useRef(quickBusy);
+  quickBusyRef.current = quickBusy;
+  const quickOpenRef = useRef(quickOpen);
+  quickOpenRef.current = quickOpen;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const setOperationErrorRef = useRef(setOperationError);
+  setOperationErrorRef.current = setOperationError;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   /** Saves a change to the quick prompt list; a failure shows in the manager when it is open, else above the board. */
-  const changeQuick = async (change: (entries: QuickEntry[]) => QuickEntry[] | null, done?: string) => {
-    if (quickBusy) return;
+  const changeQuick = useCallback(async (change: (entries: QuickEntry[]) => QuickEntry[] | null, done?: string) => {
+    if (quickBusyRef.current) return;
     setQuickBusy(true); setQuickError(null);
-    try { if (await saveQuick(change) && done && mounted.current) toast.show(done, { variant: "success" }); }
-    catch (error) { if (mounted.current) (quickOpen ? setQuickError : setOperationError)(errorText(error)); }
+    try { if (await saveQuick(change) && done && mounted.current) toastRef.current.show(done, { variant: "success" }); }
+    catch (error) { if (mounted.current) (quickOpenRef.current ? setQuickError : setOperationErrorRef.current)(errorText(error)); }
     finally { if (mounted.current) setQuickBusy(false); }
-  };
+  }, [saveQuick, mounted]);
   /** Notes deleted for good leave the list (in the background: the deletion itself already succeeded). */
-  const dropQuick = (refs: readonly string[]) => {
+  const dropQuick = useCallback((refs: readonly string[]) => {
     if (!refs.some(ref => quickRefs.has(ref))) return;
     void saveQuick(quickChanges.remove(refs)).catch(error => {
       console.warn("[paseo-project-notes] Failed to remove purged prompt from quick list:", error);
     });
-  };
-  const quickFor = (item: BoardItem) => {
+  }, [quickRefs, saveQuick]);
+  const quickFor = useCallback((item: BoardItem) => {
     if (!services || item.kind !== "prompt" || item.deletedAt !== null) return undefined;
     const on = quickRefs.has(itemKey(item)), template = isTemplate(item);
-    return { on, template, toggle: () => void changeQuick(quickChanges.toggle(item, on), on ? t("board.quickRemoved") : template ? t("board.quickAddedTemplate") : t("board.quickAdded")) };
-  };
+    return { on, template, toggle: () => void changeQuick(quickChanges.toggle(item, on), on ? tRef.current("board.quickRemoved") : template ? tRef.current("board.quickAddedTemplate") : tRef.current("board.quickAdded")) };
+  }, [services, quickRefs, changeQuick]);
   // Quick prompt titles, {{variables}} and trash follow the decoupled PromptStore first, then legacy board copies.
   const effectivePrompts = prompts && prompts.length > 0 ? prompts : (services?.quick.prompts?.() ?? EMPTY_PROMPTS);
   const latestBoards = useRef(boards);
@@ -78,9 +109,9 @@ export function useBoardQuickPrompts({ services, boards, prompts, params, hasDat
       console.warn("[paseo-project-notes] Failed to sync quick prompt metadata:", error);
     });
   }, [hasData, quickList, boards, effectivePrompts, services, saveQuick]);
-  const quickNote = (entry: QuickEntry): BoardItem | null | undefined => {
-    const snapshot = boards.find(candidate => candidate.projectId === entry.projectId);
+  const quickNote = useCallback((entry: QuickEntry): BoardItem | null | undefined => {
+    const snapshot = latestBoards.current.find(candidate => candidate.projectId === entry.projectId);
     return snapshot ? snapshot.items.find(item => item.id === entry.itemId) ?? null : undefined;
-  };
-  return { quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, changeQuick, dropQuick, quickFor, quickNote };
+  }, []);
+  return { quickList, quickBusy, quickError, setQuickError, changeQuick, dropQuick, quickFor, quickNote };
 }

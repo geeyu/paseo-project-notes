@@ -1,121 +1,90 @@
-import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { Comment, DesignWorkflowFile } from "../../shared/canvas/design";
-import type { DesignView, RunDesignGateOutput } from "../../shared/canvas/rpc";
-import type { Tweak, TweakValue, TweakValues } from "../../shared/canvas/tweaks";
-import type { RevisionRound } from "../../shared/canvas/view";
-import { DesktopDecisionCard } from "./desktop-overview";
-import { FONT } from "./desktop-report";
+import { fontSize, radius, SingleLineText, space } from "../kit";
+import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
+import {
+  useCanvasSession,
+  useCanvasUi,
+  type DesktopCommentFilter,
+  type DesktopDrawerTab,
+} from "./canvas-context";
 import { DesktopBaselinesTab, DesktopTweaksTab } from "./desktop-drawer-history";
 import {
   buildReviewSummaryMarkdown,
   DesktopCommentsTab,
   DesktopGateTab,
-  type DesktopCommentFilter,
 } from "./desktop-drawer-sections";
-import { CanvasCountBadge, WEB_NOWRAP_TEXT, WEB_SCROLL_Y } from "./shared-views";
-import { copyLinkToClipboard, type WorkflowTranslate } from "./use-design-workflow";
+import { CanvasCountBadge, DecisionCard, WEB_SCROLL_Y } from "./shared-views";
+import { copyLinkToClipboard } from "./use-design-workflow";
 
-export type DesktopDrawerTab = "comments" | "decisions" | "gate" | "baselines" | "tweaks";
-export type { DesktopCommentFilter };
+export type { DesktopCommentFilter, DesktopDrawerTab };
 
-export interface DesktopDrawerProps {
-  theme: PluginTheme;
-  t: WorkflowTranslate;
-  view: DesignView | null;
-  workflow: DesignWorkflowFile | null;
-  isReadOnly: boolean;
-  baselineVersion: string | null;
-  activeBaseline: string | null;
-  selectedArtboard: string | null;
-  drawerTabs: readonly DesktopDrawerTab[];
-  drawerTab: DesktopDrawerTab;
-  commentFilter: DesktopCommentFilter;
-  openComments: readonly Comment[];
-  resolvedComments: readonly Comment[];
-  shownComments: readonly Comment[];
-  pendingComments: readonly Comment[];
-  openDecisionCount: number;
-  tweaks: readonly Tweak[];
-  tweakDraft: TweakValues;
-  changedTweaks: number;
-  revisionRounds: readonly RevisionRound[];
-  snapshotRounds: readonly RevisionRound[];
-  roundExpanded: Readonly<Record<string, boolean>>;
-  actionBusy: string | null;
-  canSendPending: boolean;
-  gateResult: RunDesignGateOutput | null;
-  onSelectTab(tab: DesktopDrawerTab): void;
-  onClose(): void;
-  onSelectCommentFilter(filter: DesktopCommentFilter): void;
-  onLocateComment(commentId: string, artboardId: string): void;
-  onMutateComment(id: string, action: "resolve" | "reopen" | "delete"): void;
-  onSendPendingComments(): void;
-  onSummaryCopied?(): void;
-  onRunGate(): void;
-  onAttachGateReport(): void;
-  onOpenGateReport(reportId: string): void;
-  onJumpToArtboard(artboardId: string): void;
-  onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
-  onReopenDecision(decisionId: string): Promise<void>;
-  onChangeTweakDraft(id: string, value: TweakValue): void;
-  onCommitTweak(tweak: Tweak, raw: TweakValue): void;
-  onResetTweaks(): void;
-  onViewBaseline(version: string): void;
-  onCompareBaseline?(version: string): void;
-  onViewRevisionSnapshot(snapshotId: string): void;
-  onToggleRound(roundId: string, nextExpanded: boolean): void;
-}
+export function DesktopDrawer() {
+  const session = useCanvasSession();
+  const ui = useCanvasUi().desktop!;
+  const {
+    theme,
+    t,
+    view,
+    workflow,
+    isReadOnly,
+    activeBaseline,
+    openComments,
+    resolvedComments,
+    pendingComments,
+    openDecisionCount,
+    revisionRounds,
+    snapshotRounds,
+    actionBusy,
+    gateResult,
+    resolveDecision,
+    reopenDecision,
+    mutateComment,
+    sendPendingComments,
+    runGate,
+  } = session;
+  const {
+    drawerOpen,
+    setDrawerOpen,
+    drawerTabs,
+    drawerTab,
+    setDrawerTab,
+    baselineVersion,
+    setBaselineVersion,
+    selectedArtboard,
+    commentFilter,
+    setCommentFilter,
+    shownComments,
+    canSendPending,
+    tweaks,
+    tweakDraft,
+    changedTweaks,
+    roundExpanded,
+    onChangeTweakDraft,
+    onCommitTweak,
+    onResetTweaks,
+    onToggleRound,
+    locateComment,
+    onSummaryCopied,
+    openReport,
+    openBoard,
+    openCompare,
+    setMode,
+  } = ui;
 
-export function DesktopDrawer({
-  theme,
-  t,
-  view,
-  workflow,
-  isReadOnly,
-  baselineVersion,
-  activeBaseline,
-  selectedArtboard,
-  drawerTabs,
-  drawerTab,
-  commentFilter,
-  openComments,
-  resolvedComments,
-  shownComments,
-  pendingComments,
-  openDecisionCount,
-  tweaks,
-  tweakDraft,
-  changedTweaks,
-  revisionRounds,
-  snapshotRounds,
-  roundExpanded,
-  actionBusy,
-  canSendPending,
-  gateResult,
-  onSelectTab,
-  onClose,
-  onSelectCommentFilter,
-  onLocateComment,
-  onMutateComment,
-  onSendPendingComments,
-  onSummaryCopied,
-  onRunGate,
-  onAttachGateReport,
-  onOpenGateReport,
-  onJumpToArtboard,
-  onResolveDecision,
-  onReopenDecision,
-  onChangeTweakDraft,
-  onCommitTweak,
-  onResetTweaks,
-  onViewBaseline,
-  onCompareBaseline,
-  onViewRevisionSnapshot,
-  onToggleRound,
-}: DesktopDrawerProps) {
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.DRAWER,
+    (event) => {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      event.stopPropagation();
+      setDrawerOpen(false);
+      return true;
+    },
+    drawerOpen,
+  );
+
   const { colors } = theme;
   const muted = colors.foregroundMuted;
 
@@ -181,9 +150,11 @@ export function DesktopDrawer({
     const ok = await copyLinkToClipboard(markdown);
     if (ok) {
       setSummaryCopied(true);
-      onSummaryCopied?.();
+      onSummaryCopied();
     }
   };
+
+  if (!drawerOpen) return null;
 
   return (
     <View style={{ width: 368, borderLeftWidth: 1, borderLeftColor: colors.border, backgroundColor: colors.surface1 }}>
@@ -191,13 +162,13 @@ export function DesktopDrawer({
         style={{
           flexDirection: "row",
           alignItems: "flex-start",
-          gap: 4,
-          padding: 8,
+          gap: space.xs,
+          padding: space.sm,
           borderBottomWidth: 1,
           borderBottomColor: colors.border,
         }}
       >
-        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
           {drawerTabs.map((tab) => {
             const label =
               tab === "comments"
@@ -235,28 +206,26 @@ export function DesktopDrawer({
                 key={tab}
                 accessibilityRole="tab"
                 accessibilityLabel={label}
-                onPress={() => onSelectTab(tab)}
+                onPress={() => setDrawerTab(tab)}
                 style={{
                   flexGrow: 1,
                   flexShrink: 0,
                   flexBasis: "auto" as never,
-                  paddingHorizontal: 8,
+                  paddingHorizontal: space.sm,
                   minHeight: 30,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: 4,
-                  borderRadius: 6,
+                  gap: space.xs,
+                  borderRadius: radius.sm,
                   backgroundColor: active ? colors.surface2 : "transparent",
                   borderWidth: 1,
                   borderColor: active ? colors.border : "transparent",
                 }}
               >
-                <Text
-                  style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}
-                >
+                <SingleLineText style={{ color: active ? colors.foreground : muted, fontSize: fontSize.small, fontWeight: active ? "600" : "400" }}>
                   {label}
-                </Text>
+                </SingleLineText>
                 <CanvasCountBadge theme={theme} count={badge} tone={badgeTone} />
               </Pressable>
             );
@@ -265,14 +234,14 @@ export function DesktopDrawer({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("desktopDrawerClose")}
-          onPress={onClose}
-          style={{ flexShrink: 0, width: 28, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
+          onPress={() => setDrawerOpen(false)}
+          style={{ flexShrink: 0, width: 28, height: 28, alignItems: "center", justifyContent: "center", borderRadius: radius.sm }}
         >
           <Icon name="X" size={15} color={muted} />
         </Pressable>
       </View>
 
-      <View style={{ flex: 1, minHeight: 0, padding: 12, gap: 8, ...WEB_SCROLL_Y }}>
+      <View style={{ flex: 1, minHeight: 0, padding: space.md, gap: space.sm, ...WEB_SCROLL_Y }}>
         {drawerTab === "comments" ? (
           <DesktopCommentsTab
             theme={theme}
@@ -286,30 +255,31 @@ export function DesktopDrawer({
             filteredComments={filteredComments}
             commentQuery={commentQuery}
             summaryCopied={summaryCopied}
-            onSelectCommentFilter={onSelectCommentFilter}
+            onSelectCommentFilter={setCommentFilter}
             onChangeQuery={setCommentQuery}
             onCopySummary={() => void copySummary()}
-            onLocateComment={onLocateComment}
-            onMutateComment={onMutateComment}
+            onLocateComment={locateComment}
+            onMutateComment={(id, action) => mutateComment?.(id, action)}
           />
         ) : null}
 
         {drawerTab === "decisions" && workflow ? (
           workflow.decisions.length === 0 ? (
-            <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopDecisionsEmpty")}</Text>
+            <Text style={{ color: muted, fontSize: fontSize.small }}>{t("desktopDecisionsEmpty")}</Text>
           ) : (
             [...workflow.decisions]
               .sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open"))
               .map((decision) => (
-                <DesktopDecisionCard
+                <DecisionCard
                   key={decision.id}
                   theme={theme}
                   t={t}
                   decision={decision}
+                  density="desktop"
                   readOnly={isReadOnly || baselineVersion !== null}
                   busy={actionBusy === `decision:${decision.id}` || actionBusy === `reopen:${decision.id}`}
-                  onResolve={onResolveDecision}
-                  onReopen={onReopenDecision}
+                  onResolve={resolveDecision}
+                  onReopen={reopenDecision}
                 />
               ))
           )
@@ -327,10 +297,10 @@ export function DesktopDrawer({
             gateCategoryFilter={gateCategoryFilter}
             filteredGateIssues={filteredGateIssues}
             onSelectCategory={setGateCategoryFilter}
-            onRunGate={onRunGate}
-            onAttachGateReport={onAttachGateReport}
-            onOpenGateReport={onOpenGateReport}
-            onJumpToArtboard={onJumpToArtboard}
+            onRunGate={() => runGate?.(false)}
+            onAttachGateReport={() => runGate?.(true)}
+            onOpenGateReport={openReport}
+            onJumpToArtboard={(id) => openBoard(id)}
           />
         ) : null}
 
@@ -360,11 +330,17 @@ export function DesktopDrawer({
             revisionRounds={revisionRounds}
             snapshotRounds={snapshotRounds}
             roundExpanded={roundExpanded}
-            onViewBaseline={onViewBaseline}
-            onCompareBaseline={onCompareBaseline}
-            onViewRevisionSnapshot={onViewRevisionSnapshot}
+            onViewBaseline={(version) => {
+              setBaselineVersion(version);
+              setMode({ kind: "overview" });
+            }}
+            onCompareBaseline={openCompare}
+            onViewRevisionSnapshot={(snapshotId) => {
+              setBaselineVersion(snapshotId);
+              setMode({ kind: "present" });
+            }}
             onToggleRound={onToggleRound}
-            onLocateComment={onLocateComment}
+            onLocateComment={locateComment}
           />
         ) : null}
       </View>
@@ -372,9 +348,9 @@ export function DesktopDrawer({
       {drawerTab === "comments" && canSendPending && pendingComments.length > 0 ? (
         <View
           style={{
-            paddingHorizontal: 12,
-            paddingBottom: 12,
-            paddingTop: 8,
+            paddingHorizontal: space.md,
+            paddingBottom: space.md,
+            paddingTop: space.sm,
             borderTopWidth: 1,
             borderTopColor: colors.border,
           }}
@@ -383,21 +359,21 @@ export function DesktopDrawer({
             accessibilityRole="button"
             accessibilityLabel={t("desktopSendPending", { count: pendingComments.length })}
             disabled={actionBusy !== null}
-            onPress={onSendPendingComments}
+            onPress={() => sendPendingComments?.()}
             style={{
               flexShrink: 0,
               minHeight: 34,
               paddingHorizontal: 10,
               alignItems: "center",
               justifyContent: "center",
-              borderRadius: 8,
+              borderRadius: radius.md,
               backgroundColor: colors.accent,
               opacity: actionBusy ? 0.5 : 1,
             }}
           >
-            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>
+            <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
               {t("desktopSendPending", { count: pendingComments.length })}
-            </Text>
+            </SingleLineText>
           </Pressable>
         </View>
       ) : null}

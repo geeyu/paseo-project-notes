@@ -10,6 +10,7 @@ import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceTotalsRpc } from "../../shared
 import { readTaxonomyRpc, type Pool } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
 import { useI18n } from "../i18n-client";
+import { isDocumentHidden, subscribeVisibility } from "../platform/capabilities";
 import { subscribeWorkspaceStateShared, type ImperativeSubscribe } from "../queries/keys";
 import {
   readNeedsYouMeta,
@@ -120,7 +121,7 @@ export function registerHeaderHubButton(
 
   const refreshRemoteCounts = () => {
     if (stoppedHeaders) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    if (isDocumentHidden()) {
       pendingRefreshWhileHidden = true;
       return;
     }
@@ -153,16 +154,11 @@ export function registerHeaderHubButton(
   const stopText = onTextChange(() => syncHeaderButtons());
   if (directory.ready()) syncHeaderButtons();
 
-  let stopVisibility: (() => void) | null = null;
-  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-    const onVisibilityChange = () => {
-      if (!stoppedHeaders && document.visibilityState !== "hidden" && pendingRefreshWhileHidden) {
-        refreshRemoteCounts();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    stopVisibility = () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }
+  const stopVisibility = subscribeVisibility(visible => {
+    if (!stoppedHeaders && visible && pendingRefreshWhileHidden) {
+      refreshRemoteCounts();
+    }
+  });
 
   // Push-driven updates only (never polls on startup): refresh lightweight counts when the server emits state bumps.
   let stopStateSub: (() => void) | null = null;

@@ -1,5 +1,7 @@
-import { readFile, readdir, rm, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   isRawInternalId,
@@ -14,14 +16,16 @@ import {
   type ReportLaunch,
   type ReportSpacePage,
 } from "../../shared/report";
-import { INBOX_PROJECT_ID } from "../../shared/schema";
+import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../../shared/schema";
 import { t } from "../../shared/text";
-import { atomicWriteJson } from "../atomic-io";
-import { withFileLock } from "../file-lock";
-import { BoardStore } from "../store";
+import {
+  enqueueUnifiedDbWrite,
+  openUnifiedDb,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "../unified-db";
 import {
   cleanEntityName,
-  exportRecordsFile,
   exportsDirectory,
   reportRoot,
   type BuildExportDeps,
@@ -35,44 +39,7 @@ const projectRowSchema = z.looseObject({
   displayName: z.string().nullable().optional(),
 });
 
-const taxonomyFileSchema = z.looseObject({
-  pools: z.array(z.looseObject({
-    id: z.string(),
-    name: z.string().optional(),
-  })).default([]),
-});
-
-const spacesFileSchema = z.looseObject({
-  version: z.literal(1).optional(),
-  entries: z.record(z.string(), z.looseObject({
-    key: z.string().optional(),
-    workspaceId: z.string().optional(),
-    title: z.string().optional(),
-    projectId: z.string().optional(),
-    state: z.string().optional(),
-    updatedAt: z.string().optional(),
-  })),
-});
-
-const launchRowSchema = z.looseObject({
-  launchId: z.string().optional(),
-  projectId: z.string().optional(),
-  itemId: z.string().nullable().optional(),
-  workspaceId: z.string().nullable().optional(),
-  spaceId: z.string().nullable().optional(),
-  agentId: z.string().nullable().optional(),
-  pageId: z.string().nullable().optional(),
-  defId: z.string().nullable().optional(),
-  workflowStage: z.string().nullable().optional(),
-  stage: z.string().optional(),
-  status: z.string().optional(),
-  archivedAt: z.string().nullable().optional(),
-  title: z.string().optional(),
-  createdAt: z.string().optional(),
-  at: z.string().optional(),
-});
-
-interface LaunchJournalRow {
+interface LaunchQueryRow {
   launchId: string;
   projectId?: string;
   itemId?: string;
@@ -87,6 +54,98 @@ interface LaunchJournalRow {
   archivedAt?: string;
   title?: string;
   createdAt?: string;
+}
+
+interface TaskSqlRow {
+  id: string;
+  board_id: string;
+  kind: string;
+  title: string;
+  body: string;
+  status: string;
+  work_type: string;
+  priority: string;
+  pinned: number;
+  due: string | null;
+  pool_id: string | null;
+  repo_id: string | null;
+  parent_id: string | null;
+  tags_json: string;
+  locked_fields_json: string;
+  last_actor: string | null;
+  origin: string | null;
+  auto_summary: string | null;
+  snapshot_json: string | null;
+  last_auto_transition_json: string | null;
+  reconcile_cursor_json: string | null;
+  source_json: string | null;
+  history_count: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  deleted_at: string | null;
+}
+
+function safeParseJson<T>(raw: string | null | undefined): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function rowToBoardItem(row: TaskSqlRow): BoardItem {
+  const tags = safeParseJson<string[]>(row.tags_json);
+  const lockedFields = safeParseJson<BoardItem["lockedFields"]>(row.locked_fields_json);
+  const source = safeParseJson<BoardItem["source"]>(row.source_json);
+  const snapshot = safeParseJson<BoardItem["snapshot"]>(row.snapshot_json);
+  const lastAutoTransition = safeParseJson<BoardItem["lastAutoTransition"]>(row.last_auto_transition_json);
+  const reconcileCursor = safeParseJson<BoardItem["reconcileCursor"]>(row.reconcile_cursor_json);
+  return {
+    id: row.id,
+    projectId: row.board_id,
+    kind: "task",
+    title: row.title,
+    body: row.body,
+    status: row.status as BoardItem["status"],
+    workType: row.work_type as BoardItem["workType"],
+    priority: row.priority as BoardItem["priority"],
+    pinned: row.pinned === 1,
+    due: row.due,
+    tags: Array.isArray(tags) ? tags : [],
+    parentId: row.parent_id,
+    poolId: row.pool_id,
+    repoId: row.repo_id,
+    completedAt: row.completed_at,
+    revision: row.revision,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+    ...(source !== null ? { source } : { source: null }),
+    ...(Array.isArray(lockedFields) && lockedFields.length > 0 ? { lockedFields } : {}),
+    ...(row.last_actor ? { lastActor: row.last_actor as BoardItem["lastActor"] } : {}),
+    ...(row.origin ? { origin: row.origin as BoardItem["origin"] } : {}),
+    ...(row.auto_summary ? { autoSummary: row.auto_summary } : {}),
+    ...(snapshot !== null ? { snapshot } : {}),
+    ...(lastAutoTransition !== null ? { lastAutoTransition } : {}),
+    ...(reconcileCursor !== null ? { reconcileCursor } : {}),
+    ...(row.history_count > 0 ? { historyCount: row.history_count } : {}),
+  };
+}
+
+function readAllTaskTitlesFromDb(db: DatabaseSync): Map<string, string> {
+  const titles = new Map<string, string>();
+  const rows = db.prepare("SELECT id, title FROM tasks").all() as Array<{ id: string; title: string }>;
+  for (const row of rows) {
+    if (row.id && row.title) titles.set(row.id, row.title);
+  }
+  return titles;
 }
 
 export async function loadTaskTitlesByIds(
@@ -110,19 +169,30 @@ export async function loadTaskTitlesByIds(
     }
     return titles;
   }
-  const store = new BoardStore(path.join(root, "boards"));
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return titles;
   try {
-    const found = await store.getItemsByIds(ids, { includeDeleted: true }).catch(() => new Map());
-    for (const [id, entry] of found) {
-      const clean = sanitizeDisplayTitle(entry.item.title, { allowPlaceholder: true, maxLength: 200 });
-      if (clean) titles.set(id, clean);
+    const db = openUnifiedDb(resolved);
+    const idList = [...ids];
+    const CHUNK = 500;
+    for (let i = 0; i < idList.length; i += CHUNK) {
+      const slice = idList.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(", ");
+      const rows = db
+        .prepare(`SELECT id, title FROM tasks WHERE id IN (${placeholders})`)
+        .all(...slice) as Array<{ id: string; title: string }>;
+      for (const row of rows) {
+        const clean = sanitizeDisplayTitle(row.title, { allowPlaceholder: true, maxLength: 200 });
+        if (clean) titles.set(row.id, clean);
+      }
     }
-  } finally {
-    store.close();
+  } catch {
+    /* omit task titles if database cannot be queried */
   }
   return titles;
 }
 
+/** Reads Paseo daemon's external `projects/projects.json` for repository display names. */
 async function loadProjectNames(root: string): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const paseo = path.resolve(root, "..", "..");
@@ -140,113 +210,185 @@ async function loadProjectNames(root: string): Promise<Map<string, string>> {
   return names;
 }
 
+/** Loads logical project/pool display names directly from SQLite `projects`. */
 export async function loadPoolNames(root: string): Promise<Map<string, string>> {
   const names = new Map<string, string>();
-  const raw = await readFile(path.join(root, "taxonomy.json"), "utf8").catch(() => null);
-  if (!raw) return names;
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return names;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    const file = taxonomyFileSchema.safeParse(parsed);
-    if (!file.success) return names;
-    for (const pool of file.data.pools) {
-      const name = cleanEntityName(pool.name);
-      if (pool.id && name) names.set(pool.id, name);
+    const db = openUnifiedDb(resolved);
+    const rows = db.prepare("SELECT id, name FROM projects").all() as Array<{ id: string; name: string }>;
+    for (const row of rows) {
+      const name = cleanEntityName(row.name);
+      if (row.id && name) names.set(row.id, name);
     }
-  } catch { /* a missing or edited taxonomy file only omits pool names */ }
+  } catch {
+    /* a missing or unreadable database only omits pool names */
+  }
   return names;
 }
 
+/** Queries boards and tasks directly from SQLite WAL v2 (`boards` + `tasks`). */
 export async function defaultLoadBoard(root: string): Promise<ExportBoardData> {
-  const store = new BoardStore(path.join(root, "boards"));
-  try {
-    const [{ entries }, names] = await Promise.all([store.readEntries(), loadProjectNames(root)]);
-    if (!names.has(INBOX_PROJECT_ID)) names.set(INBOX_PROJECT_ID, t("board.inbox"));
+  const resolved = path.resolve(root);
+  const names = await loadProjectNames(resolved);
+  if (!names.has(INBOX_PROJECT_ID)) names.set(INBOX_PROJECT_ID, t("board.inbox"));
+  if (!existsSync(unifiedDbPath(resolved))) {
     return {
-      boards: entries.map(entry => entry.snapshot),
+      boards: [],
       projects: [...names].map(([id, name]) => ({ id, name })),
     };
-  } finally {
-    store.close();
   }
+  const db = openUnifiedDb(resolved);
+  const boardRows = db
+    .prepare("SELECT project_id, revision FROM boards ORDER BY project_id ASC")
+    .all() as Array<{ project_id: string; revision: number }>;
+  const taskRows = db
+    .prepare(
+      `SELECT id, board_id, kind, title, body, status, work_type, priority, pinned,
+              due, pool_id, repo_id, parent_id, tags_json, locked_fields_json, last_actor,
+              origin, auto_summary, snapshot_json, last_auto_transition_json,
+              reconcile_cursor_json, source_json, history_count, revision,
+              created_at, updated_at, completed_at, deleted_at
+       FROM tasks
+       ORDER BY board_id ASC, position ASC`,
+    )
+    .all() as unknown as TaskSqlRow[];
+
+  const itemsByBoard = new Map<string, BoardItem[]>();
+  for (const row of taskRows) {
+    let list = itemsByBoard.get(row.board_id);
+    if (!list) {
+      list = [];
+      itemsByBoard.set(row.board_id, list);
+    }
+    list.push(rowToBoardItem(row));
+  }
+
+  const boards: BoardSnapshot[] = boardRows.map(row => ({
+    projectId: row.project_id,
+    revision: row.revision,
+    items: itemsByBoard.get(row.project_id) ?? [],
+  }));
+  return {
+    boards,
+    projects: [...names].map(([id, name]) => ({ id, name })),
+  };
 }
 
-async function readLaunchJournals(root: string): Promise<LaunchJournalRow[]> {
-  const folder = path.join(root, "launches");
-  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-  const jsonEntries = entries.filter(item => item.isFile() && item.name.endsWith(".json"));
-  const withMtime = await Promise.all(
-    jsonEntries.map(async entry => {
-      const info = await stat(path.join(folder, entry.name)).catch(() => null);
-      return { name: entry.name, mtimeMs: info?.mtimeMs ?? 0 };
-    }),
-  );
-  // Keep the 200 most recently updated launch files, then iterate in stable name order.
-  withMtime.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-  const selected = withMtime.slice(0, 200).sort((a, b) => a.name.localeCompare(b.name));
-  const launches: LaunchJournalRow[] = [];
-  for (const entry of selected) {
-    const raw = await readFile(path.join(folder, entry.name), "utf8").catch(() => null);
-    if (!raw) continue;
-    let parsed: unknown;
-    try { parsed = JSON.parse(raw); } catch { continue; }
-    const row = launchRowSchema.safeParse(parsed);
-    if (!row.success) continue;
-    const launchId = row.data.launchId ?? entry.name.replace(/\.json$/, "");
+function readExecutionRunsFromDb(db: DatabaseSync): LaunchQueryRow[] {
+  const rows = db
+    .prepare(
+      `SELECT launch_id, item_id, workspace_id, space_id, agent_id, repo_id, stage,
+              workflow_stage, archived_at, payload_json, created_at, updated_at
+       FROM execution_runs
+       ORDER BY updated_at DESC, launch_id DESC
+       LIMIT 200`,
+    )
+    .all() as Array<{
+      launch_id: string;
+      item_id: string;
+      workspace_id: string | null;
+      space_id: string | null;
+      agent_id: string | null;
+      repo_id: string | null;
+      stage: string;
+      workflow_stage: string | null;
+      archived_at: string | null;
+      payload_json: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+  // Keep the 200 most recently updated runs, then iterate in stable launchId order.
+  rows.sort((a, b) => a.launch_id.localeCompare(b.launch_id));
+  const launches: LaunchQueryRow[] = [];
+  for (const row of rows) {
+    const payload = safeParseJson<Record<string, unknown>>(row.payload_json) ?? {};
+    const projectId = asNonEmptyString(row.repo_id) ?? asNonEmptyString(payload.projectId);
+    const itemId = asNonEmptyString(row.item_id) ?? asNonEmptyString(payload.itemId);
+    const workspaceId = asNonEmptyString(row.workspace_id) ?? asNonEmptyString(payload.workspaceId);
+    const spaceId = asNonEmptyString(row.space_id) ?? asNonEmptyString(payload.spaceId);
+    const agentId = asNonEmptyString(row.agent_id) ?? asNonEmptyString(payload.agentId);
+    const pageId = asNonEmptyString(payload.pageId);
+    const defId = asNonEmptyString(payload.defId);
+    const workflowStage = asNonEmptyString(row.workflow_stage) ?? asNonEmptyString(payload.workflowStage);
+    const stage = asNonEmptyString(row.stage) ?? asNonEmptyString(payload.stage);
+    const status = asNonEmptyString(payload.status);
+    const archivedAt = asNonEmptyString(row.archived_at) ?? asNonEmptyString(payload.archivedAt);
+    const title = asNonEmptyString(payload.title);
+    const createdAt = asNonEmptyString(payload.createdAt) ?? asNonEmptyString(payload.at) ?? asNonEmptyString(row.created_at);
     launches.push({
-      launchId,
-      ...(row.data.projectId ? { projectId: row.data.projectId } : {}),
-      ...(row.data.itemId ? { itemId: row.data.itemId } : {}),
-      ...(row.data.workspaceId ? { workspaceId: row.data.workspaceId } : {}),
-      ...(row.data.spaceId ? { spaceId: row.data.spaceId } : {}),
-      ...(row.data.agentId ? { agentId: row.data.agentId } : {}),
-      ...(row.data.pageId ? { pageId: row.data.pageId } : {}),
-      ...(row.data.defId ? { defId: row.data.defId } : {}),
-      ...(row.data.workflowStage ? { workflowStage: row.data.workflowStage } : {}),
-      ...(row.data.stage ? { stage: row.data.stage } : {}),
-      ...(row.data.status ? { status: row.data.status } : {}),
-      ...(row.data.archivedAt ? { archivedAt: row.data.archivedAt } : {}),
-      ...(row.data.title ? { title: row.data.title } : {}),
-      ...(row.data.createdAt ?? row.data.at ? { createdAt: row.data.createdAt ?? row.data.at } : {}),
+      launchId: row.launch_id,
+      ...(projectId ? { projectId } : {}),
+      ...(itemId ? { itemId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(spaceId ? { spaceId } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(pageId ? { pageId } : {}),
+      ...(defId ? { defId } : {}),
+      ...(workflowStage ? { workflowStage } : {}),
+      ...(stage ? { stage } : {}),
+      ...(status ? { status } : {}),
+      ...(archivedAt ? { archivedAt } : {}),
+      ...(title ? { title } : {}),
+      ...(createdAt ? { createdAt } : {}),
     });
   }
   return launches;
 }
 
+/** Loads Space pages directly from SQLite `workspaces`, `execution_runs`, and `tasks`. */
 export async function defaultLoadSpacePages(root: string, knownItemTitles?: ReadonlyMap<string, string>): Promise<ReportSpacePage[]> {
-  const raw = await readFile(path.join(root, "spaces" + ".json"), "utf8").catch(() => null);
-  if (!raw) return [];
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { return []; }
-  const known = spacesFileSchema.safeParse(parsed);
-  if (!known.success) return [];
-  const [launches, board] = await Promise.all([
-    readLaunchJournals(root),
-    knownItemTitles ? Promise.resolve(null) : defaultLoadBoard(root).catch(() => ({ boards: [] })),
-  ]);
-  const itemTitles = new Map<string, string>(knownItemTitles);
-  if (board) {
-    for (const snapshot of board.boards) {
-      for (const item of snapshot.items) {
-        if (!itemTitles.has(item.id)) itemTitles.set(item.id, item.title);
-      }
-    }
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return [];
+  let db: DatabaseSync;
+  try {
+    db = openUnifiedDb(resolved);
+  } catch {
+    return [];
   }
+
+  const workspaceRows = db
+    .prepare(
+      `SELECT workspace_id, space_key, title, state, payload_json, updated_at
+       FROM workspaces
+       ORDER BY updated_at ASC, COALESCE(space_key, workspace_id) ASC`,
+    )
+    .all() as Array<{
+      workspace_id: string;
+      space_key: string | null;
+      title: string | null;
+      state: string;
+      payload_json: string | null;
+      updated_at: string;
+    }>;
+  if (workspaceRows.length === 0) return [];
+
+  const launches = readExecutionRunsFromDb(db);
+  const itemTitles = knownItemTitles ? new Map<string, string>(knownItemTitles) : readAllTaskTitlesFromDb(db);
+
   const pages: ReportSpacePage[] = [];
-  const spaces = Object.values(known.data.entries).sort((a, b) => (a.updatedAt ?? "").localeCompare(b.updatedAt ?? "") || (a.key ?? "").localeCompare(b.key ?? ""));
-  for (const space of spaces) {
-    const spaceId = space.workspaceId ?? space.key;
+  for (const row of workspaceRows) {
+    const payload = safeParseJson<Record<string, unknown>>(row.payload_json) ?? {};
+    const spaceId = asNonEmptyString(row.workspace_id) ?? asNonEmptyString(row.space_key);
     if (!spaceId) continue;
     const spacePages = launches
       .filter(launch => launch.workspaceId === spaceId || launch.spaceId === spaceId)
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.launchId.localeCompare(b.launchId));
+    if (spacePages.length === 0) continue;
+
     const linkedTaskTitles = spacePages
       .map(launch => (launch.itemId ? itemTitles.get(launch.itemId) : undefined))
       .filter((value): value is string => Boolean(value));
+    const wsTitle = asNonEmptyString(row.title) ?? asNonEmptyString(payload.title);
+    const storedKey = asNonEmptyString(row.space_key) ?? asNonEmptyString(payload.key);
+    const state = asNonEmptyString(row.state) ?? asNonEmptyString(payload.state) ?? "active";
     const spaceTitle = resolveSpaceDisplayTitle({
-      wsTitle: space.title,
-      storedTitle: space.key,
+      wsTitle,
+      storedTitle: storedKey,
       taskTitles: linkedTaskTitles,
-      archived: space.state === "archived" || space.state === "closed",
+      archived: state === "archived" || state === "closed",
       formatMultiTask: (firstTitle, count) => t("boot.spaceMultiTaskTitle", { title: firstTitle, count }),
       untitledFallback: t("boot.spaceUntitled"),
       archivedFallback: t("boot.spaceArchivedUntitled"),
@@ -276,108 +418,141 @@ export async function defaultLoadSpacePages(root: string, knownItemTitles?: Read
   return pages;
 }
 
+/** Loads recent execution runs directly from SQLite `execution_runs` and `tasks`. */
 export async function defaultLoadLaunches(root: string, knownItemTitles?: ReadonlyMap<string, string>): Promise<ReportLaunch[]> {
-  const [journals, board] = await Promise.all([
-    readLaunchJournals(root),
-    knownItemTitles ? Promise.resolve(null) : defaultLoadBoard(root).catch(() => ({ boards: [] })),
-  ]);
-  const itemTitles = new Map<string, string>(knownItemTitles);
-  if (board) {
-    for (const snapshot of board.boards) {
-      for (const item of snapshot.items) {
-        if (!itemTitles.has(item.id)) itemTitles.set(item.id, item.title);
-      }
-    }
+  const resolved = path.resolve(root);
+  if (!existsSync(unifiedDbPath(resolved))) return [];
+  let db: DatabaseSync;
+  try {
+    db = openUnifiedDb(resolved);
+  } catch {
+    return [];
   }
-  return journals.map(journal => {
-    const status = journal.archivedAt ? "archived" : (journal.status ?? journal.stage);
-    const linkedTitle = journal.itemId ? sanitizeDisplayTitle(itemTitles.get(journal.itemId), { allowPlaceholder: true, maxLength: 120 }) : null;
-    const journalTitle = sanitizeDisplayTitle(journal.title, { allowPlaceholder: true, maxLength: 120 });
-    const workflowStage = sanitizeDisplayTitle(journal.workflowStage, { allowPlaceholder: true, maxLength: 120 })
-      ?? sanitizeDisplayTitle(journal.defId, { allowPlaceholder: true, maxLength: 120 });
-    const stage = linkedTitle ?? journalTitle ?? workflowStage ?? (journal.stage && journal.stage !== status ? sanitizeDisplayTitle(journal.stage, { allowPlaceholder: true, maxLength: 120 }) : null);
+  const runs = readExecutionRunsFromDb(db);
+  const itemTitles = knownItemTitles ? new Map<string, string>(knownItemTitles) : readAllTaskTitlesFromDb(db);
+
+  return runs.map(run => {
+    const status = run.archivedAt ? "archived" : (run.status ?? run.stage);
+    const linkedTitle = run.itemId ? sanitizeDisplayTitle(itemTitles.get(run.itemId), { allowPlaceholder: true, maxLength: 120 }) : null;
+    const runTitle = sanitizeDisplayTitle(run.title, { allowPlaceholder: true, maxLength: 120 });
+    const workflowStage = sanitizeDisplayTitle(run.workflowStage, { allowPlaceholder: true, maxLength: 120 })
+      ?? sanitizeDisplayTitle(run.defId, { allowPlaceholder: true, maxLength: 120 });
+    const stage = linkedTitle ?? runTitle ?? workflowStage ?? (run.stage && run.stage !== status ? sanitizeDisplayTitle(run.stage, { allowPlaceholder: true, maxLength: 120 }) : null);
     return {
-      launchId: journal.launchId,
-      ...(journal.projectId ? { projectId: journal.projectId } : {}),
-      ...(journal.itemId ? { itemId: journal.itemId } : {}),
+      launchId: run.launchId,
+      ...(run.projectId ? { projectId: run.projectId } : {}),
+      ...(run.itemId ? { itemId: run.itemId } : {}),
       ...(stage ? { stage } : {}),
       ...(status ? { status } : {}),
-      ...(journal.createdAt ? { createdAt: journal.createdAt } : {}),
+      ...(run.createdAt ? { createdAt: run.createdAt } : {}),
     };
   });
 }
 
-// ---- Export record ledger (`exports.json`) -----------------------------------------
-
-const recordQueues = new Map<string, Promise<unknown>>();
-
-function withRecordsLock<T>(root: string, work: () => Promise<T>): Promise<T> {
-  const key = path.resolve(root);
-  const previous = recordQueues.get(key) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(() =>
-    withFileLock(`${exportRecordsFile(key)}.lock`, () => work()),
-  );
-  const tail = run.then(() => undefined, () => undefined);
-  recordQueues.set(key, tail);
-  tail.then(() => { if (recordQueues.get(key) === tail) recordQueues.delete(key); });
-  return run;
-}
+// ---- Export record ledger (SQLite `published_exports`) ----------------------------
 
 export function recordRoot(options: ExportRecordOptions = {}): string {
   return path.resolve(options.root ?? reportRoot(options.env));
 }
 
-async function readRecords(root: string): Promise<ExportRecord[]> {
-  const raw = await readFile(exportRecordsFile(root), "utf8").catch(error => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  });
-  if (raw === null) return [];
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error(t("serverReport.recordsCorrupted")); }
-  let rows: unknown[] | null = null;
-  if (Array.isArray(parsed)) rows = parsed;
-  else if (parsed && typeof parsed === "object" && "exports" in parsed && Array.isArray(parsed.exports)) rows = parsed.exports;
-  if (!rows) throw new Error(t("serverReport.recordsInvalidFormat"));
-  return rows.flatMap(row => {
-    const checked = exportRecordSchema.safeParse(row);
-    return checked.success ? [checked.data] : [];
-  });
+function parseStoredExportRecord(payloadJson: string): ExportRecord | null {
+  try {
+    const checked = exportRecordSchema.safeParse(JSON.parse(payloadJson));
+    return checked.success ? checked.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function upsertExportRow(db: DatabaseSync, record: ExportRecord, updatedAt: string): void {
+  db.prepare(
+    `INSERT INTO published_exports
+       (id, share_id, scope, status, design_key, design_slug, dir, created_at, updated_at, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       share_id = excluded.share_id,
+       scope = excluded.scope,
+       status = excluded.status,
+       design_key = excluded.design_key,
+       design_slug = excluded.design_slug,
+       dir = excluded.dir,
+       created_at = excluded.created_at,
+       updated_at = excluded.updated_at,
+       payload_json = excluded.payload_json`,
+  ).run(
+    record.id,
+    record.shareId,
+    record.scope,
+    record.status,
+    record.designKey ?? null,
+    record.designSlug ?? null,
+    record.dir,
+    record.createdAt,
+    updatedAt,
+    JSON.stringify(record),
+  );
 }
 
 export async function listExportRecords(options: ExportRecordOptions = {}): Promise<ExportRecord[]> {
-  return readRecords(recordRoot(options));
+  const root = recordRoot(options);
+  if (!existsSync(unifiedDbPath(root))) return [];
+  const db = openUnifiedDb(root);
+  const rows = db
+    .prepare("SELECT payload_json FROM published_exports ORDER BY created_at ASC, rowid ASC")
+    .all() as Array<{ payload_json: string }>;
+  const out: ExportRecord[] = [];
+  for (const row of rows) {
+    const parsed = parseStoredExportRecord(row.payload_json);
+    if (parsed) out.push(parsed);
+  }
+  return out;
 }
 
 export async function getExportRecord(id: string, options: ExportRecordOptions = {}): Promise<ExportRecord | null> {
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(id)) return null;
-  const records = await listExportRecords(options);
-  return records.find(record => record.id === id) ?? null;
+  const root = recordRoot(options);
+  if (!existsSync(unifiedDbPath(root))) return null;
+  const db = openUnifiedDb(root);
+  const row = db
+    .prepare("SELECT payload_json FROM published_exports WHERE id = ?")
+    .get(id) as { payload_json: string } | undefined;
+  return row ? parseStoredExportRecord(row.payload_json) : null;
 }
 
 export async function upsertExportRecord(record: ExportRecord, options: ExportRecordOptions = {}): Promise<ExportRecord> {
   const root = recordRoot(options);
   const checked = exportRecordSchema.parse(record);
-  return withRecordsLock(root, async () => {
-    const records = await readRecords(root);
-    const index = records.findIndex(item => item.id === checked.id);
-    if (index >= 0) records[index] = checked;
-    else records.push(checked);
-    await atomicWriteJson(exportRecordsFile(root), { version: 1, exports: records });
-    return checked;
+  const dbPath = unifiedDbPath(root);
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(root);
+    return withUnifiedTx(db, () => {
+      upsertExportRow(db, checked, new Date().toISOString());
+      return checked;
+    });
   });
 }
 
-export async function updateExportRecord(id: string, patch: Partial<Omit<ExportRecord, "id">>, options: ExportRecordOptions = {}): Promise<ExportRecord | null> {
+export async function updateExportRecord(
+  id: string,
+  patch: Partial<Omit<ExportRecord, "id">>,
+  options: ExportRecordOptions = {},
+): Promise<ExportRecord | null> {
   const root = recordRoot(options);
-  return withRecordsLock(root, async () => {
-    const records = await readRecords(root);
-    const index = records.findIndex(item => item.id === id);
-    if (index < 0) return null;
-    const updated = exportRecordSchema.parse({ ...records[index], ...patch, id });
-    records[index] = updated;
-    await atomicWriteJson(exportRecordsFile(root), { version: 1, exports: records });
-    return updated;
+  const dbPath = unifiedDbPath(root);
+  if (!existsSync(dbPath)) return null;
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(root);
+    return withUnifiedTx(db, () => {
+      const row = db
+        .prepare("SELECT payload_json FROM published_exports WHERE id = ?")
+        .get(id) as { payload_json: string } | undefined;
+      if (!row) return null;
+      const existing = parseStoredExportRecord(row.payload_json);
+      if (!existing) return null;
+      const updated = exportRecordSchema.parse({ ...existing, ...patch, id });
+      upsertExportRow(db, updated, new Date().toISOString());
+      return updated;
+    });
   });
 }
 
@@ -417,24 +592,40 @@ export async function activateExportRecord(
   patch: Partial<Omit<ExportRecord, "id">>,
   supersede?: { designKey: string; designSlug: string },
 ): Promise<{ record: ExportRecord | null; replacedDirs: string[] }> {
-  return withRecordsLock(root, async () => {
-    const records = await readRecords(root);
-    const index = records.findIndex(item => item.id === id);
-    if (index < 0) return { record: null, replacedDirs: [] };
-    const updated = exportRecordSchema.parse({ ...records[index], ...patch, id });
-    records[index] = updated;
-    const replacedDirs: string[] = [];
-    const next = supersede
-      ? records.filter(item => {
-        if (item.id === id) return true;
-        if (item.status === "serving" && isSameDesignShare(item, supersede.designKey, supersede.designSlug)) {
-          replacedDirs.push(item.dir);
-          return false;
+  const resolved = path.resolve(root);
+  const dbPath = unifiedDbPath(resolved);
+  if (!existsSync(dbPath)) return { record: null, replacedDirs: [] };
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(resolved);
+    return withUnifiedTx(db, () => {
+      const row = db
+        .prepare("SELECT payload_json FROM published_exports WHERE id = ?")
+        .get(id) as { payload_json: string } | undefined;
+      if (!row) return { record: null, replacedDirs: [] };
+      const existing = parseStoredExportRecord(row.payload_json);
+      if (!existing) return { record: null, replacedDirs: [] };
+      const updated = exportRecordSchema.parse({ ...existing, ...patch, id });
+      upsertExportRow(db, updated, new Date().toISOString());
+
+      const replacedDirs: string[] = [];
+      if (supersede) {
+        const candidates = db
+          .prepare(
+            `SELECT id, dir, payload_json
+             FROM published_exports
+             WHERE status = 'serving' AND scope = 'design' AND design_slug = ? AND id != ?`,
+          )
+          .all(supersede.designSlug, id) as Array<{ id: string; dir: string; payload_json: string }>;
+        const del = db.prepare("DELETE FROM published_exports WHERE id = ?");
+        for (const candidate of candidates) {
+          const parsed = parseStoredExportRecord(candidate.payload_json);
+          if (parsed && isSameDesignShare(parsed, supersede.designKey, supersede.designSlug)) {
+            replacedDirs.push(parsed.dir);
+            del.run(candidate.id);
+          }
         }
-        return true;
-      })
-      : records;
-    await atomicWriteJson(exportRecordsFile(root), { version: 1, exports: next });
-    return { record: updated, replacedDirs };
+      }
+      return { record: updated, replacedDirs };
+    });
   });
 }

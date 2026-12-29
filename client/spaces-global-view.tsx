@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { resolvePoolDisplayName, resolveSpaceDisplayTitle, sanitizeDesignLabel } from "../shared/display-labels";
 import { reconcileNowRpc } from "../shared/reconcile";
 import type { NeedsYouItem, SpaceInboxDesign, SpaceInboxEntry, SpaceInboxSnapshot, SpaceInboxTask } from "../shared/space-checklist";
@@ -38,6 +38,7 @@ import {
   withAlpha,
   type Tone,
 } from "./kit";
+import { isWeb, webHoverProps } from "./platform/capabilities";
 import { StatusGlyph } from "./primitives/task-status";
 import { invalidateProjectNotesQueries } from "./queries/keys";
 import { NeedsYouStrip } from "./ui";
@@ -179,7 +180,7 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
   return (
     <View
       testID={`space-global-card-${entry.workspaceId}`}
-      {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
+      {...webHoverProps(setHovered)}
       style={[
         {
           flex: 1,
@@ -371,7 +372,7 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
               >
                 <Icon name="Palette" size={iconSize.sm} color={toneColor(theme, designTone, "mark")} />
                 <Text
-                  numberOfLines={Platform?.OS === "web" ? undefined : 1}
+                  numberOfLines={isWeb() ? undefined : 1}
                   style={{
                     ...clampedPillLabel(compact ? 220 : 300),
                     color: toneColor(theme, designTone, "text"),

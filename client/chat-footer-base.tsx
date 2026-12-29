@@ -1,9 +1,9 @@
 import type { PluginChatFooterItemProps, PluginClientContext } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { View } from "react-native";
 import { readDashboardRpc, readTaskContextRpc } from "../shared/board";
 import { designStatusRpc, workspaceNoteRpc, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
-import { watchWorkspaceStateSub } from "../shared/workspace-state-sub";
 import type { AgentDirectory } from "./agent-directory";
 import type { CallRpc } from "./canvas/types";
 import type { BindPickerProps } from "./chat-footer/bind-modal";
@@ -26,6 +26,13 @@ import {
 import type { DesignDialogProps, TaskDialogProps } from "./design-popover";
 import { useI18n } from "./i18n-client";
 import { space } from "./kit";
+import { resolveHostId } from "./primitives/host-bridge";
+import {
+  queryKeys,
+  subscribeWorkspaceStateShared,
+  usePluginQueryClient,
+  type ImperativeSubscribe,
+} from "./queries/keys";
 import { useForeground } from "./use-foreground";
 
 /** Paseo 0.22 chat footer props (`PluginChatFooterItemProps`). */
@@ -113,6 +120,14 @@ interface InlineDesignState {
   targetMode: "design" | "latest";
 }
 
+interface FooterQueryData {
+  note: FooterNote | null;
+  notes: FooterNote[];
+  spaceDesign: SpaceDesignSummary | null;
+  spaceDesignCount: number;
+  inlineDesign: InlineDesignState;
+}
+
 const UNRESOLVED_INLINE_DESIGN: InlineDesignState = {
   resolved: false,
   itemId: null,
@@ -121,14 +136,107 @@ const UNRESOLVED_INLINE_DESIGN: InlineDesignState = {
   targetMode: "design",
 };
 
+const EMPTY_FOOTER_DATA: FooterQueryData = {
+  note: null,
+  notes: [],
+  spaceDesign: null,
+  spaceDesignCount: 0,
+  inlineDesign: UNRESOLVED_INLINE_DESIGN,
+};
+
+async function fetchWorkspaceFooterData(
+  client: PluginClientContext,
+  workspaceId: string,
+  itemId: string | null,
+): Promise<FooterQueryData> {
+  const readWorkspaceNote = async (): Promise<FooterQueryData> => {
+    try {
+      const result = await client.rpc(workspaceNoteRpc, { workspaceId });
+      const list = result.notes?.length ? result.notes : (result.note ? [result.note] : []);
+      const primary = result.note ?? list[0] ?? null;
+      const nextSpaceDesign = result.spaceDesign ?? null;
+      const nextSpaceDesignCount = result.spaceDesignCount ?? (nextSpaceDesign ? 1 : 0);
+      return {
+        note: primary,
+        notes: list,
+        spaceDesign: nextSpaceDesign,
+        spaceDesignCount: nextSpaceDesignCount,
+        inlineDesign: nextSpaceDesign
+          ? {
+              resolved: true,
+              itemId: primary?.itemId ?? null,
+              status: designStatusFromSpaceSummary(nextSpaceDesign),
+              count: nextSpaceDesignCount,
+              targetMode: "latest",
+            }
+          : UNRESOLVED_INLINE_DESIGN,
+      };
+    } catch {
+      return EMPTY_FOOTER_DATA;
+    }
+  };
+
+  if (!itemId) return readWorkspaceNote();
+
+  try {
+    const ctx = await client.rpc(readTaskContextRpc, { itemId });
+    const found = ctx.task && ctx.task.deletedAt === null ? ctx.task : null;
+    if (found) {
+      const primary = chatNote(found);
+      const derived = designStatusFromLinkedDesigns(ctx.linkedDesigns);
+      return {
+        note: primary,
+        notes: [primary],
+        spaceDesign: null,
+        spaceDesignCount: 0,
+        inlineDesign: {
+          resolved: true,
+          itemId: found.id,
+          status: derived.status,
+          count: derived.count,
+          targetMode: "design",
+        },
+      };
+    }
+    return readWorkspaceNote();
+  } catch {
+    // Graceful fallback ONLY if a legacy host or mock does not implement `project-notes.task-context`.
+    try {
+      const result = await client.rpc(readDashboardRpc, {});
+      const found = result.unchanged
+        ? undefined
+        : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
+      if (found) {
+        const primary = chatNote(found);
+        return {
+          note: primary,
+          notes: [primary],
+          spaceDesign: null,
+          spaceDesignCount: 0,
+          inlineDesign: UNRESOLVED_INLINE_DESIGN,
+        };
+      }
+      return readWorkspaceNote();
+    } catch {
+      return EMPTY_FOOTER_DATA;
+    }
+  }
+}
+
 /**
  * Clean 1-line Backlinks bar under every Paseo conversation, plus an on-demand dialog host.
- * Zero static imports of heavy modals (`DesignDialog`, `TaskDialog`, `BindPicker`): dialog components are
- * mounted strictly when `dialog !== null` or `picker === true`, keeping boot bundles lean.
- * Zero timer polling: refreshed by a single coalesced 250ms scheduler unifying `watchWorkspaceStateSub`
- * push events and agent turn-settlement transitions, plus immediate foreground/dialog-close refreshes.
+ * Backed by TanStack Query (`usePluginQueryClient`) and `subscribeWorkspaceStateShared`:
+ * zero static imports of heavy modals, zero timer polling, and a single coalesced 250ms refresh scheduler.
  */
-export function ChatNoteFooterBase({
+export function ChatNoteFooterBase(props: ChatNoteFooterBaseProps) {
+  return (
+    <DialogQueryBoundary>
+      <ChatNoteFooterInner {...props} />
+    </DialogQueryBoundary>
+  );
+}
+
+function ChatNoteFooterInner({
   agentId,
   openScreen,
   theme,
@@ -139,6 +247,9 @@ export function ChatNoteFooterBase({
   dialogs,
 }: ChatNoteFooterBaseProps) {
   useI18n();
+  const hostId = resolveHostId(host);
+  const queryClient = usePluginQueryClient();
+
   const subscribeDirectory = useCallback(
     (listener: () => void) => directory.subscribe(changed => {
       if (changed === null || changed.has(agentId)) listener();
@@ -158,21 +269,93 @@ export function ChatNoteFooterBase({
   const agentStatus = agent?.status ?? null;
   const foreground = useForeground();
 
-  const [note, setNote] = useState<FooterNote | null>(null);
-  const [notes, setNotes] = useState<FooterNote[]>([]);
   const [picker, setPicker] = useState(false);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [spaceDesign, setSpaceDesign] = useState<SpaceDesignSummary | null>(null);
-  const [spaceDesignCount, setSpaceDesignCount] = useState(0);
-  const [inlineDesign, setInlineDesign] = useState<InlineDesignState>(UNRESOLVED_INLINE_DESIGN);
-  const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
-  const [refreshRevision, setRefreshRevision] = useState(0);
-  const [designFallbackTick, setDesignFallbackTick] = useState(0);
 
   const rawDialog = useSpaceDialog(agentId, workspaceId);
   const dialog = useSpaceDialogOwnership(agentId, workspaceId, rawDialog);
 
-  // Unified 250ms leading+trailing refresh coalescer shared by agent turn-end and watchWorkspaceStateSub pushes.
+  const footerQueryKey = useMemo(
+    () => queryKeys.chatFooter(hostId, workspaceId ?? "__none__", itemId),
+    [hostId, workspaceId, itemId],
+  );
+
+  const footerQuery = useQuery<FooterQueryData>({
+    queryKey: footerQueryKey,
+    enabled: Boolean(workspaceId),
+    retry: false,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: () => fetchWorkspaceFooterData(client, workspaceId!, itemId),
+  });
+
+  const footerData = workspaceId ? (footerQuery.data ?? EMPTY_FOOTER_DATA) : EMPTY_FOOTER_DATA;
+  const { note, notes, spaceDesign, spaceDesignCount, inlineDesign } = footerData;
+
+  const activeNote = useMemo(() => {
+    if (selectedNoteId) {
+      const picked = notes.find(n => n.itemId === selectedNoteId);
+      if (picked) return picked;
+    }
+    return note ?? notes[0] ?? null;
+  }, [note, notes, selectedNoteId]);
+
+  const activeNoteId = activeNote?.itemId ?? null;
+  const inlineCoversActiveNote = inlineDesign.resolved && inlineDesign.itemId === activeNoteId;
+
+  const designQueryKey = useMemo(
+    () => queryKeys.chatFooterDesignStatus(hostId, activeNoteId ?? "__none__"),
+    [hostId, activeNoteId],
+  );
+
+  // Fallback design-status query ONLY when the first hop did not already supply inline design status for `activeNoteId`.
+  const fallbackDesignQuery = useQuery<DesignStatus | null>({
+    queryKey: designQueryKey,
+    enabled: Boolean(workspaceId && activeNoteId && !inlineCoversActiveNote),
+    retry: false,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: async () => {
+      try {
+        const result = await client.rpc(designStatusRpc, { itemIds: [activeNoteId!] });
+        return result[activeNoteId!] ?? null;
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  const designStatus = inlineCoversActiveNote ? null : (fallbackDesignQuery.data ?? null);
+
+  const footerKeyRef = useRef(footerQueryKey);
+  footerKeyRef.current = footerQueryKey;
+  const designKeyRef = useRef(designQueryKey);
+  designKeyRef.current = designQueryKey;
+  const activeNoteRef = useRef<FooterNote | null>(null);
+  activeNoteRef.current = activeNote;
+  const inlineDesignRef = useRef<InlineDesignState>(inlineDesign);
+  inlineDesignRef.current = inlineDesign;
+  const inlineCoversRef = useRef(inlineCoversActiveNote);
+  inlineCoversRef.current = inlineCoversActiveNote;
+
+  const refetchAll = useCallback(() => {
+    void queryClient.refetchQueries({ queryKey: footerKeyRef.current, exact: true });
+    if (activeNoteRef.current && !inlineCoversRef.current) {
+      void queryClient.refetchQueries({ queryKey: designKeyRef.current, exact: true });
+    }
+  }, [queryClient]);
+
+  const refetchFallbackDesign = useCallback(() => {
+    if (activeNoteRef.current && !inlineCoversRef.current) {
+      void queryClient.refetchQueries({ queryKey: designKeyRef.current, exact: true });
+    }
+  }, [queryClient]);
+
+  // Unified 250ms leading+trailing refresh coalescer shared by agent turn-end and subscribeWorkspaceStateShared pushes.
   const refreshSchedulerRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; trailing: boolean; active: boolean }>({
     timer: null,
     trailing: false,
@@ -200,26 +383,23 @@ export function ChatNoteFooterBase({
         sched.timer = null;
       }
       sched.trailing = false;
-      setRefreshRevision(value => value + 1);
+      refetchAll();
       return;
     }
     if (sched.timer === null) {
-      setRefreshRevision(value => value + 1);
+      refetchAll();
       sched.timer = setTimeout(() => {
         sched.timer = null;
         if (sched.active && sched.trailing) {
           sched.trailing = false;
-          setRefreshRevision(value => value + 1);
+          refetchAll();
         }
       }, 250);
     } else {
       sched.trailing = true;
     }
-  }, []);
+  }, [refetchAll]);
 
-  const activeNoteRef = useRef<FooterNote | null>(null);
-  const inlineDesignRef = useRef<InlineDesignState>(inlineDesign);
-  inlineDesignRef.current = inlineDesign;
   const prevDialogKind = useRef<NonNullable<typeof dialog>["kind"] | null>(null);
   useEffect(() => {
     const previous = prevDialogKind.current;
@@ -228,7 +408,7 @@ export function ChatNoteFooterBase({
       if (previous === "task") {
         // TaskDialog already syncs updated task fields via onTaskUpdated; only refresh fallback design status if needed.
         if (activeNoteRef.current && !inlineDesignRef.current.resolved) {
-          setDesignFallbackTick(value => value + 1);
+          refetchFallbackDesign();
         }
       } else if (
         (previous === "latest-design" && !activeNoteRef.current)
@@ -236,10 +416,10 @@ export function ChatNoteFooterBase({
       ) {
         scheduleRefresh(true);
       } else {
-        setDesignFallbackTick(value => value + 1);
+        refetchFallbackDesign();
       }
     }
-  }, [dialog, scheduleRefresh]);
+  }, [dialog, scheduleRefresh, refetchFallbackDesign]);
 
   // Refresh when this agent finishes a turn (busy -> settled), coalesced with watchWorkspaceStateSub pushes.
   const prevAgentStatus = useRef<string | null>(agentStatus);
@@ -267,160 +447,23 @@ export function ChatNoteFooterBase({
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
 
-  // Live subscription: push-driven refresh routed through the unified 250ms coalescer.
+  // Multiplexed host push subscription via `subscribeWorkspaceStateShared`, routed through the 250ms coalescer.
   useEffect(() => {
     if (!workspaceId || typeof client.subscribe !== "function") return;
     let active = true;
-    const onWorkspaceState = () => {
-      if (active) scheduleRefresh(false);
-    };
-    const handle: unknown = client.subscribe(watchWorkspaceStateSub, { workspaceId }, onWorkspaceState);
-    const maybeReady = handle && typeof handle === "object" ? (handle as { ready?: unknown }).ready : undefined;
-    if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
-      (maybeReady as Promise<unknown>).catch(() => undefined);
-    }
+    const unsub = subscribeWorkspaceStateShared(
+      client.subscribe as unknown as ImperativeSubscribe,
+      hostId,
+      workspaceId,
+      () => {
+        if (active) scheduleRefresh(false);
+      },
+    );
     return () => {
       active = false;
-      try {
-        if (typeof handle === "function") (handle as () => void)();
-        else if (handle && typeof handle === "object" && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function") {
-          (handle as { unsubscribe: () => void }).unsubscribe();
-        }
-      } catch { /* ignore */ }
+      unsub();
     };
-  }, [client, workspaceId, scheduleRefresh]);
-
-  // Single-hop load: derives design pill inline from `readTaskContextRpc.linkedDesigns` or `workspaceNoteRpc.spaceDesign`,
-  // falling back to `designStatusRpc` only when a bound task has no inline design metadata on the first hop.
-  useEffect(() => {
-    if (!workspaceId) {
-      setNote(null);
-      setNotes([]);
-      setSelectedNoteId(null);
-      setSpaceDesign(null);
-      setSpaceDesignCount(0);
-      setInlineDesign(UNRESOLVED_INLINE_DESIGN);
-      setDesignStatus(null);
-      return;
-    }
-    let live = true;
-    const readWorkspaceNote = () => client.rpc(workspaceNoteRpc, { workspaceId }).then(result => {
-      if (!live) return;
-      const list = result.notes?.length ? result.notes : (result.note ? [result.note] : []);
-      const primary = result.note ?? list[0] ?? null;
-      const nextSpaceDesign = result.spaceDesign ?? null;
-      const nextSpaceDesignCount = result.spaceDesignCount ?? (nextSpaceDesign ? 1 : 0);
-      setNotes(list);
-      setNote(primary);
-      setSpaceDesign(nextSpaceDesign);
-      setSpaceDesignCount(nextSpaceDesignCount);
-      if (nextSpaceDesign) {
-        setInlineDesign({
-          resolved: true,
-          itemId: primary?.itemId ?? null,
-          status: designStatusFromSpaceSummary(nextSpaceDesign),
-          count: nextSpaceDesignCount,
-          targetMode: "latest",
-        });
-        setDesignStatus(null);
-      } else {
-        setInlineDesign(UNRESOLVED_INLINE_DESIGN);
-        if (primary) setDesignFallbackTick(value => value + 1);
-      }
-    }, () => {
-      if (!live) return;
-      setNote(null);
-      setNotes([]);
-      setSpaceDesign(null);
-      setSpaceDesignCount(0);
-      setInlineDesign(UNRESOLVED_INLINE_DESIGN);
-      setDesignStatus(null);
-    });
-
-    if (itemId) {
-      const loadOwnedItem = async () => {
-        try {
-          const ctx = await client.rpc(readTaskContextRpc, { itemId });
-          if (!live) return;
-          const found = ctx.task && ctx.task.deletedAt === null ? ctx.task : null;
-          if (found) {
-            const primary = chatNote(found);
-            const derived = designStatusFromLinkedDesigns(ctx.linkedDesigns);
-            setNote(primary);
-            setNotes([primary]);
-            setSpaceDesign(null);
-            setSpaceDesignCount(0);
-            setInlineDesign({
-              resolved: true,
-              itemId: found.id,
-              status: derived.status,
-              count: derived.count,
-              targetMode: "design",
-            });
-            setDesignStatus(null);
-            return;
-          }
-          await readWorkspaceNote();
-        } catch {
-          // Graceful fallback ONLY if a legacy host or mock does not implement `project-notes.task-context`.
-          try {
-            const result = await client.rpc(readDashboardRpc, {});
-            if (!live) return;
-            const found = result.unchanged
-              ? undefined
-              : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
-            if (found) {
-              const primary = chatNote(found);
-              setNote(primary);
-              setNotes([primary]);
-              setSpaceDesign(null);
-              setSpaceDesignCount(0);
-              setInlineDesign(UNRESOLVED_INLINE_DESIGN);
-              setDesignFallbackTick(value => value + 1);
-            } else {
-              await readWorkspaceNote();
-            }
-          } catch {
-            if (live) {
-              setNote(null);
-              setInlineDesign(UNRESOLVED_INLINE_DESIGN);
-            }
-          }
-        }
-      };
-      void loadOwnedItem();
-    } else {
-      void readWorkspaceNote();
-    }
-    return () => { live = false; };
-  }, [client, workspaceId, itemId, refreshRevision]);
-
-  const activeNote = useMemo(() => {
-    if (selectedNoteId) {
-      const picked = notes.find(n => n.itemId === selectedNoteId);
-      if (picked) return picked;
-    }
-    return note ?? notes[0] ?? null;
-  }, [note, notes, selectedNoteId]);
-  activeNoteRef.current = activeNote;
-
-  const activeNoteId = activeNote?.itemId ?? null;
-  const inlineCoversActiveNote = inlineDesign.resolved && inlineDesign.itemId === activeNoteId;
-
-  // Fallback design-status fetch ONLY when the first hop did not already supply inline design status for `activeNoteId`.
-  useEffect(() => {
-    if (!activeNoteId || inlineCoversActiveNote) {
-      setDesignStatus(null);
-      return;
-    }
-    if (designFallbackTick === 0 && !selectedNoteId) return;
-    let live = true;
-    void client.rpc(designStatusRpc, { itemIds: [activeNoteId] }).then(
-      result => { if (live) setDesignStatus(result[activeNoteId] ?? null); },
-      () => { if (live) setDesignStatus(null); },
-    );
-    return () => { live = false; };
-  }, [client, activeNoteId, inlineCoversActiveNote, designFallbackTick, selectedNoteId]);
+  }, [client, hostId, workspaceId, scheduleRefresh]);
 
   const compact = layout.compact === true;
   if (!workspaceId) return null;
@@ -430,7 +473,7 @@ export function ChatNoteFooterBase({
   const BindPickerComponent = dialogs?.BindPicker;
 
   const dialogView = dialog ? (
-    <DialogQueryBoundary>
+    <>
       {dialog.kind === "design" && DesignDialogComponent ? (
         <DesignDialogComponent
           theme={theme}
@@ -471,12 +514,18 @@ export function ChatNoteFooterBase({
           rpc={callRpc}
           onTaskUpdated={updated => {
             const nextNote = chatNote(updated);
-            setNote(current => (current && current.itemId === updated.id ? { ...current, ...nextNote } : current));
-            setNotes(current => current.map(item => (item.itemId === updated.id ? { ...item, ...nextNote } : item)));
+            queryClient.setQueryData<FooterQueryData>(footerQueryKey, current => {
+              const base = current ?? EMPTY_FOOTER_DATA;
+              return {
+                ...base,
+                note: base.note && base.note.itemId === updated.id ? { ...base.note, ...nextNote } : base.note,
+                notes: base.notes.map(item => (item.itemId === updated.id ? { ...item, ...nextNote } : item)),
+              };
+            });
           }}
         />
       ) : null}
-    </DialogQueryBoundary>
+    </>
   ) : null;
 
   if (!activeNote) {
@@ -500,11 +549,17 @@ export function ChatNoteFooterBase({
             open={picker}
             onOpenChange={setPicker}
             onBound={bound => {
-              setNote(bound);
-              setNotes(prev => (prev.some(n => n.itemId === bound.itemId) ? prev : [bound, ...prev]));
+              queryClient.setQueryData<FooterQueryData>(footerQueryKey, current => {
+                const base = current ?? EMPTY_FOOTER_DATA;
+                const nextNotes = base.notes.some(n => n.itemId === bound.itemId) ? base.notes : [bound, ...base.notes];
+                return {
+                  ...base,
+                  note: bound,
+                  notes: nextNotes,
+                  inlineDesign: UNRESOLVED_INLINE_DESIGN,
+                };
+              });
               setSelectedNoteId(bound.itemId);
-              setInlineDesign(UNRESOLVED_INLINE_DESIGN);
-              setDesignFallbackTick(value => value + 1);
             }}
           />
         ) : null}

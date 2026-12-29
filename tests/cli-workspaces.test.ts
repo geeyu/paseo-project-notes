@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { build } from "esbuild";
 import { loadPaseoWorkspaces, resolveProject } from "../server/cli";
 import { BoardStore, defaultStorageRoot } from "../server/store";
+import { boardReceiptScope } from "../server/store/schema";
 
 const directories: string[] = [];
 async function temp() { const dir = await mkdtemp(join(tmpdir(), "project-notes-workspaces-")); directories.push(dir); return dir; }
@@ -107,7 +108,7 @@ describe("CLI request ID replay across processes", () => {
     try {
       for (let index = 0; index < 300; index++) await store.write({ projectId: created.projectId, requestId: `window-update-${index}`, operation: { type: "update", id: created.itemId, expectedRevision: index + 2, fields: { body: String(index) } } });
       const db = new DatabaseSync(store.dbPath, { readOnly: true });
-      const receipts = db.prepare("SELECT request_id FROM receipts WHERE project_id = ?").all(created.projectId) as Array<{ request_id: string }>;
+      const receipts = db.prepare("SELECT request_id FROM idempotency_receipts WHERE scope = ?").all(boardReceiptScope(created.projectId)) as Array<{ request_id: string }>;
       db.close();
       expect(receipts).toHaveLength(300);
       expect(receipts.some(receipt => receipt.request_id === "old-done-request")).toBe(false);

@@ -1,15 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { t } from "../../shared/text";
 import { NO_WRAP_LABEL, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
 import { statusColorToken, statusLabel } from "../primitives/task-status";
+import { disposePluginQueryClient, getPluginQueryClient } from "../queries/keys";
 import { DesignPill, FOOTER_HIT_SLOP, TYPE_LABEL, type FooterNote } from "./design-pill";
-
-let sharedDialogQueryClient: QueryClient | null = null;
-let sharedDialogRefs = 0;
 
 // Single-owner coordination for Space-level (agentId-less) dialogs so multiple mounted tabs in the same Space
 // never render overlapping DesignDialog overlays simultaneously.
@@ -45,20 +43,9 @@ function claimSpaceLevelDialog(seq: number, workspaceId: string, token: symbol):
   emitOwnerChange();
 }
 
-function getSharedDialogQueryClient(): QueryClient {
-  if (!sharedDialogQueryClient) {
-    sharedDialogQueryClient = new QueryClient({
-      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
-    });
-  }
-  return sharedDialogQueryClient;
-}
-
-/** Releases the shared fallback QueryClient and dialog ownership state on plugin unload. */
+/** Releases the shared plugin QueryClient and dialog ownership state on plugin unload. */
 export function disposeDialogQueryClient(): void {
-  sharedDialogRefs = 0;
-  sharedDialogQueryClient?.clear();
-  sharedDialogQueryClient = null;
+  disposePluginQueryClient();
   spaceDialogOwner = null;
   workspaceFooters.clear();
 }
@@ -99,19 +86,10 @@ export function useSpaceDialogOwnership<T extends { seq: number; agentId?: strin
   return rawDialog;
 }
 
-/** Reuses the ancestor QueryClient when present; otherwise shares one short-lived client cleared on dialog close. */
+/** Reuses the ancestor QueryClient when present; otherwise shares the single plugin-level QueryClient (`getPluginQueryClient()`). */
 export function DialogQueryBoundary({ children }: { children: ReactNode }) {
   const parent = useContext(QueryClientContext);
-  const fallback = useMemo(() => (parent ? null : getSharedDialogQueryClient()), [parent]);
-  useEffect(() => {
-    if (!fallback) return;
-    sharedDialogRefs += 1;
-    return () => {
-      sharedDialogRefs = Math.max(0, sharedDialogRefs - 1);
-      if (sharedDialogRefs === 0) fallback.clear();
-    };
-  }, [fallback]);
-  return fallback ? <QueryClientProvider client={fallback}>{children}</QueryClientProvider> : <>{children}</>;
+  return parent ? <>{children}</> : <QueryClientProvider client={getPluginQueryClient()}>{children}</QueryClientProvider>;
 }
 
 export interface UnboundFooterBarProps {

@@ -12,6 +12,7 @@ import { SERVER_ONLY_LOCALE_NAMESPACES, collectChunkLocaleUsage, pruneLocaleCata
 import { loadLocaleFromDisk } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { BoardStore } from "../server/store";
+import { closeUnifiedDb, openUnifiedDb, setMetaJson } from "../server/unified-db";
 import { runCli } from "../server/cli";
 import { t } from "../shared/text";
 import zh from "../shared/locales/zh-CN.json";
@@ -24,6 +25,9 @@ import canvasZh from "../client/canvas/locales/zh-CN.json";
 const root = resolve(import.meta.dirname, "..");
 const homes: string[] = [];
 afterEach(async () => {
+  for (const home of homes) {
+    closeUnifiedDb(join(home, "plugin-data", "paseo-project-notes"));
+  }
   await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true })));
   bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
 });
@@ -57,8 +61,14 @@ describe("message catalogs", () => {
   it("uses every message and references only existing ids", () => {
     const named = findMessageIds(root, zh), ids = catalogIds(zh);
     const dynamicPrefixes: string[] = [];
-    // Paseo SDK observer event names that happen to share a prefix with a locale namespace (`status.*`).
-    const nonI18nLiterals = new Set(["status.plugin_settings_changed"]);
+    // Non-i18n identifiers (Paseo SDK events, keyboard command ids, legacy filename strings) that share a locale namespace prefix.
+    const nonI18nLiterals = new Set([
+      "status.plugin_settings_changed",
+      "board.focusSearch",
+      "board.createPrimary",
+      "board.toggleFilterBar",
+      "spaces.json",
+    ]);
     expect(ids.filter(id => !named.has(id) && !dynamicPrefixes.some(prefix => id.startsWith(prefix)))).toEqual([]);
     expect([...named].filter(id => !ids.includes(id) && !nonI18nLiterals.has(id))).toEqual([]);
     // Client-side kit sections (including kitTime) must stay free of unused keys; server/send error tables use dynamic keys.
@@ -167,11 +177,11 @@ it("loads saved/device/custom languages on server & CLI via i18next with English
   const folder = join(base, "locales");
   await mkdir(folder, { recursive: true });
 
-  await writeFile(join(base, "i18n-state.json"), JSON.stringify({ setting: "auto", device: "en-US" }));
+  setMetaJson(openUnifiedDb(base), "i18n_state", { setting: "auto", device: "en-US" });
   expect(await loadLocaleFromDisk({ home })).toBe("en");
   expect(t("boot.screenTitle")).toBe(en.boot.screenTitle);
 
-  await writeFile(join(base, "i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "en-US" }));
+  setMetaJson(openUnifiedDb(base), "i18n_state", { setting: "zh-CN", device: "en-US" });
   expect(await loadLocaleFromDisk({ home })).toBe("zh-CN");
   expect(t("boot.screenTitle")).toBe(zh.boot.screenTitle);
 
@@ -182,7 +192,7 @@ it("loads saved/device/custom languages on server & CLI via i18next with English
   expect(checked.issues).toHaveLength(1);
 
   await writeFile(join(folder, "ko.json"), JSON.stringify(koRaw));
-  await writeFile(join(base, "i18n-state.json"), JSON.stringify({ setting: "ko", device: "en-US" }));
+  setMetaJson(openUnifiedDb(base), "i18n_state", { setting: "ko", device: "en-US" });
   expect(await loadLocaleFromDisk({ home })).toBe("ko");
   expect(t("boot.screenTitle")).toBe("프로젝트 노트");
   expect(t("boot.name")).toBe(en.boot.name);

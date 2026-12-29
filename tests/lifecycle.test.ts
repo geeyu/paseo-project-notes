@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem, BoardSnapshot } from "../shared/board";
 import { mergeWorkflowConfig } from "../shared/workflows";
-import { LaunchService } from "../server/launch";
+import { LaunchService, LaunchStore } from "../server/launch";
+import type { Journal } from "../server/launch-store";
 import { TaskLifecycle, countActiveTasksForSpace } from "../server/lifecycle";
 import { LinkStore } from "../server/links";
 import { SpaceStore, SpacesService } from "../server/spaces";
@@ -53,14 +54,18 @@ function fakePaseo() {
 const config = () => mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { space: { mode: "per-pool" } });
 const settings: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true };
 
-async function journal(launchId: string, patch: Record<string, unknown>) {
-  await mkdir(join(dir, "launches"), { recursive: true });
-  await writeFile(join(dir, "launches", `${launchId}.json`), JSON.stringify({
+async function journal(launchId: string, patch: Partial<Journal>) {
+  const store = new LaunchStore(join(dir, "launches"));
+  await store.save({
     launchId, inputHash: "h", stage: "started", workspaceId: "ws-1", agentId: "agent-a", error: null,
     itemId: ITEM_A, sourceProjectId: "prj", projectId: "prj", createdAt: now, spaceId: "ws-1", pageId: "agent-a", ...patch,
-  }));
+  });
 }
-const readJournal = async (launchId: string) => JSON.parse(await readFile(join(dir, "launches", `${launchId}.json`), "utf8"));
+const readJournal = async (launchId: string) => {
+  const rec = await new LaunchStore(join(dir, "launches")).read(launchId);
+  if (!rec) throw new Error(`Missing journal ${launchId}`);
+  return rec;
+};
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "notes-lifecycle-"));
@@ -368,7 +373,7 @@ describe("Space lifecycle linked to tasks", () => {
       await perTaskLifecycle.stop();
       expect(dirtyWsArchive).not.toHaveBeenCalled();
       expect(dirtyAgentArchive).not.toHaveBeenCalled();
-      expect((await readJournal("launch-dirty-pertask")).archivedAt).toBeUndefined();
+      expect((await readJournal("launch-dirty-pertask")).archivedAt ?? null).toBeNull();
     } finally {
       await perTaskLifecycle.stop();
     }
@@ -409,7 +414,7 @@ describe("Space lifecycle linked to tasks", () => {
       failClosedLifecycle.schedule(ITEM_A, "done", failingLookupPaseo);
       await failClosedLifecycle.stop();
       expect(failingLookupWsArchive).not.toHaveBeenCalled();
-      expect((await readJournal("launch-lookup-fail")).archivedAt).toBeUndefined();
+      expect((await readJournal("launch-lookup-fail")).archivedAt ?? null).toBeNull();
     } finally {
       await failClosedLifecycle.stop();
     }
@@ -423,7 +428,7 @@ describe("Space lifecycle linked to tasks", () => {
     await lifecycle.stop();
     expect(archivedWorkspaces).toEqual([]);
     expect(archivedAgents).toEqual([]);
-    expect((await readJournal("dispatch-butler-0001")).archivedAt).toBeUndefined();
+    expect((await readJournal("dispatch-butler-0001")).archivedAt ?? null).toBeNull();
 
     // Also skip auto-archive when a non-dispatch launch carries paseo.managed-by=paseo-bot on its live agent snapshot
     await journal("launch-labeled-bot", { itemId: ITEM_B, workspaceId: "ws-1", spaceId: null, agentId: "agent-bot-2" });
@@ -462,7 +467,7 @@ describe("Space lifecycle linked to tasks", () => {
     // Must NOT kill the running turn mid-flight
     expect(archivedAgents).toEqual([]);
     expect(archivedWorkspaces).toEqual([]);
-    expect((await readJournal("launch-running-0001")).archivedAt).toBeUndefined();
+    expect((await readJournal("launch-running-0001")).archivedAt ?? null).toBeNull();
 
     // Once the turn finishes and status becomes idle, onAgentTurnAfter archives cleanly
     liveStatus = "idle";

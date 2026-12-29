@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // These behavioral suites bind Chinese in setup; locale I/O and settings are covered by i18n.test.ts.
 vi.mock("../server/i18n-server", () => ({ createLocaleService: () => ({ dispose() {}, ready: Promise.resolve() }) }));
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PaseoApi } from "../client/paseo-types";
@@ -12,7 +13,10 @@ import { notesDeferred } from "../shared/composer";
 import { deferredBadge, type DeferredView } from "../shared/deferred-rpc";
 import { checkPromptSend, promptSource, serverCheck } from "../client/composer-send";
 import { DEFERRED_POLL_MS, OUTCOME_SHOWN_MS, deferredPollInterval, onItsWayLabel, promptKey, promptRecord, visibleDeferred } from "../client/deferred-state";
+import type { DeferredMessage } from "../server/deferred-ledger";
 import { DeferredSend } from "../server/deferred-send";
+import { applyDeferredEvent } from "../server/deferred-send/state-machine";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 
 // 「等这一轮结束再发」 and sending now in the prompt picker: when waiting is offered, what is drawn, and the server's ledger.
 
@@ -115,6 +119,7 @@ describe("project-notes.deferred RPCs", () => {
   const homes: string[] = [];
   afterEach(async () => {
     vi.restoreAllMocks(); vi.unstubAllEnvs();
+    closeUnifiedDb();
     // A background send can still close its ledger just after cleanup starts; retry a non-empty directory.
     await Promise.all(homes.splice(0).map(async home => {
       for (let attempt = 0; ; attempt++) {
@@ -145,8 +150,18 @@ describe("project-notes.deferred RPCs", () => {
       await call(contract, input, a.paseo);
       expect(use, contract.name).toHaveBeenCalledWith(a.paseo);
     }
-    const file = JSON.parse(await readFile(join(home, "plugin-data", "paseo-project-notes", "deferred-send.json"), "utf8")) as { receipts: { messageId: string; state: string; source: string }[] };
-    expect(file.receipts.map(({ messageId, state, source }) => ({ messageId, state, source }))).toEqual([{ messageId: "message-0001", state: "canceled", source: "手记 #3f1c2d4e 提示词" }]);
+    const dataRoot = join(home, "plugin-data", "paseo-project-notes");
+    // SQLite WAL v2 is the primary store: no legacy deferred-send.json or .lock files are written.
+    expect(existsSync(join(dataRoot, "deferred-send.json"))).toBe(false);
+    expect(existsSync(join(dataRoot, "deferred-send.json.lock"))).toBe(false);
+    const db = openUnifiedDb(dataRoot);
+    const receiptRows = db
+      .prepare("SELECT payload_json FROM deferred_receipts WHERE ledger_key = 'default' ORDER BY seq ASC")
+      .all() as Array<{ payload_json: string }>;
+    const receipts = receiptRows.map(row => JSON.parse(row.payload_json) as { messageId: string; state: string; source: string });
+    expect(receipts.map(({ messageId, state, source }) => ({ messageId, state, source }))).toEqual([
+      { messageId: "message-0001", state: "canceled", source: "手记 #3f1c2d4e 提示词" },
+    ]);
     expect(a.sent).toEqual([]);
     await cleanup();
   });
@@ -347,5 +362,79 @@ describe("project-notes.deferred RPCs", () => {
         ledger.stop();
       }
     });
+  });
+});
+
+describe("deferred-send pure state-machine reducer", () => {
+  const baseMessage = (patch: Partial<DeferredMessage> = {}): DeferredMessage => ({
+    messageId: "m-1",
+    agentId: "agent-1",
+    key: "k-1",
+    source: "test",
+    text: "hello",
+    createdAt: 1_000,
+    baseline: "2026-10-12T09:00:00.000Z",
+    held: null,
+    heldAt: null,
+    attempts: 0,
+    nextAt: 0,
+    sendingAt: null,
+    direct: false,
+    behavior: "steer",
+    outcome: null,
+    sendId: "m-1",
+    priorIds: [],
+    firstAttemptAt: null,
+    lastAttemptAt: null,
+    group: null,
+    guard: null,
+    ...patch,
+  });
+
+  it("applies claim_send, retry_backoff, hold_* and resume transitions without mutating input", () => {
+    const initial = baseMessage({ notBefore: 9_999 });
+    const claimed = applyDeferredEvent(initial, { type: "claim_send", at: 2_000 });
+    expect(initial.sendingAt).toBeNull();
+    expect(claimed).toMatchObject({ sendingAt: 2_000, firstAttemptAt: 2_000, lastAttemptAt: 2_000 });
+
+    const backedOff = applyDeferredEvent(claimed, { type: "retry_backoff", at: 3_000, maxAttempts: 3, failureNote: "failed 3x" });
+    expect(backedOff).toMatchObject({ attempts: 1, nextAt: 5_000, held: null });
+
+    const heldRepeated = applyDeferredEvent(
+      { ...backedOff, attempts: 2 },
+      { type: "retry_backoff", at: 6_000, maxAttempts: 3, failureNote: "failed 3x" },
+    );
+    expect(heldRepeated).toMatchObject({ attempts: 3, held: "failed 3x", heldAt: 6_000, outcome: "failed" });
+
+    const heldUnknown = applyDeferredEvent(claimed, { type: "hold_unknown", note: "unknown", at: 4_000, clearSending: true });
+    expect(heldUnknown).toMatchObject({ held: "unknown", heldAt: 4_000, outcome: "unknown", sendingAt: null });
+
+    const resumed = applyDeferredEvent(heldUnknown, {
+      type: "resume",
+      at: 7_000,
+      baseline: "2026-10-12T10:00:00.000Z",
+      nextSendId: "m-1-retry",
+      immediate: true,
+    });
+    expect(resumed).toMatchObject({
+      held: null,
+      heldAt: null,
+      attempts: 0,
+      nextAt: 0,
+      sendingAt: null,
+      baseline: "2026-10-12T10:00:00.000Z",
+      direct: false,
+      outcome: null,
+      sendId: "m-1-retry",
+      priorIds: ["m-1"],
+      notBefore: 7_000,
+    });
+
+    const hostQueued = applyDeferredEvent(initial, { type: "mark_host_queued" });
+    expect(hostQueued.hostQueued).toBe(true);
+    const guardHeld = applyDeferredEvent(initial, { type: "hold_guard", note: "guard err", at: 8_000 });
+    expect(guardHeld).toMatchObject({ held: "guard err", heldAt: 8_000 });
+    const cleared = applyDeferredEvent(claimed, { type: "clear_sending", restore: { sendingAt: null, firstAttemptAt: null, lastAttemptAt: null } });
+    expect(cleared).toMatchObject({ sendingAt: null, firstAttemptAt: null, lastAttemptAt: null });
   });
 });

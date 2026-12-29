@@ -1,21 +1,29 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BoardStore } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
 import type { BoardSnapshot, NoteFields, WriteBoardInput } from "../shared/schema";
 
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-const projectId = "completed-at-project", now = "2026-10-01T00:00:00.000Z";
+const stores: BoardStore[] = [];
+afterEach(async () => {
+  for (const s of stores.splice(0)) s.close();
+  closeUnifiedDb();
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+const projectId = "completed-at-project";
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "project-notes-completed-at-")); roots.push(root);
   const store = new BoardStore(root);
+  stores.push(store);
   let requests = 0;
   const write = (operation: WriteBoardInput["operation"]) => store.write({ projectId, requestId: `completed-${++requests}`, operation });
   const create = (title: string, extra: Partial<NoteFields> = {}) => write({ type: "create", fields: { kind: "task", title, body: "", status: "todo", priority: "normal", pinned: false, ...extra } });
   const item = (board: BoardSnapshot, id: string) => board.items.find(entry => entry.id === id)!;
-  return { root, store, write, create, item, file: join(root, store.boardFile(projectId)) };
+  return { root, store, write, create, item };
 }
 
 describe("completedAt", () => {
@@ -57,40 +65,44 @@ describe("completedAt", () => {
     for (const entry of (await create("再看一眼")).board.items) expect("completedAt" in entry).toBe(true);
   });
 
-  it("migrates a v3 board: version 4, no checklist, done cards stamped, stale times cleared, bad parents rooted", async () => {
-    const { root, store, file } = await fixture();
+  it("enforces SQLite v2 invariants: no checklist column, done completedAt preserved across reopens, stale non-done completedAt cleared, bad parents rooted", async () => {
+    const { root, store, write, create, item } = await fixture();
+    const doneCreated = await create("已完成卡片", { status: "done" });
+    const todoCreated = await create("待办卡片", { status: "todo" });
+    const staleParentTrashed = await create("待恢复卡片", { status: "todo" });
+    await write({ type: "delete", id: staleParentTrashed.itemId, expectedRevision: 1 });
+
+    // Inject a known done timestamp, a stale completed_at on a todo row, and a dangling parent_id on a trashed row in SQLite.
+    store.close();
+    const db = new DatabaseSync(store.dbPath);
     try {
-      const items = [
-        { id: "00000000-0000-4000-8000-000000000001", title: "旧完成", status: "done", completedAt: undefined, updatedAt: "2026-09-01T00:00:00.000Z", parentId: null },
-        { id: "00000000-0000-4000-8000-000000000002", title: "旧未完成带时间", status: "todo", completedAt: "2026-08-01T00:00:00.000Z", updatedAt: "2026-08-02T00:00:00.000Z", parentId: "00000000-0000-4000-8000-000000000099" },
-      ].map(entry => ({
-        kind: "task", body: "", priority: "normal", pinned: false, due: null, tags: [], source: null, poolId: null,
-        workType: "requirement", checklist: [{ id: "00000000-0000-4000-8000-000000000010", text: "旧清单项", done: false }],
-        revision: 1, projectId, createdAt: now, deletedAt: null, historyCount: 0, historyKeys: [], ...entry,
-      }));
-      await writeFile(file, JSON.stringify({ version: 3, projectId, revision: 7, items, receipts: [] }));
-
-      const board = await store.read(projectId);
-      const done = board.items.find(entry => entry.id === items[0]!.id)!, todo = board.items.find(entry => entry.id === items[1]!.id)!;
-      expect(done.completedAt).toBe("2026-09-01T00:00:00.000Z");
-      expect(todo.completedAt).toBeNull();
-      expect(todo.parentId).toBeNull();
-      for (const entry of board.items) expect("checklist" in entry).toBe(false);
-
-      const reopened = new BoardStore(root);
-      try {
-        const saved = await reopened.read(projectId);
-        const savedDone = saved.items.find(entry => entry.id === items[0]!.id)!, savedTodo = saved.items.find(entry => entry.id === items[1]!.id)!;
-        expect(savedDone.completedAt).toBe("2026-09-01T00:00:00.000Z");
-        expect(savedTodo).toMatchObject({ completedAt: null, parentId: null });
-        for (const entry of saved.items) expect("checklist" in entry).toBe(false);
-      } finally {
-        reopened.close();
-      }
-      const backup = JSON.parse(await readFile(join(root, "legacy-json-backup", store.boardFile(projectId)), "utf8"));
-      expect(backup.version).toBe(3);
+      db.prepare("UPDATE tasks SET completed_at = ? WHERE id = ?").run("2026-09-01T00:00:00.000Z", doneCreated.itemId);
+      db.prepare("UPDATE tasks SET completed_at = ? WHERE id = ?").run("2026-08-01T00:00:00.000Z", todoCreated.itemId);
+      db.prepare("UPDATE tasks SET parent_id = ? WHERE id = ?").run("00000000-0000-4000-8000-000000000099", staleParentTrashed.itemId);
+      db.prepare("UPDATE boards SET token = ? WHERE project_id = ?").run("completed-at-sanitization-token", projectId);
     } finally {
-      store.close();
+      db.close();
     }
+
+    const board = await store.read(projectId);
+    expect(item(board, doneCreated.itemId).completedAt).toBe("2026-09-01T00:00:00.000Z");
+    expect(item(board, todoCreated.itemId).completedAt).toBeNull();
+    for (const entry of board.items) expect("checklist" in entry).toBe(false);
+
+    // Restoring a trashed card with a dangling parentId roots it to null cleanly.
+    const restored = await write({
+      type: "restore",
+      id: staleParentTrashed.itemId,
+      expectedRevision: item(board, staleParentTrashed.itemId).revision,
+    });
+    expect(item(restored.board, staleParentTrashed.itemId)).toMatchObject({ completedAt: null, parentId: null });
+
+    const reopened = new BoardStore(root);
+    stores.push(reopened);
+    const saved = await reopened.read(projectId);
+    expect(item(saved, doneCreated.itemId).completedAt).toBe("2026-09-01T00:00:00.000Z");
+    expect(item(saved, todoCreated.itemId)).toMatchObject({ completedAt: null, parentId: null });
+    expect(item(saved, staleParentTrashed.itemId)).toMatchObject({ completedAt: null, parentId: null });
+    for (const entry of saved.items) expect("checklist" in entry).toBe(false);
   });
 });

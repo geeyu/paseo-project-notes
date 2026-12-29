@@ -1,5 +1,6 @@
 import * as paseoClient from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
+import { tryOpenWebUrlSync } from "../platform/capabilities";
 
 export type WorkspaceLayoutLike = {
   open?: (
@@ -505,13 +506,8 @@ export function openTaskAuthorityRef(ref: string, handlers: TaskAuthorityRefHand
       void Promise.resolve(openExternal(trimmed)).catch(() => undefined);
       return "external";
     }
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      try {
-        window.open(trimmed, "_blank", "noopener,noreferrer");
-        return "external";
-      } catch {
-        // Fall through to clipboard copy fallback.
-      }
+    if (tryOpenWebUrlSync(trimmed)) {
+      return "external";
     }
     return fallbackCopy(trimmed, handlers);
   }

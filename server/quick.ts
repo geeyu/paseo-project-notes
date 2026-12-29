@@ -63,13 +63,9 @@ export class QuickPrompts {
 
   private async resolvePrompt(projectId: string, itemId: string): Promise<{ item: BoardItem; fromPromptStore: boolean } | null> {
     if (this.prompts) {
-      const library = await this.prompts.read({ includeDeleted: true });
-      const fromLibrary = library.prompts.find(item => item.id === itemId);
-      if (fromLibrary) {
-        if (fromLibrary.deletedAt !== null) return null;
-        return { item: promptItemToBoardItem(fromLibrary, projectId), fromPromptStore: true };
-      }
-      if (library.migratedLegacyAt) return null;
+      const fromLibrary = await this.prompts.get(itemId);
+      if (!fromLibrary || fromLibrary.deletedAt !== null) return null;
+      return { item: promptItemToBoardItem(fromLibrary, projectId), fromPromptStore: true };
     }
     const board = await this.store.read(projectId);
     const hit = board.items.find(item => item.id === itemId && item.deletedAt === null && item.kind === "prompt");

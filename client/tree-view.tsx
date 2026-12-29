@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { FlatList, Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useMemo, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { BoardItem, TaskStatus } from "../shared/board";
 import type { DesignStatus } from "../shared/launch";
 import { workTypeOf } from "../shared/organize";
@@ -12,6 +12,7 @@ import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tre
 import { DesignLine } from "./design";
 import { Button, Chip, EmptyState, IconButton, NO_WRAP_LABEL, Spacer, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
+import { webHoverProps } from "./platform/capabilities";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
 import { notePagePill } from "./space-page-helpers";
@@ -179,7 +180,7 @@ const TreeRowItem = memo(function TreeRowItem({
   return (
     <View
       testID={`tree-row-${item.id}`}
-      {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
+      {...webHoverProps(setHovered)}
       style={{
         position: "relative",
         borderRadius: radius.md,

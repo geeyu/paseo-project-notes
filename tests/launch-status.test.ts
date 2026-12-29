@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { createAgentDirectory, liteAgent, type AgentLite } from "../client/agent-directory";
 import { agentPhase, launchEntries, primaryLaunch, type LaunchPhase } from "../client/launch-status";
-import { LaunchService } from "../server/launch";
+import { LaunchService, LaunchStore } from "../server/launch";
+import type { Journal } from "../server/launch-store";
 import type { BoardStore } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
 import type { LaunchRecord } from "../shared/launch";
 
 // What a task card shows about the agents its note started: Paseo's agent directory (never a timeline) plus the
@@ -113,10 +116,30 @@ describe("the shared agent directory", () => {
 
 describe("launch records on the server", () => {
   type Paseo = PluginHandlerContext["paseo"];
-  let root: string, service: LaunchService;
-  beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "notes-launch-records-")); service = new LaunchService({ read: async () => ({ items: [] }) } as unknown as BoardStore, undefined, root); });
-  afterEach(async () => { await service.stop(); await rm(root, { recursive: true, force: true }); });
-  const journal = (launchId: string, patch: Record<string, unknown> = {}) => writeFile(join(root, `${launchId}.json`), JSON.stringify({ launchId, inputHash: "h", stage: "started", workspaceId: "ws-1", agentId: `agent-${launchId}`, error: null, itemId, sourceProjectId: "prj", createdAt: "2026-10-15T08:00:00.000Z", ...patch }));
+  let root: string, launchStore: LaunchStore, service: LaunchService;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "notes-launch-records-"));
+    launchStore = new LaunchStore(root);
+    service = new LaunchService({ read: async () => ({ items: [] }) } as unknown as BoardStore, undefined, root);
+  });
+  afterEach(async () => {
+    await service.stop();
+    closeUnifiedDb();
+    await rm(root, { recursive: true, force: true });
+  });
+  const journal = (launchId: string, patch: Partial<Journal> = {}) =>
+    launchStore.upsert({
+      launchId,
+      inputHash: "h",
+      stage: "started",
+      workspaceId: "ws-1",
+      agentId: `agent-${launchId}`,
+      error: null,
+      itemId,
+      sourceProjectId: "prj",
+      createdAt: "2026-10-15T08:00:00.000Z",
+      ...patch,
+    });
 
   it("lists records newest first with a revision that holds while nothing changes", async () => {
     await journal("launch-0001");
@@ -128,7 +151,7 @@ describe("launch records on the server", () => {
     expect((await service.records()).revision).not.toBe(first.revision);
   });
 
-  it("reports a launch this process no longer runs as uncertain, and leaves out what is not a launch record", async () => {
+  it("reports a launch this process no longer runs as uncertain, and ignores arbitrary files on disk", async () => {
     await journal("launch-0003", { stage: "creating_agent", agentId: null });
     await mkdir(join(root, "nested-dir.json"));
     await writeFile(join(root, "launch-0004.json"), "{ not json");
@@ -151,7 +174,7 @@ describe("launch records on the server", () => {
     expect(result.agents).toMatchObject([{ agentId: "agent-old", launchId: "launch-0008", archivedAt: "2026-10-01T00:00:00.000Z" }]);
   });
 
-  it("keeps the note and start time in new records without showing them in receipts", async () => {
+  it("keeps the note and start time in SQLite execution_runs without showing them in receipts or creating JSON files", async () => {
     const workspaceCreate = vi.fn(async () => ({ id: "ws-new", agents: { create: vi.fn(async () => ({ id: "agent-new", send: vi.fn(async () => {}) })) } }));
     const paseo = {
       projects: { list: async () => ({ projects: [{ projectId: "prj", projectDisplayName: "示例", projectRootPath: "/repo", projectKind: "git" }] }), subscribe: () => () => {} },
@@ -163,8 +186,9 @@ describe("launch records on the server", () => {
     service = new LaunchService({ read: async () => ({ items: [{ id: itemId, projectId: "prj", kind: "task", title: "任务", body: "", status: "todo", priority: "normal", pinned: false, revision: 1, createdAt: "", updatedAt: "", deletedAt: null }] }) } as unknown as BoardStore, undefined, root);
     const receipt = await service.start({ launchId: "launch-0009", sourceProjectId: "prj", itemId, projectId: "prj", title: "任务", prompt: "做事", isolation: "local", provider: "example", model: "default" }, paseo);
     expect(Object.keys(receipt).sort()).toEqual(["agentId", "error", "launchId", "replayed", "stage", "workspaceId"]);
-    await vi.waitFor(async () => expect(JSON.parse(await readFile(join(root, "launch-0009.json"), "utf8")).stage).toBe("started"));
-    expect(JSON.parse(await readFile(join(root, "launch-0009.json"), "utf8"))).toMatchObject({ itemId, sourceProjectId: "prj", createdAt: expect.any(String) });
+    await vi.waitFor(async () => expect((await launchStore.read("launch-0009"))?.stage).toBe("started"));
+    expect(existsSync(join(root, "launch-0009.json"))).toBe(false);
+    expect(await launchStore.read("launch-0009")).toMatchObject({ itemId, sourceProjectId: "prj", createdAt: expect.any(String) });
     expect((await service.records()).records).toMatchObject([{ launchId: "launch-0009", itemId, stage: "started", agentId: "agent-new" }]);
   });
 });

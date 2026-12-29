@@ -2,10 +2,11 @@ import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { readMediaRpc, uploadMediaRpc } from "../shared/board";
 import { MEDIA_MAX_BYTES, MEDIA_REFS_PER_REQUEST, splitBody } from "../shared/media";
 import { radius, space } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { queryKeys } from "./queries/keys";
 
 export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
@@ -67,7 +68,7 @@ function painted(url: string, aspectRatio: number) {
     width: "100%" as const,
     aspectRatio,
     borderRadius: radius.md,
-    ...(Platform.OS === "web"
+    ...(isWeb()
       ? { backgroundImage: background, backgroundSize: "contain", backgroundRepeat: "no-repeat", backgroundPosition: "center" }
       : { experimental_backgroundImage: background }),
   };
@@ -80,7 +81,7 @@ function tile(url: string, size: number) {
     width: size,
     height: size,
     borderRadius: radius.md,
-    ...(Platform.OS === "web"
+    ...(isWeb()
       ? { backgroundImage: background, backgroundSize: "cover", backgroundRepeat: "no-repeat", backgroundPosition: "center" }
       : { experimental_backgroundImage: background }),
   };

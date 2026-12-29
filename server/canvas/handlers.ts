@@ -1,4 +1,5 @@
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
@@ -40,19 +41,22 @@ import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import { designRef } from "../../shared/links";
 import { t } from "../../shared/text";
 import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, readDesignMeta, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
+import { deleteDesignMeta } from "../design-library/meta";
 import {
   ITEM_LABEL,
   resolveTaskDevAgents,
   type DevAgentLaunchRecord,
   type TaskAgentEntry,
 } from "../dev-agents";
+import { LaunchSqliteRepo } from "../launch-store/sqlite-repo";
 import type { LinkStore } from "../links";
+import { paseoHostGateway } from "../paseo-host-gateway";
 import type { WorkspaceStateBus } from "../state-bus";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { pluginDataRoot, type BoardStore } from "../store";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
-import { withTimeout } from "../timeout";
+import { unifiedDbPath } from "../unified-db";
 import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
@@ -84,6 +88,8 @@ export interface CanvasHandlerOptions {
   readWorkflowConfig?: () => Promise<WorkflowConfig>;
   /** Optional abort signal to reset handler-scoped caches on plugin shutdown/cleanup. */
   signal?: AbortSignal;
+  /** Optional environment override for SQLite metadata cleanup & library paths. */
+  env?: Record<string, string | undefined>;
 }
 
 function isInside(parent: string, target: string): boolean {
@@ -92,73 +98,74 @@ function isInside(parent: string, target: string): boolean {
 }
 
 async function hydrateAgentById(paseo: unknown, agentId: string): Promise<TaskAgentEntry["agent"] | null> {
-  const agents = (paseo as {
-    agents?: {
-      ref?: (id: string) => {
-        refresh?: () => Promise<unknown> | unknown;
-        get?: () => Promise<unknown> | unknown;
-      } | null | undefined;
-    };
-  } | null)?.agents;
-  if (!agents || typeof agents.ref !== "function") return null;
-  try {
-    const handle = agents.ref(agentId);
-    if (!handle || typeof handle !== "object") return null;
-    const read = typeof handle.refresh === "function"
-      ? handle.refresh
-      : typeof handle.get === "function"
-        ? handle.get
-        : null;
-    if (!read) return null;
-    const raw = await withTimeout(Promise.resolve(read.call(handle)), 1_500);
-    if (!raw || typeof raw !== "object") return null;
-    const rec = raw as Record<string, unknown>;
-    const candidate = (rec.agent && typeof rec.agent === "object" ? rec.agent : rec) as TaskAgentEntry["agent"];
-    if (!candidate || typeof candidate !== "object") return null;
-    const id = typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim() : agentId;
-    return { ...candidate, id };
-  } catch {
-    return null;
-  }
+  const snapshot = await paseoHostGateway.inspectAgent(paseo, agentId, {
+    timeoutMs: 1_500,
+    fallbackToList: false,
+  });
+  if (!snapshot) return null;
+  return {
+    id: snapshot.id,
+    title: snapshot.title,
+    ...(snapshot.status ? { status: snapshot.status } : {}),
+    archivedAt: snapshot.archivedAt,
+    workspaceId: snapshot.workspaceId,
+    ...(snapshot.labels ? { labels: snapshot.labels } : {}),
+  };
 }
 
-/** Agents labelled with a task, read from the daemon directory; an unavailable directory yields none. */
+/** Agents labelled with a task, read through `PaseoHostGateway`; an unavailable directory yields none. */
 async function taskAgents(paseo: unknown, itemId: string): Promise<TaskAgentEntry[]> {
-  const agents = (paseo as { agents?: { list?: (options: unknown) => Promise<{ entries?: TaskAgentEntry[] }> } } | null)?.agents;
-  if (!agents || typeof agents.list !== "function") return [];
+  const snapshots = await paseoHostGateway.listAgentsByLabels(
+    paseo,
+    { [ITEM_LABEL]: itemId },
+    { includeArchived: false, pageLimit: 50 },
+  );
+  return snapshots.map((snapshot) => ({
+    agent: {
+      id: snapshot.id,
+      title: snapshot.title,
+      ...(snapshot.status ? { status: snapshot.status } : {}),
+      archivedAt: snapshot.archivedAt,
+      workspaceId: snapshot.workspaceId,
+      ...(snapshot.labels ? { labels: snapshot.labels } : {}),
+    },
+  }));
+}
+
+/** Test/standalone fallback when no LaunchService cache was injected; reads SQLite `execution_runs`. */
+async function scanLaunchRecords(env?: Record<string, string | undefined>): Promise<DevAgentLaunchRecord[]> {
+  const rootDir = pluginDataRoot(env);
+  if (!existsSync(unifiedDbPath(rootDir, env))) return [];
   try {
-    const result = await agents.list({
-      filter: { labels: { [ITEM_LABEL]: itemId }, includeArchived: false },
-      page: { limit: 50 },
-    });
-    return (result.entries ?? []).filter((entry) => entry.agent.labels?.[ITEM_LABEL] === itemId && !entry.agent.archivedAt);
+    const repo = new LaunchSqliteRepo(rootDir);
+    if (!repo.hasDbFile()) return [];
+    const rows = repo.db()
+      .prepare(
+        `SELECT item_id, agent_id, workflow_stage, archived_at, stage, bound, workspace_id
+         FROM execution_runs
+         ORDER BY updated_at DESC, launch_id ASC`,
+      )
+      .all() as Array<{
+        item_id: string;
+        agent_id: string | null;
+        workflow_stage: string | null;
+        archived_at: string | null;
+        stage: string;
+        bound: number;
+        workspace_id: string | null;
+      }>;
+    return rows.map(row => ({
+      itemId: row.item_id || null,
+      agentId: row.agent_id ?? null,
+      workflowStage: row.workflow_stage ?? null,
+      archivedAt: row.archived_at ?? null,
+      stage: row.stage ?? null,
+      bound: row.bound === 1,
+      workspaceId: row.workspace_id ?? null,
+    }));
   } catch {
     return [];
   }
-}
-
-/** Test/standalone fallback when no LaunchService cache was injected. */
-async function scanLaunchRecords(): Promise<DevAgentLaunchRecord[]> {
-  const dir = path.join(pluginDataRoot(), "launches");
-  const files = await readdir(dir).catch(() => [] as string[]);
-  const records: DevAgentLaunchRecord[] = [];
-  const limit = pLimit(12);
-  await Promise.all(files.filter(name => name.endsWith(".json")).map(name => limit(async () => {
-    try {
-      const raw = JSON.parse(await readFile(path.join(dir, name), "utf8")) as Record<string, unknown> | null;
-      if (!raw || typeof raw !== "object") return;
-      records.push({
-        itemId: typeof raw.itemId === "string" ? raw.itemId : null,
-        agentId: typeof raw.agentId === "string" ? raw.agentId : null,
-        workflowStage: typeof raw.workflowStage === "string" ? raw.workflowStage : null,
-        archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : null,
-        stage: typeof raw.stage === "string" ? raw.stage : null,
-        bound: raw.bound === true,
-        workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : null,
-      });
-    } catch { /* one unreadable record must not hide the rest */ }
-  })));
-  return records;
 }
 
 function noteIdFromDesignKey(key: string | null): string | null {
@@ -397,7 +404,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     if (options.signal.aborted) resetGuided();
     else options.signal.addEventListener("abort", resetGuided, { once: true });
   }
-  const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords()).catch(() => []);
+  const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords(options.env)).catch(() => []);
   const deferredSend: Pick<DeferredSend, "enqueue"> = options.deferredSend ?? new DeferredSend({
     file: path.join(pluginDataRoot(), "deferred-send.json"),
     capabilities: (paseo) => readSendCapabilitiesFromPaseo(paseo),
@@ -568,6 +575,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(markCommentsSent, async ({ workspaceId, slug, ids }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await store.markSent(root, slug, ids, now());
+    await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return {};
   });
@@ -575,6 +583,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(moveElement, async ({ workspaceId, slug, artboardId, dcId, style, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.moveElement(root, slug, artboardId, dcId, style, expected);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return result;
   });
@@ -582,6 +591,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(moveArtboard, async ({ workspaceId, slug, artboardId, position }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await store.moveArtboard(root, slug, artboardId, position);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return {};
   });
@@ -599,8 +609,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const key = libraryKeyFor(root, workspaceId);
     if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDelete"));
     const affectedTargets = await collectDesignWorkspaces(root, workspaceId, slug);
-    const result = await trashLibraryDesign(key, slug, now());
+    const result = await trashLibraryDesign(key, slug, now(), options.env ? { env: options.env } : undefined);
     guided.delete(root);
+    await deleteDesignMeta(key, slug, options.env).catch(() => undefined);
     const ref = designRef(key, slug);
     if (typeof options.links?.unlinkAllForEntity === "function") {
       await options.links.unlinkAllForEntity("design", ref).catch(() => undefined);
@@ -626,6 +637,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     // A synthetic workspace id is already resolved to its folder; no workspace metadata is involved.
     if (!workspaceId.startsWith("pn:")) await store.initCanvas(root, { paseo, workspaceId });
     const result = await store.importDesign(root, Buffer.from(base64, "base64"));
+    await emitDesignChanged(root, workspaceId, result.slug, paseo);
 
     return result;
   });
@@ -633,6 +645,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(editText, async ({ workspaceId, slug, artboardId, target, before, after, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.editText(root, slug, artboardId, target, before, after, expected);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return result;
   });
@@ -640,6 +653,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(saveTweaks, async ({ workspaceId, slug, values }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.saveTweaks(root, slug, values);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return result;
   });

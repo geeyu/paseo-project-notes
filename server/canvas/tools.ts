@@ -21,6 +21,7 @@ import { designRef, parseDesignRef } from "../../shared/links";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
 import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
 import { LinkStore } from "../links";
+import type { WorkspaceStateBus } from "../state-bus";
 import { PLUGIN_ID } from "../store";
 import { compressToWebp } from "./compress";
 import { designDir, designKeyFor, designRoot } from "./paths";
@@ -101,7 +102,47 @@ function looksLikeImage(head: Buffer): boolean {
   return false;
 }
 
-export function createDesignTools(now: () => number = Date.now): AgentToolDefinition[] {
+export interface CreateDesignToolsOptions {
+  now?: () => number;
+  stateBus?: WorkspaceStateBus;
+  links?: Pick<LinkStore, "snapshotIndex">;
+}
+
+export function createDesignTools(
+  nowOrOptions: (() => number) | CreateDesignToolsOptions = Date.now,
+  maybeOptions?: Omit<CreateDesignToolsOptions, "now">,
+): AgentToolDefinition[] {
+  const now = typeof nowOrOptions === "function" ? nowOrOptions : (nowOrOptions.now ?? Date.now);
+  const stateBus = typeof nowOrOptions === "function" ? maybeOptions?.stateBus : nowOrOptions.stateBus;
+  const links = typeof nowOrOptions === "function" ? maybeOptions?.links : nowOrOptions.links;
+
+  async function emitDesignToolChanged(
+    root: string,
+    designKey: string | undefined,
+    slug: string,
+    workspaceId: string | null | undefined,
+  ): Promise<void> {
+    if (!stateBus) return;
+    const targets = new Set<string>(["*"]);
+    if (workspaceId && workspaceId !== "*" && !workspaceId.startsWith("pn:")) {
+      targets.add(workspaceId);
+    }
+    const effectiveKey = designKey ?? designKeyFor(root) ?? undefined;
+    if (effectiveKey && links) {
+      const index = await links.snapshotIndex().catch(() => null);
+      const ref = designRef(effectiveKey, slug);
+      for (const wsId of index?.spacesByDesign.get(ref) ?? []) {
+        if (wsId && wsId !== "*") targets.add(wsId);
+      }
+      for (const task of index?.tasksByDesign.get(ref) ?? []) {
+        for (const wsId of index?.spacesByTask.get(task.taskId) ?? []) {
+          if (wsId && wsId !== "*") targets.add(wsId);
+        }
+      }
+    }
+    stateBus.emit([...targets], "design");
+  }
+
   async function currentKey(paseo: Parameters<typeof agentLabels>[0], agent: { id: string; workspaceId: string | null; cwd: string }) {
     const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
     return designKeyFromLabels(labels) ?? designKeyFor(agent.cwd) ?? undefined;
@@ -235,6 +276,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }
+      await emitDesignToolChanged(root, designKey, slug, agent.workspaceId);
       const kb = Math.round(compressed.bytes / 1024);
       return text(
         [
@@ -347,6 +389,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
           )
           .catch(() => null);
         revisionId = snapshot?.id;
+        await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
       }
 
       const parts: string[] = [];
@@ -376,6 +419,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
       const { unused } = await store.setTweaks(agent.cwd, slug, tweaks, designKey);
+      await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
 
       const lines = [tweaks.length ? `Set ${tweaks.length} tweaks on "${slug}". They show in the canvas's Tweaks panel.` : `Removed the tweaks of "${slug}".`];
       if (unused.length) lines.push(`No page reads ${unused.join(", ")} yet: use var(${unused[0]}) in the CSS, or the control will do nothing.`);
@@ -430,6 +474,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       try {
         const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
         const result = await store.addDecision(agent.cwd, slug, decision, nowIso, designKey);
+        await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
 
         return text(`Registered open decision ${result.decision.id}: ${result.decision.title}.`, {
           decision: result.decision,
@@ -469,6 +514,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
           nowIso,
           designKey,
         );
+        await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
 
         return text(`Recorded ${input.kind} change on "${slug}": ${input.summary}`, {
           change: result.change,
@@ -492,6 +538,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
         const ts = now();
         const workflow = await store.submitReview(agent.cwd, slug, new Date(ts).toISOString(), designKey);
         await store.captureRevisionSnapshot(agent.cwd, slug, { trigger: "review", now: ts }, designKey).catch(() => null);
+        await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
         return text(`"${slug}" is now ${workflow.state}.`, { workflow });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
@@ -554,6 +601,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
           nowIso,
           designKey,
         );
+        await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
 
         return text(`Attached report "${report.title}" (${report.kind} · ${report.format}) at ${report.file}.`, { report });
       } catch (error) {

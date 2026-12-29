@@ -11,7 +11,6 @@ import { Text, View } from "react-native";
 import { NotesSurface } from "../client/board";
 import { PromptScreen } from "../client/composer";
 import { SpaceCockpitPanel } from "../client/space-cockpit";
-import { createNotesUiStore, defaultNotesFilters, NotesUiProvider } from "../client/store";
 import { createWorkbenchStore, normalizeWorkbenchView, WorkbenchStateProvider } from "../client/workbench-state";
 import { Icon, setPreviewLocale, Toasts } from "./adapter.jsx";
 import { createPreviewServices, previewLang } from "./fixtures.js";
@@ -82,26 +81,6 @@ function resolveInitialView(raw) {
 
 const normalizedViewParam = resolveInitialView(rawView);
 
-function createScopedStore(kind) {
-  let state = { filters: { ...defaultNotesFilters(), kind }, search: "" };
-  const listeners = new Set();
-  const emit = next => {
-    state = next;
-    for (const listener of listeners) listener();
-  };
-  return {
-    getState: () => state,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    setFilters(patch) { emit({ ...state, filters: { ...state.filters, ...patch } }); },
-    clearFilters() { emit({ ...state, filters: defaultNotesFilters() }); },
-    setSearch(value) { emit({ ...state, search: value }); },
-  };
-}
-
-const uiStore = rawView === "tasks" || rawView === "task" ? createScopedStore("task") : createNotesUiStore();
 const workbenchStore = createWorkbenchStore(
   "fixture-host",
   normalizedViewParam ? { view: normalizedViewParam } : undefined,
@@ -209,9 +188,7 @@ function PreviewApp() {
 createRoot(document.getElementById("root")).render(
   <QueryClientProvider client={queryClient}>
     <WorkbenchStateProvider store={workbenchStore}>
-      <NotesUiProvider store={uiStore}>
-        <PreviewApp />
-      </NotesUiProvider>
+      <PreviewApp />
     </WorkbenchStateProvider>
     <Toasts theme={theme} />
   </QueryClientProvider>,

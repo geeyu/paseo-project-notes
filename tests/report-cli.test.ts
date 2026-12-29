@@ -4,11 +4,16 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CliError, runCli, type CliDeps } from "../server/cli";
+import { listExportRecords } from "../server/report";
 import { BoardStore } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
 
 const directories: string[] = [];
+const stores: BoardStore[] = [];
 
 afterEach(async () => {
+  for (const s of stores.splice(0)) s.close();
+  closeUnifiedDb();
   await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
@@ -35,8 +40,10 @@ async function harness() {
   const output: string[] = [];
   let hubCalls = 0;
   let stopCalls = 0;
+  const store = new BoardStore(path.join(root, "boards"));
+  stores.push(store);
   const deps: CliDeps = {
-    store: new BoardStore(path.join(root, "boards")),
+    store,
     loadProjects: async () => [],
     stdout: text => { output.push(text); },
     readStdin: async () => "",
@@ -100,8 +107,8 @@ describe("report CLI", () => {
     const snapshotText = await readFile(path.join(dataRoot, "exports", parsed.id, "snapshot.json"), "utf8");
     expect(JSON.parse(snapshotText).designs[0]).toMatchObject({ key: "note-abc", slug: "login", exportPath: "designs/login" });
 
-    const records = JSON.parse(await readFile(path.join(dataRoot, "exports.json"), "utf8"));
-    expect(records.exports[0]).toMatchObject({ id: parsed.id, status: "serving", url: parsed.url, host: "127.0.0.1", port: 0, scope: "design" });
+    const records = await listExportRecords({ root: dataRoot });
+    expect(records[0]).toMatchObject({ id: parsed.id, status: "serving", url: parsed.url, host: "127.0.0.1", port: 0, scope: "design" });
 
     const listed = await run("report", "list", "--json");
     expect(listed.code).toBe(0);

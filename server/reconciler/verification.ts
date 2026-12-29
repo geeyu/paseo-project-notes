@@ -427,7 +427,7 @@ export class VerificationGuard {
   /** Strips any field locked on the latest persisted revision so concurrent human edits always win. */
   stripLockedTaskFields(freshTask: BoardItem, patch: Record<string, unknown>): void {
     const freshLocked = lockedSetOf(freshTask);
-    for (const field of ["title", "poolId", "repoId", "workType", "status"] as const) {
+    for (const field of ["title", "poolId", "repoId", "workType", "priority", "status"] as const) {
       if (freshLocked.has(field)) delete patch[field];
     }
   }

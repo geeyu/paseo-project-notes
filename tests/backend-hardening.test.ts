@@ -15,6 +15,7 @@ import { AgentLockPool } from "../server/deferred-lock";
 import { DeferredLedger } from "../server/deferred-ledger";
 import { acquireFileLock } from "../server/file-lock";
 import { LaunchService } from "../server/launch";
+import { LaunchStore } from "../server/launch-store";
 import { LinkStore } from "../server/links";
 import { unarchiveAgent } from "../server/daemon-rpc";
 import { countActiveTasksForSpace } from "../server/lifecycle";
@@ -24,6 +25,7 @@ import { AutoOrganizer, type OrganizeScope } from "../server/auto-organize";
 import { BoardStore, pluginDataRoot } from "../server/store";
 import { externalLockFile, withPathLock } from "../server/path-lock";
 import { saveMediaFromPath } from "../server/media";
+import { closeUnifiedDb, openUnifiedDb, setMeta, unifiedDbPath } from "../server/unified-db";
 import type { BoardItem, BoardSnapshot, NoteFields } from "../shared/board";
 import type { AnalyzeResult } from "../shared/analyze";
 import type { SpaceEntry } from "../shared/spaces";
@@ -64,6 +66,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const s of stores.splice(0)) s.close();
+  closeUnifiedDb();
   while (dirs.length) {
     const dir = dirs.pop()!;
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -216,34 +219,33 @@ describe("3. deferred-lock: AgentLockPool re-entrancy and hash suffix isolation"
   });
 });
 
-describe("4. deferred-ledger: cross-process file lock in DeferredLedger.change", () => {
-  it("creates missing parent directory, waits on external lock, and commits cleanly", async () => {
+describe("4. deferred-ledger: SQLite WAL v2 serialization & durability in DeferredLedger.change", () => {
+  it("creates missing parent directory, serializes concurrent changes atomically in SQLite without JSON/lock sidecars, and persists across reloads", async () => {
     const root = await makeTemp("pn-harden-ledger-");
-    const file = path.join(root, "nested", "deferred-send.json");
-    const lock = `${file}.lock`;
+    const nestedDir = path.join(root, "nested");
+    const file = path.join(nestedDir, "deferred-send.json");
     const ledger = new DeferredLedger(file, () => 1_700_000_000_000, () => undefined, () => "too many");
 
-    const held = await acquireFileLock(lock, { waitMs: 1_000, staleMs: 60_000 });
-    let finished = false;
-    const changePromise = ledger
-      .change((store) => {
+    // Concurrent changes serialize cleanly through enqueueUnifiedDbWrite + withUnifiedTx without lost updates.
+    const [r1, r2] = await Promise.all([
+      ledger.change((store) => {
         store.sends.push({ agentId: "ag-1", messageId: "m-1", recordedAt: 1_700_000_000_000 });
-        return "ok";
-      })
-      .then((res) => {
-        finished = true;
-        return res;
-      });
+        return "ok-1";
+      }),
+      ledger.change((store) => {
+        store.sends.push({ agentId: "ag-1", messageId: "m-2", recordedAt: 1_700_000_000_001 });
+        return "ok-2";
+      }),
+    ]);
+    expect([r1, r2]).toEqual(["ok-1", "ok-2"]);
 
-    // Yield macrotasks while lock is held: change must still be blocked on the cross-process lock.
-    await Promise.resolve();
-    await new Promise((r) => setImmediate(r));
-    expect(finished).toBe(false);
-
-    await held.release();
-    expect(await changePromise).toBe("ok");
-    const persisted = JSON.parse(await readFile(file, "utf8")) as { sends: Array<{ messageId: string }> };
-    expect(persisted.sends.map((s) => s.messageId)).toEqual(["m-1"]);
+    // Fresh instance reads persisted rows from SQLite `deferred_own_sends`; zero JSON or `.lock` sidecars created.
+    const fresh = new DeferredLedger(file, () => 1_700_000_000_000, () => undefined, () => "too many");
+    const loaded = await fresh.read();
+    expect(loaded.sends.map((s) => s.messageId)).toEqual(["m-1", "m-2"]);
+    const entries = await readdir(nestedDir);
+    expect(entries.some((name) => name.endsWith(".json") || name.endsWith(".lock"))).toBe(false);
+    expect(entries).toContain("boards.sqlite");
   });
 });
 
@@ -280,33 +282,27 @@ describe("5. launch: doReclaim rejection handling, createPage onEvent serializat
     });
 
     const launchId = "launch-reclaim-err1";
-    await mkdir(launchRoot, { recursive: true });
-    await writeFile(
-      path.join(launchRoot, `${launchId}.json`),
-      JSON.stringify({
-        launchId,
-        inputHash: "h",
-        stage: "queued",
-        workspaceId: "ws-1",
-        agentId: null,
-        error: null,
-        createdAt: "2026-12-20T00:00:00.000Z",
-      }),
-    );
-    await writeFile(
-      path.join(launchRoot, `${launchId}.queued.json`),
-      JSON.stringify({
-        launchId,
-        sourceProjectId: "prj",
-        itemId: "00000000-0000-4000-8000-000000000001",
-        projectId: "prj",
-        title: "t",
-        prompt: "p",
-        isolation: "local",
-        provider: "example",
-        model: "default",
-      }),
-    );
+    const launchStore = new LaunchStore(launchRoot);
+    await launchStore.save({
+      launchId,
+      inputHash: "h",
+      stage: "queued",
+      workspaceId: "ws-1",
+      agentId: null,
+      error: null,
+      createdAt: "2026-12-20T00:00:00.000Z",
+    });
+    await launchStore.saveQueuedInput({
+      launchId,
+      sourceProjectId: "prj",
+      itemId: "00000000-0000-4000-8000-000000000001",
+      projectId: "prj",
+      title: "t",
+      prompt: "p",
+      isolation: "local",
+      provider: "example",
+      model: "default",
+    });
     // Block `read()` inside the resumed op so `op` rejects deterministically.
     const origRead = (launches as unknown as { read: (id: string) => Promise<unknown> }).read.bind(launches);
     let readCount = 0;
@@ -410,12 +406,10 @@ describe("5. launch: doReclaim rejection handling, createPage onEvent serializat
       releaseEventSave.resolve();
       await launches.stop();
 
-      const persisted = JSON.parse(await readFile(path.join(root, "launches", "launch-onevent-01.json"), "utf8")) as {
-        stage: string;
-        agentId: string;
-      };
-      expect(persisted.stage).toBe("started");
-      expect(persisted.agentId).toBe("ag-final");
+      const launchStore = new LaunchStore(path.join(root, "launches"));
+      const persisted = await launchStore.read("launch-onevent-01");
+      expect(persisted?.stage).toBe("started");
+      expect(persisted?.agentId).toBe("ag-final");
       // Late onEvent after settlement is a complete no-op.
       emitEvent({ agentId: "ag-late" });
       await new Promise((r) => setImmediate(r));
@@ -441,23 +435,20 @@ describe("5. launch: doReclaim rejection handling, createPage onEvent serializat
     });
 
     // 1. Plugin-launched record (`bound` absent/false) must be refused by `unbind`.
-    await mkdir(path.join(root, "launches"), { recursive: true });
+    const launchStore = new LaunchStore(path.join(root, "launches"));
     const ownedLaunchId = "launch-owned-001";
-    await writeFile(
-      path.join(root, "launches", `${ownedLaunchId}.json`),
-      JSON.stringify({
-        launchId: ownedLaunchId,
-        inputHash: "h1",
-        stage: "started",
-        workspaceId: "ws-owned",
-        agentId: "ag-owned",
-        error: null,
-        itemId: created.itemId,
-        sourceProjectId: "__inbox__",
-      }),
-    );
+    await launchStore.save({
+      launchId: ownedLaunchId,
+      inputHash: "h1",
+      stage: "started",
+      workspaceId: "ws-owned",
+      agentId: "ag-owned",
+      error: null,
+      itemId: created.itemId,
+      sourceProjectId: "__inbox__",
+    });
     await expect(launches.unbind(ownedLaunchId)).rejects.toThrow();
-    await expect(stat(path.join(root, "launches", `${ownedLaunchId}.json`))).resolves.toBeTruthy();
+    expect(await launchStore.read(ownedLaunchId)).not.toBeNull();
 
     // 2. Bound workspace record (`bound === true`) is removed and its `space_task` link edge is cleaned up.
     const workspace = {
@@ -482,7 +473,7 @@ describe("5. launch: doReclaim rejection handling, createPage onEvent serializat
 
     await launches.unbind(bound.launchId);
     expect(await links.list({ relation: "space_task", fromId: workspace.id, toId: created.itemId })).toHaveLength(0);
-    await expect(stat(path.join(root, "launches", `${bound.launchId}.json`))).rejects.toThrow();
+    expect(await launchStore.read(bound.launchId)).toBeNull();
   });
 });
 
@@ -596,23 +587,32 @@ describe("7. lifecycle, spaces & space-store: ignore non-task items and keep loc
     expect(panel[0]!.tasks).toEqual([]);
   });
 
-  it("does not rename broken spaces.json during lock-free read(), and quarantines under lock on update()", async () => {
+  it("leaves legacy broken spaces.json untouched on read/update, stores spaces in SQLite v2, and degrades corrupt payload_json safely", async () => {
     const dir = await makeTemp("pn-harden-space-store-");
     const file = path.join(dir, "spaces.json");
     await writeFile(file, "{ corrupted");
     const spaceStore = new SpaceStore(dir);
 
     expect(await spaceStore.read()).toEqual({ version: 1, entries: {}, log: [] });
-    // Lock-free read must leave the file intact.
+    // Legacy spaces.json is untouched and no SQLite file was created by an empty read().
     expect(await readFile(file, "utf8")).toBe("{ corrupted");
-    expect((await readdir(dir)).some((name) => name.includes(".broken-"))).toBe(false);
+    expect((await readdir(dir)).some((name) => name.includes(".broken-") || name === "boards.sqlite")).toBe(false);
 
-    // Locked update quarantines the broken copy and persists clean data.
+    // Persisting in SQLite v2 leaves legacy spaces.json untouched and survives corrupt payload_json rows cleanly.
     await spaceStore.update((current) => {
       current.entries["pool:prj"] = spaceEntry;
     });
-    expect((await readdir(dir)).some((name) => name.startsWith("spaces.json.broken-"))).toBe(true);
+    expect(await readFile(file, "utf8")).toBe("{ corrupted");
     expect((await spaceStore.read()).entries["pool:prj"]?.workspaceId).toBe("ws-1");
+
+    const db = openUnifiedDb(dir);
+    db.prepare("UPDATE workspaces SET payload_json = ? WHERE workspace_id = ?").run("{ broken json", "ws-1");
+    const fresh = new SpaceStore(dir);
+    expect((await fresh.read()).entries["pool:prj"]).toMatchObject({
+      key: "pool:prj",
+      workspaceId: "ws-1",
+      state: "active",
+    });
   });
 });
 
@@ -682,7 +682,7 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
     parentId,
   });
 
-  it("looks up single items via idx_items_item_id index and returns null when missing", async () => {
+  it("looks up single items via tasks(id) primary-key index and returns null when missing", async () => {
     const dir = await makeTemp("pn-harden-getitem-");
     const store = new BoardStore(dir);
     stores.push(store);
@@ -697,13 +697,15 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
     expect(hitB).toMatchObject({ projectId: "prj-b", item: { id: b.itemId, title: "任务 B" } });
     expect(await store.getItem("00000000-0000-4000-8000-000000000099")).toBeNull();
 
-    // Verify SQLite query planner uses `idx_items_item_id`.
+    // Verify SQLite query planner uses indexed lookup on `tasks(id)` PRIMARY KEY (never full table scan).
     const db = new DatabaseSync(store.dbPath);
     try {
       const plan = db
-        .prepare("EXPLAIN QUERY PLAN SELECT project_id, item_json FROM items WHERE item_id = ? LIMIT 1")
+        .prepare("EXPLAIN QUERY PLAN SELECT board_id, title FROM tasks WHERE id = ? LIMIT 1")
         .all(a.itemId) as Array<{ detail: string }>;
-      expect(plan.map((p) => p.detail).join(" ")).toContain("idx_items_item_id");
+      const detail = plan.map((p) => p.detail).join(" ");
+      expect(detail).toContain("SEARCH tasks USING");
+      expect(detail).not.toContain("SCAN tasks");
     } finally {
       db.close();
     }
@@ -721,12 +723,12 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
     const unrelated2 = await store.write({ projectId: "prj", requestId: "purge-u-02", operation: { type: "create", fields: taskFields("无关二") } });
     const parent2 = await store.write({ projectId: "prj", requestId: "purge-p-02", operation: { type: "create", fields: taskFields("父任务二") } });
 
-    // Attach a SQLite audit trigger to verify exact `UPDATE` rows touched on `items`.
+    // Attach a SQLite audit trigger to verify exact `UPDATE` rows touched on `tasks`.
     const audit = new DatabaseSync(store.dbPath);
     audit.exec(`
       CREATE TABLE update_log (item_id TEXT NOT NULL);
-      CREATE TRIGGER trg_items_upd AFTER UPDATE ON items BEGIN
-        INSERT INTO update_log(item_id) VALUES (NEW.item_id);
+      CREATE TRIGGER trg_tasks_upd AFTER UPDATE ON tasks BEGIN
+        INSERT INTO update_log(item_id) VALUES (NEW.id);
       END;
     `);
     try {
@@ -777,7 +779,7 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
     const origPrepare = internalDb.prepare.bind(internalDb);
     let busyReads = 2;
     vi.spyOn(internalDb, "prepare").mockImplementation((sql: string) => {
-      if (busyReads > 0 && sql.includes("FROM items WHERE item_id = ?")) {
+      if (busyReads > 0 && sql.includes("FROM tasks WHERE id = ?")) {
         busyReads -= 1;
         throw new Error("SQLITE_BUSY: database is locked");
       }
@@ -995,7 +997,7 @@ describe("Slice F1 hardening: ghost needsYou LRU sync, lock-free reads, NO_REPO_
     }
   });
 
-  it("never renames corrupt deferred-send.json or workflows.json on lock-free read()", async () => {
+  it("never touches corrupt legacy deferred-send.json or workflows.json and degrades malformed SQLite rows cleanly", async () => {
     const { WorkflowStore } = await import("../server/workflows");
     const root = await makeTemp("pn-f1-lockfree-read-");
     const deferredFile = path.join(root, "deferred-send.json");
@@ -1008,16 +1010,29 @@ describe("Slice F1 hardening: ghost needsYou LRU sync, lock-free reads, NO_REPO_
 
     expect((await ledger.read()).messages).toEqual([]);
     expect((await wfStore.read()).revision).toBe(0);
-    // Neither file was destructively renamed on lock-free read!
+    // Neither legacy file was destructively renamed or touched on read!
     expect(await readFile(deferredFile, "utf8")).toBe("{ broken deferred");
     expect(await readFile(workflowsFile, "utf8")).toBe("{ broken workflows");
     expect((await readdir(root)).some(name => name.includes(".corrupt-") || name.includes(".broken-"))).toBe(false);
 
-    // Locked change() quarantines the corrupt deferred file safely.
+    // SQLite writes work cleanly without touching legacy files; malformed SQLite JSON rows degrade safely on read().
     await ledger.change(store => {
       store.sends.push({ agentId: "ag-1", messageId: "m-1", recordedAt: 1_700_000_000_000 });
     });
-    expect((await readdir(root)).some(name => name.startsWith("deferred-send.json.corrupt-"))).toBe(true);
+    const db = openUnifiedDb(root);
+    db.prepare(
+      `INSERT INTO deferred_messages (ledger_key, message_id, agent_id, msg_key, group_key, state, not_before, created_at, payload_json)
+       VALUES (?, ?, ?, ?, NULL, 'queued', NULL, ?, ?)`,
+    ).run("default", "corrupt-msg", "ag-1", "k", 1_700_000_000_000, "{ broken json");
+    setMeta(db, "workflow_config_patch", "{ broken workflow json");
+
+    expect((await ledger.read()).messages).toEqual([]);
+    expect((await ledger.read()).sends.map(s => s.messageId)).toEqual(["m-1"]);
+    const freshWf = new WorkflowStore(root);
+    expect((await freshWf.read()).config).toEqual((await wfStore.read()).defaults);
+    expect(await readFile(deferredFile, "utf8")).toBe("{ broken deferred");
+    expect(await readFile(workflowsFile, "utf8")).toBe("{ broken workflows");
+    expect(unifiedDbPath(root)).toContain("boards.sqlite");
   });
 
   it("migrateSpaceEntitiesToPool preserves NO_REPO_ID and migrates both tasks and standalone designs", async () => {

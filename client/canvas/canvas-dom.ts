@@ -52,7 +52,12 @@ export interface CanvasOptions {
   onSlugChange(slug: string | null): void;
   pollMs?: number;
   sendDisabledReason?: string | null;
+  /** Host-level Escape handler for overlays stacked above the canvas (confirm, menus, command palette); returns true if consumed. */
+  onTopEscape?(): boolean;
+  /** Fallback Escape handler invoked when neither host overlays nor canvas layers consumed Escape. */
   onEscape?(): void;
+  /** Host-level Cmd/Ctrl+K command palette trigger forwarded from sandboxed artboard iframes. */
+  onCommandPalette?(): void;
   embedded?: boolean;
   embeddedWorkspace?: boolean;
   /** Optional pre-loaded design snapshot when mounted inside DesktopWorkspace (avoids a duplicate initial fetch). */

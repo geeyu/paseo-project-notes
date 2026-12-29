@@ -1,7 +1,22 @@
 import type { ReconcileActionItem, ReconcileReport } from "../shared/reconcile";
 import type { TaskStatus } from "../shared/schema";
 import { PlanApplier, TurnDigestEmitter } from "./reconciler/applier";
-import { DeterministicRules } from "./reconciler/deterministic";
+import {
+  DeterministicRules,
+  createDefaultStockReconcileRules,
+  createDefaultWorkspaceReconcileRules,
+  designDeliveryConvergenceRule,
+  designImplementingSyncRule,
+  designOpenDecisionConvergenceRule,
+  runReconcilePipeline,
+  taskDeliveredCompletionRule,
+  workspaceActiveCodingTaskRule,
+  workspaceApprovedDesignImplementingRule,
+  type ReconcileAction,
+  type ReconcileRule,
+  type StockReconcileContext,
+  type WorkspaceReconcileContext,
+} from "./reconciler/deterministic";
 import { EvidenceCollector, defaultProbeGit } from "./reconciler/evidence";
 import { LlmPlanner, buildReconcilePrompt } from "./reconciler/planner";
 import {
@@ -29,18 +44,31 @@ export {
   TurnDigestEmitter,
   VerificationGuard,
   buildReconcilePrompt,
+  createDefaultStockReconcileRules,
+  createDefaultWorkspaceReconcileRules,
   defaultProbeGit,
+  designDeliveryConvergenceRule,
+  designImplementingSyncRule,
+  designOpenDecisionConvergenceRule,
   probeGitVerificationSignals,
   reconcilePlanSchema,
+  runReconcilePipeline,
+  taskDeliveredCompletionRule,
+  workspaceActiveCodingTaskRule,
+  workspaceApprovedDesignImplementingRule,
 };
 export type {
   DeterministicVerificationFacts,
   GitProbe,
+  ReconcileAction,
   ReconcilePlan,
+  ReconcileRule,
   ReconcilerDeps,
   StateReconcilerDeps,
+  StockReconcileContext,
   TurnExcerpt,
   WorkspaceProbe,
+  WorkspaceReconcileContext,
 };
 
 /**

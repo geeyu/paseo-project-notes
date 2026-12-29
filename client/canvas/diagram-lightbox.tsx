@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import {
   fromRuntimeSchema,
   HOST_CAPS,
@@ -9,8 +9,9 @@ import {
   RUNTIME_REV,
   type RuntimeCommand,
 } from "../../shared/canvas/runtime-protocol";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
+import { backdropColor, elevationStyle, fontSize, radius, toneColor } from "../kit";
+import { hasWebDocument, hasWebWindow, isWeb, subscribeWebWindowEvent } from "../platform/capabilities";
+import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import type { ArtboardItem, PresentTranslate } from "./present-slide";
 import { buildSrcdoc } from "./runtime";
 
@@ -203,7 +204,7 @@ export function DiagramLightbox({
   }, [hideProtoNav, postToFrame]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!hasWebWindow()) return;
     const node = stageRef.current;
     if (!node) return;
     const update = () => {
@@ -223,12 +224,11 @@ export function DiagramLightbox({
       observer.observe(node);
       return () => observer.disconnect();
     }
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+    return subscribeWebWindowEvent("resize", update);
   }, []);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined" || !srcDoc) return;
+    if (!srcDoc) return;
     const onMessage = (event: MessageEvent) => {
       const frame = iframeRef.current;
       if (!frame || event.source !== frame.contentWindow) return;
@@ -245,13 +245,12 @@ export function DiagramLightbox({
         }
       }
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return subscribeWebWindowEvent("message", onMessage);
   }, [srcDoc, syncRuntime]);
 
   // Wheel zoom around cursor inside lightbox stage (rAF direct DOM transform + debounced React sync).
   useEffect(() => {
-    if (Platform.OS !== "web") return;
+    if (!isWeb()) return;
     const node = stageRef.current;
     if (!node) return;
     const onWheel = (event: WheelEvent) => {
@@ -277,50 +276,57 @@ export function DiagramLightbox({
     return () => node.removeEventListener("wheel", onWheel);
   }, [scheduleTransformDom, scheduleZoomStateSync]);
 
-  // Keyboard shortcuts: Esc closes (respecting higher-priority overlays), +/- zooms, 0 resets, ←/→ pages.
-  useEffect(() => {
-    if (Platform.OS !== "web" || typeof document === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+  // Keyboard shortcuts via unified LIFO key scope: Esc closes, +/- zooms, 0 resets, ←/→ pages.
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.PRESENT,
+    (event) => {
       if (event.key === "Escape") {
-        if (
-          document.querySelector?.(
-            '[data-testid="confirm-backdrop"], [data-testid="command-palette"], [data-testid="topbar-menu-backdrop"]',
-          )
-        ) {
-          return;
-        }
         event.preventDefault();
         event.stopPropagation();
-        event.stopImmediatePropagation?.();
         onClose();
-        return;
+        return true;
       }
+      if (event.targetIsEditable) return false;
       if (event.key === "+" || event.key === "=") {
         event.preventDefault();
+        event.stopPropagation();
         stepZoom(1);
-      } else if (event.key === "-") {
-        event.preventDefault();
-        stepZoom(-1);
-      } else if (event.key === "0") {
-        event.preventDefault();
-        resetView();
-      } else if (event.key === "ArrowLeft" && canPrev) {
-        event.preventDefault();
-        onChangeIndex(activeIndex - 1);
-      } else if (event.key === "ArrowRight" && canNext) {
-        event.preventDefault();
-        onChangeIndex(activeIndex + 1);
+        return true;
       }
-    };
-    document.addEventListener("keydown", onKeyDown, false);
-    return () => document.removeEventListener("keydown", onKeyDown, false);
-  }, [activeIndex, canNext, canPrev, onChangeIndex, onClose, resetView, stepZoom]);
+      if (event.key === "-") {
+        event.preventDefault();
+        event.stopPropagation();
+        stepZoom(-1);
+        return true;
+      }
+      if (event.key === "0") {
+        event.preventDefault();
+        event.stopPropagation();
+        resetView();
+        return true;
+      }
+      if (event.key === "ArrowLeft" && canPrev) {
+        event.preventDefault();
+        event.stopPropagation();
+        onChangeIndex(activeIndex - 1);
+        return true;
+      }
+      if (event.key === "ArrowRight" && canNext) {
+        event.preventDefault();
+        event.stopPropagation();
+        onChangeIndex(activeIndex + 1);
+        return true;
+      }
+      return false;
+    },
+    Boolean(artboard),
+  );
 
   if (!artboard) return null;
 
   const pageLabel = `${String(activeIndex + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`;
   const zoomPct = `${Math.round(zoom * 100)}%`;
+  const frameShadow = (elevationStyle("lg", theme) as { boxShadow?: string }).boxShadow;
 
   const topBarBtn = (
     key: string,
@@ -351,7 +357,7 @@ export function DiagramLightbox({
     >
       {options?.icon ? <Icon name={options.icon} size={14} color={options.highlight ? accentText : colors.foreground} /> : null}
       {options?.text ? (
-        <Text style={{ color: options.highlight ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+        <Text style={{ color: options.highlight ? accentText : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
           {options.text}
         </Text>
       ) : null}
@@ -363,13 +369,13 @@ export function DiagramLightbox({
       testID="diagram-lightbox"
       style={
         {
-          position: (Platform.OS === "web" ? "fixed" : "absolute") as never,
+          position: (isWeb() ? "fixed" : "absolute") as never,
           top: 0,
           right: 0,
           bottom: 0,
           left: 0,
           zIndex: 120,
-          backgroundColor: "rgba(10, 14, 23, 0.88)",
+          backgroundColor: backdropColor(theme),
         } as object
       }
     >
@@ -389,20 +395,20 @@ export function DiagramLightbox({
           style={{
             paddingHorizontal: 8,
             paddingVertical: 2,
-            borderRadius: 6,
+            borderRadius: radius.sm,
             backgroundColor: colors.surface2,
           }}
         >
-          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
             {pageLabel}
           </Text>
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
             {artboard.title}
           </Text>
           {slide?.stageTitle ? (
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: FONT.meta }}>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
               {slide.stageTitle}
             </Text>
           ) : null}
@@ -431,7 +437,7 @@ export function DiagramLightbox({
               minWidth: 46,
               textAlign: "center",
               color: colors.foreground,
-              fontSize: FONT.meta,
+              fontSize: fontSize.meta,
               fontWeight: "600",
               fontVariant: ["tabular-nums"],
             }}
@@ -454,7 +460,7 @@ export function DiagramLightbox({
         })}
       </View>
 
-      {Platform.OS === "web" && typeof document !== "undefined" ? (
+      {hasWebDocument() ? (
         createElement(
           "div",
           {
@@ -522,7 +528,7 @@ export function DiagramLightbox({
                 transformOrigin: "center center",
                 borderRadius: "8px",
                 overflow: "hidden",
-                boxShadow: "0 24px 64px rgba(0, 0, 0, 0.45)",
+                ...(frameShadow ? { boxShadow: frameShadow } : {}),
                 background: "#ffffff",
                 pointerEvents: "none",
               },
@@ -563,7 +569,7 @@ export function DiagramLightbox({
         )
       ) : (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Text style={{ color: "#ffffff", fontSize: FONT.body }}>{artboard.title}</Text>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{artboard.title}</Text>
         </View>
       )}
     </View>

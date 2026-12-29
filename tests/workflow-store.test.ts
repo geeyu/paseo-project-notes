@@ -1,0 +1,378 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import sharp from "sharp";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Manifest } from "../shared/canvas/design";
+import { deleteDesign as deleteDesignRpc } from "../shared/canvas/rpc";
+import { designRef } from "../shared/links";
+import { registerHandlers } from "../server/canvas/handlers";
+import { designDir, designRoot } from "../server/canvas/paths";
+import * as store from "../server/canvas/store";
+import { createDesignTools } from "../server/canvas/tools";
+import {
+  approveDesign,
+  discardRevision,
+  enterRevisingIfApproved,
+  readWorkflow,
+  reconcileDesignWorkflow,
+  recordRevisionChange,
+  startRevision,
+  submitReview,
+  transitionAfterCommentsSent,
+  undoLastReconcile,
+} from "../server/canvas/workflow-store";
+import {
+  readDesignMeta,
+  setLibraryDesignState,
+  updateDesignMeta,
+} from "../server/design-library/meta";
+import { LinkStore } from "../server/links";
+import { WorkspaceStateBus, type WorkspaceStateEvent } from "../server/state-bus";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
+
+const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title></head><body><main data-dc-id="main"><h1 data-dc-id="title">首页标题</h1></main></body></html>`;
+
+const cleanupDirs: string[] = [];
+const openedDbRoots: string[] = [];
+
+afterEach(async () => {
+  for (const root of openedDbRoots.splice(0)) {
+    closeUnifiedDb(root);
+  }
+  for (const dir of cleanupDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function setupIsolatedEnv(prefix = "pn-wf-store-") {
+  const home = await mkdtemp(path.join(tmpdir(), prefix));
+  cleanupDirs.push(home);
+  const dataRoot = path.join(home, "plugin-data", "paseo-project-notes");
+  openedDbRoots.push(dataRoot);
+  const env: Record<string, string | undefined> = { ...process.env, PASEO_HOME: home };
+  return { home, dataRoot, env };
+}
+
+async function seedDesign(
+  root: string,
+  slug: string,
+  designKey: string,
+  env: Record<string, string | undefined>,
+): Promise<string> {
+  const manifest: Manifest = {
+    version: 1,
+    title: "Wave 2 Statechart Design",
+    kind: "prototype",
+    artboards: [{ id: "home", title: "首页", file: "home.html", width: 1440 }],
+  };
+  const base = designRoot(root, designKey, env);
+  const dir = designDir(root, slug, designKey, env);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(base, "canvas.json"), JSON.stringify({ version: 1 }));
+  await writeFile(path.join(dir, "design.json"), JSON.stringify(manifest));
+  await writeFile(path.join(dir, "home.html"), PAGE);
+  return dir;
+}
+
+describe("workflow-store statechart unification, stateHistory audit & SQLite mirroring", () => {
+  it("routes all 9 workflow transitions + setLibraryDesignState through DESIGN_TRANSITION_TABLE, appends stateHistory, and mirrors SQLite design_records", async () => {
+    const { home, env } = await setupIsolatedEnv();
+    const key = "dsn-audit01";
+    const slug = "checkout";
+    const root = `pn:key:${key}`;
+    await seedDesign(root, slug, key, env);
+
+    // Seed an existing design_records row in SQLite so mirroring updates it on every transition.
+    await updateDesignMeta(key, slug, { poolId: "pool:test" }, env);
+
+    const expectDbState = async (expected: string) => {
+      const meta = await readDesignMeta(env);
+      expect(meta[`${key}/${slug}`]?.workflowState).toBe(expected);
+    };
+
+    // 1. submitReview: drafting -> in_review
+    const wf1 = await submitReview(root, slug, "2026-12-29T01:00:00.000Z", key, env);
+    expect(wf1.state).toBe("in_review");
+    expect(wf1.stateHistory?.at(-1)).toMatchObject({ from: "drafting", to: "in_review" });
+    await expectDbState("in_review");
+
+    // 2. transitionAfterCommentsSent (in_review -> drafting)
+    await transitionAfterCommentsSent(root, slug, key, env);
+    const wf2 = await readWorkflow(root, slug, key, env);
+    expect(wf2.state).toBe("drafting");
+    expect(wf2.stateHistory?.at(-1)).toMatchObject({ from: "in_review", to: "drafting" });
+    await expectDbState("drafting");
+
+    // Back to in_review for approval
+    await submitReview(root, slug, "2026-12-29T02:00:00.000Z", key, env);
+
+    // 3. approveDesign: in_review -> approved
+    const approved = await approveDesign(
+      root,
+      slug,
+      { requestId: "req-approve-1", note: "Lock v1.0" },
+      "2026-12-29T03:00:00.000Z",
+      async () => ({ commit: "abcdef123456" }),
+      key,
+      env,
+    );
+    expect(approved.workflow.state).toBe("approved");
+    expect(approved.workflow.stateHistory?.at(-1)).toMatchObject({ from: "in_review", to: "approved", actor: "user" });
+    await expectDbState("approved");
+
+    // 4. startRevision: approved -> revising
+    const wf4 = await startRevision(root, slug, "Refine header", "2026-12-29T04:00:00.000Z", key, env);
+    expect(wf4.state).toBe("revising");
+    expect(wf4.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "user" });
+    await expectDbState("revising");
+
+    // 5. discardRevision: revising -> approved
+    const wf5 = await discardRevision(
+      root,
+      slug,
+      { requestId: "req-discard-1" },
+      "2026-12-29T05:00:00.000Z",
+      async () => undefined,
+      key,
+      env,
+    );
+    expect(wf5.state).toBe("approved");
+    expect(wf5.stateHistory?.at(-1)).toMatchObject({ from: "revising", to: "approved", actor: "user" });
+    await expectDbState("approved");
+
+    // 6. enterRevisingIfApproved: approved -> revising
+    await enterRevisingIfApproved(root, slug, key, env);
+    const wf6 = await readWorkflow(root, slug, key, env);
+    expect(wf6.state).toBe("revising");
+    expect(wf6.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "user" });
+    await expectDbState("revising");
+
+    // Discard back to approved, then test #7 recordRevisionChange: approved -> revising
+    await discardRevision(root, slug, { requestId: "req-discard-2" }, "2026-12-29T06:00:00.000Z", async () => undefined, key, env);
+    const wf7 = await recordRevisionChange(
+      root,
+      slug,
+      { artboardId: "home", kind: "modified", summary: "Tighten spacing" },
+      "2026-12-29T07:00:00.000Z",
+      key,
+      env,
+    );
+    expect(wf7.workflow.state).toBe("revising");
+    expect(wf7.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "agent" });
+    await expectDbState("revising");
+
+    // Discard back to approved, then test transitionAfterCommentsSent (approved -> revising)
+    await discardRevision(root, slug, { requestId: "req-discard-3" }, "2026-12-29T08:00:00.000Z", async () => undefined, key, env);
+    await transitionAfterCommentsSent(root, slug, key, env);
+    const wfCommentsOnApproved = await readWorkflow(root, slug, key, env);
+    expect(wfCommentsOnApproved.state).toBe("revising");
+    expect(wfCommentsOnApproved.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "user" });
+    await expectDbState("revising");
+
+    // Discard back to approved, then test #8 reconcileDesignWorkflow: approved -> implementing -> delivered
+    await discardRevision(root, slug, { requestId: "req-discard-4" }, "2026-12-29T09:00:00.000Z", async () => undefined, key, env);
+    const rec1 = await reconcileDesignWorkflow(
+      root,
+      slug,
+      { targetState: "implementing", actor: "reconciler", reason: "Dev started" },
+      "2026-12-29T10:00:00.000Z",
+      key,
+      env,
+    );
+    expect(rec1.changed).toBe(true);
+    expect(rec1.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "implementing", actor: "reconciler" });
+    await expectDbState("implementing");
+
+    const rec2 = await reconcileDesignWorkflow(
+      root,
+      slug,
+      { targetState: "delivered", actor: "reconciler", reason: "Shipped" },
+      "2026-12-29T11:00:00.000Z",
+      key,
+      env,
+    );
+    expect(rec2.changed).toBe(true);
+    expect(rec2.workflow.stateHistory?.at(-1)).toMatchObject({ from: "implementing", to: "delivered", actor: "reconciler" });
+    await expectDbState("delivered");
+
+    // 9. undoLastReconcile: delivered -> implementing
+    const undone = await undoLastReconcile(root, slug, {}, "2026-12-29T12:00:00.000Z", key, env);
+    expect(undone.restoredState).toBe("implementing");
+    expect(undone.workflow.stateHistory?.at(-1)).toMatchObject({ from: "delivered", to: "implementing", actor: "user" });
+    await expectDbState("implementing");
+
+    // 10. setLibraryDesignState delegates through workflow-store & DESIGN_TRANSITION_TABLE
+    await expect(setLibraryDesignState(key, slug, "approved", env)).rejects.toThrow(/approveDesign/);
+    const manual = await setLibraryDesignState(key, slug, "drafting", env);
+    expect(manual.state).toBe("drafting");
+    const finalWf = await readWorkflow(root, slug, key, env);
+    expect(finalWf.stateHistory?.at(-1)).toMatchObject({ from: "implementing", to: "drafting", actor: "user" });
+    // Every single one of the transitions above recorded an audit entry (15 transitions total).
+    expect(finalWf.stateHistory?.length).toBeGreaterThanOrEqual(15);
+    await expectDbState("drafting");
+    expect(home).toBeTruthy();
+  });
+});
+
+describe("deleteDesign handler SQLite cleanup + stateBus & canvas/tools.ts stateBus notifications", () => {
+  it("deleteDesign cleans SQLite design_records, removes links, and emits stateBus notification", async () => {
+    const { dataRoot, env } = await setupIsolatedEnv("pn-del-design-");
+    const key = "dsn-ghost01";
+    const slug = "landing";
+    const workspaceId = `pn:key:${key}`;
+    await seedDesign(workspaceId, slug, key, env);
+    await updateDesignMeta(key, slug, { poolId: "pool:alpha", archived: false }, env);
+    await setLibraryDesignState(key, slug, "in_review", env);
+
+    const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+    const ref = designRef(key, slug);
+    await links.link({ relation: "design_space", fromType: "design", fromId: ref, toType: "space", toId: "wks_bound_1" });
+
+    const stateBus = new WorkspaceStateBus();
+    const events: WorkspaceStateEvent[] = [];
+    stateBus.subscribe("wks_bound_1", (evt) => events.push(evt));
+
+    const handlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
+    const server = {
+      handle: (contract: { name: string }, fn: (input: unknown, context: unknown) => Promise<unknown>) => {
+        handlers.set(contract.name, fn);
+      },
+    };
+    registerHandlers(server as never, () => 1_700_000_000_000, { stateBus, links, env });
+
+    const deleteHandler = handlers.get(deleteDesignRpc.name)!;
+    const res = (await deleteHandler({ workspaceId, slug }, { paseo: {} })) as { trashedTo: string };
+    expect(res.trashedTo).toMatch(/^\.trash\//);
+
+    // Zero ghost rows left in SQLite `design_records`
+    const metaAfter = await readDesignMeta(env);
+    expect(metaAfter[ref]).toBeUndefined();
+    const db = openUnifiedDb(dataRoot, env);
+    const dbRow = db.prepare("SELECT id FROM design_records WHERE id = ?").get(ref);
+    expect(dbRow).toBeUndefined();
+
+    // Links removed
+    const idx = await links.snapshotIndex();
+    expect(idx.spacesByDesign.get(ref) ?? []).toEqual([]);
+
+    // stateBus notified bound workspace
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ workspaceId: "wks_bound_1", reason: "design" });
+  });
+
+  it("emits stateBus notifications on all mutating legacy canvas tools and stays silent on read-only tools", async () => {
+    const { home, dataRoot, env } = await setupIsolatedEnv("pn-tools-bus-");
+    const savedHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const wsDir = path.join(home, "workspace");
+      await mkdir(wsDir, { recursive: true });
+      const slug = "demo";
+      const key = "dsn-tools01";
+      await seedDesign(wsDir, slug, key, env);
+
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      await links.link({ relation: "design_space", fromType: "design", fromId: designRef(key, slug), toType: "space", toId: "wks_linked" });
+
+      const stateBus = new WorkspaceStateBus();
+      const workspaceEvents: WorkspaceStateEvent[] = [];
+      const linkedEvents: WorkspaceStateEvent[] = [];
+      stateBus.subscribe("wks_active", (evt) => workspaceEvents.push(evt));
+      stateBus.subscribe("wks_linked", (evt) => linkedEvents.push(evt));
+
+      const tools = createDesignTools({ now: () => 1_700_000_000_000, stateBus, links });
+      const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;
+      const ctx = { agent: { id: "agt-1", cwd: wsDir, workspaceId: "wks_active" }, paseo: {} } as never;
+      const targetRef = `${key}/${slug}`;
+
+      // Read-only tools must NOT emit stateBus events
+      await tool("design_list").execute({}, ctx);
+      await tool("design_read").execute({ slug: targetRef }, ctx);
+      expect(workspaceEvents).toHaveLength(0);
+
+      // 1. design_add_reference
+      const pngPath = path.join(home, "shot.png");
+      await writeFile(
+        pngPath,
+        await sharp({ create: { width: 320, height: 240, channels: 4, background: { r: 20, g: 90, b: 200, alpha: 1 } } })
+          .png()
+          .toBuffer(),
+      );
+      const refRes = await tool("design_add_reference").execute({ slug: targetRef, title: "Ref Shot", source: pngPath }, ctx);
+      expect(refRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(1);
+      expect(linkedEvents).toHaveLength(1);
+
+      // 2. design_set_tweaks
+      const tweakRes = await tool("design_set_tweaks").execute({
+        slug: targetRef,
+        tweaks: [{ id: "accent", label: "Accent", var: "--accent", type: "color", default: "#2563eb" }],
+      }, ctx);
+      expect(tweakRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(2);
+
+      // 3. design_add_decision
+      const decRes = await tool("design_add_decision").execute({
+        slug: targetRef,
+        id: "d-tool01",
+        title: "Layout mode",
+        options: [{ label: "Grid", recommended: true }],
+      }, ctx);
+      expect(decRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(3);
+
+      // 4. design_resolve_comments
+      const comment = await store.addComment(
+        wsDir,
+        slug,
+        "Fix heading",
+        { artboardId: "home", dcId: "title", path: "body > main > h1", tag: "h1", text: "首页标题", html: "<h1></h1>", rect: { x: 0, y: 0, width: 10, height: 10 } },
+        1_700_000_000_000,
+        key,
+        env,
+      );
+      const resolveRes = await tool("design_resolve_comments").execute({
+        slug: targetRef,
+        resolutions: [{ comment: comment.number, note: "Fixed" }],
+      }, ctx);
+      expect(resolveRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(4);
+
+      // 5. design_submit_review
+      const submitRes = await tool("design_submit_review").execute({ slug: targetRef }, ctx);
+      expect(submitRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(5);
+
+      // Approve so design_record_change can enter revising
+      await store.resolveDecision(wsDir, slug, { decisionId: "d-tool01", chosenOptionId: "option-1" }, "2026-12-29T01:00:00.000Z", key, env);
+      await approveDesign(wsDir, slug, { requestId: "req-tools-approve" }, "2026-12-29T02:00:00.000Z", async () => ({ commit: "123456789abc" }), key, env);
+
+      // 6. design_record_change
+      const changeRes = await tool("design_record_change").execute({
+        slug: targetRef,
+        artboardId: "home",
+        kind: "modified",
+        summary: "Adjusted padding",
+      }, ctx);
+      expect(changeRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(6);
+
+      // 7. design_add_report
+      const reportRes = await tool("design_add_report").execute({
+        slug: targetRef,
+        title: "Verify",
+        kind: "verify",
+        format: "markdown",
+        content: "# OK",
+      }, ctx);
+      expect(reportRes.isError).toBeFalsy();
+      expect(workspaceEvents).toHaveLength(7);
+      expect(linkedEvents).toHaveLength(7);
+      expect(workspaceEvents.every((evt) => evt.reason === "design")).toBe(true);
+    } finally {
+      if (savedHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = savedHome;
+    }
+  });
+});

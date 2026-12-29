@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { statKey } from "./atomic-io";
-import { paseoHome } from "./store";
+import { getRuntimeConfig } from "./runtime-config";
 
 const DEFAULT_PORT = 6767;
-const REQUEST_TIMEOUT_MS = 120_000;
 const FETCH_WORKSPACE_TIMEOUT_MS = 1_500;
 const FETCH_WORKSPACES_BATCH_TIMEOUT_MS = 1_800;
 const MAX_BATCH_WORKSPACE_IDS = 12;
@@ -146,7 +145,7 @@ export async function fetchDaemonWorkspace(
   workspaceId: string,
   options?: { timeoutMs?: number; forceInTest?: boolean },
 ): Promise<DaemonWorkspaceSnapshot | null> {
-  if (Boolean(process.env.VITEST) && !options?.forceInTest) return null;
+  if (getRuntimeConfig().isTest && !options?.forceInTest) return null;
   const id = workspaceId.trim();
   if (!id) return null;
 
@@ -173,7 +172,7 @@ export async function fetchDaemonWorkspacesByIds(
   options?: { timeoutMs?: number; forceInTest?: boolean },
 ): Promise<Map<string, DaemonWorkspaceSnapshot>> {
   const result = new Map<string, DaemonWorkspaceSnapshot>();
-  if (Boolean(process.env.VITEST) && !options?.forceInTest) return result;
+  if (getRuntimeConfig().isTest && !options?.forceInTest) return result;
 
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
@@ -290,7 +289,7 @@ function parseListenAddress(rawListen: string): string | null {
 
 /** Reads `$PASEO_HOME/config.json` and `$PASEO_HOME/cli-password` with `statKey` caching so unchanged files skip disk reads. */
 async function readCachedDaemonFiles(): Promise<CachedDaemonFiles> {
-  const home = paseoHome();
+  const home = getRuntimeConfig().paseoHome;
   const configPath = join(home, "config.json");
   const passwordPath = join(home, "cli-password");
   const [configInfo, passwordInfo] = await Promise.all([
@@ -337,12 +336,20 @@ async function readCachedDaemonFiles(): Promise<CachedDaemonFiles> {
  * `PASEO_LISTEN` nor `$PASEO_HOME/config.json` nor `$PASEO_HOME/cli-password` exists.
  */
 async function readDaemonLoopbackConfig(): Promise<{ url: string; password: string } | null> {
-  const envListen = process.env.PASEO_LISTEN?.trim() || undefined;
+  const runtime = getRuntimeConfig();
+  const envListen = runtime.env.PASEO_LISTEN?.trim() || undefined;
+  const explicitDaemonUrl = runtime.env.PASEO_DAEMON_URL?.trim() || undefined;
   const files = await readCachedDaemonFiles();
-  if (!envListen && !files.configExists && !files.passwordExists) {
+  if (!envListen && !explicitDaemonUrl && !files.configExists && !files.passwordExists) {
     return null;
   }
-  const listen = envListen ?? files.configListen ?? `127.0.0.1:${process.env.PORT ?? DEFAULT_PORT}`;
+  if (!envListen && explicitDaemonUrl) {
+    return {
+      url: explicitDaemonUrl,
+      password: files.password,
+    };
+  }
+  const listen = envListen ?? files.configListen ?? `127.0.0.1:${runtime.env.PORT ?? DEFAULT_PORT}`;
   const url = parseListenAddress(listen);
   if (!url) return null;
   return {
@@ -527,7 +534,7 @@ async function request(build: (requestId: string) => Record<string, unknown>, se
     clearTimeout(timer);
     settleOutcome(error ? new Error(error) : null);
   };
-  const timer = setTimeout(() => finish("Timed out waiting for the daemon"), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => finish("Timed out waiting for the daemon"), getRuntimeConfig().daemonTimeoutMs);
   (timer as { unref?: () => void }).unref?.();
   // The local daemon asks its clients for the CLI password; the plugin subprocess runs on the same machine.
   socket.onopen = () => {
@@ -588,7 +595,11 @@ function errorText(error: unknown, fallback: string): string {
 
 /** The local daemon's WebSocket endpoint: its configured listen address, else the default port. */
 function resolveDaemonWebSocketUrl(files: CachedDaemonFiles): string {
-  const listen = process.env.PASEO_LISTEN?.trim() || files.configListen || `127.0.0.1:${process.env.PORT ?? DEFAULT_PORT}`;
+  const runtime = getRuntimeConfig();
+  const envListen = runtime.env.PASEO_LISTEN?.trim();
+  const explicitDaemonUrl = runtime.env.PASEO_DAEMON_URL?.trim();
+  if (!envListen && explicitDaemonUrl) return explicitDaemonUrl;
+  const listen = envListen || files.configListen || `127.0.0.1:${runtime.env.PORT ?? DEFAULT_PORT}`;
   if (listen.startsWith("/") || listen.startsWith("unix:")) throw new Error(`The daemon listens on a Unix socket (${listen}), which this plugin does not support`);
   const url = parseListenAddress(listen);
   if (!url) throw new Error(`Invalid daemon listen address (${listen})`);

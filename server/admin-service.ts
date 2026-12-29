@@ -36,6 +36,7 @@ import {
   type TaskTransitionEvent,
 } from "./admin/read-queries";
 import { LinkStore } from "./links";
+import type { TransactionalOutbox } from "./outbox";
 import { PromptStore } from "./prompt-store";
 import { SpaceStore } from "./space-store";
 import type { WorkspaceStateBus } from "./state-bus";
@@ -103,16 +104,18 @@ export interface AdminServiceDeps {
   spaces?: SpaceStore;
   prompts?: PromptStore;
   stateBus?: WorkspaceStateBus;
+  outbox?: Pick<TransactionalOutbox, "enqueue">;
   launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
   designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
   onTaskDone?: (itemId: string) => Promise<void>;
-  onTaskTransition?: (event: TaskTransitionEvent) => void;
+  onTaskTransition?: (event: TaskTransitionEvent) => void | Promise<void>;
   onPoolDeleted?: (poolId: string, paseo?: unknown) => Promise<void>;
   onPoolUpdated?: (poolId: string, repoIds: readonly string[], paseo?: unknown) => Promise<void>;
+  onHostObserved?: (paseo: unknown, workspaceId?: string | null) => void;
   extraWorkspaceIds?: () => Iterable<string>;
   cliPath?: string | null;
   resolveCliPath?: () => Promise<string | null>;
-  loadRepos?: () => Promise<BoardProject[]>;
+  loadRepos?: () => Promise<BoardProject[] | null>;
   loadWorkspaces?: () => Promise<Array<{ workspaceId: string; projectId?: string | null; name?: string | null; cwd: string; status?: string | null }>>;
   resolvePluginDirs?: () => Promise<string[]>;
   now?: () => number;
@@ -165,16 +168,18 @@ export class AdminService {
       spaces: this.spaces,
       prompts: this.prompts,
       stateBus: deps.stateBus,
+      outbox: deps.outbox,
       launches: deps.launches,
       designs: deps.designs,
       onTaskDone: deps.onTaskDone,
       onTaskTransition: deps.onTaskTransition,
       onPoolDeleted: deps.onPoolDeleted,
       onPoolUpdated: deps.onPoolUpdated,
+      onHostObserved: deps.onHostObserved,
       extraWorkspaceIds: deps.extraWorkspaceIds,
       cliPath: deps.cliPath ?? null,
       resolveCliPath: deps.resolveCliPath,
-      loadRepos: deps.loadRepos ?? (async () => []),
+      loadRepos: deps.loadRepos ?? (async () => null),
       loadWorkspaces: deps.loadWorkspaces ?? (async () => []),
       resolvePluginDirs: deps.resolvePluginDirs ?? (async () => []),
       now: deps.now ?? Date.now,

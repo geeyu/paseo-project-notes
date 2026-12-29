@@ -1,6 +1,6 @@
 import type { BigIntStats } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
 import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest } from "../shared/canvas/design";
@@ -8,6 +8,7 @@ import { stageIdOf } from "../shared/canvas/view";
 import { designRef, parseDesignRef } from "../shared/links";
 import type { DesignStatus, SpaceDesignSummary } from "../shared/launch";
 import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "./dev-agents";
+import { LaunchStore } from "./launch-store";
 import { LinkStore } from "./links";
 import { pluginDataRoot } from "./store";
 import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
@@ -16,10 +17,6 @@ import { listCachedDesignRootKeysForRoot } from "./design-library/paths";
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
 const MAX_STAGE_REPORTS = 10;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
@@ -34,26 +31,21 @@ export interface LaunchAgentRecordLite {
   bound?: boolean | null;
 }
 
-async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
-  const dir = join(pluginDataRoot(), "launches");
-  const files = await readdir(dir).catch(() => [] as string[]);
-  const records: LaunchAgentRecordLite[] = [];
-  const limit = pLimit(12);
-  await Promise.all(files.filter(file => file.endsWith(".json")).map(file => limit(async () => {
-    try {
-      const record: unknown = JSON.parse(await readFile(join(dir, file), "utf8"));
-      if (!isObject(record)) return;
-      records.push({
-        itemId: text(record.itemId),
-        agentId: text(record.agentId),
-        workflowStage: text(record.workflowStage),
-        archivedAt: text(record.archivedAt),
-        stage: text(record.stage),
-        bound: record.bound === true,
-      });
-    } catch { /* one unreadable launch record must not hide the rest */ }
-  })));
-  return records;
+async function defaultNoteLaunchRecords(dbRoot?: string): Promise<LaunchAgentRecordLite[]> {
+  try {
+    const store = new LaunchStore(join(dbRoot ?? pluginDataRoot(), "launches"));
+    const records = await store.listAll();
+    return records.map(record => ({
+      itemId: text(record.itemId),
+      agentId: text(record.agentId),
+      workflowStage: text(record.workflowStage),
+      archivedAt: text(record.archivedAt),
+      stage: text(record.stage),
+      bound: record.bound === true,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 export interface DesignStatusServiceOptions {
@@ -82,8 +74,9 @@ export class DesignStatusService {
 
   constructor(options: DesignStatusServiceOptions = {}) {
     this.root = options.root ?? (() => designLibraryRoot());
-    this.noteLaunchRecords = options.noteLaunchRecords ?? defaultNoteLaunchRecords;
     this.links = options.links ?? new LinkStore();
+    this.noteLaunchRecords = options.noteLaunchRecords
+      ?? (() => defaultNoteLaunchRecords(options.links ? dirname(options.links.file) : undefined));
   }
 
   /** Newest design attached directly to a Paseo Space (via links.json or legacy cwd hash), independent of tasks. */

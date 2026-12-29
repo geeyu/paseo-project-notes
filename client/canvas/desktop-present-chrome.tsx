@@ -1,11 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, memo, useEffect, type MutableRefObject } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { memo, useEffect, type MutableRefObject } from "react";
+import { Pressable, Text, View } from "react-native";
 import type { ArtboardChangeKind } from "../../shared/canvas/design";
 import type { LinkTitle, Picked, Pin } from "../../shared/canvas/runtime-protocol";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
+import { elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { hasWebDocument, isWeb, subscribeWebWindowEvent } from "../platform/capabilities";
+import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import {
   SlideFrame,
   type ArtboardItem,
@@ -31,18 +32,16 @@ export const VIEWPORT_PRESETS: ReadonlyArray<{ key: ViewportPreset; width: numbe
 ];
 
 /**
- * Keyboard controller for Presentation Mode:
- * - Cmd/Ctrl hold flips browse <-> annotate
- * - Space enables drag-scroll
- * - Escape dismisses popover or annotate mode (when not hosted inside DesktopWorkspace)
- * - ArrowLeft / ArrowRight steps between slides
+ * Keyboard controller for Presentation Mode using the unified LIFO key-scope stack:
+ * - POPOVER tier: Escape dismisses the floating comment popover
+ * - PRESENT tier: Escape exits annotate mode, Cmd/Ctrl hold flips browse <-> annotate,
+ *   Space enables drag-scroll, and ArrowLeft / ArrowRight steps between slides
  */
 export function usePresentKeyboard({
   canAnnotate,
   lightboxOpen,
   popoverOpen,
   presentTool,
-  hasHostEscape,
   spaceDragRef,
   onClosePopover,
   onExitAnnotate,
@@ -54,7 +53,6 @@ export function usePresentKeyboard({
   lightboxOpen: boolean;
   popoverOpen: boolean;
   presentTool: "preview" | "comment";
-  hasHostEscape: boolean;
   spaceDragRef: MutableRefObject<{ startY: number; startTop: number } | null>;
   onClosePopover(): void;
   onExitAnnotate(): void;
@@ -62,51 +60,40 @@ export function usePresentKeyboard({
   onSetSpaceHeld(held: boolean): void;
   onStepSlide(delta: -1 | 1): void;
 }): void {
-  useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined") return;
-    const isInputTarget = (target: EventTarget | null) => {
-      const el = target as HTMLElement | null;
-      const tag = el?.tagName ?? "";
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || lightboxOpen) return;
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.POPOVER,
+    (event) => {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      event.stopPropagation();
+      onClosePopover();
+      return true;
+    },
+    popoverOpen && !lightboxOpen,
+  );
+
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.PRESENT,
+    (event) => {
       const key = event.key;
       if (key === "Escape") {
-        // When hosted inside DesktopWorkspace, unified Escape ordering runs via registerStageEscape.
-        if (hasHostEscape) return;
-        if (
-          typeof document !== "undefined" &&
-          document.querySelector?.(
-            '[data-testid="confirm-backdrop"], [data-testid="command-palette"], [data-testid="topbar-menu-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]',
-          )
-        ) {
-          return;
-        }
-        if (popoverOpen) {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation?.();
-          onClosePopover();
-          return;
-        }
         if (presentTool === "comment") {
           event.preventDefault();
           event.stopPropagation();
-          event.stopImmediatePropagation?.();
           onExitAnnotate();
-          return;
+          return true;
         }
-        return;
+        return false;
       }
-      if ((key === "Meta" || key === "Control") && canAnnotate && !popoverOpen && !isInputTarget(event.target)) {
+      if ((key === "Meta" || key === "Control") && canAnnotate && !popoverOpen && !event.targetIsEditable) {
         onSetModHeld(true);
-        return;
+        return false;
       }
-      if (key === " " && !popoverOpen && !isInputTarget(event.target)) {
+      if (key === " " && !popoverOpen && !event.targetIsEditable) {
         event.preventDefault();
+        event.stopPropagation();
         onSetSpaceHeld(true);
-        return;
+        return true;
       }
       if (
         (key === "ArrowLeft" || key === "ArrowRight") &&
@@ -114,12 +101,19 @@ export function usePresentKeyboard({
         !event.ctrlKey &&
         !event.altKey &&
         !popoverOpen &&
-        !isInputTarget(event.target)
+        !event.targetIsEditable
       ) {
         event.preventDefault();
+        event.stopPropagation();
         onStepSlide(key === "ArrowRight" ? 1 : -1);
+        return true;
       }
-    };
+      return false;
+    },
+    !lightboxOpen,
+  );
+
+  useEffect(() => {
     const onKeyUp = (event: KeyboardEvent) => {
       if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) {
         onSetModHeld(false);
@@ -134,29 +128,13 @@ export function usePresentKeyboard({
       onSetSpaceHeld(false);
       spaceDragRef.current = null;
     };
-    const keyTarget =
-      typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : window;
-    keyTarget.addEventListener("keydown", onKeyDown as EventListener, false);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", onBlur);
+    const offKeyUp = subscribeWebWindowEvent("keyup", onKeyUp, true);
+    const offBlur = subscribeWebWindowEvent("blur", onBlur);
     return () => {
-      keyTarget.removeEventListener("keydown", onKeyDown as EventListener, false);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", onBlur);
+      offKeyUp();
+      offBlur();
     };
-  }, [
-    canAnnotate,
-    hasHostEscape,
-    lightboxOpen,
-    onClosePopover,
-    onExitAnnotate,
-    onSetModHeld,
-    onSetSpaceHeld,
-    onStepSlide,
-    popoverOpen,
-    presentTool,
-    spaceDragRef,
-  ]);
+  }, [onSetModHeld, onSetSpaceHeld, spaceDragRef]);
 }
 
 export function DesktopPresentHeader({
@@ -253,7 +231,7 @@ export function DesktopPresentHeader({
                 <Text
                   style={{
                     color: selected ? accentText : muted,
-                    fontSize: FONT.meta,
+                    fontSize: fontSize.meta,
                     fontWeight: selected ? "600" : "500",
                     fontVariant: ["tabular-nums"],
                   }}
@@ -302,7 +280,7 @@ export function DesktopPresentHeader({
                     backgroundColor: selected ? activeBg : "transparent",
                   }}
                 >
-                  <Text style={{ color: selected ? activeFg : muted, fontSize: FONT.meta, fontWeight: selected ? "600" : "500" }}>
+                  <Text style={{ color: selected ? activeFg : muted, fontSize: fontSize.meta, fontWeight: selected ? "600" : "500" }}>
                     {option.label}
                   </Text>
                 </Pressable>
@@ -341,7 +319,7 @@ export function DesktopPresentHeader({
                   backgroundColor: selected ? accentSoft : "transparent",
                 }}
               >
-                <Text style={{ color: selected ? accentText : muted, fontSize: FONT.meta, fontWeight: selected ? "600" : "500" }}>
+                <Text style={{ color: selected ? accentText : muted, fontSize: fontSize.meta, fontWeight: selected ? "600" : "500" }}>
                   {label}
                 </Text>
               </Pressable>
@@ -417,16 +395,16 @@ export const PresentSlideCard = memo(function PresentSlideCard({
   return (
     <View
       testID={`present-card-${artboard.id}`}
-      style={
+      style={[
         {
           borderRadius: 14,
           borderWidth: 1,
           borderColor: colors.border,
           backgroundColor: colors.surface1,
-          overflow: Platform?.OS === "web" ? ("visible" as never) : "hidden",
-          ...(Platform?.OS === "web" ? { boxShadow: "0px 8px 28px rgba(15, 23, 42, 0.08)" } : {}),
-        } as object
-      }
+          overflow: isWeb() ? ("visible" as never) : "hidden",
+        },
+        elevationStyle("md", theme),
+      ]}
     >
       <View
         style={
@@ -442,7 +420,7 @@ export const PresentSlideCard = memo(function PresentSlideCard({
             borderTopLeftRadius: 13,
             borderTopRightRadius: 13,
             backgroundColor: colors.surface1,
-            ...(Platform?.OS === "web" ? { position: "sticky", top: 0, zIndex: 8 } : {}),
+            ...(isWeb() ? { position: "sticky", top: 0, zIndex: 8 } : {}),
           } as object
         }
       >
@@ -456,16 +434,16 @@ export const PresentSlideCard = memo(function PresentSlideCard({
             borderColor: accentLine,
           }}
         >
-          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+          <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
             {pageNum}
           </Text>
         </View>
-        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: space.sm }}>
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
             {artboard.title}
           </Text>
           {stageTitle ? (
-            <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>
+            <Text numberOfLines={1} style={{ color: muted, fontSize: fontSize.meta }}>
               {stageTitle}
             </Text>
           ) : null}
@@ -476,13 +454,13 @@ export const PresentSlideCard = memo(function PresentSlideCard({
             style={{
               height: 20,
               paddingHorizontal: 6,
-              borderRadius: 5,
+              borderRadius: radius.sm,
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: warningSoft,
             }}
           >
-            <Text style={{ color: warningText, fontSize: FONT.meta, fontWeight: "600" }}>
+            <Text style={{ color: warningText, fontSize: fontSize.meta, fontWeight: "600" }}>
               {t("desktopCommentBadge", { count: openCommentCount })}
             </Text>
           </View>
@@ -495,19 +473,19 @@ export const PresentSlideCard = memo(function PresentSlideCard({
           style={({ pressed }) => ({
             flexDirection: "row",
             alignItems: "center",
-            gap: 4,
+            gap: space.xs,
             minHeight: 26,
-            paddingHorizontal: 8,
-            borderRadius: 7,
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: pressed ? colors.surface2 : colors.surface0,
           })}
         >
           <Icon name="ZoomIn" size={13} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
             {t("lightboxOpen")}
-          </Text>
+          </SingleLineText>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -518,17 +496,17 @@ export const PresentSlideCard = memo(function PresentSlideCard({
             alignItems: "center",
             gap: 5,
             minHeight: 26,
-            paddingHorizontal: 8,
-            borderRadius: 7,
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: pressed ? colors.surface2 : colors.surface0,
           })}
         >
           <Icon name="LayoutGrid" size={13} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
             {t("desktopPresentAnnotate")}
-          </Text>
+          </SingleLineText>
         </Pressable>
       </View>
       <SlideFrame
@@ -570,7 +548,7 @@ export function PresentStatusPill({
   modHeld: boolean;
   onExitAnnotate(): void;
 }) {
-  if (!canAnnotate || Platform?.OS !== "web" || typeof document === "undefined") return null;
+  if (!canAnnotate || !hasWebDocument()) return null;
   const isTempAnnotate = presentTool === "preview" && modHeld;
   const isTempInteract = presentTool === "comment" && modHeld;
   const isLockedAnnotate = presentTool === "comment" && !modHeld;
@@ -588,52 +566,61 @@ export function PresentStatusPill({
       ? t("interactPill")
       : t("presentAnnotateLockedPill");
 
-  return createElement(
-    "div",
-    {
-      "data-testid": "present-mode-pill",
-      style: {
-        position: "absolute",
-        left: "50%",
-        bottom: "20px",
-        transform: "translateX(-50%)",
-        zIndex: 35,
-        display: "flex",
-        alignItems: "center",
-        gap: "10px",
-        padding: "7px 14px",
-        borderRadius: "999px",
-        border: `1.5px solid ${isInteractTone ? accentLine : warningLine}`,
-        backgroundColor: colors.surface1,
-        color: isInteractTone ? accentText : warningText,
-        fontSize: "12.5px",
-        fontWeight: 600,
-        boxShadow: "0 10px 28px rgba(15, 23, 42, 0.18)",
-        whiteSpace: "nowrap",
-        pointerEvents: isLockedAnnotate ? "auto" : "none",
-      },
-    },
-    createElement("span", null, text),
-    isLockedAnnotate
-      ? createElement(
-          "button",
+  return (
+    <View
+      testID="present-mode-pill"
+      pointerEvents={isLockedAnnotate ? "auto" : "none"}
+      style={[
+        {
+          position: "absolute" as never,
+          left: 0,
+          right: 0,
+          bottom: 20,
+          zIndex: 35,
+          alignItems: "center",
+        },
+      ]}
+    >
+      <View
+        style={[
           {
-            type: "button",
-            onClick: onExitAnnotate,
-            style: {
-              padding: "2px 8px",
-              borderRadius: "999px",
-              border: `1px solid ${colors.border}`,
-              backgroundColor: colors.surface0,
-              color: colors.foreground,
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: "pointer",
-            },
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: 14,
+            paddingVertical: 7,
+            borderRadius: radius.full,
+            borderWidth: 1.5,
+            borderColor: isInteractTone ? accentLine : warningLine,
+            backgroundColor: colors.surface1,
           },
-          t("presentExitAnnotate"),
-        )
-      : null,
+          elevationStyle("md", theme),
+        ]}
+      >
+        <SingleLineText style={{ color: isInteractTone ? accentText : warningText, fontSize: fontSize.meta, fontWeight: "600" }}>
+          {text}
+        </SingleLineText>
+        {isLockedAnnotate ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("presentExitAnnotate")}
+            onPress={onExitAnnotate}
+            style={{
+              paddingHorizontal: space.sm,
+              paddingVertical: space.xxs,
+              borderRadius: radius.full,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface0,
+            }}
+          >
+            <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
+              {t("presentExitAnnotate")}
+            </SingleLineText>
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
   );
 }
 
@@ -646,31 +633,34 @@ export function PresentBackToTopButton({
   label: string;
   onPress(): void;
 }) {
-  if (Platform?.OS !== "web" || typeof document === "undefined") return null;
+  if (!isWeb()) return null;
   const { colors } = theme;
-  return createElement(
-    "button",
-    {
-      type: "button",
-      "aria-label": label,
-      onClick: onPress,
-      style: {
-        position: "absolute",
-        right: "22px",
-        bottom: "22px",
-        zIndex: 20,
-        height: "34px",
-        padding: "0 13px",
-        borderRadius: "999px",
-        border: `1px solid ${colors.border}`,
-        backgroundColor: colors.surface1,
-        color: colors.foreground,
-        fontSize: "12.5px",
-        fontWeight: 600,
-        cursor: "pointer",
-        boxShadow: "0 8px 24px rgba(15, 23, 42, 0.14)",
-      },
-    },
-    label,
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={[
+        {
+          position: "absolute" as never,
+          right: 22,
+          bottom: 22,
+          zIndex: 20,
+          height: 34,
+          paddingHorizontal: 13,
+          borderRadius: radius.full,
+          borderWidth: 1,
+          borderColor: colors.border,
+          backgroundColor: colors.surface1,
+          alignItems: "center",
+          justifyContent: "center",
+        },
+        elevationStyle("md", theme),
+      ]}
+    >
+      <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
+        {label}
+      </SingleLineText>
+    </Pressable>
   );
 }

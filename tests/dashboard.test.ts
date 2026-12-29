@@ -150,8 +150,8 @@ describe("DashboardService revisions", () => {
     const afterCli = await dashboard.read(api, base.revision);
     expect(afterCli.unchanged).toBeFalsy();
     const raw = new DatabaseSync(store.dbPath);
-    const row = raw.prepare("SELECT item_id, item_json FROM items WHERE project_id = ? LIMIT 1").get("prj_a") as { item_id: string; item_json: string };
-    raw.prepare("UPDATE items SET item_json = ? WHERE project_id = ? AND item_id = ?").run(row.item_json.replace("\"看板\"", "\"手改\""), "prj_a", row.item_id);
+    const row = raw.prepare("SELECT id, title FROM tasks WHERE board_id = ? LIMIT 1").get("prj_a") as { id: string; title: string };
+    raw.prepare("UPDATE tasks SET title = ? WHERE board_id = ? AND id = ?").run(row.title.replace("看板", "手改"), "prj_a", row.id);
     raw.prepare("UPDATE boards SET token = ? WHERE project_id = ?").run("manual-dash-edit", "prj_a");
     raw.close();
     const afterEdit = await dashboard.read(api, afterCli.revision);

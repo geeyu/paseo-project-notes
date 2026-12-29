@@ -1,14 +1,9 @@
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import { LRUCache } from "lru-cache";
 import type { PluginArchiveWarning, PluginServerContext } from "@getpaseo/plugin/server";
 import { ENABLED_LABEL } from "../../shared/canvas/prompts";
-import { resolvePoolDisplayName } from "../../shared/display-labels";
-import { designRef, parseDesignRef } from "../../shared/links";
-import type { BoardItem } from "../../shared/schema";
 import { AGENT_META_KEYS, WORKSPACE_META_KEYS } from "../../shared/space-checklist";
 import { t } from "../../shared/text";
-import { buildWorkTree, flattenWorkTree } from "../../shared/tree";
 import {
   ensureSpaceProject,
   isBotInternalWorkspaceMetadata,
@@ -19,7 +14,6 @@ import {
 import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "../canvas/paths";
 import { designKeyFromLabels } from "../canvas/repo";
 import { invalidateDaemonWorkspaceCache } from "../daemon-rpc";
-import { designLibraryRoot, listDesignsForKeys, readDesignMeta, readDesignState } from "../design-library";
 import { checkGitWorkspaceClean } from "../git-gate";
 import { notesCliPath } from "../orchestrate";
 import {
@@ -35,7 +29,7 @@ import { withTimeout } from "../timeout";
 import {
   enqueueWorkspaceOp,
   flushPendingProjectAction,
-  isPendingActionFlushed,
+  hasPendingProjectAction,
   recomputeWorkspaceNeedsYou,
   syncWorkspaceMetadataSafe,
 } from "../workspace-sync";
@@ -77,6 +71,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
     launches,
     designs,
     workspaceTitles,
+    spaceContextProjection,
     reconciler,
     lifecycle,
     deferred,
@@ -262,7 +257,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
           } else {
             const wsId = request.workspaceId ?? null;
             const cwd = request.cwd && !request.cwd.startsWith("pn:") ? request.cwd : null;
-            const cwdKey = cwd ? keyFromDirectory(cwd) : null;
             let projectLabel = "(auto-binding)";
             const taskLines: string[] = [];
             const designLines: string[] = [];
@@ -270,18 +264,22 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
             if (wsId) {
               trackWorkspace(wsId, request.agentId ?? null);
               if (request.title) workspaceTitles.remember(wsId, request.title);
-              const [linkIdx, launchTaskIds, tax] = await Promise.all([
-                links.snapshotIndex().catch(() => null),
-                launches.taskIdsForWorkspace(wsId).catch(() => []),
-                taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
-              ]);
 
-              const poolId = linkIdx?.projectBySpace.get(wsId) ?? null;
-              if (poolId) {
-                const poolName = resolvePoolDisplayName(poolId, {
-                  lookup: new Map(tax.pools.map(p => [p.id, p.name])),
-                }) ?? "(unnamed project)";
-                projectLabel = `${poolName} (${poolId})`;
+              const spaceCtx = await spaceContextProjection.loadSpaceContext({
+                workspaceId: wsId,
+                cwd,
+                wsTitle: request.title ?? null,
+                boards: store,
+                links,
+                taxonomy,
+                launches,
+                includeTaskAncestors: true,
+                includeArchivedDesigns: false,
+                includeManifest: false,
+              });
+
+              if (spaceCtx.projectId) {
+                projectLabel = `${spaceCtx.projectName ?? "(unnamed project)"} (${spaceCtx.projectId})`;
               } else if (cwd && isInternalOrManagedPath(cwd)) {
                 projectLabel = "(unassigned / projectless)";
               } else if (!isUnloading()) {
@@ -303,35 +301,8 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
                 );
               }
 
-              const spaceTaskIds = new Set<string>([
-                ...(linkIdx?.tasksBySpace.get(wsId) ?? []),
-                ...launchTaskIds,
-              ]);
-              if (spaceTaskIds.size > 0) {
-                const fetched = await store.getItemsByIds(spaceTaskIds, { includeDeleted: false }).catch(() => new Map<string, { item: BoardItem; projectId: string }>());
-                const byId = new Map<string, BoardItem>();
-                for (const { item } of fetched.values()) {
-                  if (item.deletedAt === null && item.kind === "task") byId.set(item.id, item);
-                }
-                // Walk missing ancestor chains in bounded O(depth) batches without scanning unrelated boards.
-                let frontier = [...byId.values()]
-                  .map(item => item.parentId)
-                  .filter((pid): pid is string => Boolean(pid && !byId.has(pid)));
-                let depthGuard = 0;
-                while (frontier.length > 0 && depthGuard < 8) {
-                  depthGuard += 1;
-                  const parents = await store.getItemsByIds(frontier, { includeDeleted: false }).catch(() => new Map<string, { item: BoardItem; projectId: string }>());
-                  const nextFrontier: string[] = [];
-                  for (const { item } of parents.values()) {
-                    if (item.deletedAt !== null || item.kind !== "task" || byId.has(item.id)) continue;
-                    byId.set(item.id, item);
-                    if (item.parentId && !byId.has(item.parentId)) nextFrontier.push(item.parentId);
-                  }
-                  frontier = nextFrontier;
-                }
-
-                const spaceTasks = [...byId.values()];
-                const fullFlat = flattenWorkTree(buildWorkTree(spaceTasks));
+              const fullFlat = spaceCtx.taskTree;
+              if (fullFlat.length > 0) {
                 const activeFlat = fullFlat.filter(node => node.item.status !== "done");
                 const selectedIds = new Set<string>();
 
@@ -375,47 +346,14 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
               }
 
               // Collect up to 4 active or open-decision designs attached to this Space or its tasks.
-              const spaceDesignRefs = new Set<string>(linkIdx?.designsBySpace.get(wsId) ?? []);
-              for (const tid of spaceTaskIds) {
-                for (const dl of linkIdx?.designsByTask.get(tid) ?? []) spaceDesignRefs.add(dl.designId);
+              const activeDesigns = spaceCtx.designs.filter(
+                d => d.lifecycleState !== "delivered" || d.openDecisions > 0,
+              );
+              for (const d of activeDesigns.slice(0, 4)) {
+                designLines.push(`- ${d.key}/${d.slug} "${d.title}" state=${d.lifecycleState}${d.openDecisions > 0 ? ` openDecisions=${d.openDecisions}` : ""}`);
               }
-              const designKeys = new Set<string>();
-              for (const ref of spaceDesignRefs) {
-                const parsed = parseDesignRef(ref);
-                if (parsed) designKeys.add(parsed.key);
-              }
-              if (cwdKey) designKeys.add(cwdKey);
-              if (designKeys.size > 0) {
-                const rootDir = designLibraryRoot();
-                const [entries, designMeta] = await Promise.all([
-                  listDesignsForKeys([...designKeys], { root: rootDir }).catch(() => []),
-                  readDesignMeta().catch(() => ({} as Record<string, { archived?: boolean; noteId?: string | null }>)),
-                ]);
-                const matched = entries.filter(entry => {
-                  if (entry.key === "reports") return false;
-                  const ref = designRef(entry.key, entry.slug);
-                  if (designMeta[ref]?.archived) return false;
-                  return spaceDesignRefs.has(ref) || (Boolean(cwdKey) && entry.key === cwdKey);
-                });
-                const states = await Promise.all(
-                  matched.map(entry => readDesignState(path.join(rootDir, entry.key, entry.slug)).catch(() => null)),
-                );
-                const activeDesigns: Array<{ key: string; slug: string; title: string; state: string; openDecisions: number }> = [];
-                for (let i = 0; i < matched.length; i += 1) {
-                  const entry = matched[i]!;
-                  const st = states[i];
-                  const lifecycleState = st?.workflow.state ?? "drafting";
-                  const openDecisions = st ? st.workflow.decisions.filter(d => d.status === "open").length : 0;
-                  if (lifecycleState !== "delivered" || openDecisions > 0) {
-                    activeDesigns.push({ key: entry.key, slug: entry.slug, title: entry.title, state: lifecycleState, openDecisions });
-                  }
-                }
-                for (const d of activeDesigns.slice(0, 4)) {
-                  designLines.push(`- ${d.key}/${d.slug} "${d.title}" state=${d.state}${d.openDecisions > 0 ? ` openDecisions=${d.openDecisions}` : ""}`);
-                }
-                if (activeDesigns.length > 4) {
-                  designLines.push(`- (+${activeDesigns.length - 4} more active designs; use pm_get(entity="space", id="${wsId}"))`);
-                }
+              if (activeDesigns.length > 4) {
+                designLines.push(`- (+${activeDesigns.length - 4} more active designs; use pm_get(entity="space", id="${wsId}"))`);
               }
             } else {
               projectLabel = "(none)";
@@ -627,10 +565,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
         await clearAgentAttention(topAgent, paseo);
       }
       if (!isUnloading() && topAgent.workspaceId && !skipControlOrSubagent) {
-        const wsRef = (paseo as { workspaces?: { ref?: (id: string) => { current?: () => { metadata?: Record<string, unknown> } | null } } })?.workspaces?.ref?.(topAgent.workspaceId);
-        const cachedMeta = wsRef?.current?.()?.metadata;
-        const hasCachedPending = Boolean(cachedMeta?.[WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]);
-        if (hasCachedPending || !isPendingActionFlushed(topAgent.workspaceId)) {
+        if (hasPendingProjectAction(topAgent.workspaceId)) {
           trackBackground(
             flushPendingProjectAction({
               paseo,

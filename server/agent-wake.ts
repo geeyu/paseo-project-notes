@@ -1,7 +1,8 @@
 import type { PaseoAgentUpdate } from "@getpaseo/client";
 import type { PluginHandlerContext, PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
-import type { DeferredPaseo, DeferredSend } from "./deferred-send";
+import type { DeferredSend } from "./deferred-send";
 import type { LaunchService } from "./launch";
+import { paseoHostGateway } from "./paseo-host-gateway";
 
 type DeferredNotifier = Pick<DeferredSend, "use" | "notify">;
 
@@ -40,7 +41,7 @@ export function createAgentWatcher(launches: LaunchService, deferred?: DeferredN
         && !update.agent.archivedAt
       ) return;
       if (update.kind === "upsert" && !update.agent.archivedAt) {
-        deferred?.notify(update.agent.id, current as unknown as DeferredPaseo);
+        deferred?.notify(update.agent.id, paseoHostGateway.asDeferredHost(current));
       }
       void launches.reclaimQueued(current).catch(error => console.warn(`[project-notes] woken queue failed: ${error instanceof Error ? error.message : String(error)}`));
     };
@@ -59,8 +60,9 @@ export function createAgentWatcher(launches: LaunchService, deferred?: DeferredN
         try {
           watchAgents(context?.paseo);
           const agentId = agentIdFromPayload(payload);
-          if (agentId) deferred?.notify(agentId, context?.paseo as unknown as DeferredPaseo);
-          else deferred?.use(context?.paseo as unknown as DeferredPaseo);
+          const deferredHost = paseoHostGateway.asDeferredHost(context?.paseo);
+          if (agentId) deferred?.notify(agentId, deferredHost);
+          else deferred?.use(deferredHost);
           if (context?.paseo) await launches.reclaimQueued(context.paseo);
         } catch (error) {
           console.warn(`[project-notes] hook wake failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -72,8 +74,9 @@ export function createAgentWatcher(launches: LaunchService, deferred?: DeferredN
       const wakeDeferredOnly = async (payload: unknown, context: PluginHookContext) => {
         try {
           const agentId = agentIdFromPayload(payload);
-          if (agentId) deferred?.notify(agentId, context?.paseo as unknown as DeferredPaseo);
-          else deferred?.use(context?.paseo as unknown as DeferredPaseo);
+          const deferredHost = paseoHostGateway.asDeferredHost(context?.paseo);
+          if (agentId) deferred?.notify(agentId, deferredHost);
+          else deferred?.use(deferredHost);
         } catch (error) {
           console.warn(`[project-notes] deferred hook wake failed: ${error instanceof Error ? error.message : String(error)}`);
         }

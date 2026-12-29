@@ -775,7 +775,10 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     getDesign: () => design, getMode: () => mode, setMode, togglePreview,
     getGuides: () => guides, setGuides, getGrayscale: () => grayscale, setGrayscale,
     getInteractHeld: () => interactHeld, setInteractHeld,
-    post, broadcast, linkTitles, sendTweaks, sendPins, toast, onEscape: options.onEscape,
+    post, broadcast, linkTitles, sendTweaks, sendPins, toast,
+    onTopEscape: options.onTopEscape,
+    onEscape: options.onEscape,
+    onCommandPalette: options.onCommandPalette,
     onBoardReady(board) {
       clearLoadingBoard(board.view.id);
       scheduleIdleHydration();

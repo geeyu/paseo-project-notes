@@ -1,17 +1,23 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { closeSync, constants, openSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
-import { BoardStore, defaultStorageRoot, paseoHome } from "../server/store";
+import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "../server/store";
 import { CliError, loadPaseoProjects, parseArgs, readLimited, resolveProject, runCli, terminalSafe, type CliDeps } from "../server/cli";
+import { readLaunchTaskIdsForWorkspace } from "../server/cli-admin/formatters";
+import { LaunchSqliteRepo } from "../server/launch-store/sqlite-repo";
+import { closeUnifiedDb, unifiedDbPath } from "../server/unified-db";
 import { INBOX_DESCRIPTION, INBOX_PROJECT_ID, type BoardProject } from "../shared/schema";
 
 const directories: string[] = [];
-afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+afterEach(async () => {
+  closeUnifiedDb();
+  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
+});
 
 const projects: BoardProject[] = [
   { id: "prj_web", name: "Storefront", path: "/repo/acme/storefront" },
@@ -211,5 +217,59 @@ describe("paseoHome", () => {
     expect(paseoHome({ PASEO_HOME: "~/paseo-test" })).toBe(join(homedir(), "paseo-test"));
     expect(paseoHome({ PASEO_HOME: "relative/home" })).toBe(resolve("relative/home"));
     expect(defaultStorageRoot({ PASEO_HOME: "/srv/paseo" })).toBe("/srv/paseo/plugin-data/paseo-project-notes/boards");
+  });
+});
+
+describe("readLaunchTaskIdsForWorkspace (SQLite execution_runs)", () => {
+  it("returns [] without creating boards.sqlite when no database exists and reads execution_runs once populated", async () => {
+    const home = await mkdtemp(join(tmpdir(), "project-notes-cli-launches-"));
+    directories.push(home);
+    const env = { PASEO_HOME: home };
+    const dataRoot = pluginDataRoot(env);
+
+    // Even if legacy launches/*.json exists on disk, readLaunchTaskIdsForWorkspace never scans disk or creates an empty DB.
+    await mkdir(join(dataRoot, "launches"), { recursive: true });
+    await writeFile(
+      join(dataRoot, "launches", "legacy-launch-001.json"),
+      JSON.stringify({ launchId: "legacy-launch-001", workspaceId: "wks_cli", itemId: "task-legacy" }),
+    );
+    expect(await readLaunchTaskIdsForWorkspace(env, "wks_cli")).toEqual([]);
+    expect(existsSync(unifiedDbPath(dataRoot, env))).toBe(false);
+
+    // Populate SQLite execution_runs -> returns distinct itemIds for the target workspace.
+    const repo = new LaunchSqliteRepo(dataRoot);
+    repo.upsertRow({
+      launchId: "launch-sql-0001",
+      inputHash: "h1",
+      itemId: "task-sql-1",
+      workspaceId: "wks_cli",
+      agentId: "ag-1",
+      stage: "started",
+      error: null,
+      createdAt: "2026-12-29T10:00:00.000Z",
+    });
+    repo.upsertRow({
+      launchId: "launch-sql-0002",
+      inputHash: "h2",
+      itemId: "task-sql-2",
+      workspaceId: "wks_cli",
+      agentId: "ag-2",
+      stage: "started",
+      error: null,
+      createdAt: "2026-12-29T11:00:00.000Z",
+    });
+    repo.upsertRow({
+      launchId: "launch-sql-0003",
+      inputHash: "h3",
+      itemId: "task-other",
+      workspaceId: "wks_other",
+      agentId: "ag-3",
+      stage: "started",
+      error: null,
+      createdAt: "2026-12-29T12:00:00.000Z",
+    });
+
+    const ids = await readLaunchTaskIdsForWorkspace(env, "wks_cli");
+    expect(ids.sort()).toEqual(["task-sql-1", "task-sql-2"]);
   });
 });

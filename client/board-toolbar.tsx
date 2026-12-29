@@ -589,7 +589,7 @@ export function BoardFilterBar({
             label={WORK_TYPE_LABELS[type]}
             tone={WORK_TYPE_TONES[type]}
             selected={selected}
-            onPress={() => onUpdateFilters({ workType: filters.workType === type ? "all" : type })}
+            onPress={() => onUpdateFilters({ workType: filters.workType === type ? null : type })}
             testID={`filter-worktype-${type}`}
           />
         );
@@ -602,7 +602,7 @@ export function BoardFilterBar({
         icon="Flag"
         tone="danger"
         selected={filters.priority === "high"}
-        onPress={() => onUpdateFilters({ priority: filters.priority === "high" ? "all" : "high" })}
+        onPress={() => onUpdateFilters({ priority: filters.priority === "high" ? null : "high" })}
         testID="filter-priority-high"
       />
       {view === "board" && onToggleBoardFlatMode ? (
@@ -628,7 +628,7 @@ export function BoardFilterBar({
         icon="Flag"
         tone="danger"
         selected={filters.priority === "high"}
-        onPress={() => onUpdateFilters({ priority: filters.priority === "high" ? "all" : "high" })}
+        onPress={() => onUpdateFilters({ priority: filters.priority === "high" ? null : "high" })}
         testID="filter-priority-high"
       />
       {filterActive ? clearChip : null}

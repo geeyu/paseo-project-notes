@@ -23,14 +23,17 @@ import {
   type BoardItem, type BoardProject, type LockableTaskField, type NoteFields, type WriteBoardInput,
 } from "../shared/schema";
 import { addDays, localDay, normalizeTags } from "../shared/organize";
-import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
+import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "./store";
 import { closeUnifiedDb } from "./unified-db";
 import { LinkStore } from "./links";
+import { StateReconciler } from "./reconciler";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "./report";
 import {
   clearReportServerState, createReportHubServer, createReportServer, selectReportHost,
   writeReportServerState, type ReportHubServerHandle, type ReportServerState,
 } from "./report-server";
+import { TaskService } from "./services/task-service";
+import { TaxonomyStore } from "./taxonomy";
 import { t } from "../shared/text";
 import { joinList } from "../shared/i18n";
 import { loadLocaleFromDisk } from "./i18n-server";
@@ -650,6 +653,25 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   return exitCode;
 }
 
+function createCliTaskService(deps: CliDeps): TaskService {
+  const links = new LinkStore({ env: deps.env });
+  let cliReconciler: StateReconciler | null = null;
+  return new TaskService({
+    boards: deps.store,
+    links,
+    env: deps.env,
+    onTaskDone: async itemId => {
+      cliReconciler ??= new StateReconciler({
+        boards: deps.store,
+        taxonomy: new TaxonomyStore(pluginDataRoot(deps.env)),
+        links,
+        env: deps.env,
+      });
+      await cliReconciler.onTaskCompleted(itemId).catch(() => undefined);
+    },
+  });
+}
+
 async function runLegacyCommand(
   args: ParsedArgs,
   deps: CliDeps,
@@ -732,7 +754,12 @@ async function runLegacyCommand(
       lastActor: deps.env.PASEO_AGENT_ID ? "agent" : "user",
     });
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
-    const result = await deps.store.write({ projectId: project.id, requestId, operation: { type: "create", fields } });
+    const taskService = createCliTaskService(deps);
+    const result = await taskService.writeBoard({
+      projectId: project.id,
+      requestId,
+      operation: { type: "create", fields },
+    });
     emit(t(result.replayed ? "cli.createdReplay" : "cli.created", { kind: kindLabel(fields.kind), title: fields.title, project: project.name, id: result.itemId }),
       { itemId: result.itemId, replayed: result.replayed, projectId: project.id, projectName: project.name, ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}), requestId });
     return 0;
@@ -783,11 +810,16 @@ async function runLegacyCommand(
       partial.lastActor = deps.env.PASEO_AGENT_ID ? "agent" : "user";
       operation = { type: "update", id: targetId, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
     }
-    const result = await deps.store.write(
+    const taskService = createCliTaskService(deps);
+    const result = await taskService.writeBoard(
       { projectId: item.projectId, requestId, operation },
-      args.command === "done" || args.command === "update" ? { clearAutoTransitionOnStatus: true } : undefined,
+      {
+        clearAutoTransitionOnStatus: args.command === "done" || args.command === "update",
+        force: args.flags.has("force"),
+        previousItem: item,
+      },
     );
-    const updated = result.board.items.find(x => x.id === targetId)!;
+    const updated = result.item ?? result.board.items.find(x => x.id === targetId)!;
     emit(t(result.replayed ? "cli.updatedReplay" : "cli.updated", { item: formatItem(updated, project.name) }), { ...updated, projectName: project.name, replayed: result.replayed, requestId });
     return 0;
   }

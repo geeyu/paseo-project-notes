@@ -1,8 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import type React from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { clampedPillLabel, control, fontSize, radius, toneColor } from "../kit";
+import { isWeb } from "../platform/capabilities";
 import { StatusGlyph, type Status } from "./task-status";
 
 export interface BreadcrumbNode {
@@ -107,7 +108,7 @@ export function TaskBreadcrumbs({
             >
               {node.status ? <StatusGlyph status={node.status} theme={theme} size={12} /> : null}
               <Text
-                numberOfLines={Platform?.OS === "web" ? undefined : 1}
+                numberOfLines={isWeb() ? undefined : 1}
                 style={{
                   ...clampedPillLabel(crumbMaxWidth),
                   color: accentText,

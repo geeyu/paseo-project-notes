@@ -1,7 +1,4 @@
-import path from "node:path";
-import pLimit from "p-limit";
 import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../../shared/display-labels";
-import { designRef } from "../../shared/links";
 import type { BoardItem } from "../../shared/schema";
 import {
   spaceInboxRpc,
@@ -10,8 +7,8 @@ import {
   type SpaceInboxSnapshot,
 } from "../../shared/space-checklist";
 import { t } from "../../shared/text";
-import { needsDevSyncFor, readDesignState, REPORT_LIBRARY_KEY } from "../design-library";
-import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "../dev-agents";
+import { designCatalogProjection } from "../projections/design-catalog-projection";
+import { resolveSpaceArchivedState } from "../projections/space-context-projection";
 import { agentAttentionLabel, collectNeedsYouItems, sortNeedsYouItems } from "./blockers";
 import {
   latestIso,
@@ -59,87 +56,57 @@ export function buildLinkedTaskEntry(
   };
 }
 
+/**
+ * Single-pass design aggregator delegating to the authoritative `DesignCatalogProjection`
+ * so Space Inbox shares identical ownership, pool derivation, `needsDevSync`, and `archived` rules.
+ */
 export async function aggregateDesignsSinglePass(
   args: AggregateDesignsArgs,
 ): Promise<Map<string, AggregatedDesign>> {
+  const catalog = await designCatalogProjection.query({
+    root: args.root,
+    entries: args.entries,
+    designMetas: args.designMetas,
+    linkIndex: args.linkIdx,
+    taskById: args.taskById,
+    launchRecords: args.launchRecords,
+    launchWsByTask: args.launchWsByTask,
+    cwdKeyToWsIds: args.cwdKeyToWsIds,
+    poolIdByWs: args.poolIdByWs,
+    activeAgentIds: args.activeAgentIds,
+    includeReports: false,
+    includeComments: false,
+    includeManifest: false,
+    excludeArchived: false,
+    restrictToWorkspaceId: args.restrictToWorkspaceId,
+    nowIso: args.generatedAt,
+  });
+
   const designsByRef = new Map<string, AggregatedDesign>();
-  const launchByItem = indexLaunchRecordsByItem(args.launchRecords);
-  const designLimit = pLimit(10);
-  await Promise.all(
-    args.entries
-      .filter(entry => entry.key !== REPORT_LIBRARY_KEY && !args.designMetas[designRef(entry.key, entry.slug)]?.archived)
-      .map(entry =>
-        designLimit(async () => {
-          const ref = designRef(entry.key, entry.slug);
-
-          const linkedTaskEntries = (args.linkIdx?.tasksByDesign.get(ref) ?? []).filter(t => args.taskById.has(t.taskId));
-          const linkedTaskIds = new Set<string>(linkedTaskEntries.map(t => t.taskId));
-          const metaNoteId = args.designMetas[ref]?.noteId ?? (/^note-(.+)$/.exec(entry.key)?.[1] ?? null);
-          if (metaNoteId && args.taskById.has(metaNoteId)) linkedTaskIds.add(metaNoteId);
-
-          const linkedSpaceIds = new Set<string>(args.linkIdx?.spacesByDesign.get(ref) ?? []);
-          for (const taskId of linkedTaskIds) {
-            for (const wsId of args.linkIdx?.spacesByTask.get(taskId) ?? []) linkedSpaceIds.add(wsId);
-            for (const wsId of args.launchWsByTask.get(taskId) ?? []) linkedSpaceIds.add(wsId);
-          }
-          // Directory-key fallback only when design is not owned by another unrelated task.
-          if (linkedTaskIds.size === 0) {
-            for (const wsId of args.cwdKeyToWsIds.get(entry.key) ?? []) linkedSpaceIds.add(wsId);
-          }
-
-          if (args.restrictToWorkspaceId && !linkedSpaceIds.has(args.restrictToWorkspaceId)) {
-            return;
-          }
-
-          const dir = path.join(args.root, entry.key, entry.slug);
-          const state = await readDesignState(dir).catch(() => null);
-          if (!state) return;
-
-          const primaryTaskId =
-            linkedTaskEntries.find(t => t.role === "primary")?.taskId
-            ?? [...linkedTaskIds][0]
-            ?? null;
-          const primaryWorkspaceId = args.restrictToWorkspaceId ?? [...linkedSpaceIds][0] ?? null;
-
-          const implAgentIds = new Set<string>();
-          for (const taskId of linkedTaskIds) {
-            for (const agentId of resolveTaskDevAgentIdsIndexed(launchByItem, taskId, args.activeAgentIds)) {
-              implAgentIds.add(agentId);
-            }
-          }
-          const needsDevSync = state.workflow.activeBaseline
-            ? needsDevSyncFor(state.workflow, [...implAgentIds])
-            : false;
-
-          const poolId =
-            normalizePoolId(args.linkIdx?.projectByDesign.get(ref))
-            ?? normalizePoolId(args.designMetas[ref]?.poolId)
-            ?? normalizePoolId(args.designMetas[entry.key]?.poolId)
-            ?? (primaryTaskId ? normalizePoolId(args.taskById.get(primaryTaskId)?.poolId) : null)
-            ?? (primaryWorkspaceId ? args.poolIdByWs.get(primaryWorkspaceId) ?? null : null)
-            ?? null;
-
-          const openDecisions = state.workflow.decisions.filter(d => d.status === "open").length;
-          designsByRef.set(ref, {
-            ref,
-            key: entry.key,
-            slug: entry.slug,
-            title: entry.title,
-            lifecycleState: state.workflow.state,
-            openDecisions,
-            needsDevSync,
-            activeBaseline: state.workflow.activeBaseline ?? null,
-            workingVersion: state.workflow.workingVersion ?? null,
-            poolId,
-            workspaceIds: linkedSpaceIds,
-            taskIds: linkedTaskIds,
-            primaryWorkspaceId,
-            primaryTaskId,
-            updatedAt: latestIso([state.workflow.updatedAt, entry.updatedAt], args.generatedAt),
-          });
-        }),
-      ),
-  );
+  for (const item of catalog.items) {
+    // Exclude manually archived designs (and keep SpaceInbox visibility aligned with `DesignCatalogProjection`).
+    if (args.designMetas[item.designId]?.archived) continue;
+    const activeLinkedTasks = item.taskIds.filter(tid => args.taskById.has(tid));
+    designsByRef.set(item.designId, {
+      ref: item.designId,
+      key: item.key,
+      slug: item.slug,
+      title: item.title,
+      lifecycleState: item.lifecycleState,
+      openDecisions: item.openDecisions,
+      needsDevSync: item.needsDevSync,
+      activeBaseline: item.activeBaseline,
+      workingVersion: item.workingVersion,
+      poolId: item.poolId,
+      workspaceIds: new Set(item.workspaceIds),
+      taskIds: new Set(activeLinkedTasks),
+      primaryWorkspaceId: item.primaryWorkspaceId,
+      primaryTaskId: activeLinkedTasks.includes(item.primaryTaskId ?? "")
+        ? item.primaryTaskId
+        : (activeLinkedTasks[0] ?? null),
+      updatedAt: item.updatedAt ?? args.generatedAt,
+    });
+  }
   return designsByRef;
 }
 
@@ -215,16 +182,13 @@ export function projectSpacesAndNeedsYou(args: ProjectSpacesArgs & { includeBody
     const archivedAgent = args.archivedAgentByWs.get(wsId) ?? null;
     const projectId = nonEmptyString(ws?.projectId) ?? linkedTaskItems[0]?.projectId ?? null;
     const wsLaunches = args.launchRecordsByWs.get(wsId) ?? [];
-    const archived = Boolean(
-      ws?.archivedAt
-      || ws?.archivingAt
-      || ws?.status === "archived"
-      || (!ws
-        && !agent
-        && (stored?.state === "archived"
-          || Boolean(archivedAgent)
-          || (wsLaunches.length > 0 && wsLaunches.every(r => Boolean(r.archivedAt))))),
-    );
+    const archived = resolveSpaceArchivedState({
+      ws,
+      activeAgent: agent,
+      archivedAgent,
+      stored,
+      launches: wsLaunches,
+    });
     const title = resolveSpaceDisplayTitle({
       wsTitle: ws?.title,
       wsName: ws?.name,

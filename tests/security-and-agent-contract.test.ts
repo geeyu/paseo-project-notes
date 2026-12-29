@@ -43,6 +43,7 @@ import {
   writeShareConfig,
 } from "../server/report-server";
 import { BoardStore, defaultStorageRoot, pluginDataRoot } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
 import { getDesign, approveDesign as approveDesignRpc, handoffDesign as handoffDesignRpc, submitReview as submitReviewRpc, syncRevisionToDev as syncRevisionToDevRpc } from "../shared/canvas/rpc";
 import { newDesignPrompt, taskDesignPrompt } from "../shared/canvas/prompts";
 import { UI_TOKEN_THEMES } from "../shared/canvas/themes";
@@ -60,6 +61,7 @@ async function makeTemp(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  closeUnifiedDb();
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -96,24 +98,20 @@ describe("Share server & export security", () => {
     await writeFile(path.join(bundle, "designs", "demo", "board.html"), "<!doctype html><h1>Board</h1>", "utf8");
 
     const shareId = randomBytes(16).toString("hex");
-    await writeFile(
-      path.join(root, "exports.json"),
-      JSON.stringify({
-        version: 1,
-        exports: [{
-          id: "exp-sec-1",
-          dir: bundle,
-          title: "Security Share",
-          scope: "design",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          snapshotAt: "2026-01-01T00:00:00.000Z",
-          shareId,
-          host: "127.0.0.1",
-          port: 0,
-          status: "serving",
-        }],
-      }),
-      "utf8",
+    await upsertExportRecord(
+      {
+        id: "exp-sec-1",
+        dir: bundle,
+        title: "Security Share",
+        scope: "design",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        snapshotAt: "2026-01-01T00:00:00.000Z",
+        shareId,
+        host: "127.0.0.1",
+        port: 0,
+        status: "serving",
+      },
+      { root },
     );
 
     const hub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });

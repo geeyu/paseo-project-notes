@@ -5,6 +5,7 @@ import { effectiveItemPoolId, sanitizeDisplayTitle } from "../../shared/display-
 import { NO_REPO_ID, type LaunchRecord } from "../../shared/launch";
 import { resolveTaskId, type AdminContext } from "../admin-service";
 import { paseoHostGateway } from "../paseo-host-gateway";
+import { getRuntimeConfig } from "../runtime-config";
 import {
   buildManagedDispatchLabels,
   createAdminServiceForPaseo,
@@ -277,7 +278,7 @@ export async function executePmLaunchStatus(
     records = records.slice(0, 50);
 
     const liveAgents = await listLiveAgentsMap(paseo);
-    const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
+    const isTestEnv = getRuntimeConfig().isTest;
     const enriched = await Promise.all(records.map(async record => {
       let live = record.agentId ? (liveAgents.get(record.agentId) ?? null) : null;
       if (!live && record.agentId) {

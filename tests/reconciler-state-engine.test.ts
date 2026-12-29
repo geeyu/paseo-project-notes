@@ -8,10 +8,23 @@ import { AdminService } from "../server/admin-service";
 import { designDir, PathError } from "../server/canvas/paths";
 import * as canvasStore from "../server/canvas/store";
 import { undoReconcileDesignInputSchema, reopenDecisionRpc } from "../shared/reconcile";
-import { LaunchService } from "../server/launch";
+import { LaunchService, LaunchStore } from "../server/launch";
 import { TaskLifecycle } from "../server/lifecycle";
 import { LinkStore } from "../server/links";
-import { buildReconcilePrompt, probeGitVerificationSignals, reconcilePlanSchema, StateReconciler } from "../server/reconciler";
+import {
+  buildReconcilePrompt,
+  createDefaultStockReconcileRules,
+  createDefaultWorkspaceReconcileRules,
+  probeGitVerificationSignals,
+  reconcilePlanSchema,
+  runReconcilePipeline,
+  StateReconciler,
+  taskDeliveredCompletionRule,
+  VerificationGuard,
+  type ReconcileRule,
+  type StockReconcileContext,
+} from "../server/reconciler";
+import { readDesignMeta } from "../server/design-library";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
@@ -448,10 +461,10 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     const wsNotes = await launches.notesForWorkspace("wks_shared");
     expect(wsNotes.map(n => n.itemId).sort()).toEqual([t1.task!.id, t2.task!.id].sort());
 
-    // TaskLifecycle: completing Task 1 in a per-task workspace that ALSO has active Task 2 via links.json
+    // TaskLifecycle: completing Task 1 in a per-task workspace that ALSO has active Task 2 via entity_links
     // must archive only Task 1's agent page and MUST NOT archive the shared workspace!
-    await mkdir(launchesDir, { recursive: true });
-    await writeFile(path.join(launchesDir, "launch-t1.json"), JSON.stringify({
+    const launchStore = new LaunchStore(launchesDir);
+    await launchStore.upsert({
       launchId: "launch-t1",
       stage: "started",
       workspaceId: "wks_shared",
@@ -462,7 +475,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       sourceProjectId: INBOX_PROJECT_ID,
       createdAt: "2026-12-25T09:00:00.000Z",
       archivedAt: null,
-    }));
+    });
 
     const wsArchiveSpy = vi.fn(async () => ({ archived: true }));
     const agentArchiveSpy = vi.fn(async () => undefined);
@@ -1294,5 +1307,179 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     const afterProjected = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === projectedTask.itemId)!;
     expect(afterProjected.status).toBe("doing");
     expect(afterProjected.autoSummary).toContain("AssertionError in resolver.test.ts");
+  });
+
+  it("strips locked 'priority' in VerificationGuard.stripLockedTaskFields, syncs single-task designs on pool update in PlanApplier, and runs composable ReconcileRule[] pipelines with TASK_TRANSITION_TABLE", async () => {
+    const { env, boards, taxonomy, links, stateBus } = await makeEnv();
+
+    // 1. VerificationGuard.stripLockedTaskFields strips "priority" alongside all other LockableTaskField entries.
+    const guard = new VerificationGuard();
+    const patch: Record<string, unknown> = {
+      title: "AI Title",
+      poolId: "pool:ai",
+      repoId: "prj_ai",
+      workType: "bug",
+      priority: "high",
+      status: "done",
+      autoSummary: "kept",
+    };
+    guard.stripLockedTaskFields(
+      {
+        id: "00000000-0000-4000-8000-000000000777",
+        projectId: INBOX_PROJECT_ID,
+        revision: 1,
+        kind: "task",
+        title: "Locked",
+        body: "",
+        status: "doing",
+        priority: "normal",
+        pinned: false,
+        createdAt: "2026-12-29T00:00:00.000Z",
+        updatedAt: "2026-12-29T00:00:00.000Z",
+        deletedAt: null,
+        lockedFields: ["priority", "status"],
+      },
+      patch,
+    );
+    expect(patch).not.toHaveProperty("priority");
+    expect(patch).not.toHaveProperty("status");
+    expect(patch).toMatchObject({ title: "AI Title", poolId: "pool:ai", autoSummary: "kept" });
+
+    // 2. PlanApplier triggers syncSingleTaskDesignsToPool when applying a task poolId change.
+    const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+    const poolA = (await admin.mutateProject({ action: "create", name: "Pool Source", color: "blue" })).project!;
+    const poolB = (await admin.mutateProject({ action: "create", name: "Pool Target", color: "green" })).project!;
+    const design = await admin.createDesign({
+      slug: "pool-sync-design",
+      title: "Pool Sync Design",
+      archetype: "spec",
+      artboards: [{ id: "main", title: "Main", width: 1440 }],
+      bindCurrentSpace: false,
+    });
+    await links.setDesignProject(design.designId, poolA.id);
+    const autoTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "reconcile-pool-sync-task",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Auto task moving pools",
+          body: "",
+          status: "doing",
+          priority: "normal",
+          pinned: false,
+          poolId: poolA.id,
+          origin: "auto",
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_pool_sync", toType: "task", toId: autoTask.itemId });
+    await links.link({ relation: "design_task", fromType: "design", fromId: design.designId, toType: "task", toId: autoTask.itemId });
+
+    const poolSyncReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => null,
+      planWithLlm: async () => ({
+        shouldRegisterTask: false,
+        taskUpdates: [{ taskId: autoTask.itemId, poolId: poolB.id, reason: "Reclassified to Pool Target" }],
+        designUpdates: [],
+      }),
+    });
+    const syncReport = await poolSyncReconciler.reconcileWorkspace({ workspaceId: "wks_pool_sync", trigger: "manual" });
+    expect(syncReport.changedCount).toBe(1);
+    expect((await boards.getItem(autoTask.itemId))?.item.poolId).toBe(poolB.id);
+    expect((await links.snapshotIndex()).projectByDesign.get(design.designId)).toBe(poolB.id);
+    expect((await readDesignMeta(env))[design.designId]?.poolId).toBe(poolB.id);
+
+    // 3. ReconcileRule[] pipeline composes stages cleanly and enforces TASK_TRANSITION_TABLE on taskDeliveredCompletionRule.
+    expect(createDefaultWorkspaceReconcileRules().map(r => r.id)).toEqual([
+      "workspace-active-coding-task",
+      "workspace-approved-design-implementing",
+    ]);
+    expect(createDefaultStockReconcileRules().map(r => r.id)).toEqual([
+      "design-delivery-convergence",
+      "design-open-decision-convergence",
+      "design-implementing-sync",
+      "task-delivered-completion",
+    ]);
+
+    const order: string[] = [];
+    const customRules: ReconcileRule<{ tag: string }>[] = [
+      {
+        id: "stage-1",
+        apply(ctx) {
+          order.push(`1:${ctx.tag}`);
+          return [{ entity: "task", id: "t1", title: "T1", action: "updated", reason: "s1", applied: false }];
+        },
+      },
+      {
+        id: "stage-2",
+        apply(ctx) {
+          order.push(`2:${ctx.tag}`);
+          return [{ entity: "design", id: "d1", title: "D1", action: "converged", reason: "s2", applied: false }];
+        },
+      },
+    ];
+    const pipelineActions = await runReconcilePipeline(customRules, { tag: "demo" });
+    expect(order).toEqual(["1:demo", "2:demo"]);
+    expect(pipelineActions.map(a => a.id)).toEqual(["t1", "d1"]);
+
+    // Statechart guard inside taskDeliveredCompletionRule: user-locked status MUST be skipped even when design is delivered!
+    const lockedStatusTask = (await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "locked-status-delivered-design",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "User Locked Status Task",
+          body: "",
+          status: "doing",
+          priority: "normal",
+          pinned: false,
+          lockedFields: ["status"],
+        },
+      },
+    })).board.items.find(i => i.title === "User Locked Status Task")!;
+    await links.link({ relation: "design_task", fromType: "design", fromId: design.designId, toType: "task", toId: lockedStatusTask.id });
+    const stockCtx: StockReconcileContext = {
+      dryRun: true,
+      nowIso: "2026-12-29T12:00:00.000Z",
+      root: path.join(env.PASEO_HOME!, "designs"),
+      env,
+      deps: { boards, taxonomy, links, env },
+      guard,
+      allTasks: [lockedStatusTask],
+      taskById: new Map([[lockedStatusTask.id, lockedStatusTask]]),
+      activeDesigns: [],
+      meta: {},
+      linkIndex: await links.snapshotIndex(),
+      designStateCache: new Map([
+        [design.designId, {
+          state: {
+            workflow: {
+              version: 1,
+              state: "delivered",
+              updatedAt: "2026-12-29T11:00:00.000Z",
+              decisions: [],
+              delivery: { commit: "deadbeef", summary: "shipped" },
+              history: [],
+            },
+            reports: [],
+          } as never,
+          proof: { passed: true, summary: "verified" },
+        }],
+      ]),
+      touchedWorkspaces: new Set(),
+      deliveredDesignRefs: new Set(),
+    };
+    const lockedActions = await taskDeliveredCompletionRule.apply(stockCtx);
+    expect(lockedActions).toEqual([]);
   });
 });

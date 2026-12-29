@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("performance optimization regression guards", () => {
-  it("keeps SQLite schema v3 partial trash index, indexed descendant/prefix plans, and 1:1 FTS5 rowid alignment", async () => {
+  it("keeps SQLite schema v2 partial trash/parent indexes, indexed descendant/prefix plans, and 1:1 FTS5 rowid alignment", async () => {
     const dir = makeTempDir("pn-perf-sqlite-");
     const store = new BoardStore(join(dir, "boards"));
     try {
@@ -75,28 +75,31 @@ describe("performance optimization regression guards", () => {
       const db = new DatabaseSync(join(dir, "boards", "boards.sqlite"), { readOnly: true });
       try {
         const version = db.prepare("PRAGMA user_version").get() as { user_version: number };
-        expect(version.user_version).toBe(3);
+        expect(version.user_version).toBe(2);
 
         const indexes = db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'items'")
-          .all() as Array<{ name: string }>;
-        const indexNames = indexes.map(i => i.name);
-        expect(indexNames).toContain("idx_items_deleted_only");
-        expect(indexNames).not.toContain("idx_items_deleted");
-        expect(indexNames).toContain("idx_items_parent_id");
+          .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tasks'")
+          .all() as Array<{ name: string; sql: string | null }>;
+        const indexByName = new Map(indexes.map(i => [i.name, i.sql ?? ""]));
+        expect(indexByName.has("idx_tasks_deleted")).toBe(true);
+        expect(indexByName.get("idx_tasks_deleted")).toContain("WHERE deleted_at IS NOT NULL");
+        expect(indexByName.has("idx_tasks_parent")).toBe(true);
+        expect(indexByName.get("idx_tasks_parent")).toContain("WHERE deleted_at IS NULL");
 
         const descPlan = db
-          .prepare("EXPLAIN QUERY PLAN SELECT item_json FROM items WHERE deleted_at IS NULL AND json_extract(item_json, '$.parentId') IN (?)")
+          .prepare("EXPLAIN QUERY PLAN SELECT id, title FROM tasks WHERE deleted_at IS NULL AND parent_id IN (?)")
           .all(parent.itemId) as Array<{ detail: string }>;
-        expect(descPlan.map(r => r.detail).join(" ")).toContain("idx_items_parent_id");
+        expect(descPlan.map(r => r.detail).join(" ")).toContain("idx_tasks_parent");
 
         const prefixPlan = db
-          .prepare("EXPLAIN QUERY PLAN SELECT project_id, item_json FROM items WHERE item_id >= ? AND item_id < ?")
+          .prepare("EXPLAIN QUERY PLAN SELECT board_id, id FROM tasks WHERE id >= ? AND id < ?")
           .all(parent.itemId.slice(0, 8), `${parent.itemId.slice(0, 7)}z`) as Array<{ detail: string }>;
-        expect(prefixPlan.map(r => r.detail).join(" ")).toContain("idx_items_item_id");
+        const prefixDetail = prefixPlan.map(r => r.detail).join(" ");
+        expect(prefixDetail).toContain("SEARCH tasks USING");
+        expect(prefixDetail).not.toContain("SCAN tasks");
 
         const misaligned = db
-          .prepare("SELECT count(*) as n FROM items i LEFT JOIN items_fts f ON f.rowid = i.rowid WHERE i.deleted_at IS NULL AND f.rowid IS NULL")
+          .prepare("SELECT count(*) as n FROM tasks t LEFT JOIN tasks_fts f ON f.rowid = t.rowid WHERE t.deleted_at IS NULL AND f.rowid IS NULL")
           .get() as { n: number };
         expect(misaligned.n).toBe(0);
       } finally {

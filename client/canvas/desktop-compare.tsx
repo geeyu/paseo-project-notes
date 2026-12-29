@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { effectiveDesignArchetype } from "../../shared/canvas/design";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import {
@@ -11,14 +11,13 @@ import {
   RUNTIME_REV,
   type RuntimeCommand,
 } from "../../shared/canvas/runtime-protocol";
-import { toneColor } from "../kit";
-import { FONT } from "./desktop-report";
+import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { hasWebDocument, hasWebWindow, requestWebAnimationFrame, subscribeWebWindowEvent } from "../platform/capabilities";
 import { buildSrcdoc } from "./runtime";
+import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError, type CallRpc } from "./types";
 import { useDesignSession } from "./use-design-session";
 import type { WorkflowTranslate } from "./use-design-workflow";
-
-const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as object) : {};
 
 export interface DesktopCompareProps {
   theme: PluginTheme;
@@ -89,7 +88,7 @@ function CompareArtboardPane({
   }, [hideProtoNav, post]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!hasWebWindow()) return;
     const node = wrapRef.current;
     if (!node) return;
     const update = () => {
@@ -102,12 +101,11 @@ function CompareArtboardPane({
       observer.observe(node);
       return () => observer.disconnect();
     }
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+    return subscribeWebWindowEvent("resize", update);
   }, [artboard?.id, Boolean(srcDoc)]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined" || !srcDoc) return;
+    if (!srcDoc) return;
     const onMessage = (event: MessageEvent) => {
       const frame = iframeRef.current;
       if (!frame || event.source !== frame.contentWindow) return;
@@ -123,8 +121,7 @@ function CompareArtboardPane({
         }
       }
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return subscribeWebWindowEvent("message", onMessage);
   }, [srcDoc, syncRuntime]);
 
   const availW = containerW > 0 ? containerW : boardW;
@@ -138,17 +135,17 @@ function CompareArtboardPane({
 
   if (!artboard) {
     return (
-      <View style={{ padding: 32, alignItems: "center", justifyContent: "center" }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("pageMissing")}</Text>
+      <View style={{ padding: space.xxl, alignItems: "center", justifyContent: "center" }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("pageMissing")}</Text>
       </View>
     );
   }
 
   if (artboard.image && !artboard.html) {
-    if (Platform.OS !== "web" || typeof document === "undefined") {
+    if (!hasWebDocument()) {
       return (
-        <View style={{ padding: 24 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{artboard.title}</Text>
+        <View style={{ padding: space.xl }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.title}</Text>
         </View>
       );
     }
@@ -159,10 +156,10 @@ function CompareArtboardPane({
     });
   }
 
-  if (!srcDoc || Platform.OS !== "web" || typeof document === "undefined") {
+  if (!srcDoc || !hasWebDocument()) {
     return (
-      <View style={{ padding: 24 }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{artboard.error ?? artboard.title}</Text>
+      <View style={{ padding: space.xl }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.error ?? artboard.title}</Text>
       </View>
     );
   }
@@ -296,13 +293,12 @@ export function DesktopCompare({
     if (!from || !to) return;
     syncingScrollRef.current = source;
     to.scrollTop = from.scrollTop;
-    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(() => {
+    requestWebAnimationFrame(
+      () => {
         syncingScrollRef.current = null;
-      });
-    } else {
-      syncingScrollRef.current = null;
-    }
+      },
+      { fallbackSync: true },
+    );
   };
 
   const sharedWidth = Math.max(
@@ -327,11 +323,11 @@ export function DesktopCompare({
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Icon name="GitCompare" size={15} color={accentText} />
-          <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "700" }}>{t("compareTitle")}</Text>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "700" }}>{t("compareTitle")}</Text>
         </View>
 
         {availableBaselines.length > 1 ? (
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
             {availableBaselines.map((ver) => {
               const on = ver === baselineVersion;
               return (
@@ -344,26 +340,26 @@ export function DesktopCompare({
                   style={{
                     flexShrink: 0,
                     minHeight: 26,
-                    paddingHorizontal: 8,
+                    paddingHorizontal: space.sm,
                     justifyContent: "center",
-                    borderRadius: 6,
+                    borderRadius: radius.sm,
                     borderWidth: 1,
                     borderColor: on ? accentLine : colors.border,
                     backgroundColor: on ? accentSoft : colors.surface0,
                   }}
                 >
-                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: on ? accentText : muted, fontSize: FONT.meta, fontWeight: on ? "600" : "500" }}>
+                  <SingleLineText style={{ color: on ? accentText : muted, fontSize: fontSize.meta, fontWeight: on ? "600" : "500" }}>
                     {ver}
-                  </Text>
+                  </SingleLineText>
                 </Pressable>
               );
             })}
           </View>
         ) : (
-          <View style={{ flexShrink: 0, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: colors.surface2 }}>
-            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <View style={{ flexShrink: 0, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.sm, backgroundColor: colors.surface2 }}>
+            <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
               {`${t("compareBaselineLabel", { version: baselineVersion })} → ${t("compareWorkingLabel", { version: workingVersion })}`}
-            </Text>
+            </SingleLineText>
           </View>
         )}
 
@@ -393,7 +389,7 @@ export function DesktopCompare({
             >
               <Icon name="ChevronLeft" size={14} color={colors.foreground} />
             </Pressable>
-            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
               {`${activeIdx + 1}/${artboardEntries.length} · ${activeEntry?.title ?? ""}`}
             </Text>
             <Pressable
@@ -420,7 +416,7 @@ export function DesktopCompare({
             </Pressable>
           </View>
         ) : activeEntry ? (
-          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
             {activeEntry.title}
           </Text>
         ) : null}
@@ -462,9 +458,9 @@ export function DesktopCompare({
                   backgroundColor: on ? accentSoft : "transparent",
                 }}
               >
-                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: on ? accentText : muted, fontSize: FONT.meta, fontWeight: on ? "600" : "500" }}>
+                <SingleLineText style={{ color: on ? accentText : muted, fontSize: fontSize.meta, fontWeight: on ? "600" : "500" }}>
                   {opt.label}
-                </Text>
+                </SingleLineText>
               </Pressable>
             );
           })}
@@ -472,7 +468,7 @@ export function DesktopCompare({
 
         {compareMode === "overlay" ? (
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-            {Platform.OS === "web" && typeof document !== "undefined"
+            {hasWebDocument()
               ? createElement("input", {
                   type: "range",
                   min: 0,
@@ -487,9 +483,9 @@ export function DesktopCompare({
                   style: { width: "96px", accentColor: colors.accent, cursor: "pointer" },
                 })
               : null}
-            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, minWidth: 36, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+            <SingleLineText style={{ minWidth: 36, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
               {`${overlayPct}%`}
-            </Text>
+            </SingleLineText>
             {([0, 50, 100] as const).map((pct) => (
               <Pressable
                 key={pct}
@@ -501,15 +497,15 @@ export function DesktopCompare({
                   minHeight: 22,
                   paddingHorizontal: 6,
                   justifyContent: "center",
-                  borderRadius: 5,
+                  borderRadius: radius.sm,
                   borderWidth: 1,
                   borderColor: overlayPct === pct ? accentLine : colors.border,
                   backgroundColor: overlayPct === pct ? accentSoft : colors.surface0,
                 }}
               >
-                <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: overlayPct === pct ? accentText : muted, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                <SingleLineText style={{ color: overlayPct === pct ? accentText : muted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
                   {`${pct}%`}
-                </Text>
+                </SingleLineText>
               </Pressable>
             ))}
           </View>
@@ -533,17 +529,17 @@ export function DesktopCompare({
           })}
         >
           <Icon name="X" size={13} color={colors.foregroundMuted} />
-          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("compareExit")}</Text>
+          <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("compareExit")}</SingleLineText>
         </Pressable>
       </View>
 
       {baselineSession.isVersionPending ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Text style={{ color: muted, fontSize: FONT.small }}>{t("loading")}</Text>
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
+          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("loading")}</Text>
         </View>
       ) : baselineSession.isVersionError ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 10 }}>
-          <Text style={{ color: danger, fontSize: FONT.small }}>
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: 10 }}>
+          <Text style={{ color: danger, fontSize: fontSize.small }}>
             {t("desktopBaselineLoadFailed", { error: describeError(baselineSession.versionError) })}
           </Text>
           <Pressable
@@ -553,20 +549,20 @@ export function DesktopCompare({
             style={{
               flexShrink: 0,
               minHeight: 30,
-              paddingHorizontal: 12,
+              paddingHorizontal: space.md,
               justifyContent: "center",
-              borderRadius: 8,
+              borderRadius: radius.md,
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
             }}
           >
-            <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
+            <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("retry")}</SingleLineText>
           </Pressable>
         </View>
       ) : !activeEntry ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Text style={{ color: muted, fontSize: FONT.small }}>{t("overviewNoStages")}</Text>
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
+          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("overviewNoStages")}</Text>
         </View>
       ) : compareMode === "side" ? (
         <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
@@ -583,11 +579,11 @@ export function DesktopCompare({
                 backgroundColor: colors.surface1,
               }}
             >
-              <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+              <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
                 {t("compareBaselineLabel", { version: baselineVersion })}
               </Text>
             </View>
-            {Platform.OS === "web" && typeof document !== "undefined" ? (
+            {hasWebDocument() ? (
               createElement(
                 "div",
                 {
@@ -614,11 +610,11 @@ export function DesktopCompare({
                 backgroundColor: colors.surface1,
               }}
             >
-              <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+              <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
                 {t("compareWorkingLabel", { version: workingVersion })}
               </Text>
             </View>
-            {Platform.OS === "web" && typeof document !== "undefined" ? (
+            {hasWebDocument() ? (
               createElement(
                 "div",
                 {
@@ -634,13 +630,13 @@ export function DesktopCompare({
           </View>
         </View>
       ) : (
-        <View style={{ flex: 1, minHeight: 0, padding: 14, ...({ overflowY: "auto", overflowX: "hidden" } as object) }}>
+        <View style={{ flex: 1, minHeight: 0, padding: 14, ...WEB_SCROLL_Y }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, marginBottom: 10 }}>
-            <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
+            <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
               {`${t("compareBaselineLabel", { version: baselineVersion })} (${100 - overlayPct}%)`}
             </Text>
-            <Text style={{ color: muted, fontSize: FONT.meta }}>{t("compareVs")}</Text>
-            <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
+            <Text style={{ color: muted, fontSize: fontSize.meta }}>{t("compareVs")}</Text>
+            <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
               {`${t("compareWorkingLabel", { version: workingVersion })} (${overlayPct}%)`}
             </Text>
           </View>

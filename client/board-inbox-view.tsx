@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { FlatList, Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { Platform, Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
+import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import type { BoardItem } from "../shared/board";
 import { effectiveItemPoolId } from "../shared/display-labels";
 import type { Pool } from "../shared/taxonomy";
@@ -25,6 +25,7 @@ import {
   toneColor,
   type MenuAction,
 } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph } from "./primitives/task-status";
 import { RollupPill, ScopeMark, excerpt, itemKey } from "./ui";
@@ -390,7 +391,7 @@ const InboxCard = memo(function InboxCard({
                 })}
               >
                 <ScopeMark theme={theme} project={project} size={13} />
-                <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(160), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+                <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(160), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
                   {project.name}
                 </Text>
                 <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />

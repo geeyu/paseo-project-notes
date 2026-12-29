@@ -22,12 +22,13 @@ import type { SpaceEntry } from "../../shared/spaces";
 import { t } from "../../shared/text";
 import { withTimeout, type ProjectDirectory } from "../dashboard";
 import { fileMeta, isSensitivePath } from "../files";
-import { syntheticLinkLaunchId } from "../launch-bind";
 import { agentPresets, loadLaunchOptions } from "../launch-presets";
 import type { LinkStore } from "../links";
+import { paseoHostGateway } from "../paseo-host-gateway";
 import type { SpacesService } from "../spaces";
 import type { LaunchJournalStage } from "../statechart";
-import { type BoardStore, pluginDataRoot } from "../store";
+import type { BoardStore } from "../store";
+import { pluginDataRoot } from "../store/schema";
 import {
   launchSuffix,
   type LaunchAttachment,
@@ -37,6 +38,20 @@ import {
 
 type Paseo = PluginHandlerContext["paseo"];
 const execFileAsync = promisify(execFile);
+
+export interface ItemLedgerResult {
+  revision: string;
+  records: LaunchRecord[];
+  /** Distinct workspace IDs linked to this item via `entity_links(space_task)` (without synthesizing fake launch rows). */
+  linkedWorkspaceIds: string[];
+}
+
+export interface UnifiedLedgerResult {
+  revision: string;
+  records: LaunchRecord[];
+  /** Distinct workspace IDs linked per task via `entity_links(space_task)` (without synthesizing fake launch rows). */
+  linkedWorkspaceIdsByItem: Record<string, string[]>;
+}
 
 /** Best-effort short HEAD probe used to seed `WORKSPACE_META_KEYS.LAST_HEAD` on fresh Space creation. */
 export async function probeGitHeadShort(cwd: string | null | undefined): Promise<string | null> {
@@ -251,22 +266,21 @@ export async function syncWorktreeBaselineHead(
   baselineHead: string | null,
   onWarn: (error: unknown) => void,
 ): Promise<void> {
-  const refHandle = paseo.workspaces.ref(workspaceId) as unknown as {
-    directory?: string | null;
-    current?: () => { workspaceDirectory?: string | null; directory?: string | null } | null;
-    refresh?: () => Promise<{ workspaceDirectory?: string | null; directory?: string | null } | null | undefined>;
-  } | null | undefined;
-  const created = createdHandle as unknown as typeof refHandle;
-  let wsDir = created?.directory ?? created?.current?.()?.workspaceDirectory ?? created?.current?.()?.directory
-    ?? refHandle?.directory ?? refHandle?.current?.()?.workspaceDirectory ?? refHandle?.current?.()?.directory ?? null;
-  if (!wsDir && typeof refHandle?.refresh === "function") {
-    const refreshed = await withTimeout(Promise.resolve(refHandle.refresh()), 1_500, "workspace refresh").catch(() => null);
-    wsDir = refreshed?.workspaceDirectory ?? refreshed?.directory ?? null;
-  }
+  const wsDir =
+    paseoHostGateway.readWorkspaceHandleDirectory(createdHandle)
+    ?? (await paseoHostGateway.resolveWorkspaceCwd(paseo, workspaceId, {
+      timeoutMs: 1_500,
+      includeDaemonFallback: false,
+    }));
   const worktreeHead = wsDir && wsDir !== projectPath ? await probeGitHeadShort(wsDir) : null;
   if (worktreeHead && worktreeHead !== baselineHead) {
-    try { await paseo.workspaces.ref(workspaceId).setMetadata({ [WORKSPACE_META_KEYS.LAST_HEAD]: worktreeHead }); }
-    catch (error) { onWarn(error); }
+    try {
+      await paseoHostGateway.setWorkspaceMetadataOrThrow(paseo, workspaceId, {
+        [WORKSPACE_META_KEYS.LAST_HEAD]: worktreeHead,
+      });
+    } catch (error) {
+      onWarn(error);
+    }
   }
 }
 
@@ -275,24 +289,11 @@ export async function readAgentSnapshotByRef(
   paseo: Paseo,
   agentId: string,
 ): Promise<Record<string, unknown> | null> {
-  const refFn = (paseo.agents as unknown as {
-    ref?: (id: string) => { refresh?: () => Promise<unknown>; get?: () => Promise<unknown> } | null | undefined;
-  })?.ref;
-  if (typeof refFn !== "function") return null;
-  try {
-    const ref = refFn.call(paseo.agents, agentId);
-    const reader = ref && typeof ref.refresh === "function"
-      ? ref.refresh
-      : ref && typeof ref.get === "function"
-        ? ref.get
-        : null;
-    if (!reader) return null;
-    const raw = await withTimeout(Promise.resolve(reader.call(ref)), 2_000, t("serverLaunch.agentLookupTimeout"));
-    if (!raw || typeof raw !== "object") return null;
-    return ("agent" in raw && raw.agent && typeof raw.agent === "object" ? raw.agent : raw) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
+  const snapshot = await paseoHostGateway.refreshAgentByRef(paseo, agentId, {
+    timeoutMs: 2_000,
+    timeoutMessage: t("serverLaunch.agentLookupTimeout"),
+  });
+  return snapshot ? snapshot.raw : null;
 }
 
 /** Lists all agents for an item (`ITEM_LABEL`), hydrating projectless launch agents omitted from `agents.list()`. */
@@ -360,115 +361,75 @@ export async function listItemAgents(
   return listed;
 }
 
-/** Unifies SQLite `launch_records` (indexed by `item_id`) with `links` (`space_task`) for a single item. */
+/**
+ * Projects real `execution_runs` for one item alongside its `entity_links(space_task)` workspace IDs.
+ * Never synthesizes fake `link-*` launch records.
+ */
 export async function buildItemLedgerProjection(
   itemId: string,
   listByItemId: (id: string) => Promise<LaunchRecord[]>,
   links: LinkStore,
   resolveStage: (record: LaunchRecord) => LaunchJournalStage,
-): Promise<{ revision: string; records: LaunchRecord[] }> {
+): Promise<ItemLedgerResult> {
   const [scanned, spaceTaskEdges] = await Promise.all([
     listByItemId(itemId),
     links.list({ relation: "space_task", toType: "task", toId: itemId }).catch(() => []),
   ]);
-  const journalRecords = scanned.map(record => ({ ...record, stage: resolveStage(record) }));
-  const coveredPairs = new Set<string>();
-  for (const record of journalRecords) {
-    if (record.workspaceId && record.itemId) coveredPairs.add(`${record.workspaceId}\0${record.itemId}`);
-  }
-  const synthetic: LaunchRecord[] = [];
-  for (const edge of spaceTaskEdges) {
-    const workspaceId = edge.fromId;
-    const taskId = edge.toId;
-    if (!workspaceId || !taskId) continue;
-    const pairKey = `${workspaceId}\0${taskId}`;
-    if (coveredPairs.has(pairKey)) continue;
-    coveredPairs.add(pairKey);
-    synthetic.push({
-      launchId: syntheticLinkLaunchId(workspaceId, taskId),
-      itemId: taskId,
-      stage: "started",
-      workspaceId,
-      agentId: null,
-      error: null,
-      at: edge.createdAt,
-      archivedAt: null,
-      bound: true,
-    });
-  }
-  const records = synthetic.length > 0
-    ? [...journalRecords, ...synthetic].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId))
-    : journalRecords;
-  const revision = createHash("sha256").update(JSON.stringify(records)).digest("hex").slice(0, 16);
-  return { revision, records };
+  const records = scanned
+    .map(record => ({ ...record, stage: resolveStage(record) }))
+    .sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
+
+  const linkedWorkspaceIds = [
+    ...new Set(spaceTaskEdges.map(edge => edge.fromId.trim()).filter(Boolean)),
+  ].sort();
+
+  const revision = createHash("sha256")
+    .update(JSON.stringify({ records, linkedWorkspaceIds }))
+    .digest("hex")
+    .slice(0, 16);
+  return { revision, records, linkedWorkspaceIds };
 }
 
-/** Unifies SQLite `launch_records` with `links` (`space_task`) into a sorted ledger with revision hash. */
+/**
+ * Projects all real `execution_runs` alongside a clean `linkedWorkspaceIdsByItem` map from
+ * `entity_links(space_task)`. Never synthesizes fake `link-*` launch records.
+ */
 export async function buildUnifiedLedgerProjection(
   scanRecords: () => Promise<LaunchRecord[]>,
   links: LinkStore,
   resolveStage: (record: LaunchRecord) => LaunchJournalStage,
-): Promise<{ revision: string; records: LaunchRecord[] }> {
+): Promise<UnifiedLedgerResult> {
   const [scanned, linkIndex] = await Promise.all([
     scanRecords(),
     links.snapshotIndex().catch(() => null),
   ]);
-  const journalRecords = scanned.map(record => ({ ...record, stage: resolveStage(record) }));
-  const coveredPairs = new Set<string>();
-  for (const record of journalRecords) {
-    if (record.workspaceId && record.itemId) coveredPairs.add(`${record.workspaceId}\0${record.itemId}`);
-  }
-  const synthetic: LaunchRecord[] = [];
-  const spaceTaskEdges = linkIndex?.edgesByRelation?.get("space_task");
-  if (spaceTaskEdges) {
-    for (const edge of spaceTaskEdges) {
-      const workspaceId = edge.fromId;
-      const taskId = edge.toId;
-      if (!workspaceId || !taskId) continue;
-      const pairKey = `${workspaceId}\0${taskId}`;
-      if (coveredPairs.has(pairKey)) continue;
-      coveredPairs.add(pairKey);
-      synthetic.push({
-        launchId: syntheticLinkLaunchId(workspaceId, taskId),
-        itemId: taskId,
-        stage: "started",
-        workspaceId,
-        agentId: null,
-        error: null,
-        at: edge.createdAt,
-        archivedAt: null,
-        bound: true,
-      });
-    }
-  } else if (linkIndex) {
-    for (const [workspaceId, taskIds] of linkIndex.tasksBySpace.entries()) {
-      for (const taskId of taskIds) {
-        if (!workspaceId || !taskId) continue;
-        const pairKey = `${workspaceId}\0${taskId}`;
-        if (coveredPairs.has(pairKey)) continue;
-        coveredPairs.add(pairKey);
-        synthetic.push({
-          launchId: syntheticLinkLaunchId(workspaceId, taskId),
-          itemId: taskId,
-          stage: "started",
-          workspaceId,
-          agentId: null,
-          error: null,
-          at: "",
-          archivedAt: null,
-          bound: true,
-        });
+  const records = scanned
+    .map(record => ({ ...record, stage: resolveStage(record) }))
+    .sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
+
+  const linkedWorkspaceIdsByItem: Record<string, string[]> = {};
+  if (linkIndex) {
+    const taskIds = [...linkIndex.spacesByTask.keys()].sort();
+    for (const taskId of taskIds) {
+      const wsIds = [...new Set((linkIndex.spacesByTask.get(taskId) ?? []).map(id => id.trim()).filter(Boolean))].sort();
+      if (wsIds.length > 0) {
+        linkedWorkspaceIdsByItem[taskId] = wsIds;
       }
     }
   }
-  const records = synthetic.length > 0
-    ? [...journalRecords, ...synthetic].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId))
-    : journalRecords;
-  const revision = createHash("sha256").update(JSON.stringify(records)).digest("hex").slice(0, 16);
-  return { revision, records };
+
+  const revision = createHash("sha256")
+    .update(JSON.stringify({ records, linkedWorkspaceIdsByItem }))
+    .digest("hex")
+    .slice(0, 16);
+  return { revision, records, linkedWorkspaceIdsByItem };
 }
 
-/** Unbounded ownership inspection for one `workspaceId` across SQLite `launch_records`, `spaces`, and `links`. */
+/**
+ * Unbounded ownership inspection for one `workspaceId` across `execution_runs`, `workspaces`, and
+ * `entity_links(space_task)`. Returns only real `execution_runs` in `records` (never synthetic `link-*` rows)
+ * while exposing all linked tasks via `linkedTaskIds` and preserving external-workspace archive safety.
+ */
 export async function inspectWorkspaceOwnershipProjection(
   workspaceId: string,
   listByWorkspaceId: (wsId: string) => Promise<LaunchRecord[]>,
@@ -482,29 +443,13 @@ export async function inspectWorkspaceOwnershipProjection(
     links.list({ relation: "space_task", fromType: "space", fromId: wsId }).catch(() => []),
     spaces.read().catch(() => ({ version: 1 as const, entries: {} as Record<string, SpaceEntry>, log: [] })),
   ]);
-  const matchingJournals = matchingRaw.map(record => ({ ...record, stage: resolveStage(record) }));
+  const records = matchingRaw.map(record => ({ ...record, stage: resolveStage(record) }));
   const spaceEntry = Object.values(spacesFile.entries).find(entry => entry.workspaceId === wsId) ?? null;
-  const hasManagedJournal = matchingJournals.some(r => r.bound !== true);
+  const hasManagedJournal = records.some(r => r.bound !== true);
   const isPluginManaged = hasManagedJournal || Boolean(spaceEntry);
-  const coveredTaskIds = new Set(matchingJournals.map(r => r.itemId).filter((id): id is string => Boolean(id)));
-  const synthetic: LaunchRecord[] = [];
-  for (const edge of spaceTaskEdges) {
-    if (!edge.toId || coveredTaskIds.has(edge.toId)) continue;
-    coveredTaskIds.add(edge.toId);
-    synthetic.push({
-      launchId: syntheticLinkLaunchId(wsId, edge.toId),
-      itemId: edge.toId,
-      stage: "started",
-      workspaceId: wsId,
-      agentId: null,
-      error: null,
-      at: edge.createdAt,
-      archivedAt: null,
-      bound: !isPluginManaged,
-    });
-  }
-  const records = [...matchingJournals, ...synthetic];
-  const hasBoundRecord = records.some(r => r.bound === true);
+  const hasBoundRecord =
+    records.some(r => r.bound === true)
+    || (!isPluginManaged && spaceTaskEdges.length > 0);
   const linkedTaskIds = [...new Set([
     ...records.map(r => r.itemId).filter((id): id is string => Boolean(id)),
     ...spaceTaskEdges.map(e => e.toId).filter((id): id is string => Boolean(id)),
@@ -512,7 +457,7 @@ export async function inspectWorkspaceOwnershipProjection(
   return { workspaceId: wsId, records, hasBoundRecord, hasManagedJournal, isPluginManaged, spaceEntry, linkedTaskIds };
 }
 
-/** Resolves all active (non-deleted) notes linked to a workspace via SQLite `launch_records` + `links`. */
+/** Resolves all active (non-deleted) notes linked to a workspace via `execution_runs` + `entity_links(space_task)`. */
 export async function loadNotesForWorkspaceProjection(
   workspaceId: string,
   listByWorkspaceId: (wsId: string) => Promise<LaunchRecord[]>,

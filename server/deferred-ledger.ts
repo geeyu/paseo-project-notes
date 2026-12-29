@@ -1,8 +1,13 @@
-import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import { atomicWriteFile, statKey } from "./atomic-io";
-import { withFileLock } from "./file-lock";
+import { existsSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { contentKey, messageIdKey, type Consent } from "../shared/send-plan";
+import {
+  enqueueUnifiedDbWrite,
+  openUnifiedDb,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "./unified-db";
 
 export type DeferredState = "queued" | "held" | "sending" | "sent" | "maybe-sent" | "canceled" | "discarded" | "expired";
 
@@ -93,7 +98,7 @@ export interface SendCapabilitiesLike {
 export type DeferredGuard = Readonly<Record<string, string | null>>;
 
 export interface DeferredSendOptions {
-  /** The ledger file, e.g. `$PASEO_HOME/plugin-data/<plugin id>/deferred-send.json`. */
+  /** Logical ledger location (used to derive SQLite root & `ledger_key`), e.g. `$PASEO_HOME/plugin-data/<plugin id>/deferred-send.json`. */
   file: string;
   /** Per-agent locks shared by every plugin's ledger; defaults to `.deferred-send-locks` beside the plugin folders. */
   lockDirectory?: string;
@@ -213,7 +218,6 @@ export const MAX_DEFERRED_TEXT = 200_000;
 export const MAX_KEY = 120;
 export const MAX_PRIOR_IDS = 5;
 const MAX_RECEIPTS = 500;
-const MAX_ASIDE = 3;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_GUARD = 8;
 
@@ -234,16 +238,6 @@ export function guardOf(value: unknown): Record<string, string | null> | null {
   return guard;
 }
 
-/** Whether a process with this id still exists (one owned by another user counts). */
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 function isMessage(value: unknown): value is DeferredMessage {
   const entry = value as Partial<DeferredMessage> | null;
   return !!entry && typeof entry.messageId === "string" && typeof entry.agentId === "string" && typeof entry.text === "string" && typeof entry.createdAt === "number";
@@ -259,10 +253,8 @@ function isOwnSend(value: unknown): value is OwnSend {
   return !!entry && typeof entry.agentId === "string" && typeof entry.messageId === "string" && typeof entry.recordedAt === "number";
 }
 
-export function normalizeStore(value: unknown): DeferredStore {
-  const raw = value as { version?: unknown; messages?: unknown; receipts?: unknown; sends?: unknown } | null;
-  if (!raw || raw.version !== 1 || !Array.isArray(raw.messages) || !Array.isArray(raw.receipts)) throw new Error("unrecognized queue file");
-  const messages = raw.messages.filter(isMessage).map((entry): DeferredMessage => ({
+export function normalizeMessage(entry: DeferredMessage): DeferredMessage {
+  return {
     messageId: entry.messageId,
     agentId: entry.agentId,
     key: keyOf(entry.messageId, entry.text, typeof entry.key === "string" ? entry.key : null),
@@ -286,25 +278,41 @@ export function normalizeStore(value: unknown): DeferredStore {
     guard: guardOf(entry.guard),
     ...(typeof entry.notBefore === "number" && Number.isFinite(entry.notBefore) ? { notBefore: entry.notBefore } : {}),
     ...(entry.hostQueued === true ? { hostQueued: true } : {}),
-  }));
-  const receipts = raw.receipts.filter(isReceipt).map((entry): DeferredReceipt => ({
+  };
+}
+
+export function normalizeReceipt(entry: DeferredReceipt): DeferredReceipt {
+  return {
     ...entry,
     key: typeof entry.key === "string" ? entry.key : messageIdKey(entry.messageId) ?? "",
     group: typeof entry.group === "string" ? groupOf(entry.group) : null,
     source: typeof entry.source === "string" ? entry.source : "",
     preview: typeof entry.preview === "string" ? entry.preview : "",
     note: typeof entry.note === "string" ? entry.note : "",
-  }));
+  };
+}
+
+export function normalizeStore(value: unknown): DeferredStore {
+  const raw = value as { version?: unknown; messages?: unknown; receipts?: unknown; sends?: unknown } | null;
+  if (!raw || raw.version !== 1 || !Array.isArray(raw.messages) || !Array.isArray(raw.receipts)) throw new Error("unrecognized queue file");
+  const messages = raw.messages.filter(isMessage).map(normalizeMessage);
+  const receipts = raw.receipts.filter(isReceipt).map(normalizeReceipt);
   return { version: 1, messages, receipts, sends: Array.isArray(raw.sends) ? raw.sends.filter(isOwnSend) : [] };
 }
 
+function messageRowState(message: DeferredMessage): "held" | "sending" | "queued" {
+  if (message.held) return "held";
+  if (message.sendingAt !== null) return "sending";
+  return "queued";
+}
+
 /**
- * Serialized, atomic JSON ledger persistence backed by `atomicWriteFile` (with corrupt-file quarantine and orphan temp pruning).
+ * SQLite WAL v2 primary ledger backed by normalized `deferred_messages`, `deferred_receipts`, and `deferred_own_sends`
+ * tables in `openUnifiedDb(dirname(file))`. Zero JSON mirror files and zero `.lock` files.
  */
 export class DeferredLedger {
-  private chain: Promise<unknown> = Promise.resolve();
-  private pruning: Promise<void> | null = null;
-  private cached: { key: string; store: DeferredStore } | null = null;
+  private readonly rootDir: string;
+  readonly ledgerKey: string;
   hasMessages: boolean | null = null;
 
   constructor(
@@ -312,103 +320,141 @@ export class DeferredLedger {
     private readonly now: () => number,
     private readonly log: (message: string, detail?: unknown) => void,
     private readonly tooManyMessage: () => string,
-  ) {}
+  ) {
+    this.rootDir = dirname(this.file);
+    const base = basename(this.file);
+    this.ledgerKey = base === "deferred-send.json" ? "default" : base;
+  }
+
+  private get dbPath(): string {
+    return unifiedDbPath(this.rootDir);
+  }
+
+  private readFromDb(db: DatabaseSync): DeferredStore {
+    const messageRows = db
+      .prepare("SELECT payload_json FROM deferred_messages WHERE ledger_key = ? ORDER BY rowid ASC")
+      .all(this.ledgerKey) as Array<{ payload_json: string }>;
+    const receiptRows = db
+      .prepare("SELECT payload_json FROM deferred_receipts WHERE ledger_key = ? ORDER BY seq ASC")
+      .all(this.ledgerKey) as Array<{ payload_json: string }>;
+    const sendRows = db
+      .prepare("SELECT agent_id, message_id, recorded_at FROM deferred_own_sends WHERE ledger_key = ? ORDER BY recorded_at ASC")
+      .all(this.ledgerKey) as Array<{ agent_id: string; message_id: string; recorded_at: number }>;
+
+    const messages: DeferredMessage[] = [];
+    for (const row of messageRows) {
+      try {
+        const parsed: unknown = JSON.parse(row.payload_json);
+        if (isMessage(parsed)) messages.push(normalizeMessage(parsed));
+      } catch (error) {
+        this.log("skipping unreadable deferred_messages row", error instanceof Error ? error.name : "unreadable");
+      }
+    }
+    const receipts: DeferredReceipt[] = [];
+    for (const row of receiptRows) {
+      try {
+        const parsed: unknown = JSON.parse(row.payload_json);
+        if (isReceipt(parsed)) receipts.push(normalizeReceipt(parsed));
+      } catch (error) {
+        this.log("skipping unreadable deferred_receipts row", error instanceof Error ? error.name : "unreadable");
+      }
+    }
+    const sends: OwnSend[] = sendRows.map((row) => ({
+      agentId: row.agent_id,
+      messageId: row.message_id,
+      recordedAt: row.recorded_at,
+    }));
+    this.hasMessages = messages.length > 0;
+    return { version: 1, messages, receipts, sends };
+  }
+
+  private writeToDb(db: DatabaseSync, store: DeferredStore): void {
+    db.prepare("DELETE FROM deferred_messages WHERE ledger_key = ?").run(this.ledgerKey);
+    if (store.messages.length > 0) {
+      const insertMsg = db.prepare(
+        `INSERT OR REPLACE INTO deferred_messages
+           (ledger_key, message_id, agent_id, msg_key, group_key, state, not_before, created_at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const message of store.messages) {
+        insertMsg.run(
+          this.ledgerKey,
+          message.messageId,
+          message.agentId,
+          message.key,
+          message.group ?? null,
+          messageRowState(message),
+          typeof message.notBefore === "number" && Number.isFinite(message.notBefore) ? Math.trunc(message.notBefore) : null,
+          Math.trunc(message.createdAt),
+          JSON.stringify(message),
+        );
+      }
+    }
+
+    db.prepare("DELETE FROM deferred_receipts WHERE ledger_key = ?").run(this.ledgerKey);
+    if (store.receipts.length > 0) {
+      const insertReceipt = db.prepare(
+        `INSERT INTO deferred_receipts
+           (ledger_key, message_id, agent_id, msg_key, group_key, state, at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const receipt of store.receipts) {
+        insertReceipt.run(
+          this.ledgerKey,
+          receipt.messageId,
+          receipt.agentId,
+          receipt.key,
+          receipt.group ?? null,
+          receipt.state,
+          Math.trunc(receipt.at),
+          JSON.stringify(receipt),
+        );
+      }
+    }
+
+    db.prepare("DELETE FROM deferred_own_sends WHERE ledger_key = ?").run(this.ledgerKey);
+    if (store.sends.length > 0) {
+      const insertSend = db.prepare(
+        `INSERT OR REPLACE INTO deferred_own_sends
+           (ledger_key, agent_id, message_id, recorded_at)
+         VALUES (?, ?, ?, ?)`,
+      );
+      for (const send of store.sends) {
+        insertSend.run(
+          this.ledgerKey,
+          send.agentId,
+          send.messageId,
+          Math.trunc(send.recordedAt),
+        );
+      }
+    }
+    this.hasMessages = store.messages.length > 0;
+  }
 
   async read(): Promise<DeferredStore> {
-    return this.readInternal(false);
-  }
-
-  private cloneStore(store: DeferredStore): DeferredStore {
-    if (store.messages.length === 0 && store.receipts.length === 0 && store.sends.length === 0) {
-      return empty();
-    }
-    return structuredClone(store);
-  }
-
-  private async readInternal(quarantineCorrupt: boolean, owned?: () => Promise<void>): Promise<DeferredStore> {
-    await (this.pruning ??= this.prune());
-    let fileKey: string | null = null;
-    try {
-      const info = await stat(this.file, { bigint: true });
-      fileKey = statKey(info);
-      if (this.cached && this.cached.key === fileKey) {
-        this.hasMessages = this.cached.store.messages.length > 0;
-        return this.cloneStore(this.cached.store);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      this.cached = null;
+    if (!existsSync(this.dbPath)) {
       this.hasMessages = false;
       return empty();
     }
-    let text: string;
-    try {
-      text = await readFile(this.file, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      this.cached = null;
-      this.hasMessages = false;
-      return empty();
-    }
-    try {
-      const store = normalizeStore(JSON.parse(text));
-      this.hasMessages = store.messages.length > 0;
-      if (fileKey) this.cached = { key: fileKey, store };
-      return this.cloneStore(store);
-    } catch (error) {
-      this.cached = null;
-      // Never perform a destructive rename on the lock-free read path; quarantine only while holding the write lock.
-      if (quarantineCorrupt) {
-        await owned?.();
-        const aside = `${this.file}.corrupt-${this.now()}`;
-        await rename(this.file, aside).catch(() => undefined);
-        this.log(`unreadable queue moved to ${aside}`, error instanceof Error ? error.name : "unreadable");
-      } else {
-        this.log("unreadable queue encountered on read; deferring recovery to locked write path", error instanceof Error ? error.name : "unreadable");
-      }
-      this.hasMessages = false;
-      return empty();
-    }
+    const db = openUnifiedDb(this.rootDir);
+    return this.readFromDb(db);
   }
 
   change<T>(update: (store: DeferredStore) => T): Promise<T> {
-    const run = this.chain.then(async () => {
-      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
-      return withFileLock(`${this.file}.lock`, async (owned) => {
-        const store = await this.readInternal(true, owned);
+    return enqueueUnifiedDbWrite(this.dbPath, async () => {
+      const db = openUnifiedDb(this.rootDir);
+      return withUnifiedTx(db, () => {
+        const store = this.readFromDb(db);
         const result = update(store);
-        const cutoff = this.now() - RECEIPT_MS;
+        const now = this.now();
+        const cutoff = now - RECEIPT_MS;
         store.receipts = store.receipts.filter((entry) => entry.at >= cutoff).slice(-MAX_RECEIPTS);
-        store.sends = store.sends.filter((entry) => entry.recordedAt >= this.now() - DAY).slice(-MAX_RECEIPTS);
-        const text = `${JSON.stringify(store)}\n`;
-        if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw new Error(this.tooManyMessage());
-        await atomicWriteFile(this.file, text, { mode: 0o600, dirMode: 0o700, beforeRename: owned });
-        const writtenInfo = await stat(this.file, { bigint: true }).catch(() => null);
-        this.cached = writtenInfo ? { key: statKey(writtenInfo), store: this.cloneStore(store) } : null;
-        this.hasMessages = store.messages.length > 0;
+        store.sends = store.sends.filter((entry) => entry.recordedAt >= now - DAY).slice(-MAX_RECEIPTS);
+        const serializedBytes = Buffer.byteLength(JSON.stringify(store));
+        if (serializedBytes > MAX_FILE_BYTES) throw new Error(this.tooManyMessage());
+        this.writeToDb(db, store);
         return result;
       });
     });
-    this.chain = run.catch(() => undefined);
-    return run;
-  }
-
-  /** Clean up leftover temp files from crashed processes and old corrupt copies. Runs once before the first read. */
-  private async prune(): Promise<void> {
-    const directory = dirname(this.file), base = basename(this.file);
-    const names = await readdir(directory).catch(() => [] as string[]);
-    const asides = names.filter((name) => name.startsWith(`${base}.corrupt-`))
-      .map((name) => ({ name, at: Number(name.slice(`${base}.corrupt-`.length)) }))
-      .sort((a, b) => b.at - a.at);
-    for (const [index, aside] of asides.entries()) {
-      if (index >= MAX_ASIDE || !(this.now() - aside.at < RECEIPT_MS)) await rm(join(directory, aside.name), { force: true }).catch(() => undefined);
-    }
-    for (const name of names) {
-      if (!name.startsWith(`${base}.`) || !name.endsWith(".tmp")) continue;
-      // Matches both legacy `.<pid>.<uuid>.tmp` and `atomicWriteFile`'s `.<pid>-<uuid>.tmp`.
-      const pid = Number(/^(\d+)[.-]/.exec(name.slice(base.length + 1))?.[1]);
-      if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || processAlive(pid)) continue;
-      await rm(join(directory, name), { force: true }).catch(() => undefined);
-    }
   }
 }

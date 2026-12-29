@@ -1,37 +1,18 @@
 import type { usePaseo } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useState, type MutableRefObject } from "react";
 import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
-import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
-import {
-  addComment,
-  deleteComment,
-  markCommentsSent,
-  runDesignGate,
-  updateComment,
-  type ArtboardView,
-  type DesignView,
-  type RunDesignGateOutput,
-} from "../../shared/canvas/rpc";
+import { newDesignPrompt } from "../../shared/canvas/prompts";
+import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import type { RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 import { openExternalLink } from "../open-url";
-import type { ConfirmKind } from "./mobile-dialogs";
 import { describeError, type CallRpc } from "./types";
-import {
-  approveAndHandoffDesign,
-  discardRevisionRpc,
-  publishDesignRpc,
-  reopenDesignDecision,
-  resolveDecisionRpc as resolveDecisionRequest,
-  sendAgentQueued,
-  sendStarterDraftRequest,
-  startDesignImplementation,
-  startRevisionRpc,
-  syncDesignToDev,
-  undoDesignReconcile,
-} from "./use-design-workflow";
+import { useDesignController } from "./use-design-controller";
+import type { DesignSessionResult } from "./use-design-session";
+import { sendAgentQueued } from "./use-design-workflow";
 
 export interface UseMobileCanvasActionsOptions {
+  hostId?: string;
   callRpc: CallRpc;
   paseo: ReturnType<typeof usePaseo>;
   toast: { show(message: string, options?: { variant?: "success" | "warning" | "error" | "info" }): void; error(message: string): void };
@@ -39,14 +20,13 @@ export interface UseMobileCanvasActionsOptions {
   workspaceId: string;
   activeSlug: string | null;
   activeSlugRef: MutableRefObject<string | null>;
+  session: DesignSessionResult;
   current: DesignView | null;
+  isReadOnly: boolean;
   activeBoard: ArtboardView | null;
   pendingComments: readonly Comment[];
   agentId: string | null;
   sendDisabledReason: string | null;
-  setView: Dispatch<SetStateAction<{ slug: string; view: DesignView } | null>>;
-  refresh(): Promise<void>;
-  loadDesign(slug: string, options?: { force?: boolean }): Promise<void>;
   postCommand(artboard: ArtboardView, command: RuntimeCommand): void;
   openAgent?(agentId: string): void;
   onClose?(): void;
@@ -55,10 +35,12 @@ export interface UseMobileCanvasActionsOptions {
 }
 
 /**
- * Coordinates all mobile canvas RPC mutations (quality gate, share publishing, comment CRUD,
- * pending-comment agent handoff, workflow approval/revisions/sync, and empty-state starter send).
+ * Mobile canvas action adapter built on the unified `useDesignController`.
+ * Delegates all domain/workflow/comment RPC mutations to `useDesignController` and owns only
+ * mobile-specific transient sheets/dialogs (draft pin, open comment sheet, comments sheet, gate modal, starter brief).
  */
 export function useMobileCanvasActions({
+  hostId,
   callRpc,
   paseo,
   toast,
@@ -66,27 +48,44 @@ export function useMobileCanvasActions({
   workspaceId,
   activeSlug,
   activeSlugRef,
+  session,
   current,
+  isReadOnly,
   activeBoard,
   pendingComments,
   agentId,
   sendDisabledReason,
-  setView,
-  refresh,
-  loadDesign,
   postCommand,
   openAgent,
   onClose,
   onStartImplementation,
   t,
 }: UseMobileCanvasActionsOptions) {
-  const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
-  const [confirmBusy, setConfirmBusy] = useState(false);
-  const [confirmError, setConfirmError] = useState<string | null>(null);
-  const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const [publishing, setPublishing] = useState(false);
-  const [published, setPublished] = useState<{ slug: string; url: string; compareUrl: string | null; pdfUrl: string | null } | null>(null);
-  const [publishError, setPublishError] = useState<string | null>(null);
+  const controller = useDesignController({
+    hostId,
+    workspaceId,
+    slug: activeSlug,
+    callRpc,
+    paseo,
+    t,
+    session,
+    sourceView: current,
+    isReadOnly,
+    agentId,
+    sendDisabledReason,
+    toast,
+    notify,
+    onStartImplementation,
+    openAgent,
+    onClose,
+  });
+
+  const [publishedBanner, setPublishedBanner] = useState<{
+    slug: string;
+    url: string;
+    compareUrl: string | null;
+    pdfUrl: string | null;
+  } | null>(null);
   const [brief, setBrief] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -100,33 +99,18 @@ export function useMobileCanvasActions({
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [sendingComments, setSendingComments] = useState(false);
   const [commentsError, setCommentsError] = useState<string | null>(null);
-  const [gateBusy, setGateBusy] = useState(false);
-  const [gateResult, setGateResult] = useState<RunDesignGateOutput | null>(null);
   const [gateOpen, setGateOpen] = useState(false);
 
-  const workflow = current?.workflow;
-  const devAgents = current?.devAgents ?? [];
-
-  // Reset transient dialogs, publish banner, draft and gate report when switching designs.
+  // Reset transient dialogs, publish banner, draft and gate sheet when switching designs.
   useEffect(() => {
-    setPublished(null);
-    setPublishError(null);
+    setPublishedBanner(null);
     setDraft(null);
     setOpenComment(null);
     setCommentError(null);
     setCommentsOpen(false);
     setCommentsError(null);
-    setConfirm(null);
-    setConfirmError(null);
-    setGateResult(null);
     setGateOpen(false);
   }, [activeSlug]);
-
-  function applyWorkflow(slug: string, next: DesignView["workflow"]): void {
-    setView((previous) =>
-      previous && previous.slug === slug ? { ...previous, view: { ...previous.view, workflow: next } } : previous,
-    );
-  }
 
   async function copyLink(url: string) {
     try {
@@ -146,53 +130,28 @@ export function useMobileCanvasActions({
   }
 
   async function runMobileGate(attachReport = false) {
-    if (!activeSlug || gateBusy || !current?.manifest) return;
+    if (!activeSlug || controller.gateBusy || !current?.manifest) return;
     const slug = activeSlug;
-    setGateBusy(true);
-    try {
-      const result = (await callRpc(runDesignGate, {
-        workspaceId,
-        slug,
-        includeExternalUiGate: true,
-        attachReport,
-      })) as RunDesignGateOutput;
-      if (activeSlugRef.current !== slug) return;
-      setGateResult(result);
-      if (attachReport && result.reportId) {
-        await loadDesign(slug, { force: true });
-        const attachedMsg = t("gateReportAttached");
-        toast.show(attachedMsg, { variant: "success" });
-        notify("success", attachedMsg);
-      } else {
-        toast.show(result.summary || t("gateCleanSummary"), { variant: result.passed ? "success" : "warning" });
-        if (!result.passed || result.issues.length > 0) setGateOpen(true);
-      }
-    } catch (failure) {
-      if (activeSlugRef.current === slug) toast.error(describeError(failure));
-    } finally {
-      setGateBusy(false);
+    const result = await controller.runGate(attachReport);
+    if (!result || activeSlugRef.current !== slug) return;
+    if (!attachReport || !result.reportId) {
+      toast.show(result.summary || t("gateCleanSummary"), { variant: result.passed ? "success" : "warning" });
+      if (!result.passed || result.issues.length > 0) setGateOpen(true);
     }
   }
 
   async function publishTarget(preferDemo: boolean) {
-    if (!activeSlug || publishing || !current?.manifest) return;
+    if (!activeSlug || controller.publishing || !current?.manifest) return;
     const wanted = activeSlug;
-    const wantedTitle = current.manifest.title;
-    setPublishing(true);
-    setPublishError(null);
-    try {
-      const report = await publishDesignRpc(callRpc, { workspaceId, slug: wanted, title: wantedTitle });
-      const target = preferDemo ? (report.demoUrl ?? report.url) : report.url;
-      setPublished({ slug: wanted, url: target, compareUrl: report.compareUrl ?? null, pdfUrl: report.pdfUrl ?? null });
-      await copyLink(target);
-    } catch (failure) {
-      const message = describeError(failure);
-      const text = /not found|unavailable/i.test(message) ? t("hubUnavailable") : t("publishFailed", { error: message });
-      setPublishError(text);
-      toast.error(text);
-    } finally {
-      setPublishing(false);
-    }
+    const report = await controller.publish({ preferDemo });
+    if (!report || activeSlugRef.current !== wanted) return;
+    const target = preferDemo ? (report.demoUrl ?? report.url) : report.url;
+    setPublishedBanner({
+      slug: wanted,
+      url: target,
+      compareUrl: report.compareUrl ?? null,
+      pdfUrl: report.pdfUrl ?? null,
+    });
   }
 
   async function submitDraft() {
@@ -204,15 +163,10 @@ export function useMobileCanvasActions({
     setSavingDraft(true);
     setDraftError(null);
     try {
-      const { comment } = await callRpc(addComment, { workspaceId, slug, body, anchor: pending.anchor });
+      await controller.addCommentInPlace(body, pending.anchor);
       if (activeSlugRef.current !== slug) return;
       setDraft(null);
       if (activeBoard) postCommand(activeBoard, { type: "clear-selection" });
-      setView((previous) =>
-        previous && previous.slug === slug
-          ? { ...previous, view: { ...previous.view, comments: [...previous.view.comments, comment] } }
-          : previous,
-      );
     } catch (failure) {
       if (activeSlugRef.current === slug) setDraftError(describeError(failure));
     } finally {
@@ -242,20 +196,9 @@ export function useMobileCanvasActions({
     setCommentBusy(true);
     setCommentError(null);
     try {
-      const { comment } = await callRpc(updateComment, { workspaceId, slug, id, ...patch });
+      const updated = await controller.updateCommentInPlace(id, patch);
       if (activeSlugRef.current !== slug) return false;
-      setView((previous) =>
-        previous && previous.slug === slug
-          ? {
-              ...previous,
-              view: {
-                ...previous.view,
-                comments: previous.view.comments.map((item) => (item.id === comment.id ? comment : item)),
-              },
-            }
-          : previous,
-      );
-      setOpenComment(comment);
+      setOpenComment(updated);
       return true;
     } catch (failure) {
       if (activeSlugRef.current === slug) setCommentError(t("actionFailed", { error: describeError(failure) }));
@@ -271,13 +214,8 @@ export function useMobileCanvasActions({
     setCommentBusy(true);
     setCommentError(null);
     try {
-      await callRpc(deleteComment, { workspaceId, slug, id });
+      await controller.deleteCommentInPlace(id);
       if (activeSlugRef.current !== slug) return;
-      setView((previous) =>
-        previous && previous.slug === slug
-          ? { ...previous, view: { ...previous.view, comments: previous.view.comments.filter((item) => item.id !== id) } }
-          : previous,
-      );
       setOpenComment(null);
     } catch (failure) {
       if (activeSlugRef.current === slug) setCommentError(t("actionFailed", { error: describeError(failure) }));
@@ -299,26 +237,10 @@ export function useMobileCanvasActions({
     setSendingComments(true);
     setCommentsError(null);
     try {
-      await sendAgentQueued(paseo, agentId, commentsPrompt(slug, current.manifest, batch, current.directory));
-      const sentIds = batch.map((comment) => comment.id);
-      await callRpc(markCommentsSent, { workspaceId, slug, ids: sentIds });
-      if (activeSlugRef.current !== slug) return;
-      const sentSet = new Set(sentIds);
-      setView((previous) =>
-        previous && previous.slug === slug
-          ? {
-              ...previous,
-              view: {
-                ...previous.view,
-                comments: previous.view.comments.map((comment) =>
-                  sentSet.has(comment.id) ? { ...comment, status: "sent" as const } : comment,
-                ),
-              },
-            }
-          : previous,
-      );
+      const res = await controller.sendPendingComments(batch);
+      if (!res || activeSlugRef.current !== slug) return;
       setCommentsOpen(false);
-      const message = t("sent", { count: batch.length });
+      const message = t("sent", { count: res.sentCount });
       toast.show(message, { variant: "success" });
       notify("success", message);
     } catch (failure) {
@@ -332,236 +254,81 @@ export function useMobileCanvasActions({
     }
   }
 
-  async function resolveDecisionRpc(decisionId: string, chosenOptionId: string | null): Promise<void> {
-    if (!activeSlug || !workflow) return;
-    const workflowNext = await resolveDecisionRequest(callRpc, { workspaceId, slug: activeSlug, decisionId, chosenOptionId });
-    applyWorkflow(activeSlug, workflowNext);
-  }
+  const resolveDecisionRpc = useCallback(
+    async (decisionId: string, chosenOptionId: string | null): Promise<void> => {
+      await controller.resolveDecision(decisionId, chosenOptionId);
+    },
+    [controller.resolveDecision],
+  );
 
-  async function reopenDecision(decisionId: string): Promise<void> {
-    if (!activeSlug || actionBusy) return;
-    setActionBusy(`reopen:${decisionId}`);
-    try {
-      await reopenDesignDecision(callRpc, workspaceId, activeSlug, decisionId);
-      await refresh();
-    } catch (failure) {
-      const message = t("actionFailed", { error: describeError(failure) });
-      toast.error(message);
-      notify("error", message);
-    } finally {
-      setActionBusy(null);
-    }
-  }
+  const reopenDecision = useCallback(
+    async (decisionId: string): Promise<void> => {
+      await controller.reopenDecision(decisionId);
+    },
+    [controller.reopenDecision],
+  );
 
-  async function undoReconcile(): Promise<void> {
-    if (!activeSlug || actionBusy) return;
-    setActionBusy("undo-reconcile");
-    try {
-      const res = await undoDesignReconcile(callRpc, workspaceId, activeSlug);
-      await refresh();
-      toast.show(t("overviewUndoSuccess", { state: res.restoredState }), { variant: "success" });
-    } catch (failure) {
-      const message = t("actionFailed", { error: describeError(failure) });
-      toast.error(message);
-      notify("error", message);
-    } finally {
-      setActionBusy(null);
-    }
-  }
-
-  async function runApprove(acceptRecommended: boolean): Promise<void> {
-    if (!activeSlug || !workflow || confirmBusy) return;
-    setConfirmBusy(true);
-    setConfirmError(null);
-    try {
-      const outcome = await approveAndHandoffDesign({
-        callRpc,
-        paseo,
-        workspaceId,
-        slug: activeSlug,
-        title: current?.manifest?.title ?? activeSlug,
-        acceptRecommended,
-        agentId,
-        onApproved(result) {
-          applyWorkflow(activeSlug, result.workflow);
-          setConfirm(null);
-          const message = t("approvedToast", { version: result.baseline.version });
-          toast.show(message, { variant: "success" });
-          notify("success", message);
-        },
-        onStartImplementation,
-      });
-      if (outcome.handoffVia) {
-        const sentMsg = t("implementationChatStartedToast");
-        toast.show(sentMsg, { variant: "success" });
-        notify("success", sentMsg);
-        if (outcome.handoffVia === "chat") {
-          if (onClose) onClose();
-          else if (openAgent && agentId) openAgent(agentId);
-        }
-      }
-    } catch (failure) {
-      const message = describeError(failure);
-      setConfirmError(message);
-      toast.error(t("actionFailed", { error: message }));
-      notify("error", t("actionFailed", { error: message }));
-    } finally {
-      setConfirmBusy(false);
-    }
-  }
-
-  async function runStartRevision(): Promise<void> {
-    if (!activeSlug || actionBusy) return;
-    setActionBusy("revision");
-    try {
-      const next = await startRevisionRpc(callRpc, { workspaceId, slug: activeSlug });
-      applyWorkflow(activeSlug, next);
-      const message = t("revisionStartedToast", { version: next.workingVersion });
-      toast.show(message, { variant: "success" });
-      notify("success", message);
-    } catch (failure) {
-      const message = t("actionFailed", { error: describeError(failure) });
-      toast.error(message);
-      notify("error", message);
-    } finally {
-      setActionBusy(null);
-    }
-  }
-
-  async function runDiscardRevision(): Promise<void> {
-    if (!activeSlug || !workflow || confirmBusy) return;
-    setConfirmBusy(true);
-    setConfirmError(null);
-    try {
-      const next = await discardRevisionRpc(callRpc, { workspaceId, slug: activeSlug });
-      applyWorkflow(activeSlug, next);
-      setConfirm(null);
-      const message = t("discardedToast");
-      toast.show(message, { variant: "success" });
-      notify("success", message);
-    } catch (failure) {
-      const message = describeError(failure);
-      setConfirmError(message);
-      const full = t("actionFailed", { error: message });
-      toast.error(full);
-      notify("error", full);
-    } finally {
-      setConfirmBusy(false);
-    }
-  }
-
-  async function runSyncToDev(): Promise<void> {
-    if (!activeSlug || !workflow || confirmBusy) return;
-    const baselineVersion = workflow.activeBaseline;
-    if (!baselineVersion) return;
-    setConfirmBusy(true);
-    setConfirmError(null);
-    try {
-      const result = await syncDesignToDev({ callRpc, workspaceId, slug: activeSlug, baselineVersion, agentId });
-      setView((previous) =>
-        previous && previous.slug === activeSlug
-          ? {
-              ...previous,
-              view: {
-                ...previous.view,
-                workflow: result.workflow,
-                devAgents: previous.view.devAgents.map((agent) =>
-                  agent.agentId === result.syncedAgentId ? { ...agent, syncedVersion: baselineVersion } : agent,
-                ),
-              },
-            }
-          : previous,
-      );
-      setConfirm(null);
-      const message = t("syncedToast");
-      toast.show(message, { variant: "success" });
-      notify("success", message);
-      if (onClose) onClose();
-    } catch (failure) {
-      const message = describeError(failure);
-      setConfirmError(message);
-      const full = t("actionFailed", { error: message });
-      toast.error(full);
-      notify("error", full);
-    } finally {
-      setConfirmBusy(false);
-    }
-  }
-
-  async function runAskAgentDraft(): Promise<void> {
-    if (!activeSlug || !current?.manifest || actionBusy) return;
-    if (!agentId || sendDisabledReason) {
-      toast.show(t("starterNoAgent"), { variant: "warning" });
-      notify("warning", t("starterNoAgent"));
-      return;
-    }
-    setActionBusy("draft");
-    try {
-      await sendStarterDraftRequest({ paseo, agentId, title: current.manifest.title, slug: activeSlug });
-      toast.show(t("starterDraftSent"), { variant: "success" });
-      notify("success", t("starterDraftSent"));
-    } catch (failure) {
-      const message = t("starterDraftFailed", { error: describeError(failure) });
-      toast.show(message, { variant: "error" });
-      notify("error", message);
-    } finally {
-      setActionBusy(null);
-    }
-  }
-
-  async function runStartImplementation(): Promise<void> {
-    if (!activeSlug || !current?.manifest || actionBusy) return;
-    if (!onStartImplementation) {
-      toast.error(t("startImplementationUnavailable"));
-      notify("error", t("startImplementationUnavailable"));
-      return;
-    }
-    setActionBusy("start");
-    try {
-      const via = await startDesignImplementation({
-        callRpc,
-        workspaceId,
-        slug: activeSlug,
-        title: current.manifest.title,
-        onStartImplementation,
-      });
-      if (via === "chat") {
-        toast.show(t("implementationChatStartedToast"), { variant: "success" });
-        notify("success", t("implementationChatStartedToast"));
-        if (onClose) onClose();
-        else if (openAgent && agentId) openAgent(agentId);
-      } else {
-        toast.show(t("implementationStartedToast"), { variant: "success" });
-        notify("success", t("implementationStartedToast"));
-      }
-    } catch (failure) {
-      const message = t("startImplementationFailed", { error: describeError(failure) });
-      toast.error(message);
-      notify("error", message);
-    } finally {
-      setActionBusy(null);
-    }
-  }
-
-  function runOpenDevPage(): void {
-    const first = devAgents[0];
-    if (first && openAgent) openAgent(first.agentId);
-    else toast.error(t("openDevPageFailed"));
-  }
+  const undoReconcile = useCallback(
+    async (): Promise<void> => {
+      await controller.undoReconcile();
+    },
+    [controller.undoReconcile],
+  );
 
   return {
-    confirm, setConfirm, confirmBusy, confirmError, setConfirmError,
-    actionBusy,
-    publishing, published, setPublished, publishError,
-    brief, setBrief, sending, sendError, sent,
-    draft, setDraft, savingDraft, draftError, setDraftError,
-    openComment, setOpenComment, commentBusy, commentError, setCommentError,
-    commentsOpen, setCommentsOpen, sendingComments, commentsError, setCommentsError,
-    gateBusy, gateResult, gateOpen, setGateOpen,
-    copyLink, openUrl, runMobileGate, publishTarget,
-    submitDraft, send, updateOpenComment, deleteOpenComment, sendPendingComments,
-    resolveDecisionRpc, reopenDecision, undoReconcile,
-    runApprove, runStartRevision, runDiscardRevision, runSyncToDev,
-    runAskAgentDraft, runStartImplementation, runOpenDevPage,
+    controller,
+    confirm: controller.confirm,
+    setConfirm: controller.setConfirm,
+    confirmBusy: controller.confirmBusy,
+    confirmError: controller.confirmError,
+    setConfirmError: controller.setConfirmError,
+    actionBusy: controller.actionBusy,
+    publishing: controller.publishing,
+    published: publishedBanner,
+    setPublished: setPublishedBanner,
+    publishError: controller.publishError,
+    brief,
+    setBrief,
+    sending,
+    sendError,
+    sent,
+    draft,
+    setDraft,
+    savingDraft,
+    draftError,
+    setDraftError,
+    openComment,
+    setOpenComment,
+    commentBusy,
+    commentError,
+    setCommentError,
+    commentsOpen,
+    setCommentsOpen,
+    sendingComments,
+    commentsError,
+    setCommentsError,
+    gateBusy: controller.gateBusy,
+    gateResult: controller.gateResult,
+    gateOpen,
+    setGateOpen,
+    copyLink,
+    openUrl,
+    runMobileGate,
+    publishTarget,
+    submitDraft,
+    send,
+    updateOpenComment,
+    deleteOpenComment,
+    sendPendingComments,
+    resolveDecisionRpc,
+    reopenDecision,
+    undoReconcile,
+    runApprove: controller.approve,
+    runStartRevision: controller.startRevision,
+    runDiscardRevision: controller.discardRevision,
+    runSyncToDev: controller.syncToDev,
+    runAskAgentDraft: controller.askAgentDraft,
+    runStartImplementation: controller.startImplementation,
+    runOpenDevPage: controller.openDevPage,
   };
 }

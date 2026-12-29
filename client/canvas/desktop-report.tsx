@@ -1,160 +1,134 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
+import { createElement } from "react";
+import { Image, Text, View } from "react-native";
+import type { AttachedReportMeta } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
-import { MarkdownTable, parseMarkdown, renderMarkdownInlines, type MarkdownBlock } from "./markdown";
-import { describeError } from "./types";
-import { toneColor } from "../kit";
+import { fontSize, radius, space, toneColor } from "../kit";
+import { isWeb } from "../platform/capabilities";
+import { parseMarkdown, type MarkdownBlock } from "./markdown";
+import {
+  ReportReader,
+  reportKindKey,
+  type CanvasTranslate,
+  type ReportContent,
+} from "./shared-views";
 
-export { parseMarkdown, type MarkdownBlock };
+export { parseMarkdown, reportKindKey, type MarkdownBlock, type ReportContent };
+export type Translate = CanvasTranslate;
 
-export type Translate = (key: string, values?: Record<string, string | number>) => string;
-export const FONT = { meta: 12, small: 13, body: 14, title: 16, heading: 18 } as const;
-
-export function reportKindKey(kind: AttachedReportMeta["kind"]): string {
-  return kind === "research" ? "reportKind_research" : kind === "review" ? "reportKind_review" : kind === "verify" ? "reportKind_verify" : "reportKind_note";
-}
-
-export interface ReportContent {
+/** Attached report reader for desktop: delegates Markdown/Compare/loading to shared ReportReader. */
+export function DesktopReport({
+  theme,
+  meta,
+  artboards,
+  load,
+  t,
+}: {
+  theme: PluginTheme;
   meta: AttachedReportMeta;
-  markdown?: string;
-  blocks?: MarkdownBlock[];
-  html?: string;
-  compare?: CompareReportBody;
-}
-
-/** Attached report reader: Markdown, comparison report (screenshots + checklist) or read-only HTML. */
-export function DesktopReport({ theme, meta, artboards, load, t }: {
-  theme: PluginTheme; meta: AttachedReportMeta; artboards: ArtboardView[]; load(): Promise<ReportContent>; t: Translate;
+  artboards: readonly ArtboardView[];
+  load(): Promise<ReportContent>;
+  t: Translate;
 }) {
-  const colors = theme.colors;
-  const [content, setContent] = useState<ReportContent | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [attempt, setAttempt] = useState(0);
-  const [compareTab, setCompareTab] = useState<"pairs" | "checklist">("pairs");
-  useEffect(() => {
-    let live = true;
-    setLoading(true);
-    setError(null);
-    load().then(next => { if (!live) return; setContent(next); setLoading(false); }, (failure: unknown) => { if (!live) return; setError(describeError(failure)); setLoading(false); });
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meta.id, meta.updatedAt, attempt]);
-
-  if (loading) return <View style={{ padding: 24 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportLoading")}</Text></View>;
-  if (error) return <View style={{ padding: 24, gap: 10 }}>
-    <Text style={{ color: colors.statusDanger ?? toneColor(theme, "accent", "text"), fontSize: FONT.small }}>{t("reportFailed", { error })}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={() => setAttempt(value => value + 1)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 30, justifyContent: "center", borderRadius: 8, backgroundColor: colors.accent }}>
-      <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
-    </Pressable>
-  </View>;
-  if (!content) return null;
-
-  if (content.compare) {
-    const compare = content.compare;
-    const verdictLabel = compare.verdict === "pass" ? t("reportVerdictPass") : compare.verdict === "pass_with_notes" ? t("reportVerdictPassWithNotes") : t("reportVerdictBlocked");
-    const verdictColor = compare.verdict === "pass" ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : compare.verdict === "blocked" ? (colors.statusDanger ?? toneColor(theme, "accent", "text")) : (colors.statusWarning ?? toneColor(theme, "accent", "text"));
-    return <View style={{ padding: 18, gap: 12 }}>
-      <View style={{ gap: 6, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ color: verdictColor, fontSize: FONT.meta, fontWeight: "700" }}>{verdictLabel}</Text>
-          {content.compare.baselineVersion || meta.baselineVersion ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta }}>{content.compare.baselineVersion ?? meta.baselineVersion}</Text> : null}
+  const { colors } = theme;
+  const accentText = toneColor(theme, "accent", "text");
+  return (
+    <ReportReader
+      theme={theme}
+      meta={meta}
+      artboards={artboards}
+      load={load}
+      t={t}
+      density="desktop"
+      renderHtml={(html, reportMeta) => (
+        <View style={{ flex: 1, minHeight: 0 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.lg, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("reportHtmlHint")}</Text>
+          </View>
+          <View
+            style={{
+              height: 720,
+              borderWidth: 1,
+              borderColor: colors.border,
+              ...(isWeb() ? {} : { alignItems: "center", justifyContent: "center", padding: space.lg }),
+            }}
+          >
+            {isWeb() ? (
+              createElement("iframe", {
+                title: reportMeta.title,
+                sandbox: "allow-scripts",
+                srcDoc: html,
+                style: { border: 0, width: "100%", height: "100%", background: "#fff" },
+              } as never)
+            ) : (
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, textAlign: "center" }}>
+                {t("reportHtmlHint")}
+              </Text>
+            )}
+          </View>
         </View>
-        <Text selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 20 }}>{compare.summary}</Text>
-      </View>
-      <View style={{ flexDirection: "row", gap: 4 }}>
-        {(["pairs", "checklist"] as const).map(key => {
-          const on = compareTab === key;
-          const label = key === "pairs" ? t("reportTabCompare") : t("reportTabChecklist");
-          return <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on }} onPress={() => setCompareTab(key)}
-            style={{ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : colors.surface0 }}>
-            <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: FONT.small, fontWeight: on ? "600" : "400" }}>{label}</Text>
-          </Pressable>;
-        })}
-      </View>
-      {compareTab === "pairs" ? (compare.pairs.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportPairsEmpty")}</Text>
-        : compare.pairs.map((pair, index) => {
-          const design = artboards.find(artboard => artboard.id === pair.artboardId) ?? null;
-          const reference = artboards.find(artboard => artboard.file === pair.referenceFile) ?? null;
-          return <View key={index} style={{ gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{pair.title}</Text>
-              <Text style={{ color: pair.matched ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : (colors.statusWarning ?? toneColor(theme, "accent", "text")), fontSize: FONT.meta, fontWeight: "600" }}>{pair.matched ? t("reportPairMatched") : t("reportPairUnmatched")}</Text>
+      )}
+      renderComparePair={(pair, index, boards) => {
+        const design = boards.find((artboard) => artboard.id === pair.artboardId) ?? null;
+        const reference = boards.find((artboard) => artboard.file === pair.referenceFile) ?? null;
+        return (
+          <View key={index} style={{ gap: space.sm, padding: space.md, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{pair.title}</Text>
+              <Text style={{ color: pair.matched ? (colors.statusSuccess ?? accentText) : (colors.statusWarning ?? accentText), fontSize: fontSize.meta, fontWeight: "600" }}>
+                {pair.matched ? t("reportPairMatched") : t("reportPairUnmatched")}
+              </Text>
             </View>
-            {pair.note ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 18 }}>{pair.note}</Text> : null}
+            {pair.note ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{pair.note}</Text> : null}
             <View style={{ flexDirection: "row", gap: 10 }}>
-              <View style={{ flex: 1, height: 260, borderRadius: 8, borderWidth: 1, borderColor: colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.surface0 }}>
-                {design?.image ? <View style={{ width: "100%", height: "100%" }}>{createElement("img", { src: design.image, alt: pair.title, style: { width: "100%", height: "100%", objectFit: "contain" } } as never)}</View>
-                  : design?.html ? createElement("iframe", { title: pair.title, sandbox: "allow-scripts", srcDoc: design.html, style: { border: 0, width: "100%", height: "100%", background: "#fff" } } as never)
-                    : <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportShowDesign")}</Text>}
+              <View style={{ flex: 1, height: 260, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.surface0 }}>
+                {design?.image ? (
+                  <View style={{ width: "100%", height: "100%" }}>
+                    {isWeb() ? (
+                      createElement("img", { src: design.image, alt: pair.title, style: { width: "100%", height: "100%", objectFit: "contain" } } as never)
+                    ) : (
+                      <Image
+                        source={{ uri: design.image }}
+                        accessibilityLabel={pair.title}
+                        resizeMode="contain"
+                        style={{ width: "100%", height: "100%" }}
+                      />
+                    )}
+                  </View>
+                ) : design?.html ? (
+                  isWeb() ? (
+                    createElement("iframe", { title: pair.title, sandbox: "allow-scripts", srcDoc: design.html, style: { border: 0, width: "100%", height: "100%", background: "#fff" } } as never)
+                  ) : (
+                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, padding: space.sm, textAlign: "center" }}>
+                      {t("reportHtmlHint")}
+                    </Text>
+                  )
+                ) : (
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("reportShowDesign")}</Text>
+                )}
               </View>
-              <View style={{ flex: 1, height: 260, borderRadius: 8, borderWidth: 1, borderColor: colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.surface0 }}>
-                {reference?.image ? <View style={{ width: "100%", height: "100%" }}>{createElement("img", { src: reference.image, alt: pair.title, style: { width: "100%", height: "100%", objectFit: "contain" } } as never)}</View>
-                  : <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportPairNoImage")}</Text>}
+              <View style={{ flex: 1, height: 260, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.surface0 }}>
+                {reference?.image ? (
+                  <View style={{ width: "100%", height: "100%" }}>
+                    {isWeb() ? (
+                      createElement("img", { src: reference.image, alt: pair.title, style: { width: "100%", height: "100%", objectFit: "contain" } } as never)
+                    ) : (
+                      <Image
+                        source={{ uri: reference.image }}
+                        accessibilityLabel={pair.title}
+                        resizeMode="contain"
+                        style={{ width: "100%", height: "100%" }}
+                      />
+                    )}
+                  </View>
+                ) : (
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("reportPairNoImage")}</Text>
+                )}
               </View>
             </View>
-          </View>;
-        }))
-        : compare.checklist.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportChecklistEmpty")}</Text>
-          : compare.checklist.map(item => <View key={item.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <View style={{ paddingTop: 2 }}>
-              <Icon
-                name={item.checked ? "Check" : "Circle"}
-                size={16}
-                color={item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted}
-              />
-            </View>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{item.label}</Text>
-              <Text style={{ color: item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted, fontSize: FONT.meta }}>{item.checked ? t("reportChecklistChecked") : t("reportChecklistUnchecked")}</Text>
-              {item.evidence ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 18 }}>{item.evidence}</Text> : null}
-            </View>
-          </View>)}
-    </View>;
-  }
-  if (content.html !== undefined) {
-    return <View style={{ flex: 1, minHeight: 0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 16, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta }}>{t("reportHtmlHint")}</Text>
-      </View>
-      <View style={{ height: 720, borderWidth: 1, borderColor: colors.border }}>
-        {createElement("iframe", { title: meta.title, sandbox: "allow-scripts", srcDoc: content.html, style: { border: 0, width: "100%", height: "100%", background: "#fff" } } as never)}
-      </View>
-    </View>;
-  }
-  const blocks = content.blocks ?? parseMarkdown(content.markdown ?? "");
-  const accent = toneColor(theme, "accent", "text");
-  return <View style={{ padding: 18, gap: 10 }}>
-    {blocks.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportMarkdownEmpty")}</Text>
-      : blocks.map((block, index) => {
-        if (block.type === "heading") {
-          const size = block.level <= 1 ? 20 : block.level === 2 ? FONT.title : FONT.body;
-          return <Text key={index} selectable style={{ color: colors.foreground, fontSize: size, fontWeight: "700", lineHeight: size + 6 }}>
-            {renderMarkdownInlines(block.text, block.inlines, colors.foreground, accent)}
-          </Text>;
-        }
-        if (block.type === "paragraph") return <Text key={index} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>
-          {renderMarkdownInlines(block.text, block.inlines, colors.foreground, accent)}
-        </Text>;
-        if (block.type === "quote") return <View key={index} style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: 10 }}>
-          <Text selectable style={{ color: colors.foregroundMuted, fontSize: FONT.body, lineHeight: 20 }}>
-            {renderMarkdownInlines(block.text, block.inlines, colors.foregroundMuted, accent)}
-          </Text>
-        </View>;
-        if (block.type === "rule") return <View key={index} style={{ height: 1, backgroundColor: colors.border }} />;
-        if (block.type === "code") return <View key={index} style={{ padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-          <Text selectable style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 18, fontFamily: "monospace" }}>{block.text}</Text>
-        </View>;
-        if (block.type === "table") return <MarkdownTable key={index} theme={theme} headers={block.headers} rows={block.rows} fontSize={FONT.small} />;
-        return <View key={index} style={{ gap: 3 }}>
-          {block.items.map((item, itemIndex) => <Text key={itemIndex} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>
-            {`${block.ordered ? `${itemIndex + 1}.` : "·"} `}
-            {renderMarkdownInlines(item, block.itemInlines?.[itemIndex], colors.foreground, accent)}
-          </Text>)}
-        </View>;
-      })}
-  </View>;
+          </View>
+        );
+      }}
+    />
+  );
 }

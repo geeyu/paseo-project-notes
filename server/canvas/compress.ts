@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { imageSize as probeImageSize } from "image-size";
 import { atomicWriteFile } from "../atomic-io";
+import { getRuntimeConfig } from "../runtime-config";
 
 const execFileAsync = promisify(execFile);
 
@@ -74,7 +75,7 @@ function candidateSharpDirs(pluginDirs?: readonly string[]): string[] {
     dirs.push(resolved);
   };
   for (const dir of pluginDirs ?? []) add(dir);
-  const cli = process.env.PROJECT_NOTES_CLI?.trim();
+  const cli = getRuntimeConfig().env.PROJECT_NOTES_CLI?.trim();
   if (cli) add(path.resolve(path.dirname(cli), ".."));
   add(process.cwd());
   return dirs;

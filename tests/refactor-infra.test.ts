@@ -23,8 +23,10 @@ import { DeferredSend } from "../server/deferred-send";
 import { assertWorkspaceArchived, SpacesService, SpaceStore } from "../server/spaces";
 import { TaskLifecycle } from "../server/lifecycle";
 import { LaunchService } from "../server/launch";
+import { LaunchStore } from "../server/launch-store";
 import { BoardStore } from "../server/store";
 import { ProjectDirectory } from "../server/dashboard";
+import { closeUnifiedDb } from "../server/unified-db";
 import { agentPhase } from "../client/launch-status";
 import { readFilePreview } from "../server/files";
 import contribute from "../index.server";
@@ -37,6 +39,7 @@ async function makeTemp(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  closeUnifiedDb();
   await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
@@ -423,7 +426,7 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
     const blockedPaseo = {
       workspaces: {
         archive: archiveMock,
-        ref: () => ({ archive: archiveMock }),
+        ref: () => ({ archive: archiveMock, directory: dir }),
       },
       agents: { list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })) },
     };
@@ -432,10 +435,11 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
 
     const store = new BoardStore(dir);
     const projects = new ProjectDirectory();
-    const launches = new LaunchService(store, projects, join(dir, "launches"));
+    const launchDir = join(dir, "launches");
+    const launches = new LaunchService(store, projects, launchDir);
+    const launchStore = new LaunchStore(launchDir);
     const itemUuid = "00000000-0000-4000-8000-000000000001";
-    await mkdir(join(dir, "launches"), { recursive: true });
-    await writeFile(join(dir, "launches", "launch-dirty-01.json"), JSON.stringify({
+    await launchStore.save({
       launchId: "launch-dirty-01",
       inputHash: "h1",
       stage: "started",
@@ -447,8 +451,7 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
       error: null,
       archivedAt: null,
       createdAt: "2026-12-22T00:00:00.000Z",
-      updatedAt: "2026-12-22T00:00:00.000Z",
-    }));
+    });
     const lifecycle = new TaskLifecycle(launches, async () => ({ archiveOnDone: true, restoreOnReopen: true }));
     lifecycle.schedule(itemUuid, "done", blockedPaseo as never);
     await lifecycle.stop();
@@ -458,6 +461,7 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
     expect(archiveMock).toHaveBeenCalledTimes(2);
     projects.stop();
     await launches.stop();
+    store.close();
   });
 
   it("BUG 4b: handles project-less workspaces (projectId: null), 'waiting' status, and profile.options", async () => {

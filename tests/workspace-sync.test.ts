@@ -1,0 +1,904 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/schema";
+import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
+import { createPluginContainer } from "../server/adapters/container";
+import { AdminService } from "../server/admin-service";
+import { mutateIdeaPrompt } from "../server/admin/board-ops/idea-prompt";
+import { triggerTaskStatsSync, type AdminRuntime } from "../server/admin/read-queries/helpers";
+import * as canvasStore from "../server/canvas/store";
+import { readDesignMeta, updateDesignMeta } from "../server/design-library";
+import { buildDesignLibraryView } from "../server/design-library-view";
+import { LaunchService, LaunchStore } from "../server/launch";
+import { TaskLifecycle, countActiveTasksForSpace } from "../server/lifecycle";
+import { LinkStore } from "../server/links";
+import { TransactionalOutbox } from "../server/outbox";
+import { SpaceContextProjection } from "../server/projections/space-context-projection";
+import { PromptStore } from "../server/prompt-store";
+import { DesignWorkflowService } from "../server/services/design-workflow-service";
+import { PoolService } from "../server/services/pool-service";
+import { SpaceBindingService } from "../server/services/space-binding-service";
+import { TaskService } from "../server/services/task-service";
+import { SpaceStore } from "../server/space-store";
+import { spaceKeyFor, spaceKeyForNote } from "../server/spaces";
+import { WorkspaceStateBus } from "../server/state-bus";
+import { BoardStore } from "../server/store";
+import { TaxonomyStore } from "../server/taxonomy";
+import { openUnifiedDb } from "../server/unified-db";
+import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
+import { WorkspaceTitleCache } from "../server/workspace-titles";
+import {
+  OUTBOX_KIND_PROJECT_ACTION_CARD,
+  OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
+  OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+  flushPendingProjectAction,
+  hasPendingProjectAction,
+  writePendingProjectAction,
+  type PaseoWorkspaceSyncHost,
+} from "../server/workspace-sync";
+
+type Paseo = PluginHandlerContext["paseo"];
+
+const cleanupDirs: string[] = [];
+const cleanupCallbacks: Array<() => Promise<void> | void> = [];
+
+async function makeTempEnv() {
+  const dir = await mkdtemp(path.join(tmpdir(), "pn-wave2-b2a-"));
+  cleanupDirs.push(dir);
+  const env: Record<string, string | undefined> = { ...process.env, PASEO_HOME: dir };
+  const dataRoot = path.join(dir, "plugin-data", "paseo-project-notes");
+  await mkdir(dataRoot, { recursive: true });
+  const boards = new BoardStore(path.join(dataRoot, "boards"));
+  cleanupCallbacks.push(() => boards.close());
+  const taxonomy = new TaxonomyStore(dataRoot);
+  const links = new LinkStore({ env });
+  const stateBus = new WorkspaceStateBus();
+  const outbox = new TransactionalOutbox({ rootDir: dataRoot, env });
+  cleanupCallbacks.push(() => outbox.stop());
+  return { dir, dataRoot, env, boards, taxonomy, links, stateBus, outbox };
+}
+
+afterEach(async () => {
+  for (const fn of cleanupCallbacks.splice(0).reverse()) {
+    await Promise.resolve(fn()).catch(() => undefined);
+  }
+  await Promise.all(cleanupDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transactional Outbox", () => {
+  it("respects explicit poolId: null via effectiveItemPoolId() across spaces.ts and lifecycle.ts", () => {
+    const now = "2026-12-29T00:00:00.000Z";
+    const unfiledTask: BoardItem = {
+      id: "00000000-0000-4000-8000-0000000000a1",
+      projectId: "prj_git",
+      poolId: null,
+      revision: 1,
+      kind: "task",
+      title: "Explicitly unfiled task",
+      body: "",
+      status: "todo",
+      priority: "normal",
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      parentId: null,
+    };
+
+    // Must NOT fall back to projectId ("prj_git") when poolId is explicitly null!
+    expect(spaceKeyForNote("per-pool", unfiledTask)).toBeNull();
+    expect(spaceKeyFor("per-pool", { projectId: "prj_git", poolId: null })).toBeNull();
+
+    // When poolId is undefined (legacy item), falls back to projectId when non-inbox.
+    expect(spaceKeyFor("per-pool", { projectId: "prj_git", poolId: undefined })).toBe("pool:prj_git");
+
+    // `countActiveTasksForSpace` in lifecycle.ts must NOT count an explicitly unfiled task in pool:prj_git.
+    const entry = {
+      key: "pool:prj_git",
+      workspaceId: "ws-pool-git",
+      title: "Git Pool",
+      projectId: "prj_git",
+      poolId: "prj_git",
+      isolation: "local" as const,
+      state: "active" as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const snapshots: BoardSnapshot[] = [{ projectId: "prj_git", revision: 1, items: [unfiledTask] }];
+    expect(countActiveTasksForSpace(entry, snapshots, "per-pool", new Set())).toBe(0);
+  });
+
+  it("derives identical effective archived state across UI (DesignLibraryView) and Agent (AdminService) via DesignCatalogProjection", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const { dir, dataRoot, env, boards, taxonomy, links, stateBus } = await makeTempEnv();
+    process.env.PASEO_HOME = dir;
+    try {
+      const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+
+      const doneDefault = await boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "arch-task-1",
+        operation: {
+          type: "create",
+          fields: { kind: "task", title: "Done Task Default", body: "", status: "done", priority: "normal", pinned: false },
+        },
+      });
+      const doneUnarchived = await boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "arch-task-2",
+        operation: {
+          type: "create",
+          fields: { kind: "task", title: "Done Task Override", body: "", status: "done", priority: "normal", pinned: false },
+        },
+      });
+      const deletedTask = await boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "arch-task-3",
+        operation: {
+          type: "create",
+          fields: { kind: "task", title: "Deleted Task", body: "", status: "todo", priority: "normal", pinned: false },
+        },
+      });
+
+      await admin.createDesign({
+        slug: "d-done-default",
+        title: "Done Default Design",
+        artboards: [{ id: "a1", title: "A1" }],
+        taskIds: [doneDefault.itemId],
+      });
+      const d2 = await admin.createDesign({
+        slug: "d-done-override",
+        title: "Done Unarchived Override Design",
+        artboards: [{ id: "a1", title: "A1" }],
+        taskIds: [doneUnarchived.itemId],
+      });
+      await admin.createDesign({
+        slug: "d-deleted-task",
+        title: "Deleted Task Design",
+        artboards: [{ id: "a1", title: "A1" }],
+        taskIds: [deletedTask.itemId],
+      });
+
+      // Soft-delete `deletedTask` AFTER linking d3 to it.
+      await boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "arch-task-3-del",
+        operation: { type: "delete", id: deletedTask.itemId, expectedRevision: 1 },
+      });
+
+      // Explicitly unarchive d2 via SQLite `design_records` (`archived: false`) even though its task is `done`!
+      await updateDesignMeta(d2.key, d2.slug, { archived: false }, env);
+
+      const launches = new LaunchService(boards, undefined, path.join(dataRoot, "launches"), { links });
+      cleanupCallbacks.push(() => launches.stop());
+
+      const uiView = await buildDesignLibraryView({
+        readBoards: () => boards.readAll(),
+        readLaunchRecords: () => launches.records(),
+        readPools: async () => (await taxonomy.read()).pools,
+        links,
+      });
+      const agentQuery = await admin.query({ entity: "designs", includeArchived: true, limit: 50 });
+
+      const uiBySlug = new Map(uiView.designs.map(d => [d.slug, d.archived]));
+      const agentBySlug = new Map(
+        (agentQuery.items as Array<{ slug: string; archived?: boolean }>).map(d => [d.slug, Boolean(d.archived)]),
+      );
+
+      expect(uiBySlug.get("d-done-default")).toBe(true);
+      expect(agentBySlug.get("d-done-default")).toBe(true);
+
+      // Crucial parity invariant: explicit `archived: false` overrides done-task auto-archiving in BOTH UI and Agent!
+      expect(uiBySlug.get("d-done-override")).toBe(false);
+      expect(agentBySlug.get("d-done-override")).toBe(false);
+
+      expect(uiBySlug.get("d-deleted-task")).toBe(true);
+      expect(agentBySlug.get("d-deleted-task")).toBe(true);
+
+      const uiActiveSlugs = uiView.designs.filter(d => !d.archived).map(d => d.slug);
+      const agentActive = await admin.query({ entity: "designs", includeArchived: false, limit: 50 });
+      expect(uiActiveSlugs).toEqual(["d-done-override"]);
+      expect((agentActive.items as Array<{ slug: string }>).map(d => d.slug)).toEqual(["d-done-override"]);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("runs host-independent Design `delivered` convergence in container.onTaskTransition even when paseo is absent", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const { dir, env } = await makeTempEnv();
+    process.env.PASEO_HOME = dir;
+    try {
+      const fakeServer = {
+        handle() {},
+        on() {},
+        before() {},
+        registerSettings() {
+          return {
+            read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+            subscribe: () => () => {},
+          };
+        },
+        registerProvider() {},
+      } as unknown as PluginServerContext;
+
+      const container = createPluginContainer(fakeServer);
+      cleanupCallbacks.push(() => container.dispose());
+
+      const admin = new AdminService({
+        env,
+        boards: container.store,
+        taxonomy: container.taxonomy,
+        links: container.links,
+        stateBus: container.stateBus,
+        outbox: container.outbox,
+        onTaskTransition: container.onTaskTransition,
+      });
+
+      const createdTask = await admin.mutateTask({
+        action: "create",
+        title: "Implement checkout screen",
+        status: "doing",
+      });
+      const taskId = (createdTask as { task: { id: string } }).task.id;
+
+      const createdDesign = await admin.createDesign({
+        slug: "checkout-flow",
+        title: "Checkout Flow",
+        artboards: [{ id: "screen1", title: "Checkout" }],
+        taskIds: [taskId],
+      });
+      await admin.transitionDesign({ designId: createdDesign.designId, action: "submit_review" });
+      await canvasStore.approveDesign(
+        createdDesign.directory,
+        createdDesign.slug,
+        { requestId: "approve-checkout-01", note: "LGTM" },
+        "2026-12-29T10:00:00.000Z",
+        async () => ({ commit: "deadbeef" }),
+        createdDesign.key,
+        env,
+      );
+
+      // Transition task to `done` with NO `paseo` context (CLI / MCP standalone mode).
+      await admin.mutateTask({ action: "transition", id: taskId, status: "done" }, {});
+
+      await vi.waitFor(async () => {
+        const wf = await canvasStore.readWorkflow(createdDesign.directory, createdDesign.slug, createdDesign.key, env);
+        expect(wf.state).toBe("delivered");
+      });
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("persists host sync mutations in TransactionalOutbox inside withUnifiedTx and NEVER persists state_bus events in outbox_events", async () => {
+    const { dataRoot, env, boards, taxonomy, links, stateBus, outbox } = await makeTempEnv();
+    const launchesRoot = path.join(dataRoot, "launches");
+    const launches = new LaunchService(boards, undefined, launchesRoot, { links });
+    cleanupCallbacks.push(() => launches.stop());
+
+    const observedStateBusEvents: Array<{ ws: string; reason: string }> = [];
+    const unsubscribe = stateBus.subscribe("ws-outbox-1", event => {
+      observedStateBusEvents.push({ ws: event.workspaceId, reason: event.reason });
+    });
+    cleanupCallbacks.push(unsubscribe);
+
+    const mockPaseo = {
+      workspaces: {
+        ref: vi.fn((id: string) => ({
+          id,
+          refresh: vi.fn(async () => ({ id, metadata: {} })),
+          archive: vi.fn(async () => ({ requestId: "r", workspaceId: id, archivedAt: "2026-12-29T00:00:00.000Z", error: null })),
+          setMetadata: vi.fn(async () => undefined),
+        })),
+        list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })),
+      },
+      agents: {
+        list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })),
+        ref: vi.fn((id: string) => ({ id, archive: vi.fn(async () => undefined) })),
+      },
+    } as unknown as Paseo;
+
+    // Seed a task + launch so TaskLifecycle settles a done transition and invokes notifyWorkspaceMutation via TransactionalOutbox.
+    const created = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "outbox-task-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "Outbox Task", body: "", status: "done", priority: "normal", pinned: false },
+      },
+    });
+    await new LaunchStore(launchesRoot).save({
+      launchId: "launch-outbox-0001",
+      inputHash: "h",
+      stage: "started",
+      workspaceId: "ws-outbox-1",
+      agentId: "agent-outbox-1",
+      error: null,
+      itemId: created.itemId,
+      sourceProjectId: INBOX_PROJECT_ID,
+      createdAt: "2026-12-29T00:00:00.000Z",
+    });
+
+    const lifecycle = new TaskLifecycle(launches, async () => ({ archiveOnDone: true, restoreOnReopen: true }), {
+      boards,
+      links,
+      outbox,
+      stateBus,
+      rootDir: dataRoot,
+      workflows: async () => DEFAULT_WORKFLOW_CONFIG,
+    });
+    cleanupCallbacks.push(() => lifecycle.stop());
+
+    lifecycle.schedule(created.itemId, "done", mockPaseo);
+    await lifecycle.stop();
+
+    // 2. SpaceBindingService.setSpaceProject enqueues `workspace.sync_metadata` + `workspace.sync_stats` in SQLite outbox
+    const poolService = new PoolService({ boards, taxonomy, links, stateBus, outbox, rootDir: dataRoot, env });
+    const { project } = await poolService.createPool({ name: "Outbox Pool" });
+
+    const spaceService = new SpaceBindingService({
+      boards,
+      taxonomy,
+      links,
+      launches,
+      stateBus,
+      outbox,
+      rootDir: dataRoot,
+      env,
+    });
+    await spaceService.setSpaceProject({ workspaceId: "ws-outbox-1", poolId: project.id, paseo: mockPaseo });
+
+    const db = openUnifiedDb(dataRoot, env);
+    const rows = db
+      .prepare("SELECT kind, payload_json FROM outbox_events ORDER BY id ASC")
+      .all() as Array<{ kind: string; payload_json: string }>;
+
+    const kinds = rows.map(r => r.kind);
+    expect(kinds).toContain(OUTBOX_KIND_WORKSPACE_SYNC_STATS);
+    expect(kinds).toContain(OUTBOX_KIND_WORKSPACE_SYNC_METADATA);
+    // ZERO in-memory state_bus events persisted into SQLite `outbox_events`!
+    expect(kinds.some(k => k.includes("state_bus"))).toBe(false);
+
+    // In-memory stateBus subscribers still fired via registerAfterCommit!
+    expect(observedStateBusEvents.some(e => e.reason === "launch")).toBe(true);
+    expect(observedStateBusEvents.some(e => e.reason === "link")).toBe(true);
+  });
+
+  it("stores and flushes pending project action cards via SQLite outbox_events without writing PENDING_PROJECT_ACTION to workspace.metadata", async () => {
+    const { dataRoot, env, links, taxonomy } = await makeTempEnv();
+    const setMetadata = vi.fn(async () => undefined);
+    const appendTimeline = vi.fn(async () => undefined);
+    const paseo: PaseoWorkspaceSyncHost = {
+      workspaces: {
+        ref: vi.fn((id: string) => ({ id, setMetadata })),
+      },
+      agents: {
+        ref: vi.fn((id: string) => ({
+          id,
+          timeline: { append: appendTimeline },
+        })),
+      },
+    };
+
+    const card = {
+      actionId: "pa-sqlite-01",
+      kind: "confirm_switch_pool" as const,
+      targetPoolId: "pool:abc",
+      targetPoolName: "Alpha",
+      previousPoolId: "pool:old",
+      previousPoolName: "Old",
+      repoId: "prj_alpha",
+      reason: "Moved to alpha repo",
+      createdAt: "2026-12-29T12:00:00.000Z",
+    };
+
+    await writePendingProjectAction(paseo, "ws-card-1", card, { rootDir: dataRoot, env });
+    // ZERO metadata writes for pending project actions!
+    expect(setMetadata).not.toHaveBeenCalled();
+    expect(hasPendingProjectAction("ws-card-1", { rootDir: dataRoot, env })).toBe(true);
+
+    const db = openUnifiedDb(dataRoot, env);
+    const pendingRows = db
+      .prepare("SELECT kind, status FROM outbox_events WHERE kind = ?")
+      .all(OUTBOX_KIND_PROJECT_ACTION_CARD) as Array<{ kind: string; status: string }>;
+    expect(pendingRows).toEqual([{ kind: OUTBOX_KIND_PROJECT_ACTION_CARD, status: "pending" }]);
+
+    // Flushing posts the timeline card and marks the outbox event completed (still zero workspace.metadata writes).
+    const flushed = await flushPendingProjectAction({
+      paseo,
+      workspaceId: "ws-card-1",
+      agentId: "agent-card-1",
+      links,
+      taxonomy,
+      rootDir: dataRoot,
+      env,
+      now: () => Date.parse("2026-12-29T12:05:00.000Z"),
+    });
+    expect(flushed).toBe(true);
+    expect(appendTimeline).toHaveBeenCalledTimes(1);
+    expect(setMetadata).not.toHaveBeenCalled();
+    expect(hasPendingProjectAction("ws-card-1", { rootDir: dataRoot, env })).toBe(false);
+  });
+
+  it("enforces agent force=true lock override, PoolService repo validation, idea_to_task design pool sync, and cleanDesign SQLite + bus cleanup", async () => {
+    const { env, boards, taxonomy, links, stateBus, outbox } = await makeTempEnv();
+    const loadRepos = async () => [{ id: "prj_valid", name: "Valid Repo", path: "/repo/valid" }];
+    const admin = new AdminService({ env, boards, taxonomy, links, stateBus, outbox, loadRepos });
+
+    // 1. PoolService repo validation rejects nonexistent repoIds identically to rpc-board.ts
+    await expect(
+      admin.mutateProject({ action: "create", name: "Bad Pool", repoIds: ["prj_missing"] }),
+    ).rejects.toThrow();
+
+    const createdPool = await admin.mutateProject({ action: "create", name: "Good Pool", repoIds: ["prj_valid"] });
+    const poolId = createdPool.project!.id;
+    await expect(
+      admin.mutateProject({ action: "update", id: poolId, repoIds: ["prj_missing"] }),
+    ).rejects.toThrow();
+
+    // 2. Agent `force=true` overrides user-locked fields on `pm_task(action="update")`
+    const userCreated = await boards.write(
+      {
+        projectId: INBOX_PROJECT_ID,
+        requestId: "lock-seed-1",
+        operation: {
+          type: "create",
+          fields: {
+            kind: "task",
+            title: "Human Locked Title",
+            body: "",
+            status: "todo",
+            priority: "high",
+            pinned: false,
+            lockedFields: ["title"],
+            lastActor: "user",
+          },
+        },
+      },
+      { deriveUserLocks: true },
+    );
+    // Without force=true, agent cannot overwrite locked title
+    await expect(
+      admin.mutateTask({
+        action: "update",
+        id: userCreated.itemId,
+        title: "Agent Blocked Title",
+        force: false,
+      }),
+    ).rejects.toThrow(/locked/);
+    expect((await boards.getItem(userCreated.itemId))?.item.title).toBe("Human Locked Title");
+    // With force=true, agent overrides locked title
+    await admin.mutateTask({
+      action: "update",
+      id: userCreated.itemId,
+      title: "Agent Forced Title",
+      force: true,
+    });
+    expect((await boards.getItem(userCreated.itemId))?.item.title).toBe("Agent Forced Title");
+
+    // 3. `idea_to_task` syncs linked task designs to the target pool via `syncSingleTaskDesignsToPool`
+    const idea = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "idea-seed-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "Idea With Design", body: "", status: "inbox", priority: "normal", pinned: false },
+      },
+    });
+    const ideaDesign = await admin.createDesign({
+      slug: "idea-design",
+      title: "Idea Design",
+      artboards: [{ id: "a1", title: "A1" }],
+      taskIds: [idea.itemId],
+    });
+    await admin.mutateIdeaPrompt({ action: "idea_to_task", id: idea.itemId, projectId: poolId });
+    const metaAfterConvert = await readDesignMeta(env);
+    expect(metaAfterConvert[`${ideaDesign.key}/${ideaDesign.slug}`]?.poolId).toBe(poolId);
+
+    // 4. `DesignWorkflowService.cleanDesign` deletes SQLite `design_records`, emits `stateBus` "design", and refreshes TASK_STATS
+    const designEvents: string[] = [];
+    const unsub = stateBus.subscribe("*", e => designEvents.push(e.reason));
+    cleanupCallbacks.push(unsub);
+    const refreshedWorkspaces: string[] = [];
+    const designWorkflow = new DesignWorkflowService({
+      links,
+      stateBus,
+      env,
+      syncSpaceTaskStats: (_paseo, wsId) => {
+        if (wsId) refreshedWorkspaces.push(wsId);
+      },
+    });
+    await links.link({
+      relation: "design_space",
+      fromType: "design",
+      fromId: ideaDesign.designId,
+      toType: "space",
+      toId: "ws-clean-1",
+    });
+    const cleaned = await designWorkflow.cleanDesign({
+      key: ideaDesign.key,
+      slug: ideaDesign.slug,
+      paseo: {},
+    });
+    expect(cleaned.removed).toEqual([`${ideaDesign.key}/${ideaDesign.slug}`]);
+    const metaAfterClean = await readDesignMeta(env);
+    expect(metaAfterClean[`${ideaDesign.key}/${ideaDesign.slug}`]).toBeUndefined();
+    expect(designEvents).toContain("design");
+    expect(refreshedWorkspaces).toContain("ws-clean-1");
+  });
+
+  it("[BE-P0-2][BE-P1-8] PoolService.applyTaxonomyWrite(pool.delete) enqueues OUTBOX_KIND_WORKSPACE_SYNC_METADATA atomically for every previously bound Space", async () => {
+    const { dataRoot, env, boards, taxonomy, links, stateBus, outbox } = await makeTempEnv();
+    const observedHosts: string[] = [];
+    const linkEvents: string[] = [];
+    const unsub = stateBus.subscribe("*", event => {
+      if (event.reason === "link") linkEvents.push(event.workspaceId);
+    });
+    cleanupCallbacks.push(unsub);
+
+    const poolService = new PoolService({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      outbox,
+      rootDir: dataRoot,
+      env,
+      onHostObserved: (_paseo, wsId) => {
+        if (wsId) observedHosts.push(wsId);
+      },
+    });
+
+    const created = await poolService.applyTaxonomyWrite({
+      expectedRevision: 0,
+      operation: { type: "pool.create", name: "Ephemeral Pool" },
+    });
+    const poolId = created.pools.find(p => p.name === "Ephemeral Pool")!.id;
+
+    // Bind two Spaces to the pool before deletion.
+    await links.setSpaceProject("ws-pool-del-1", poolId);
+    await links.setSpaceProject("ws-pool-del-2", poolId);
+
+    const fakePaseo = {};
+    // Revision conflict MUST roll back cleanly with zero outbox rows.
+    await expect(
+      poolService.applyTaxonomyWrite({
+        expectedRevision: 999,
+        operation: { type: "pool.delete", id: poolId },
+        paseo: fakePaseo,
+      }),
+    ).rejects.toThrow();
+
+    const db = openUnifiedDb(dataRoot, env);
+    expect(
+      db.prepare("SELECT COUNT(*) AS cnt FROM outbox_events WHERE kind = ?").get(OUTBOX_KIND_WORKSPACE_SYNC_METADATA),
+    ).toEqual({ cnt: 0 });
+
+    // Valid pool.delete via applyTaxonomyWrite enqueues OUTBOX_KIND_WORKSPACE_SYNC_METADATA for BOTH Spaces!
+    await poolService.applyTaxonomyWrite({
+      expectedRevision: created.revision,
+      operation: { type: "pool.delete", id: poolId },
+      paseo: fakePaseo,
+    });
+
+    const outboxRows = db
+      .prepare("SELECT kind, payload_json FROM outbox_events WHERE kind = ? ORDER BY created_at ASC, id ASC")
+      .all(OUTBOX_KIND_WORKSPACE_SYNC_METADATA) as Array<{ kind: string; payload_json: string }>;
+
+    const payloads = outboxRows.map(row => JSON.parse(row.payload_json) as { workspaceId: string; patch: Record<string, unknown> });
+    expect(payloads.map(p => p.workspaceId).sort()).toEqual(["ws-pool-del-1", "ws-pool-del-2"]);
+    for (const payload of payloads) {
+      expect(payload.patch).toEqual({ [WORKSPACE_META_KEYS.POOL_ID]: null });
+    }
+    expect(observedHosts.sort()).toEqual(["ws-pool-del-1", "ws-pool-del-2"]);
+    expect(linkEvents).toContain("*");
+  });
+
+  it("[BE-P1-6][BE-P1-8] rejects nonexistent repoIds when loadRepos returns empty [], skips when null/omitted, routes idea_to_task through TaskService single-tx outbox, and routes triggerTaskStatsSync through runtime.outbox", async () => {
+    const { dataRoot, env, boards, taxonomy, links, stateBus, outbox } = await makeTempEnv();
+    const poolService = new PoolService({ boards, taxonomy, links, stateBus, outbox, rootDir: dataRoot, env });
+
+    // Online host with empty repo list `[]` MUST reject nonexistent repoIds!
+    await expect(
+      poolService.createPool({ name: "Empty Host Pool", repoIds: ["prj_missing"], loadRepos: async () => [] }),
+    ).rejects.toThrow(/VALIDATION_ERROR/);
+
+    // Explicit `null` (offline/unavailable host) or omitted loadRepos skips repo existence validation.
+    const offlinePool = await poolService.createPool({
+      name: "Offline Pool",
+      repoIds: ["prj_offline"],
+      loadRepos: async () => null,
+    });
+    expect(offlinePool.project.repoIds).toEqual(["prj_offline"]);
+
+    const noProviderPool = await poolService.createPool({
+      name: "No Provider Pool",
+      repoIds: ["prj_any"],
+    });
+    expect(noProviderPool.project.repoIds).toEqual(["prj_any"]);
+
+    // `applyTaxonomyWrite(pool.update)` also rejects nonexistent repoIds when loadRepos returns `[]`.
+    await expect(
+      poolService.applyTaxonomyWrite({
+        expectedRevision: noProviderPool.revision,
+        operation: { type: "pool.update", id: noProviderPool.project.id, repoIds: ["prj_missing"] },
+        loadRepos: async () => [],
+      }),
+    ).rejects.toThrow();
+
+    // `idea_to_task` routes through TaskService with single-tx outbox + onHostObserved!
+    const observedHosts: string[] = [];
+    const idea = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "idea-to-task-tx-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "Idea for Tx", body: "", status: "inbox", priority: "normal", pinned: false },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "ws-idea-tx", toType: "task", toId: idea.itemId });
+
+    const runtime: AdminRuntime = {
+      env,
+      boards,
+      taxonomy,
+      links,
+      spaces: new SpaceStore(dataRoot),
+      prompts: new PromptStore(dataRoot, boards),
+      stateBus,
+      outbox,
+      onHostObserved: (_paseo, wsId) => {
+        if (wsId) observedHosts.push(wsId);
+      },
+      cliPath: null,
+      loadRepos: async () => null,
+      loadWorkspaces: async () => [],
+      resolvePluginDirs: async () => [],
+      now: Date.now,
+    };
+
+    const fakePaseo = { workspaces: { ref: vi.fn(() => ({ setMetadata: vi.fn() })) } } as unknown as PaseoWorkspaceSyncHost;
+    const promoted = await mutateIdeaPrompt(
+      runtime,
+      { action: "idea_to_task", id: idea.itemId, projectId: offlinePool.project.id },
+      { paseo: fakePaseo },
+    );
+    expect(promoted).toMatchObject({ inPlace: true, task: { id: idea.itemId, status: "todo", poolId: offlinePool.project.id } });
+    expect(observedHosts).toContain("ws-idea-tx");
+
+    const db = openUnifiedDb(dataRoot, env);
+    const ideaStatsRows = db
+      .prepare("SELECT kind, payload_json FROM outbox_events WHERE kind = ?")
+      .all(OUTBOX_KIND_WORKSPACE_SYNC_STATS) as Array<{ kind: string; payload_json: string }>;
+    expect(ideaStatsRows.some(r => JSON.parse(r.payload_json).workspaceId === "ws-idea-tx")).toBe(true);
+
+    // `triggerTaskStatsSync` enqueues into `runtime.outbox` instead of direct fire-and-forget metadata sync.
+    const setMetadata = vi.fn(async () => undefined);
+    const directHost = { workspaces: { ref: vi.fn(() => ({ setMetadata })) } } as unknown as PaseoWorkspaceSyncHost;
+    triggerTaskStatsSync(runtime, { paseo: directHost, workspaceId: "ws-trigger-1", cwd: "/tmp/repo" }, ["ws-trigger-1"]);
+    expect(setMetadata).not.toHaveBeenCalled();
+    expect(observedHosts).toContain("ws-trigger-1");
+    const triggerRows = db
+      .prepare("SELECT payload_json FROM outbox_events WHERE kind = ?")
+      .all(OUTBOX_KIND_WORKSPACE_SYNC_STATS) as Array<{ payload_json: string }>;
+    expect(triggerRows.some(r => JSON.parse(r.payload_json).workspaceId === "ws-trigger-1")).toBe(true);
+
+    // Single-tx rollback atomicity in TaskService.writeBoard: failing inside `inTx` rolls back BOTH task write & outbox row.
+    const taskService = new TaskService({ boards, links, taxonomy, stateBus, outbox, rootDir: dataRoot, env });
+    const countBeforeFail = (db.prepare("SELECT COUNT(*) AS cnt FROM outbox_events").get() as { cnt: number }).cnt;
+    await expect(
+      taskService.writeBoard(
+        {
+          projectId: INBOX_PROJECT_ID,
+          requestId: "tx-rollback-probe-1",
+          operation: {
+            type: "update",
+            id: idea.itemId,
+            expectedRevision: 2,
+            fields: { title: "Should Roll Back" },
+          },
+        },
+        {
+          paseo: fakePaseo,
+          extraWorkspaceIds: ["ws-rollback-probe"],
+          inTx: () => {
+            throw new Error("simulated crash inside single tx");
+          },
+        },
+      ),
+    ).rejects.toThrow(/simulated crash/);
+    expect((await boards.getItem(idea.itemId))?.item.title).toBe("Idea for Tx");
+    expect((db.prepare("SELECT COUNT(*) AS cnt FROM outbox_events").get() as { cnt: number }).cnt).toBe(countBeforeFail);
+  });
+
+  it("[BE-P1-7] maintains 100% Space archive parity across SpaceContextProjection.loadTaskContext and pm_query(entity='spaces'), nulling agentId/agentStatus when archived", async () => {
+    const { dataRoot, env, boards, taxonomy, links } = await makeTempEnv();
+    const launchesRoot = path.join(dataRoot, "launches");
+    const launches = new LaunchService(boards, undefined, launchesRoot, { links });
+    cleanupCallbacks.push(() => launches.stop());
+    const spaces = new SpaceStore(dataRoot);
+    const workspaceTitles = new WorkspaceTitleCache({ root: dataRoot, env });
+    cleanupCallbacks.push(() => workspaceTitles.dispose());
+
+    const created = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "arch-parity-task-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "Archive Parity Task", body: "", status: "doing", priority: "normal", pinned: false },
+      },
+    });
+    const launchStore = new LaunchStore(launchesRoot);
+    // Space 1: no live workspace, ALL launches archived -> archived = true in BOTH loadTaskContext & pm_query(spaces).
+    await launchStore.save({
+      launchId: "launch-arch-all-1",
+      inputHash: "h1",
+      stage: "started",
+      workspaceId: "ws-archived-launches",
+      agentId: "ag-old-1",
+      error: null,
+      itemId: created.itemId,
+      sourceProjectId: INBOX_PROJECT_ID,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      archivedAt: "2026-12-29T01:00:00.000Z",
+    });
+    // Space 2: no live workspace, launch not marked archived, but inspectAgent returns archivedAt -> archived = true + null agent!
+    await launchStore.save({
+      launchId: "launch-arch-agent-2",
+      inputHash: "h2",
+      stage: "started",
+      workspaceId: "ws-archived-agent",
+      agentId: "ag-archived-2",
+      error: null,
+      itemId: created.itemId,
+      sourceProjectId: INBOX_PROJECT_ID,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      archivedAt: null,
+    });
+    // Space 3: active live workspace -> archived = false + live agent kept.
+    await launchStore.save({
+      launchId: "launch-live-3",
+      inputHash: "h3",
+      stage: "started",
+      workspaceId: "ws-live-active",
+      agentId: "ag-live-3",
+      error: null,
+      itemId: created.itemId,
+      sourceProjectId: INBOX_PROJECT_ID,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      archivedAt: null,
+    });
+
+    const mockPaseo = {
+      workspaces: {
+        list: vi.fn(async () => ({
+          entries: [{ id: "ws-live-active", title: "Live Space", status: "active" }],
+          pageInfo: { hasMore: false },
+        })),
+        ref: vi.fn((id: string) => ({
+          id,
+          refresh: vi.fn(async () => (id === "ws-live-active" ? { id, title: "Live Space", status: "active" } : null)),
+        })),
+      },
+      agents: {
+        list: vi.fn(async () => ({
+          entries: [{ agent: { id: "ag-live-3", workspaceId: "ws-live-active", title: "Live Agent", status: "running", archivedAt: null } }],
+          pageInfo: { hasMore: false },
+        })),
+        ref: vi.fn((id: string) => ({
+          id,
+          refresh: vi.fn(async () => {
+            if (id === "ag-archived-2") {
+              return { agent: { id, workspaceId: "ws-archived-agent", title: null, status: "idle", archivedAt: "2026-12-29T02:00:00.000Z" } };
+            }
+            return null;
+          }),
+        })),
+      },
+    };
+
+    const projection = new SpaceContextProjection();
+    const taskCtx = await projection.loadTaskContext({
+      itemId: created.itemId,
+      paseo: mockPaseo,
+      boards,
+      links,
+      launches,
+      taxonomy,
+      spaces,
+      workspaceTitles,
+      latestAgentOf: wsId => (wsId === "ws-archived-agent" ? "ag-archived-2" : null),
+      env,
+    });
+
+    const byWs = new Map(taskCtx.linkedSpaces.map(s => [s.workspaceId, s]));
+    expect(byWs.get("ws-archived-launches")).toMatchObject({ archived: true, agentId: null, agentStatus: null });
+    expect(byWs.get("ws-archived-agent")).toMatchObject({ archived: true, agentId: null, agentStatus: null });
+    expect(byWs.get("ws-live-active")).toMatchObject({ archived: false, agentId: "ag-live-3", agentStatus: "running" });
+
+    // `pm_query(entity="spaces")` reuses `resolveSpaceArchivedState` identically!
+    const admin = new AdminService({
+      env,
+      boards,
+      taxonomy,
+      links,
+      spaces,
+      launches,
+      loadWorkspaces: async () => [{ workspaceId: "ws-live-active", name: "Live Space", cwd: "/tmp/live", status: "active" }],
+      extraWorkspaceIds: () => ["ws-archived-launches", "ws-live-active"],
+    });
+    const activeOnly = await admin.query({ entity: "spaces", includeArchived: false });
+    expect((activeOnly.items as Array<{ workspaceId: string }>).map(s => s.workspaceId)).toEqual(["ws-live-active"]);
+
+    const withArchived = await admin.query({ entity: "spaces", includeArchived: true });
+    const queriedByWs = new Map(
+      (withArchived.items as Array<{ workspaceId: string; archived?: boolean; status?: string }>).map(s => [s.workspaceId, s]),
+    );
+    expect(queriedByWs.get("ws-archived-launches")).toMatchObject({ archived: true, status: "archived" });
+    expect(queriedByWs.get("ws-live-active")).toMatchObject({ archived: false, status: "active" });
+  });
+
+  it("[BE-P0-4] createPluginContainer wires createDesignTools({ stateBus, links }) so legacy design aliases emit stateBus events", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const { dir, env } = await makeTempEnv();
+    process.env.PASEO_HOME = dir;
+    try {
+      const fakeServer = {
+        handle() {},
+        on() {},
+        before() {},
+        registerSettings() {
+          return {
+            read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+            subscribe: () => () => {},
+          };
+        },
+        registerProvider() {},
+      } as unknown as PluginServerContext;
+
+      const container = createPluginContainer(fakeServer);
+      cleanupCallbacks.push(() => container.dispose());
+
+      const admin = new AdminService({
+        env,
+        boards: container.store,
+        taxonomy: container.taxonomy,
+        links: container.links,
+        stateBus: container.stateBus,
+      });
+      const createdDesign = await admin.createDesign({
+        slug: "legacy-bus-check",
+        title: "Legacy Bus Check",
+        artboards: [{ id: "main", title: "Main" }],
+        bindCurrentSpace: true,
+      }, { workspaceId: "ws-legacy-design-1" });
+
+      const observed: Array<{ workspaceId: string; reason: string }> = [];
+      const unsub = container.stateBus.subscribe("ws-legacy-design-1", ev => {
+        observed.push({ workspaceId: ev.workspaceId, reason: ev.reason });
+      });
+      cleanupCallbacks.push(unsub);
+
+      const submitReviewTool = container.legacyDesignAliases.find(t => t.name === "design_submit_review");
+      expect(submitReviewTool).toBeDefined();
+      const res = await submitReviewTool!.execute(
+        { slug: createdDesign.designId } as never,
+        {
+          agent: { id: "ag-legacy", workspaceId: null, cwd: dir },
+          paseo: {},
+        } as never,
+      );
+      expect(res.isError).toBeFalsy();
+      expect(observed).toContainEqual({ workspaceId: "ws-legacy-design-1", reason: "design" });
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+});

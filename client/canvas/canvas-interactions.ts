@@ -160,7 +160,9 @@ export interface CanvasInteractionsDeps {
   sendPins(): void;
   onBoardReady?(board: Board): void;
   toast(message: string): void;
+  onTopEscape?(): boolean;
   onEscape?(): void;
+  onCommandPalette?(): void;
 }
 
 export interface CanvasInteractionsController {
@@ -318,25 +320,15 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         else viewportCtrl.stopMiddlePanIfActive();
         break;
       case "key":
-        if (message.meta && (message.key === "k" || message.key === "K") && typeof KeyboardEvent === "function") {
-          root.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+        if (message.meta && (message.key === "k" || message.key === "K")) {
+          deps.onCommandPalette?.();
           break;
         }
-        if (
-          message.key === "Escape" &&
-          doc.querySelector('[data-testid="topbar-menu-backdrop"], [data-testid="command-palette"], [data-testid="confirm-backdrop"]')
-        ) {
-          if (typeof KeyboardEvent === "function") {
-            root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-          }
+        if (message.key === "Escape" && deps.onTopEscape?.()) {
           break;
         }
         if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") {
-          if (typeof KeyboardEvent === "function") {
-            root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-          } else {
-            deps.onEscape?.();
-          }
+          deps.onEscape?.();
         }
         break;
       case "moved":
@@ -408,7 +400,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
       return;
     }
     if (event.key === "Escape") {
-      if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) {
+      if (deps.onTopEscape?.() || handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) {
         event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
       }
       return;
@@ -437,7 +429,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
   const onDocKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || typing(event.target)) return;
     if (event.target instanceof win.Node && root.contains(event.target)) return;
-    if (handleKey("Escape", false, false)) {
+    if (deps.onTopEscape?.() || handleKey("Escape", false, false)) {
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
     }
   };

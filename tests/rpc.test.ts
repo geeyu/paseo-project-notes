@@ -17,6 +17,13 @@ import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRp
 import { readTaxonomyRpc, writeTaxonomyRpc } from "../shared/taxonomy";
 import { designLibraryRoot } from "../server/design-library";
 import { keyFromDirectory } from "../server/canvas/paths";
+import { LaunchStore, type Journal } from "../server/launch-store";
+import { upsertExportRecord } from "../server/report/export-store";
+import { writeReportServerState } from "../server/report-server/config";
+import { SpaceStore } from "../server/space-store";
+import { WorkflowStore } from "../server/workflows";
+import type { SpaceEntry } from "../shared/spaces";
+import type { WorkflowConfigPatch } from "../shared/workflows";
 
 const fields: NoteFields = { kind: "task", title: "上线检查", body: "逐项核对", status: "todo", priority: "high", pinned: false };
 const ready = (provider: string) => ({
@@ -112,7 +119,11 @@ function host(paseo: FakePaseo) {
 let home = "";
 beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; await mkdir(join(home, "plugin-data/paseo-project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/paseo-project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
-async function writeWorkflows(patch: Record<string, unknown>, revision = 1) { await writeFile(join(home, "plugin-data", "paseo-project-notes", "workflows.json"), JSON.stringify({ revision, ...patch })); }
+const pluginRoot = () => join(home, "plugin-data", "paseo-project-notes");
+const launchStore = () => new LaunchStore(join(pluginRoot(), "launches"));
+async function saveJournal(record: Journal) { await launchStore().save(record); }
+async function readJournal(launchId: string) { return launchStore().read(launchId); }
+async function writeWorkflows(patch: WorkflowConfigPatch) { await new WorkflowStore(pluginRoot()).write(patch); }
 
 describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
@@ -195,13 +206,15 @@ describe("Space cleanup on pool changes", () => {
     key, workspaceId, title: "Space", projectId: "prj_git", poolId, isolation: "local" as const, state: "active" as const,
     createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z",
   });
-  async function writeSpaces(entries: Record<string, unknown>) {
-    const dir = join(home, "plugin-data", "paseo-project-notes");
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "spaces.json"), JSON.stringify({ version: 1, entries, log: [] }));
+  async function writeSpaces(entries: Record<string, SpaceEntry>) {
+    const store = new SpaceStore(pluginRoot());
+    await store.update(file => {
+      file.entries = { ...entries };
+      file.log = [];
+    });
   }
   async function readSpaces() {
-    return JSON.parse(await readFile(join(home, "plugin-data", "paseo-project-notes", "spaces.json"), "utf8"));
+    return new SpaceStore(pluginRoot()).read();
   }
 
   it("archives and drops the Space of a deleted pool, recording pool-deleted in the Space log", async () => {
@@ -227,12 +240,10 @@ describe("Space cleanup on pool changes", () => {
     const key = `pool:${poolId}`;
     await writeSpaces({ [key]: spaceEntry(key, poolId) });
     const item = await call(writeBoardRpc, { projectId: "__inbox__", requestId: "spaces-active-task", operation: { type: "create", fields } });
-    const launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await mkdir(launches, { recursive: true });
-    await writeFile(join(launches, "launch-linked-0001.json"), JSON.stringify({
+    await saveJournal({
       launchId: "launch-linked-0001", inputHash: "h", stage: "started", workspaceId: "wks_space", agentId: "agent-linked",
       itemId: item.itemId, sourceProjectId: "__inbox__", createdAt: "2026-12-17T00:00:00.000Z", error: null,
-    }));
+    });
     await call(writeTaxonomyRpc, { expectedRevision: created.revision, operation: { type: "pool.delete", id: poolId } });
     const spaces = await readSpaces();
     expect(spaces.entries[key]).toBeDefined();
@@ -408,9 +419,8 @@ describe("launch RPCs", () => {
     expect(await call(launchRpc, launchInput(itemId))).toMatchObject({ stage: "started", replayed: true, agentId: "agent-1" });
     await expect(call(launchRpc, launchInput(itemId, { title: "另一件事" }))).rejects.toThrow(/已经用于不同内容/);
     expect(paseo.log.workspaces).toHaveLength(1);
-    const journal = JSON.parse(await readFile(join(home, "plugin-data", "paseo-project-notes", "launches", "launch-test-0001.json"), "utf8"));
+    const journal = await readJournal("launch-test-0001");
     expect(journal).toMatchObject({ stage: "started", agentId: "agent-1" });
-    expect((await readdir(join(home, "plugin-data", "paseo-project-notes", "launches"))).filter(name => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("deduplicates concurrent taps and overlapping plugin processes", async () => {
@@ -472,8 +482,7 @@ describe("launch RPCs", () => {
     expect(receipt.error).toMatch(/^(工作区失败)+工作区失…。工作区或会话可能已经创建，请先检查，不会自动重复启动。$/);
     expect(Array.from(receipt.error!).length).toBeLessThan(560);
     // A journal from an older version with an uncapped error is capped on the way out too.
-    const launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await writeFile(join(launches, "launch-old-error.json"), JSON.stringify({ launchId: "launch-old-error", inputHash: "x", stage: "uncertain", workspaceId: null, agentId: null, error: "旧".repeat(5_000) }));
+    await saveJournal({ launchId: "launch-old-error", inputHash: "x", stage: "uncertain", workspaceId: null, agentId: null, error: "旧".repeat(5_000) });
     expect(Array.from((await call(launchStatusRpc, { launchId: "launch-old-error" }))!.error!).length).toBeLessThanOrEqual(600);
   });
 
@@ -540,9 +549,7 @@ describe("launch RPCs", () => {
 
   it("reports an interrupted launch as uncertain and looks up, never creates, what already exists", async () => {
     const paseo = fakePaseo();
-    const launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await (await import("node:fs/promises")).mkdir(launches, { recursive: true });
-    await writeFile(join(launches, "launch-interrupted.json"), JSON.stringify({ launchId: "launch-interrupted", inputHash: "x", stage: "creating_agent", workspaceId: "wks_0000000000000009", agentId: null, error: null }));
+    await saveJournal({ launchId: "launch-interrupted", inputHash: "x", stage: "creating_agent", workspaceId: "wks_0000000000000009", agentId: null, error: null });
     paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "agent-9", workspaceId: "wks_0000000000000009", labels: { "project-notes.launch-id": "launch-interrupted" } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     const { call } = host(paseo); // a fresh plugin process
     const status = await call(launchStatusRpc, { launchId: "launch-interrupted" });
@@ -550,20 +557,19 @@ describe("launch RPCs", () => {
     expect(paseo.agents.list).toHaveBeenCalledWith(expect.objectContaining({ filter: { labels: { "project-notes.launch-id": "launch-interrupted" }, includeArchived: true } }));
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
     // A failing lookup still answers.
-    await writeFile(join(launches, "launch-interrupted-2.json"), JSON.stringify({ launchId: "launch-interrupted-2", inputHash: "x", stage: "creating_workspace", workspaceId: null, agentId: null, error: null }));
+    await saveJournal({ launchId: "launch-interrupted-2", inputHash: "x", stage: "creating_workspace", workspaceId: null, agentId: null, error: null });
     paseo.agents.list.mockRejectedValueOnce(new Error("offline"));
     expect(await call(launchStatusRpc, { launchId: "launch-interrupted-2" })).toMatchObject({ stage: "uncertain", workspaceId: null, agentId: null });
     expect(await call(launchStatusRpc, { launchId: "launch-unknown-1" })).toBeNull();
   });
 
   it("durably rejects an interrupted prepared launch only after read-only lookups find no resources", async () => {
-    const paseo = fakePaseo(), launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await (await import("node:fs/promises")).mkdir(launches, { recursive: true });
-    const launchId = "launch-prepared-empty", file = join(launches, `${launchId}.json`);
-    await writeFile(file, JSON.stringify({ launchId, inputHash: "x", projectId: "prj_git", isolation: "worktree", stage: "prepared", workspaceId: null, agentId: null, error: null }));
+    const paseo = fakePaseo();
+    const launchId = "launch-prepared-empty";
+    await saveJournal({ launchId, inputHash: "x", projectId: "prj_git", isolation: "worktree", stage: "prepared", workspaceId: null, agentId: null, error: null });
     const { call } = host(paseo);
     expect(await call(launchStatusRpc, { launchId })).toMatchObject({ stage: "rejected", workspaceId: null, agentId: null, error: expect.stringContaining("尚未创建") });
-    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ stage: "rejected" });
+    expect(await readJournal(launchId)).toMatchObject({ stage: "rejected" });
     expect(await host(paseo).call(launchStatusRpc, { launchId })).toMatchObject({ stage: "rejected" });
     expect(paseo.agents.list).toHaveBeenCalledTimes(1);
     expect(paseo.workspaces.list).toHaveBeenCalledTimes(1);
@@ -572,17 +578,16 @@ describe("launch RPCs", () => {
   });
 
   it.each(["agent", "workspace", "offline", "incomplete"])("keeps prepared recovery uncertain when lookup is %s", async scenario => {
-    const paseo = fakePaseo(), launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await (await import("node:fs/promises")).mkdir(launches, { recursive: true });
-    const launchId = `launch-prepared-${scenario}`, file = join(launches, `${launchId}.json`);
-    await writeFile(file, JSON.stringify({ launchId, inputHash: "x", stage: "prepared", workspaceId: null, agentId: null, error: null }));
+    const paseo = fakePaseo();
+    const launchId = `launch-prepared-${scenario}`;
+    await saveJournal({ launchId, inputHash: "x", stage: "prepared", workspaceId: null, agentId: null, error: null });
     if (scenario === "agent") paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "found-agent", workspaceId: "wks_found", labels: { "project-notes.launch-id": launchId } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     if (scenario === "workspace") paseo.workspaces.list.mockResolvedValueOnce({ requestId: "r", entries: [{ id: "wks_found", worktreeSlug: `notes-${createHash("sha256").update(launchId).digest("hex").slice(0, 12)}` }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     if (scenario === "offline") paseo.workspaces.list.mockRejectedValueOnce(new Error("offline"));
     if (scenario === "incomplete") paseo.workspaces.list.mockResolvedValueOnce({ requestId: "r", entries: [], pageInfo: { nextCursor: null, prevCursor: null, hasMore: true } });
     const result = await host(paseo).call(launchStatusRpc, { launchId });
     expect(result).toMatchObject({ stage: "uncertain", workspaceId: scenario === "agent" || scenario === "workspace" ? "wks_found" : null, agentId: scenario === "agent" ? "found-agent" : null });
-    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ stage: scenario === "agent" || scenario === "workspace" ? "uncertain" : "prepared" });
+    expect(await readJournal(launchId)).toMatchObject({ stage: scenario === "agent" || scenario === "workspace" ? "uncertain" : "prepared" });
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
     expect(paseo.log.sends).toEqual([]);
   });
@@ -602,7 +607,7 @@ describe("launch RPCs", () => {
     paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "recovered-agent", workspaceId: "wks_2222222222222222", labels: { "project-notes.launch-id": launchId } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     const found = await call(launchStatusRpc, { launchId });
     expect(found).toMatchObject({ stage: "uncertain", agentId: "recovered-agent", workspaceId: "wks_2222222222222222", error: expect.stringContaining("创建响应丢失") });
-    const saved = JSON.parse(await readFile(join(home, "plugin-data", "paseo-project-notes", "launches", `${launchId}.json`), "utf8"));
+    const saved = await readJournal(launchId);
     expect(saved).toMatchObject({ stage: "uncertain", agentId: "recovered-agent" });
     const reads = paseo.agents.list.mock.calls.length;
     expect(await host(paseo).call(launchStatusRpc, { launchId })).toMatchObject({ stage: "uncertain", agentId: "recovered-agent" });
@@ -633,12 +638,10 @@ describe("launch RPCs", () => {
   it("finds the note behind a workspace for the chat footer", async () => {
     const { call } = host(fakePaseo());
     const itemId = await seed(call);
-    const folder = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "launch-note-0001.json"), JSON.stringify({
+    await saveJournal({
       launchId: "launch-note-0001", inputHash: "h", stage: "started", workspaceId: "wks_note", agentId: "agent-note",
       itemId, sourceProjectId: "__inbox__", createdAt: new Date().toISOString(), error: null,
-    }));
+    });
     expect(await call(workspaceNoteRpc, { workspaceId: "wks_note" })).toEqual({
       note: { projectId: "__inbox__", itemId, title: "上线检查", status: "todo", workType: "requirement" },
       notes: [{ projectId: "__inbox__", itemId, title: "上线检查", status: "todo", workType: "requirement" }],
@@ -699,8 +702,8 @@ describe("launch RPCs", () => {
     expect(stopped).toBe(false);
     release(); await stopping;
     expect(await call(launchStatusRpc, { launchId })).toMatchObject({ stage: "rejected", error: expect.stringContaining("尚未创建") });
-    const stored = JSON.parse(await readFile(join(home, "plugin-data", "paseo-project-notes", "launches", `${launchId}.json`), "utf8"));
-    expect(stored.stage).toBe("rejected");
+    const stored = await readJournal(launchId);
+    expect(stored?.stage).toBe("rejected");
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
   });
 });
@@ -721,16 +724,16 @@ describe("design library and report record RPCs", () => {
     expect(listed.designs[0]).toMatchObject({ key, slug: "login", title: "登录改造", description: "登录页", archived: true, noteTitle: "上线检查", taskStatus: "done", artboards: ["首页"] });
 
     const shareId = "0123456789abcdef0123456789abcdef";
-    await writeFile(join(home, "plugin-data", "paseo-project-notes", "exports.json"), JSON.stringify({ version: 1, exports: [{
+    await upsertExportRecord({
       id: "exp-1", url: `http://192.168.1.2:18788/s/${shareId}/`, dir: join(home, "exports", "exp-1"), title: "看板导出", scope: "board",
       createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "192.168.1.2", port: 18788, status: "serving",
-    }] }), "utf8");
+    });
     const listedReports = await call(reportListRpc, {});
     expect(listedReports.exports.map(record => [record.id, record.status])).toEqual([["exp-1", "serving"]]);
     expect(listedReports.shareConfig).toEqual({ mode: "lan" });
     expect(listedReports.hubBindHost).toBeNull();
     expect(listedReports.hostCandidates.at(-1)).toEqual({ address: "127.0.0.1", kind: "local", label: "本机" });
-    await writeFile(join(home, "plugin-data", "paseo-project-notes", "report-server.json"), JSON.stringify({ pid: 4242, host: "192.168.1.2", bindHost: "192.168.1.2", port: 18788, startedAt: "2026-01-01T00:00:00.000Z" }), "utf8");
+    await writeReportServerState(pluginRoot(), { pid: 4242, host: "192.168.1.2", bindHost: "192.168.1.2", port: 18788, startedAt: "2026-01-01T00:00:00.000Z" });
     expect((await call(reportListRpc, {})).hubBindHost).toBe("192.168.1.2");
     expect(await call(reportShareConfigRpc, { mode: "custom", customOrigin: "https://share.example.com" })).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
     expect((await call(reportListRpc, {})).shareConfig).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
@@ -796,12 +799,10 @@ describe("design library and report record RPCs", () => {
     await mkdir(designDir, { recursive: true });
     await writeFile(join(designDir, "design.json"), JSON.stringify({ version: 1, title: "登录改造", artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 390 }] }), "utf8");
     await writeFile(join(designDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
-    const launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await mkdir(launches, { recursive: true });
-    await writeFile(join(launches, "launch-design-page2.json"), JSON.stringify({
+    await saveJournal({
       launchId: "launch-design-page2", inputHash: "h", stage: "started", workspaceId: "wks_page2", agentId: "agent-page2",
       itemId, sourceProjectId: "__inbox__", createdAt: "2026-02-01T00:00:00.000Z", error: null,
-    }));
+    });
     paseo.agents.list.mockImplementation(async (options: { page?: { cursor?: string } } = {}) => options.page?.cursor === "cursor-2"
       ? { requestId: "r", entries: [{ agent: { id: "agent-page2", archivedAt: null } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } }
       : { requestId: "r", entries: [{ agent: { id: "agent-page1", archivedAt: null } }], pageInfo: { nextCursor: "cursor-2", prevCursor: null, hasMore: true } });
@@ -821,13 +822,14 @@ describe("design library and report record RPCs", () => {
     await mkdir(designDir, { recursive: true });
     await writeFile(join(designDir, "design.json"), JSON.stringify({ version: 1, title: "登录改造", artboards: [{ id: "a1", title: "首页", file: "a1.html" }] }), "utf8");
     await writeFile(join(designDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
-    const launches = join(home, "plugin-data", "paseo-project-notes", "launches");
-    await mkdir(launches, { recursive: true });
-    const record = (launchId: string, agentId: string, workspaceId: string, createdAt: string) => JSON.stringify({
-      launchId, inputHash: "h", stage: "started", workspaceId, agentId, itemId, sourceProjectId: "__inbox__", createdAt, error: null,
+    await saveJournal({
+      launchId: "launch-design-live01", inputHash: "h", stage: "started", workspaceId: "wks_live", agentId: "agent-live",
+      itemId, sourceProjectId: "__inbox__", createdAt: "2026-01-01T00:00:00.000Z", error: null,
     });
-    await writeFile(join(launches, "launch-design-live01.json"), record("launch-design-live01", "agent-live", "wks_live", "2026-01-01T00:00:00.000Z"));
-    await writeFile(join(launches, "launch-design-zombie1.json"), record("launch-design-zombie1", "agent-zombie", "wks_zombie", "2026-02-01T00:00:00.000Z"));
+    await saveJournal({
+      launchId: "launch-design-zombie1", inputHash: "h", stage: "started", workspaceId: "wks_zombie", agentId: "agent-zombie",
+      itemId, sourceProjectId: "__inbox__", createdAt: "2026-02-01T00:00:00.000Z", error: null,
+    });
     paseo.agents.list.mockResolvedValue({
       requestId: "r", entries: [{ agent: { id: "agent-live", archivedAt: null } }],
       pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },

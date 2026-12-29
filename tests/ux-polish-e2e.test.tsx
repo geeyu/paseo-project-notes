@@ -130,7 +130,6 @@ const { SpaceDetailView } = await import("../client/space-cockpit-tree");
 const { TaskSnapshotCard } = await import("../client/primitives/task-snapshot-card");
 const { isLocalPathRef, openTaskAuthorityRef, openTaskCommitDiff } = await import("../client/primitives/host-bridge");
 const { clearWorkbenchStoreCache } = await import("../client/workbench-state");
-const { NOTES_FILTERS_STORAGE_KEY, NotesUiProvider, createNotesUiStore } = await import("../client/store");
 const { writePref } = await import("../client/prefs");
 const { activeFilterList } = await import("../client/ui");
 const { INBOX_PROJECT_ID } = await import("../shared/board");
@@ -235,15 +234,12 @@ async function mountBoard(compact = false) {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(NotesUiProvider, {
-          store: createNotesUiStore(),
-          children: createElement(NotesSurface, {
-            theme,
-            host: { id: "srv-ux", label: "测试主机" },
-            layout: { compact, platform: "web" },
-            navigation,
-          } as never),
-        }),
+        createElement(NotesSurface, {
+          theme,
+          host: { id: "srv-ux", label: "测试主机" },
+          layout: { compact, platform: "web" },
+          navigation,
+        } as never),
       ),
       { unstable_isConcurrent: true } as never,
     ));
@@ -272,7 +268,6 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.parse("2026-12-28T09:00:00.000Z") });
   writePref("project-notes.workbench.srv-ux", "");
   writePref("project-notes.view.srv-ux", "");
-  writePref(NOTES_FILTERS_STORAGE_KEY, "");
   clearWorkbenchStoreCache("srv-ux");
   harness.handlers.clear();
   harness.calls.length = 0;

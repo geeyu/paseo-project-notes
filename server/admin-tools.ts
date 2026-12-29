@@ -1,4 +1,3 @@
-import pLimit from "p-limit";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import {
   adminDesignCheckInputSchema,
@@ -20,13 +19,13 @@ import { ADMIN_TOOL_DESCRIPTIONS, AdminService, type AdminContext, type AdminSer
 export { ADMIN_TOOL_DESCRIPTIONS };
 import { agentLabels, designKeyFromLabels } from "./canvas/repo";
 import { resolvePluginDirs } from "./canvas/tools";
-import { fetchDaemonWorkspacesByIds, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
 import type { LinkStore } from "./links";
+import type { TransactionalOutbox } from "./outbox";
+import { isWorkspaceArchived, paseoHostGateway, type PaseoHostLike } from "./paseo-host-gateway";
 import type { PromptStore } from "./prompt-store";
 import type { WorkspaceStateBus } from "./state-bus";
 import type { BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
-import { withTimeout } from "./timeout";
 import { getDefaultWorkspaceTitleCache } from "./workspace-titles";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -63,6 +62,7 @@ export interface CreateAdminToolsOptions {
   links?: LinkStore;
   prompts?: PromptStore;
   stateBus?: WorkspaceStateBus;
+  outbox?: Pick<TransactionalOutbox, "enqueue">;
   launches?: AdminServiceDeps["launches"];
   designs?: AdminServiceDeps["designs"];
   extraWorkspaceIds?: () => Iterable<string>;
@@ -70,6 +70,7 @@ export interface CreateAdminToolsOptions {
   onPoolUpdated?: (poolId: string, repoIds: readonly string[], paseo?: unknown) => Promise<void>;
   onTaskDone?: (itemId: string) => Promise<void>;
   onTaskTransition?: AdminServiceDeps["onTaskTransition"];
+  onHostObserved?: AdminServiceDeps["onHostObserved"];
   resolveCliPath?: (paseo: unknown) => Promise<string | null>;
   now?: () => number;
 }
@@ -80,31 +81,7 @@ export interface CreateAdminToolsOptions {
  */
 export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentToolDefinition[] {
   function serviceFor(paseo: unknown, ctx?: AdminContext): AdminService {
-    const api = paseo as {
-      projects?: { list?: () => Promise<{ projects?: Array<{ projectId: string; projectDisplayName: string; projectRootPath: string }> }> };
-      workspaces?: {
-        list?: (opts?: unknown) => Promise<{
-          entries?: Array<{
-            id: string;
-            projectId?: string | null;
-            name?: string | null;
-            title?: string | null;
-            workspaceDirectory?: string | null;
-            directory?: string | null;
-            projectRootPath?: string | null;
-            status?: string | null;
-            internal?: boolean;
-            archivedAt?: string | null;
-            archivingAt?: string | null;
-          }>;
-        }>;
-        ref?: (id: string) => {
-          directory?: string | null;
-          current?: () => unknown;
-          refresh?: () => Promise<unknown> | unknown;
-        } | null | undefined;
-      };
-    } | undefined;
+    const host = isRecord(paseo) ? (paseo as PaseoHostLike) : undefined;
     let service!: AdminService;
     const serviceDeps: AdminServiceDeps & {
       onPoolUpdated?: (poolId: string, repoIds: readonly string[], paseo?: unknown) => Promise<void>;
@@ -114,8 +91,10 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
       links: options.links,
       prompts: options.prompts,
       stateBus: options.stateBus,
+      outbox: options.outbox,
       launches: options.launches,
       designs: options.designs,
+      onHostObserved: options.onHostObserved,
       extraWorkspaceIds: options.extraWorkspaceIds,
       onPoolDeleted: options.onPoolDeleted
         ? (poolId: string, callPaseo?: unknown) => options.onPoolDeleted!(poolId, callPaseo ?? paseo)
@@ -129,7 +108,10 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
       resolveCliPath: options.resolveCliPath ? () => options.resolveCliPath!(paseo) : undefined,
       now: options.now,
       loadRepos: async (): Promise<BoardProject[]> => {
-        const listed = await api?.projects?.list?.().catch(() => null);
+        const listed = (await Promise.resolve(host?.projects?.list?.()).catch(() => null)) as
+          | { projects?: Array<{ projectId: string; projectDisplayName: string; projectRootPath: string }> }
+          | null
+          | undefined;
         return (listed?.projects ?? []).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath }));
       },
       loadWorkspaces: async () => {
@@ -150,30 +132,13 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
             name: internal ? null : cleanWorkspaceName(title, name),
           });
         };
-        const listed = await api?.workspaces?.list?.({ page: { limit: 200 } }).catch(() => null);
-        for (const entry of listed?.entries ?? []) {
-          if (entry.internal === true || entry.archivedAt || entry.archivingAt || entry.status === "archived") {
-            recordRejected(entry.id, entry.internal === true, entry.projectId ?? null, entry.title, entry.name);
-            continue;
-          }
-          const cwd = entry.workspaceDirectory ?? entry.directory ?? entry.projectRootPath ?? (ctx?.workspaceId === entry.id ? (ctx.cwd ?? "") : "");
-          const cleanName = cleanWorkspaceName(entry.title, entry.name);
-          titleCache.remember(entry.id, entry.title, entry.name);
-          byId.set(entry.id, {
-            workspaceId: entry.id,
-            projectId: entry.projectId ?? null,
-            name: cleanName,
-            cwd,
-            status: entry.status ?? null,
-          });
-        }
 
-        // Collect missing candidate workspace IDs (current Space first, then extraWorkspaceIds & links.json).
+        // 1. Collect candidate workspace IDs (active Space, extraWorkspaceIds, LinkStore edges).
         const candidateIds: string[] = [];
         const seenCandidates = new Set<string>();
         const pushCandidate = (rawId: string | null | undefined) => {
           const clean = nonEmptyString(rawId);
-          if (!clean || byId.has(clean) || rejectedByHost.has(clean) || seenCandidates.has(clean)) return;
+          if (!clean || seenCandidates.has(clean)) return;
           seenCandidates.add(clean);
           candidateIds.push(clean);
         };
@@ -190,67 +155,31 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
           for (const id of linkIndex.designsBySpace.keys()) pushCandidate(id);
         }
 
-        const missing = candidateIds.slice(0, 40);
-        if (missing.length > 0 && typeof api?.workspaces?.ref === "function") {
-          const limit = pLimit(6);
-          await Promise.all(missing.map(id => limit(async () => {
-            try {
-              const ref = api.workspaces!.ref!(id);
-              if (!ref) return;
-              const refreshed = typeof ref.refresh === "function"
-                ? await withTimeout(Promise.resolve(ref.refresh()), 1_500).catch(() => null)
-                : null;
-              const candidate = isRecord(refreshed)
-                ? refreshed
-                : (typeof ref.current === "function" ? ref.current() : null);
-              if (!isRecord(candidate)) return;
-              if (candidate.internal === true || candidate.archivedAt || candidate.archivingAt || candidate.status === "archived") {
-                recordRejected(id, candidate.internal === true, nonEmptyString(candidate.projectId), candidate.title, candidate.name);
-                return;
-              }
-              const resolvedId = nonEmptyString(candidate.id) ?? id;
-              const cwd =
-                nonEmptyString(candidate.workspaceDirectory)
-                ?? nonEmptyString(candidate.directory)
-                ?? nonEmptyString(candidate.projectRootPath)
-                ?? nonEmptyString(ref.directory)
-                ?? (ctx?.workspaceId === resolvedId ? (ctx.cwd ?? "") : "");
-              const cleanName = cleanWorkspaceName(candidate.title, candidate.name);
-              titleCache.remember(resolvedId, nonEmptyString(candidate.title), nonEmptyString(candidate.name));
-              byId.set(resolvedId, {
-                workspaceId: resolvedId,
-                projectId: nonEmptyString(candidate.projectId),
-                name: cleanName,
-                cwd,
-                status: nonEmptyString(candidate.status) ?? "active",
-              });
-            } catch { /* ignore individual hydration failures */ }
-          })));
-        }
-
-        // Loopback daemon fallback for projectless Spaces omitted by plugin `workspaces.ref(id).refresh()`.
-        const stillMissing = missing.filter(id => !byId.has(id) && !rejectedByHost.has(id));
-        if (stillMissing.length > 0) {
-          const daemonMap = await fetchDaemonWorkspacesByIds(stillMissing).catch(() => new Map<string, DaemonWorkspaceSnapshot>());
-          for (const [id, snap] of daemonMap.entries()) {
-            if (snap.internal === true || snap.archivedAt || snap.archivingAt || snap.status === "archived") {
-              recordRejected(id, snap.internal === true, nonEmptyString(snap.projectId), snap.title, snap.name);
-              continue;
-            }
-            const resolvedId = nonEmptyString(snap.id) ?? id;
-            const cwd =
-              nonEmptyString(snap.workspaceDirectory)
-              ?? (ctx?.workspaceId === resolvedId ? (ctx.cwd ?? "") : "");
-            const cleanName = cleanWorkspaceName(snap.title, snap.name);
-            titleCache.remember(resolvedId, snap.title, snap.name);
-            byId.set(resolvedId, {
-              workspaceId: resolvedId,
-              projectId: nonEmptyString(snap.projectId),
-              name: cleanName,
-              cwd,
-              status: nonEmptyString(snap.status) ?? "active",
-            });
+        // 2. Hydrate workspaces via PaseoHostGateway (list -> ref.refresh -> loopback daemon fallback).
+        const hydratedMap = await paseoHostGateway.hydrateWorkspacesBatch(paseo, candidateIds, {
+          listTimeoutMs: 2_500,
+          refTimeoutMs: 1_500,
+          maxHydrate: 40,
+          concurrency: 6,
+        });
+        for (const snap of hydratedMap.values()) {
+          if (snap.internal === true || isWorkspaceArchived(snap)) {
+            recordRejected(snap.id, snap.internal === true, snap.projectId, snap.title, snap.name);
+            continue;
           }
+          const cwd =
+            snap.workspaceDirectory
+            ?? snap.projectRootPath
+            ?? (ctx?.workspaceId === snap.id ? (ctx.cwd ?? "") : "");
+          const cleanName = cleanWorkspaceName(snap.title, snap.name);
+          titleCache.remember(snap.id, snap.title, snap.name);
+          byId.set(snap.id, {
+            workspaceId: snap.id,
+            projectId: snap.projectId,
+            name: cleanName,
+            cwd,
+            status: snap.status ?? "active",
+          });
         }
 
         // Always keep the active agent's own workspace discoverable when not rejected as internal/archived.

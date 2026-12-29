@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, spaceDraftRpc } from "../../shared/launch";
 import { workTypeSchema } from "../../shared/schema";
@@ -13,6 +13,7 @@ import {
   Badge, Banner, Button, InlineInput, NO_WRAP_LABEL, SearchField,
   control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor,
 } from "../kit";
+import { isIos } from "../platform/capabilities";
 import { statusColorToken, statusLabel } from "../primitives/task-status";
 import { TYPE_ICON, TYPE_LABEL, TYPE_TONE, type FooterNote } from "./design-pill";
 
@@ -199,7 +200,7 @@ export function BindPicker({
   return (
     <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}>
       <Modal.Content>
-        <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md, paddingBottom: space.sm }}>
+        <AvoidView behavior={isIos() ? "padding" : undefined} style={{ gap: space.md, paddingBottom: space.sm }}>
           <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
             {([
               { id: "new", label: t("boot.chatFooterTabNew"), icon: "Sparkles", count: null },

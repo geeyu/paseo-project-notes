@@ -12,8 +12,6 @@ export const WORKSPACE_META_KEYS = {
   POOL_UNASSIGNED_BY_USER: "project-notes.poolUnassignedByUser",
   NEEDS_YOU: "project-notes.needsYou",
   TASK_STATS: "project-notes.taskStats",
-  /** Pending project-action card queued when Space creation runs before its first Agent exists. */
-  PENDING_PROJECT_ACTION: "project-notes.pendingProjectAction",
   /** Last reconciled Git HEAD commit hash for reload-safe `commitChanged` detection. */
   LAST_HEAD: "project-notes.lastHead",
   /** Legacy metadata key retained read-only for one release cycle. */

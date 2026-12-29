@@ -1,48 +1,30 @@
-import { INBOX_PROJECT_ID } from "../../shared/board";
-import { parseDesignRef } from "../../shared/links";
 import { reconcileNowRpc, undoTaskTransitionRpc, watchWorkspaceStateSub } from "../../shared/reconcile";
 import {
-  WORKSPACE_META_KEYS,
   spaceDismissNeedsYouRpc,
   spaceInboxRpc,
   spaceResolveProjectActionRpc,
   spaceSetProjectRpc,
   spaceTotalsRpc,
 } from "../../shared/space-checklist";
-import { t } from "../../shared/text";
-import { migrateSpaceEntitiesToPool, resolveSpaceProjectAction } from "../auto-project";
-import { invalidateDaemonWorkspaceCache } from "../daemon-rpc";
-import { updateDesignMeta } from "../design-library";
 import { registerClientChunks } from "../ui-chunk";
-import { enqueueWorkspaceOp, syncWorkspaceMetadataSafe } from "../workspace-sync";
 import type { PluginContainer } from "./container";
 
 /**
- * Registers Space Inbox, project assignment, reconciliation, workspace-state subscription,
- * and client chunk distribution RPCs.
+ * Thin Space driving adapter delegating project assignment, action resolution, and blocker dismissal
+ * to `SpaceBindingService` while hosting workspace-state subscriptions and reconciliation triggers.
  */
 export function registerSpaceRpcs(container: PluginContainer): void {
   const {
     handle,
-    store,
-    taxonomy,
-    links,
     stateBus,
     launches,
     spaceInbox,
+    spaceBindingService,
     reconciler,
     latestAgentOf,
     trackWorkspace,
     syncSpaceTaskStats,
   } = container;
-
-  const emitSpaceState = (
-    targets: string | readonly string[],
-    kind: "board" | "link" | "attention",
-  ): void => {
-    const workspaceIds = Array.isArray(targets) ? [...targets] : [targets];
-    stateBus.emit(workspaceIds, kind);
-  };
 
   handle(watchWorkspaceStateSub, ({ workspaceId }, { push, signal }) => {
     const off = stateBus.subscribe(workspaceId, event => { push(event); });
@@ -70,48 +52,13 @@ export function registerSpaceRpcs(container: PluginContainer): void {
     return reconciler.reconcileAll({ dryRun: input.dryRun, paseo });
   });
 
-  handle(spaceResolveProjectActionRpc, async (input, { paseo }) => {
-    const result = await resolveSpaceProjectAction(
-      { taxonomy, links, boards: store, launches, stateBus },
-      { ...input, paseo },
-    );
-    invalidateDaemonWorkspaceCache(input.workspaceId);
-    syncSpaceTaskStats(paseo, input.workspaceId);
-    return result;
-  });
+  handle(spaceResolveProjectActionRpc, (input, { paseo }) =>
+    spaceBindingService.resolveProjectAction({ ...input, paseo }),
+  );
 
-  handle(spaceSetProjectRpc, async ({ workspaceId, poolId, migrateSpaceTasks }, { paseo }) => {
-    const normalizedPoolId = poolId && poolId.trim() && poolId !== INBOX_PROJECT_ID ? poolId.trim() : null;
-    const tax = await taxonomy.read();
-    const targetPool = normalizedPoolId ? tax.pools.find(p => p.id === normalizedPoolId) ?? null : null;
-    if (normalizedPoolId && !targetPool) throw new Error(t("tree.poolMissing"));
-    const migratedTasks = await enqueueWorkspaceOp(workspaceId, async () => {
-      const previousPoolId = await links.spaceProjectOf(workspaceId).catch(() => null);
-      await links.setSpaceProject(workspaceId, normalizedPoolId);
-      const { migratedTasks: migrated } = await migrateSpaceEntitiesToPool(
-        { boards: store, links, launches, stateBus },
-        workspaceId,
-        targetPool,
-        {
-          migrateTasks: Boolean(migrateSpaceTasks),
-          onlyFromPoolIds: new Set<string | null>([previousPoolId, null]),
-          actor: "user",
-          deriveUserLocks: true,
-          requestIdPrefix: "space-set-project",
-        },
-      );
-      await syncWorkspaceMetadataSafe(paseo, workspaceId, {
-        [WORKSPACE_META_KEYS.POOL_ID]: normalizedPoolId,
-        [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: normalizedPoolId === null ? true : null,
-        [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
-      }).catch(() => undefined);
-      invalidateDaemonWorkspaceCache(workspaceId);
-      emitSpaceState([workspaceId, "*"], "link");
-      return migrated;
-    });
-    syncSpaceTaskStats(paseo, workspaceId);
-    return { ok: true as const, workspaceId, poolId: normalizedPoolId, migratedTasks };
-  });
+  handle(spaceSetProjectRpc, ({ workspaceId, poolId, migrateSpaceTasks }, { paseo }) =>
+    spaceBindingService.setSpaceProject({ workspaceId, poolId, migrateSpaceTasks, paseo }),
+  );
 
   handle(spaceInboxRpc, (input, { paseo }) => {
     if (input.workspaceId) trackWorkspace(input.workspaceId);
@@ -120,29 +67,16 @@ export function registerSpaceRpcs(container: PluginContainer): void {
 
   handle(spaceTotalsRpc, (_input, { paseo }) => spaceInbox.readTotals(paseo));
 
-  handle(spaceDismissNeedsYouRpc, async ({ designRefs, archive }) => {
-    const now = new Date().toISOString();
-    let dismissedCount = 0;
-    for (const ref of designRefs) {
-      const parsed = parseDesignRef(ref);
-      if (!parsed) continue;
-      await updateDesignMeta(
-        parsed.key,
-        parsed.slug,
-        archive ? { archived: true, dismissedNeedsYouAt: now } : { dismissedNeedsYouAt: now },
-      ).catch(() => undefined);
-      dismissedCount += 1;
-    }
-    emitSpaceState("*", "attention");
-    return { ok: true as const, dismissedCount };
-  });
+  handle(spaceDismissNeedsYouRpc, ({ designRefs, archive }) =>
+    spaceBindingService.dismissNeedsYou({ designRefs, archive }),
+  );
 
   handle(undoTaskTransitionRpc, async (input, { paseo }) => {
     const res = await reconciler.undoTaskTransition({ ...input, paseo });
     const launchRes = await launches.records({ itemId: input.itemId }).catch(() => ({ records: [] as Array<{ workspaceId: string | null }> }));
     const extraSpaces = [...new Set(launchRes.records.map(r => r.workspaceId).filter((id): id is string => Boolean(id)))];
     if (extraSpaces.length > 0) {
-      emitSpaceState([...extraSpaces, "*"], "board");
+      stateBus.emit([...extraSpaces, "*"], "board");
       for (const wsId of extraSpaces) syncSpaceTaskStats(paseo, wsId);
     }
     return res;

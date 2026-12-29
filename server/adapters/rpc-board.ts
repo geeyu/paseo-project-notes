@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import pLimit from "p-limit";
 import {
   INBOX_PROJECT_ID,
   projectsRpc,
@@ -16,7 +15,7 @@ import {
   writeBoardRpc,
 } from "../../shared/board";
 import { composerAttachmentsRpc, composerCapabilitiesRpc, composerSearchRpc, notesDeferred } from "../../shared/composer";
-import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../../shared/display-labels";
+import { effectiveItemPoolId } from "../../shared/display-labels";
 import { promptEnvironmentRpc } from "../../shared/enhance";
 import { fileReferences, readFileRpc } from "../../shared/files";
 import {
@@ -35,34 +34,24 @@ import {
   unbindWorkspaceRpc,
   workspaceNoteRpc,
 } from "../../shared/launch";
-import { designRef, parseDesignRef } from "../../shared/links";
 import { promptsReadRpc, promptsWriteRpc } from "../../shared/prompts";
 import { quickSendRpc } from "../../shared/quick-send";
 import { quickNoteRpc } from "../../shared/quick-settings";
 import type { BoardItem } from "../../shared/schema";
-import { WORKSPACE_META_KEYS } from "../../shared/space-checklist";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
-import { ancestorChain, buildWorkTree, flattenWorkTree } from "../../shared/tree";
 import { workflowsReadRpc } from "../../shared/workflows";
-import { checkPoolDeletable, cleanupDeletedPoolData, syncSingleTaskDesignsToPool } from "../admin/board-ops";
 import { AnalyzeService } from "../analyze";
 import type { OrganizeScope } from "../auto-organize";
 import { keyFromDirectory } from "../canvas/paths";
 import { workspaceRoot } from "../canvas/workspace";
-import { invalidateDaemonWorkspaceCache } from "../daemon-rpc";
 import { boardProjects } from "../dashboard";
-import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "../design-library";
-import { resolveTaskDevAgentIds } from "../dev-agents";
 import { probeProject } from "../enhance";
 import { isSameOrInside, readFilePreview } from "../files";
 import { loadLaunchOptions } from "../launch";
 import { readMediaList, saveMedia, saveMediaFromPath } from "../media";
-import { isSubagentLike, isWorkspaceArchived } from "../paseo-host-gateway";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
 import { defaultStorageRoot, pluginDataRoot } from "../store";
-import { applyTaxonomyOperation } from "../taxonomy";
-import { syncWorkspaceMetadataSafe } from "../workspace-sync";
 import type { PluginContainer } from "./container";
 
 /**
@@ -85,13 +74,14 @@ export function registerBoardRpcs(container: PluginContainer): void {
     launches,
     designs,
     workspaceTitles,
-    lifecycle,
+    spaceContextProjection,
+    taskService,
+    poolService,
     composer,
     deferred,
     quick,
     organizer,
     trackedWorkspaces,
-    trackBackground,
     latestAgentOf,
     trackWorkspace,
     syncSpaceTaskStats,
@@ -102,7 +92,6 @@ export function registerBoardRpcs(container: PluginContainer): void {
     orchestrateNote,
     waitForLaunch,
     legacyPools,
-    removeUnusedSpaces,
   } = container;
 
   const emitBoardState = (
@@ -122,49 +111,15 @@ export function registerBoardRpcs(container: PluginContainer): void {
   });
 
   handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(() => legacyPools(paseo)));
-  handle(writeTaxonomyRpc, async (input, { paseo }) => {
-    const current = await taxonomy.read(() => legacyPools(paseo));
-    const operation = input.operation;
-    if (operation.type === "pool.delete") {
-      const check = await checkPoolDeletable({ poolId: operation.id, boards: store, links });
-      if (!check.deletable) throw new Error(`PROJECT_IN_USE: ${t("tree.poolInUse")}`);
-    }
-    if (operation.type === "pool.update" && operation.repoIds) {
-      const listed = await projects.list(paseo).catch(() => []);
-      const valid = new Set(listed.map(project => project.projectId));
-      if (listed.length && operation.repoIds.some(repoId => !valid.has(repoId))) throw new Error(t("tree.repoMissing"));
-    }
-    const isInitialSeedCreate =
-      operation.type === "pool.create"
-      && input.expectedRevision === 0
-      && current.revision === 1
-      && current.pools.every(p => p.id === INBOX_PROJECT_ID);
-    const expectedRevision = isInitialSeedCreate ? current.revision : input.expectedRevision;
-    const written = await taxonomy.write(expectedRevision, value => applyTaxonomyOperation(value, operation));
-    if (operation.type === "pool.delete") {
-      const cleaned = await cleanupDeletedPoolData({ poolId: operation.id, boards: store, links });
-      for (const wsId of cleaned.affectedSpaces) {
-        invalidateDaemonWorkspaceCache(wsId);
-        trackBackground(syncWorkspaceMetadataSafe(paseo, wsId, { [WORKSPACE_META_KEYS.POOL_ID]: null }));
-      }
-      await removeUnusedSpaces(paseo, entry => entry.poolId === operation.id || entry.key === `pool:${operation.id}` ? "pool-deleted" : null);
-      emitBoardState(
-        cleaned.affectedSpaces.length > 0 ? [...cleaned.affectedSpaces, "*"] : "*",
-        "link",
-      );
-    } else if (operation.type === "pool.update" && operation.repoIds) {
-      const bound = new Set(operation.repoIds);
-      await removeUnusedSpaces(paseo, entry => {
-        if (entry.key.startsWith("repo:") && entry.poolId === operation.id && (!entry.projectId || !bound.has(entry.projectId))) return "repo-unbound";
-        if (entry.key === `pool:${operation.id}` && entry.projectId && !bound.has(entry.projectId)) return "repo-unbound";
-        return null;
-      });
-      emitBoardState("*", "board");
-    } else {
-      emitBoardState("*", "board");
-    }
-    return written;
-  });
+  handle(writeTaxonomyRpc, async (input, { paseo }) =>
+    poolService.applyTaxonomyWrite({
+      expectedRevision: input.expectedRevision,
+      operation: input.operation,
+      legacyPools: () => legacyPools(paseo),
+      loadRepos: async () => (await projects.list(paseo).catch(() => [])).map(project => ({ id: project.projectId })),
+      paseo,
+    }),
+  );
 
   handle(workflowsReadRpc, async (_input, { paseo }) => {
     const read = await workflows.read();
@@ -206,10 +161,11 @@ export function registerBoardRpcs(container: PluginContainer): void {
     const board = await store.read(input.sourceProjectId);
     const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
     const library = await taxonomy.read().catch(() => null);
-    const pool = note && library ? library.pools.find(value => value.id === (note.poolId ?? note.projectId)) : undefined;
+    const notePoolId = note ? effectiveItemPoolId(note) : null;
+    const pool = notePoolId && library ? library.pools.find(value => value.id === notePoolId) : undefined;
     return launches.start({
       ...input,
-      ...(input.poolId !== undefined ? {} : { poolId: note ? note.poolId ?? note.projectId : undefined }),
+      ...(input.poolId !== undefined ? {} : { poolId: notePoolId ?? undefined }),
       ...(input.poolName !== undefined ? {} : { poolName: pool?.name }),
     }, paseo);
   });
@@ -436,256 +392,33 @@ export function registerBoardRpcs(container: PluginContainer): void {
     return { ids };
   });
 
-  handle(readTaskContextRpc, async ({ itemId }, { paseo }) => {
-    const trimmedId = itemId.trim();
-    const lookupId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedId)
-      ? trimmedId.toLowerCase()
-      : trimmedId;
-    const directMap = await store.getItemsByIds([lookupId], { includeDeleted: true }).catch(() => new Map<string, { item: BoardItem; projectId: string }>());
-    let found = directMap.get(lookupId) ?? null;
-    if (!found && /^[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(trimmedId)) {
-      const matches = (await store.findItemsByPrefix(trimmedId, { includeDeleted: true, limit: 2 }).catch(() => []))
-        .filter(m => m.item.kind !== "prompt");
-      if (matches.length === 1) found = matches[0]!;
-    }
-    if (!found) {
-      return { task: null, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [] };
-    }
-    const task = found.item;
-    // Load ONLY the task's own board (O(single-board), never store.readAll()).
-    const board = await store.read(found.projectId).catch(() => ({ projectId: found.projectId, revision: 0, items: [] as BoardItem[] }));
-    const activeTasks = board.items.filter(item => item.deletedAt === null && item.kind === "task");
-    const boardById = new Map(activeTasks.map(item => [item.id, item]));
-    if (!boardById.has(task.id)) boardById.set(task.id, task);
-
-    // Resolve ancestors (walking across boards in O(depth) via getItemsByIds if a parent lives on another board).
-    let ancestors = ancestorChain([...boardById.values()], task.id);
-    let topMissingParent = (ancestors[0] ?? task).parentId ?? null;
-    let depthGuard = 0;
-    const seenAnc = new Set<string>([task.id, ...ancestors.map(a => a.id)]);
-    while (topMissingParent && !seenAnc.has(topMissingParent) && depthGuard < 16) {
-      depthGuard += 1;
-      const parentHit = (await store.getItemsByIds([topMissingParent], { includeDeleted: false }).catch(() => new Map())).get(topMissingParent);
-      if (!parentHit || parentHit.item.deletedAt !== null || parentHit.item.kind !== "task") break;
-      seenAnc.add(parentHit.item.id);
-      ancestors = [parentHit.item, ...ancestors];
-      topMissingParent = parentHit.item.parentId ?? null;
-    }
-
-    const rawDescendants = (await store.getDescendants(task.id).catch(() => [] as BoardItem[]))
-      .filter(item => item.deletedAt === null && item.kind === "task");
-    const descendants = rawDescendants.length > 0
-      ? flattenWorkTree(buildWorkTree([task, ...rawDescendants]))
-          .filter(node => node.item.id !== task.id)
-          .map(node => node.item)
-      : [];
-
-    const [linkIdx, launchRes, tax, spacesFile, listedAgents, designMeta] = await Promise.all([
-      links.snapshotIndex().catch(() => null),
-      launches.records({ itemId: task.id }).catch(() => ({ records: [] })),
-      taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
-      spaces.read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
-      hostGateway.listAgents(paseo, { includeArchived: false, pageLimit: 200, timeoutMs: 2_500 }),
-      readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null; archived?: boolean }>)),
-    ]);
-
-    const poolNames = new Map(tax.pools.map(p => [p.id, p.name]));
-    const storedSpaceById = new Map(Object.values(spacesFile.entries).map(entry => [entry.workspaceId, entry]));
-    const latestAgentByWs = new Map<string, { id: string; status: string | null; title: string | null; stamp: string }>();
-    const archivedAgentTitleByWs = new Map<string, { title: string; stamp: string }>();
-    for (const ag of listedAgents.agents) {
-      if (!ag.workspaceId || isSubagentLike(ag)) continue;
-      const stamp = ag.updatedAt ?? ag.createdAt ?? "";
-      if (ag.archivedAt) {
-        const prevArch = archivedAgentTitleByWs.get(ag.workspaceId);
-        if (ag.title && (!prevArch || stamp > prevArch.stamp)) {
-          archivedAgentTitleByWs.set(ag.workspaceId, { title: ag.title, stamp });
-        }
-        continue;
-      }
-      const prev = latestAgentByWs.get(ag.workspaceId);
-      if (!prev || stamp > prev.stamp) {
-        latestAgentByWs.set(ag.workspaceId, {
-          id: ag.id,
-          status: ag.status,
-          title: ag.title,
-          stamp,
-        });
-      }
-    }
-
-    const spaceIdSet = new Set<string>(linkIdx?.spacesByTask.get(task.id) ?? []);
-    const launchAgentByWs = new Map<string, string>();
-    const launchFallbackAgentByWs = new Map<string, string>();
-    for (const rec of launchRes.records) {
-      if (rec.workspaceId) {
-        spaceIdSet.add(rec.workspaceId);
-        if (rec.agentId) {
-          if (!rec.archivedAt && !launchAgentByWs.has(rec.workspaceId)) {
-            launchAgentByWs.set(rec.workspaceId, rec.agentId);
-          }
-          if (!launchFallbackAgentByWs.has(rec.workspaceId)) {
-            launchFallbackAgentByWs.set(rec.workspaceId, rec.agentId);
-          }
-        }
-      }
-    }
-
-    // Multi-tier workspace hydration via PaseoHostGateway (list -> ref.refresh -> loopback daemon fallback).
-    const wsById = await hostGateway.hydrateWorkspacesBatch(paseo, spaceIdSet, {
-      listTimeoutMs: 2_500,
-      refTimeoutMs: 1_500,
-      maxHydrate: 12,
-      concurrency: 6,
-    });
-
-    const hydratedAgentsByWs = new Map<string, { id: string; status: string | null; title: string | null }>();
-    const missingAgentEntries: Array<{ wsId: string; agentId: string }> = [];
-    for (const workspaceId of spaceIdSet) {
-      if (latestAgentByWs.has(workspaceId)) continue;
-      const candidateId = launchAgentByWs.get(workspaceId) ?? latestAgentOf(workspaceId) ?? launchFallbackAgentByWs.get(workspaceId) ?? null;
-      if (candidateId) missingAgentEntries.push({ wsId: workspaceId, agentId: candidateId });
-    }
-    if (missingAgentEntries.length > 0) {
-      const agLimit = pLimit(6);
-      await Promise.all(
-        missingAgentEntries.slice(0, 12).map(({ wsId, agentId }) =>
-          agLimit(async () => {
-            const ag = await hostGateway.inspectAgent(paseo, agentId, { timeoutMs: 1_500, fallbackToList: false });
-            if (!ag) return;
-            if (!ag.archivedAt) {
-              hydratedAgentsByWs.set(wsId, { id: ag.id, status: ag.status, title: ag.title });
-            } else if (ag.title && !archivedAgentTitleByWs.has(wsId)) {
-              archivedAgentTitleByWs.set(wsId, { title: ag.title, stamp: "" });
-            }
-          }),
-        ),
-      );
-    }
-
-    const cachedTitles = await workspaceTitles.snapshot().catch(() => new Map<string, string>());
-    const linkedSpaces = [...spaceIdSet].map(workspaceId => {
-      const liveWs = wsById.get(workspaceId);
-      const storedWs = storedSpaceById.get(workspaceId);
-      const poolId = linkIdx?.projectBySpace.get(workspaceId) ?? storedWs?.poolId ?? null;
-      const agent = latestAgentByWs.get(workspaceId) ?? hydratedAgentsByWs.get(workspaceId);
-      const agentTitle = agent?.title ?? archivedAgentTitleByWs.get(workspaceId)?.title ?? null;
-      const archived = isWorkspaceArchived(liveWs) || storedWs?.state === "archived";
-      workspaceTitles.remember(workspaceId, liveWs?.title, liveWs?.name, agentTitle);
-      return {
-        workspaceId,
-        title: resolveSpaceDisplayTitle({
-          wsTitle: liveWs?.title,
-          wsName: liveWs?.name,
-          storedTitle: storedWs?.title,
-          cachedTitle: cachedTitles.get(workspaceId) ?? null,
-          agentTitle,
-          taskTitles: [task.title],
-          archived,
-          untitledFallback: t("boot.spaceUntitled"),
-          archivedFallback: t("boot.spaceArchivedUntitled"),
-        }),
-        poolId,
-        poolName: resolvePoolDisplayName(poolId, { lookup: poolNames, fallback: null }),
-        agentId: agent?.id ?? launchAgentByWs.get(workspaceId) ?? latestAgentOf(workspaceId) ?? null,
-        agentStatus: agent?.status ?? null,
-        archived,
-      };
-    });
-
-    const linkedDesignRefSet = new Set<string>((linkIdx?.designsByTask.get(task.id) ?? []).map(d => d.designId));
-    const designKeys = new Set<string>([`note-${task.id}`]);
-    for (const ref of linkedDesignRefSet) {
-      const parsed = parseDesignRef(ref);
-      if (parsed) designKeys.add(parsed.key);
-    }
-    for (const [metaKey, entry] of Object.entries(designMeta)) {
-      if (entry.noteId === task.id) {
-        const key = metaKey.split("/")[0];
-        if (key) designKeys.add(key);
-      }
-    }
-    const rootDir = designLibraryRoot();
-    const designEntries = await listDesignsForKeys([...designKeys], { root: rootDir }).catch(() => []);
-    const matchedDesigns = designEntries.filter(entry => {
-      if (entry.key === "reports") return false;
-      const ref = designRef(entry.key, entry.slug);
-      if (designMeta[ref]?.archived) return false;
-      if (linkedDesignRefSet.has(ref)) return true;
-      const explicitNote = designMeta[ref]?.noteId;
-      if (explicitNote !== undefined) return explicitNote === task.id;
-      return entry.key === `note-${task.id}`;
-    });
-    const candidateAgentIds = launchRes.records
-      .filter(r => !r.archivedAt && Boolean(r.agentId))
-      .map(r => r.agentId!);
-    const activeIds = matchedDesigns.length > 0 ? await listActiveAgentIds(paseo, candidateAgentIds).catch(() => null) : null;
-    const activeDevIds = matchedDesigns.length > 0 ? resolveTaskDevAgentIds(launchRes.records, task.id, activeIds) : [];
-    const linkedDesigns = await Promise.all(matchedDesigns.map(async entry => {
-      const state = await readDesignState(path.join(rootDir, entry.key, entry.slug)).catch(() => null);
-      return {
-        key: entry.key,
-        slug: entry.slug,
-        title: entry.title,
-        lifecycleState: state?.workflow.state ?? "drafting",
-        openDecisions: state ? state.workflow.decisions.filter(d => d.status === "open").length : 0,
-        needsDevSync: state?.workflow.activeBaseline ? needsDevSyncFor(state.workflow, activeDevIds) : false,
-        activeBaseline: state?.workflow.activeBaseline ?? null,
-        workingVersion: state?.workflow.workingVersion ?? null,
-      };
-    }));
-
-    return {
-      task,
-      ancestors,
-      descendants,
-      linkedSpaces,
-      linkedDesigns,
-    };
-  });
+  handle(readTaskContextRpc, ({ itemId }, { paseo }) =>
+    spaceContextProjection.loadTaskContext({
+      itemId,
+      paseo,
+      boards: store,
+      links,
+      launches,
+      taxonomy,
+      spaces,
+      hostGateway,
+      workspaceTitles,
+      listActiveAgentIds: (host, candidateIds) => listActiveAgentIds(host as typeof paseo, candidateIds),
+      latestAgentOf,
+    }),
+  );
 
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
   handle(writeBoardRpc, async (input, { paseo }) => {
-    const targetId = "id" in input.operation ? input.operation.id : null;
-    const needsBeforeDiff =
-      targetId !== null
-      && input.operation.type !== "purge"
-      && input.operation.type !== "repairHistory";
-    const previous = needsBeforeDiff
-      ? (await store.getItem(targetId).catch(() => null))?.item ?? null
-      : null;
-    // Derive user-locked fields, default lastActor="user", and clear stale lastAutoTransition inside BoardStore
-    // AFTER receipt replay checks so idempotent retries never fail with requestReused.
     const compactRequested = input.compactResponse === true;
-    const result = await store.write(input, {
+    const result = await taskService.writeBoard(input, {
       deriveUserLocks: true,
       clearAutoTransitionOnStatus: true,
       compact: compactRequested,
+      paseo,
+      originRequestId: input.requestId,
     });
-    const current = result.item ?? result.board.items.find(item => item.id === result.itemId) ?? null;
-    if (!result.replayed && current && previous && current.kind === "task") {
-      if ((previous.poolId ?? null) !== (current.poolId ?? null)) {
-        await syncSingleTaskDesignsToPool(links, current.id, current.poolId ?? null).catch(() => undefined);
-      }
-      if (!previous.deletedAt && current.deletedAt) lifecycle.scheduleDelete(current.id, paseo);
-      else if (previous.deletedAt && !current.deletedAt) lifecycle.scheduleRestore(current.id, paseo);
-      else if (
-        !current.deletedAt
-        && previous.status !== current.status
-        && (current.status === "done" || previous.status === "done")
-      ) {
-        lifecycle.schedule(current.id, current.status, paseo);
-      }
-    }
-    const [linkIdx, launchRes] = await Promise.all([
-      links.snapshotIndex().catch(() => null),
-      launches.records({ itemId: result.itemId }).catch(() => ({ records: [] as Array<{ workspaceId: string | null }> })),
-    ]);
-    const affected = new Set<string>(["*"]);
-    for (const wsId of linkIdx?.spacesByTask.get(result.itemId) ?? []) affected.add(wsId);
-    for (const r of launchRes.records) if (r.workspaceId) affected.add(r.workspaceId);
-    emitBoardState([...affected], "board", { originRequestId: input.requestId });
-    for (const wsId of affected) syncSpaceTaskStats(paseo, wsId);
+    const current = result.item;
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (!result.replayed && current && input.operation.type === "create" && input.operation.organize) {
       const scope: OrganizeScope = { title: false, workType: false, priority: false, pool: false, ...input.operation.organize };

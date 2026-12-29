@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir } from "node:fs/promises";
-import path from "node:path";
 import { buildDesignLaunchPrompt, inferDesignIntent } from "../../shared/canvas/intent";
 import { NO_REPO_ID, designStatusRpc } from "../../shared/launch";
-import { designRef } from "../../shared/links";
 import {
   designLibraryCleanRpc,
   designLibraryListRpc,
@@ -18,7 +15,6 @@ import { t } from "../../shared/text";
 import { registerHandlers as registerCanvasHandlers } from "../canvas/handlers";
 import { keyFromDirectory } from "../canvas/paths";
 import { workspaceRoot } from "../canvas/workspace";
-import { cleanDesign, renameLibraryDesign, setLibraryDesignState, updateDesignMeta } from "../design-library";
 import { buildDesignLibraryView } from "../design-library-view";
 import { notesCliPath } from "../orchestrate";
 import { listExportRecords, reportRoot, reviveServingHub, stopExport } from "../report";
@@ -27,7 +23,8 @@ import { listShareHostCandidates, readReportServerState, readShareConfig, rebind
 import type { Paseo, PluginContainer } from "./container";
 
 /**
- * Registers Design Canvas, Design Library, Report Export, and Share Hub RPCs.
+ * Thin Design driving adapter registering Design Canvas, Design Library, Report Export,
+ * and Share Hub RPCs on top of `DesignCatalogProjection` and `DesignWorkflowService`.
  */
 export function registerDesignRpcs(container: PluginContainer): void {
   const {
@@ -40,9 +37,9 @@ export function registerDesignRpcs(container: PluginContainer): void {
     stateBus,
     launches,
     designs,
+    designWorkflowService,
     deferred,
     latestAgentOf,
-    syncSpaceTaskStats,
     listActiveAgentIds,
     orchestrateNote,
     waitForLaunch,
@@ -78,32 +75,9 @@ export function registerDesignRpcs(container: PluginContainer): void {
     }, filter, workspaceDesignKey, { includeComments, itemId, onlyWorkspace, workspaceId });
   });
 
-  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, taskIds, title, lifecycleState, archived }, { paseo }) => {
-    const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
-    const state = lifecycleState !== undefined ? await setLibraryDesignState(key, slug, lifecycleState) : null;
-    const ref = designRef(key, slug);
-    if (poolId !== undefined) await links.setDesignProject(ref, poolId);
-    if (taskIds !== undefined) await links.setDesignTasks(ref, taskIds, "primary");
-    else if (noteId !== undefined) await links.setDesignTasks(ref, noteId ? [noteId] : [], "primary");
-    const effectiveNoteId = taskIds !== undefined ? (taskIds[0] ?? null) : noteId;
-    const meta = await updateDesignMeta(key, slug, {
-      ...(poolId !== undefined ? { poolId } : {}),
-      ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
-      ...(archived !== undefined ? { archived } : {}),
-    });
-    const linkIdx = await links.snapshotIndex().catch(() => null);
-    const affectedSpaces = linkIdx?.spacesByDesign.get(ref) ?? [];
-    stateBus.emit([...affectedSpaces, "*"], "design");
-    for (const wsId of affectedSpaces) syncSpaceTaskStats(paseo, wsId);
-    return {
-      key,
-      slug,
-      ...(renamed ? { title: renamed.title } : {}),
-      ...(state ? { lifecycleState: state.state } : {}),
-      ...(taskIds !== undefined ? { taskIds } : {}),
-      ...meta,
-    };
-  });
+  handle(designLibraryUpdateMetaRpc, (input, { paseo }) =>
+    designWorkflowService.updateMeta({ ...input, paseo }),
+  );
 
   handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, focus, theme, repoMode }, { paseo }) => {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -152,25 +126,9 @@ export function registerDesignRpcs(container: PluginContainer): void {
     }, paseo);
   });
 
-  handle(designLibraryCleanRpc, async ({ key, slug }) => {
-    const result = await cleanDesign(key, slug);
-    if (slug) await links.removeDesignLinks(designRef(key, slug)).catch(() => undefined);
-    else {
-      for (const removedPath of result.removed) {
-        if (removedPath.includes("/") && !removedPath.includes("/.trash/")) {
-          await links.removeDesignLinks(removedPath).catch(() => undefined);
-        }
-      }
-    }
-    if (result.removed.length) {
-      const root = reportRoot();
-      const line = JSON.stringify({ at: new Date().toISOString(), key, ...(slug ? { slug } : {}), removed: result.removed, commit: result.commit });
-      await mkdir(root, { recursive: true })
-        .then(() => appendFile(path.join(root, "design-library-clean.log"), `${line}\n`, "utf8"))
-        .catch(() => undefined);
-    }
-    return result;
-  });
+  handle(designLibraryCleanRpc, ({ key, slug }, { paseo }) =>
+    designWorkflowService.cleanDesign({ key, slug, paseo }),
+  );
 
   handle(reportExportRpc, (input, { paseo }) => runReportExport(input, { paseo, cliPath: notesCliPath }));
   handle(reportListRpc, async (_input, { paseo }) => {

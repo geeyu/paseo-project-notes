@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { t } from "../../shared/i18n";
 import {
   WORKSPACE_META_KEYS,
@@ -36,16 +37,30 @@ export interface PublishProjectActionCardInput {
   reason?: string;
   migrateSpaceTasks: boolean;
   migratedTasks: number;
+  env?: Record<string, string | undefined>;
+  rootDir?: string;
+}
+
+function resolveActionOutboxOptions(
+  source: { env?: Record<string, string | undefined>; rootDir?: string; links?: { file?: string } },
+): { env?: Record<string, string | undefined>; rootDir?: string } {
+  const rootDir = source.rootDir
+    ?? (typeof source.links?.file === "string" && source.links.file.trim() ? path.dirname(source.links.file) : undefined);
+  return {
+    ...(source.env ? { env: source.env } : {}),
+    ...(rootDir ? { rootDir } : {}),
+  };
 }
 
 /**
  * Emits a `project-action` interactive timeline card directly onto `agentId`, or queues it into
- * `WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION` so the Space's first opened agent flushes it cleanly.
+ * the SQLite `outbox_events` table so the Space's first opened agent flushes it cleanly.
  */
 export async function publishProjectActionCard(input: PublishProjectActionCardInput): Promise<boolean> {
   const nowIso = new Date().toISOString();
   const actionId = randomUUID();
   const reason = input.reason?.slice(0, 400);
+  const outboxOptions = resolveActionOutboxOptions(input);
   let cardAppended = false;
   if (input.agentId) {
     cardAppended = await emitProjectActionTimelineCard(input.paseoHost, input.agentId, {
@@ -66,23 +81,28 @@ export async function publishProjectActionCard(input: PublishProjectActionCardIn
     });
   }
   if (cardAppended) {
-    await writePendingProjectAction(input.paseoHost, input.workspaceId, null);
+    await writePendingProjectAction(input.paseoHost, input.workspaceId, null, outboxOptions);
   } else {
-    await writePendingProjectAction(input.paseoHost, input.workspaceId, {
-      kind: input.pendingKind,
-      targetPoolId: input.targetPoolId,
-      targetPoolName: input.targetPoolName,
-      previousPoolId: input.previousPoolId,
-      previousPoolName: input.previousPoolName,
-      repoId: input.repoId,
-      reason: reason ?? "",
-      createdAt: nowIso,
-      actionId,
-      mode: input.mode,
-      cardKind: input.cardKind,
-      migrateSpaceTasks: input.migrateSpaceTasks,
-      migratedTasks: input.migratedTasks,
-    });
+    await writePendingProjectAction(
+      input.paseoHost,
+      input.workspaceId,
+      {
+        kind: input.pendingKind,
+        targetPoolId: input.targetPoolId,
+        targetPoolName: input.targetPoolName,
+        previousPoolId: input.previousPoolId,
+        previousPoolName: input.previousPoolName,
+        repoId: input.repoId,
+        reason: reason ?? "",
+        createdAt: nowIso,
+        actionId,
+        mode: input.mode,
+        cardKind: input.cardKind,
+        migrateSpaceTasks: input.migrateSpaceTasks,
+        migratedTasks: input.migratedTasks,
+      },
+      outboxOptions,
+    );
   }
   return cardAppended;
 }
@@ -112,6 +132,7 @@ export async function resolveSpaceProjectAction(
   if (!workspaceId) throw new Error(t("spaces.keyMissing"));
 
   const paseoHost = input.paseo as PaseoWorkspaceSyncHost | undefined;
+  const outboxOptions = resolveActionOutboxOptions(deps);
 
   return enqueueWorkspaceOp(workspaceId, async () => {
     const migrateTasks = input.migrateSpaceTasks !== false;
@@ -120,7 +141,7 @@ export async function resolveSpaceProjectAction(
     if (input.operation === "dismiss") {
       const currentPoolId = await deps.links.spaceProjectOf(workspaceId).catch(() => null);
       const currentPool = currentPoolId ? currentTaxonomy.pools.find(p => p.id === currentPoolId) ?? null : null;
-      await writePendingProjectAction(paseoHost, workspaceId, null);
+      await writePendingProjectAction(paseoHost, workspaceId, null, outboxOptions);
       return {
         ok: true,
         workspaceId,
@@ -138,10 +159,10 @@ export async function resolveSpaceProjectAction(
       const restoredPoolId = prevPool?.id ?? null;
       const restoredPoolName = prevPool?.name ?? null;
       await deps.links.setSpaceProject(workspaceId, restoredPoolId);
+      await writePendingProjectAction(paseoHost, workspaceId, null, outboxOptions).catch(() => undefined);
       await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
         [WORKSPACE_META_KEYS.POOL_ID]: restoredPoolId,
         [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: restoredPoolId === null ? true : null,
-        [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
       });
       const migrated = input.migrateSpaceTasks === true && currentPoolId !== null && currentPoolId !== restoredPoolId
         ? await migrateSpaceEntitiesToPool(deps, workspaceId, prevPool, {
@@ -189,10 +210,10 @@ export async function resolveSpaceProjectAction(
     const nextPoolName = targetPool?.name ?? null;
 
     await deps.links.setSpaceProject(workspaceId, nextPoolId);
+    await writePendingProjectAction(paseoHost, workspaceId, null, outboxOptions).catch(() => undefined);
     await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
       [WORKSPACE_META_KEYS.POOL_ID]: nextPoolId,
       [WORKSPACE_META_KEYS.POOL_UNASSIGNED_BY_USER]: nextPoolId === null ? true : null,
-      [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
     });
     const migrated = migrateTasks
       ? await migrateSpaceEntitiesToPool(deps, workspaceId, targetPool, {

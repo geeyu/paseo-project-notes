@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   type DesignBaseline,
@@ -23,8 +24,17 @@ import {
 } from "../../shared/canvas/design";
 import { joinList } from "../../shared/i18n";
 import { t } from "../../shared/text";
+import { clearJsonCache } from "../design-library/paths";
 import { externalLockFile, withPathLock } from "../path-lock";
-import { designDir } from "./paths";
+import { transitionDesignState } from "../statechart";
+import { pluginDataRoot } from "../store";
+import {
+  enqueueUnifiedDbWrite,
+  openUnifiedDb,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "../unified-db";
+import { designDir, designKeyFor } from "./paths";
 import {
   describe,
   ensureDesignExists,
@@ -67,7 +77,51 @@ export function readWorkflow(root: string, slug: string, designKey?: string, env
 }
 
 async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Promise<void> {
-  await writeFileAtomic(path.join(dir, WORKFLOW_FILE), `${JSON.stringify(designWorkflowFileSchema.parse(workflow), null, 2)}\n`);
+  const file = path.join(dir, WORKFLOW_FILE);
+  await writeFileAtomic(file, `${JSON.stringify(designWorkflowFileSchema.parse(workflow), null, 2)}\n`);
+  clearJsonCache(file);
+}
+
+/**
+ * Mirrors `workflow_state` into SQLite `design_records`.
+ * By default updates existing rows only (zero spurious DB creation in standalone temp-dir workflows);
+ * `upsert: true` is used by explicit manual library state overrides (`setDesignStateManual`).
+ */
+async function mirrorWorkflowStateToDb(
+  key: string | null,
+  slug: string,
+  state: DesignLifecycleState,
+  updatedAt: string,
+  env: Record<string, string | undefined> = process.env,
+  options: { upsert?: boolean } = {},
+): Promise<void> {
+  if (!key) return;
+  const dataRoot = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(dataRoot, env);
+  if (!options.upsert && !existsSync(dbPath)) return;
+  await enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(dataRoot, env);
+    withUnifiedTx(db, () => {
+      const id = `${key}/${slug}`;
+      if (options.upsert) {
+        db.prepare(
+          `INSERT INTO design_records (id, design_key, slug, workflow_state, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             workflow_state = excluded.workflow_state,
+             updated_at = excluded.updated_at`,
+        ).run(id, key, slug, state, updatedAt);
+      } else {
+        db.prepare(
+          `UPDATE design_records SET workflow_state = ?, updated_at = ? WHERE id = ?`,
+        ).run(state, updatedAt, id);
+      }
+    });
+  });
+}
+
+function newAuditId(): string {
+  return `t-${randomBytes(4).toString("hex")}`;
 }
 
 /** Reads, changes and writes workflow.json under the same per-design lock as comments. */
@@ -84,7 +138,12 @@ export function updateWorkflow<T>(
     const current = await readWorkflowFromDir(dir);
     const { file, result } = change({ file: current });
     const parsed = designWorkflowFileSchema.parse(file);
-    if (JSON.stringify(parsed) !== JSON.stringify(current)) await writeWorkflowFile(dir, parsed);
+    if (JSON.stringify(parsed) !== JSON.stringify(current)) {
+      await writeWorkflowFile(dir, parsed);
+      if (parsed.state !== current.state) {
+        await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, parsed.state, parsed.updatedAt, env).catch(() => undefined);
+      }
+    }
     return result;
   });
 }
@@ -101,8 +160,28 @@ export async function enterRevisingIfApproved(root: string, slug: string, design
   await updateWorkflow(root, slug, ({ file }) => {
     const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
     if (!confirmed || !file.activeBaseline) return { file, result: undefined };
+    const tr = transitionDesignState(file.state, "revising", {
+      actor: "user",
+      hasBaseline: Boolean(file.activeBaseline),
+    });
+    if (!tr.ok) return { file, result: undefined };
     return {
-      file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), lastActor: "user", userLockedState: false, updatedAt: nowIso },
+      file: {
+        ...file,
+        state: tr.next,
+        workingVersion: nextMinorVersion(file.activeBaseline),
+        lastActor: "user",
+        userLockedState: false,
+        stateHistory: appendAudit(file.stateHistory, {
+          id: newAuditId(),
+          from: file.state,
+          to: tr.next,
+          actor: "user",
+          reason: t("serverCanvas.workflowStartRevisionReason"),
+          at: nowIso,
+        }),
+        updatedAt: nowIso,
+      },
       result: undefined,
     };
   }, designKey, env).catch(() => undefined);
@@ -114,13 +193,54 @@ export async function transitionAfterCommentsSent(root: string, slug: string, de
   await updateWorkflow(root, slug, ({ file }) => {
     const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
     if (confirmed && file.activeBaseline) {
+      const tr = transitionDesignState(file.state, "revising", {
+        actor: "user",
+        hasBaseline: Boolean(file.activeBaseline),
+      });
+      if (!tr.ok) return { file, result: undefined };
       return {
-        file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), lastActor: "user", userLockedState: false, updatedAt: nowIso },
+        file: {
+          ...file,
+          state: tr.next,
+          workingVersion: nextMinorVersion(file.activeBaseline),
+          lastActor: "user",
+          userLockedState: false,
+          stateHistory: appendAudit(file.stateHistory, {
+            id: newAuditId(),
+            from: file.state,
+            to: tr.next,
+            actor: "user",
+            reason: t("serverCanvas.workflowStartRevisionReason"),
+            at: nowIso,
+          }),
+          updatedAt: nowIso,
+        },
         result: undefined,
       };
     }
     if (file.state === "in_review") {
-      return { file: { ...file, state: "drafting", lastActor: "user", updatedAt: nowIso }, result: undefined };
+      const tr = transitionDesignState(file.state, "drafting", {
+        actor: "user",
+        hasBaseline: Boolean(file.activeBaseline),
+      });
+      if (!tr.ok) return { file, result: undefined };
+      return {
+        file: {
+          ...file,
+          state: tr.next,
+          lastActor: "user",
+          stateHistory: appendAudit(file.stateHistory, {
+            id: newAuditId(),
+            from: file.state,
+            to: tr.next,
+            actor: "user",
+            reason: "Returned to drafting after comments sent",
+            at: nowIso,
+          }),
+          updatedAt: nowIso,
+        },
+        result: undefined,
+      };
     }
     return { file, result: undefined };
   }, designKey, env).catch(() => undefined);
@@ -146,10 +266,27 @@ export async function submitReview(
   }
   return updateWorkflow(root, slug, ({ file }) => {
     if (file.state === "in_review") return { file, result: file };
-    if (file.state !== "drafting") {
+    const tr = transitionDesignState(file.state, "in_review", {
+      actor: "agent",
+      hasBaseline: Boolean(file.activeBaseline),
+    });
+    if (!tr.ok) {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowSubmitInvalidState", { state: file.state }));
     }
-    const next: DesignWorkflowFile = { ...file, state: "in_review", updatedAt: nowIso };
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: tr.next,
+      lastActor: "agent",
+      stateHistory: appendAudit(file.stateHistory, {
+        id: newAuditId(),
+        from: file.state,
+        to: tr.next,
+        actor: "agent",
+        reason: "Submitted design for review",
+        at: nowIso,
+      }),
+      updatedAt: nowIso,
+    };
     return { file: next, result: next };
   }, designKey, env);
 }
@@ -200,6 +337,13 @@ export function approveDesign(
     if (current.state === "approved") {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowAlreadyApproved"));
     }
+    const approveTransition = transitionDesignState(current.state, "approved", {
+      actor: "user",
+      hasBaseline: true,
+    });
+    if (!approveTransition.ok) {
+      throw new DesignWorkflowError("INVALID_STATE", approveTransition.reason);
+    }
     const openBlocking = current.decisions.filter((decision) => decision.status === "open" && decision.blocking);
     let decisions = current.decisions;
     if (openBlocking.length > 0) {
@@ -249,7 +393,7 @@ export function approveDesign(
     const baselineChecked = designBaselineSchema.parse(baseline);
     const next: DesignWorkflowFile = {
       ...current,
-      state: "approved",
+      state: approveTransition.next,
       activeBaseline: version,
       workingVersion: version,
       pendingChanges: [],
@@ -258,9 +402,9 @@ export function approveDesign(
       lastActor: "user",
       userLockedState: false,
       stateHistory: appendAudit(current.stateHistory, {
-        id: `t-${randomBytes(4).toString("hex")}`,
+        id: newAuditId(),
         from: current.state,
-        to: "approved",
+        to: approveTransition.next,
         actor: "user",
         reason: input.note?.trim() || t("serverCanvas.workflowApproveReason", { version }),
         at: nowIso,
@@ -269,6 +413,7 @@ export function approveDesign(
       processedRequestIds: appendRequestId(current, input.requestId),
     };
     await writeWorkflowFile(dir, next);
+    await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, next.state, next.updatedAt, env).catch(() => undefined);
     return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
   });
 }
@@ -286,19 +431,23 @@ export function startRevision(
     if (!file.activeBaseline && file.state !== "implementing" && file.state !== "delivered") {
       throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.workflowNoBaselineStartRevision"));
     }
-    if (file.state !== "approved" && file.state !== "implementing" && file.state !== "delivered") {
+    const tr = transitionDesignState(file.state, "revising", {
+      actor: "user",
+      hasBaseline: Boolean(file.activeBaseline),
+    });
+    if (!tr.ok) {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowStartRevisionInvalidState", { state: file.state }));
     }
     const next: DesignWorkflowFile = {
       ...file,
-      state: "revising",
+      state: tr.next,
       workingVersion: nextMinorVersion(file.activeBaseline ?? file.workingVersion),
       lastActor: "user",
       userLockedState: false,
       stateHistory: appendAudit(file.stateHistory, {
-        id: `t-${randomBytes(4).toString("hex")}`,
+        id: newAuditId(),
         from: file.state,
-        to: "revising",
+        to: tr.next,
         actor: "user",
         reason: reason?.trim() || t("serverCanvas.workflowStartRevisionReason"),
         at: nowIso,
@@ -333,16 +482,33 @@ export function discardRevision(
     if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.workflowNoBaselineToRestore"));
     const baseline = current.baselines.find((candidate) => candidate.version === current.activeBaseline);
     if (!baseline) throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.baselineNotFound", { version: current.activeBaseline }));
+    const tr = transitionDesignState(current.state, "approved", {
+      actor: "user",
+      hasBaseline: true,
+    });
+    if (!tr.ok) {
+      throw new DesignWorkflowError("INVALID_STATE", tr.reason);
+    }
     await restore(baseline.version);
     const next: DesignWorkflowFile = {
       ...current,
-      state: "approved",
+      state: tr.next,
       workingVersion: current.activeBaseline,
       pendingChanges: [],
+      lastActor: "user",
+      stateHistory: appendAudit(current.stateHistory, {
+        id: newAuditId(),
+        from: current.state,
+        to: tr.next,
+        actor: "user",
+        reason: `Discarded revision and restored baseline ${current.activeBaseline}`,
+        at: nowIso,
+      }),
       updatedAt: nowIso,
       processedRequestIds: appendRequestId(current, input.requestId),
     };
     await writeWorkflowFile(dir, next);
+    await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, next.state, next.updatedAt, env).catch(() => undefined);
     return next;
   });
 }
@@ -504,6 +670,18 @@ export function reconcileDesignWorkflow(
     if (file.userLockedState && !input.force && input.actor !== "user") {
       return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
     }
+    let resolvedTargetState: DesignLifecycleState = file.state;
+    if (input.targetState !== undefined) {
+      const tr = transitionDesignState(file.state, input.targetState, {
+        actor: input.actor,
+        hasBaseline: Boolean(file.activeBaseline),
+        force: input.force,
+      });
+      if (!tr.ok) {
+        throw new DesignWorkflowError("INVALID_STATE", tr.reason);
+      }
+      resolvedTargetState = tr.next;
+    }
     const settledDecisionIds: string[] = [];
     let decisionsChanged = false;
     const updateMap = new Map((input.decisionUpdates ?? []).map(item => [item.decisionId, item]));
@@ -545,7 +723,7 @@ export function reconcileDesignWorkflow(
       return decision;
     });
 
-    const nextState = input.targetState ?? file.state;
+    const nextState = resolvedTargetState;
     const stateChanged = nextState !== file.state;
     const delivery = input.targetState === "delivered"
       ? designDeliverySchema.parse({
@@ -607,6 +785,14 @@ export function undoLastReconcile(
     if (!target) {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowNoReconcileToUndo"));
     }
+    const undoTransition = transitionDesignState(file.state, target.from, {
+      actor: "user",
+      hasBaseline: target.from === "approved" ? true : Boolean(file.activeBaseline),
+      force: true,
+    });
+    if (!undoTransition.ok) {
+      throw new DesignWorkflowError("INVALID_STATE", undoTransition.reason);
+    }
     const reopenSet = new Set(options.reopenDecisions !== false ? (target.settledDecisionIds ?? []) : []);
     let reopenedDecisions = 0;
     const decisions = file.decisions.map(decision => {
@@ -617,22 +803,22 @@ export function undoLastReconcile(
     });
     const next: DesignWorkflowFile = {
       ...file,
-      state: target.from,
+      state: undoTransition.next,
       decisions,
       ...(target.to === "delivered" ? { delivery: null } : {}),
       lastActor: "user",
       userLockedState: true,
       stateHistory: appendAudit(file.stateHistory, {
-        id: `t-${randomBytes(4).toString("hex")}`,
+        id: newAuditId(),
         from: file.state,
-        to: target.from,
+        to: undoTransition.next,
         actor: "user",
         reason: t("serverCanvas.workflowUndoReconcileReason", { from: target.from, to: target.to }),
         at: nowIso,
       }),
       updatedAt: nowIso,
     };
-    return { file: next, result: { restoredState: target.from, reopenedDecisions, workflow: next } };
+    return { file: next, result: { restoredState: undoTransition.next, reopenedDecisions, workflow: next } };
   }, designKey, env);
 }
 
@@ -690,7 +876,28 @@ export function recordRevisionChange(
   return updateWorkflow(root, slug, ({ file }) => {
     let base = file;
     if (base.state === "approved" && base.activeBaseline) {
-      base = { ...base, state: "revising", workingVersion: nextMinorVersion(base.activeBaseline) };
+      const tr = transitionDesignState(base.state, "revising", {
+        actor: "agent",
+        hasBaseline: Boolean(base.activeBaseline),
+      });
+      if (!tr.ok) {
+        throw new DesignWorkflowError("INVALID_STATE", tr.reason);
+      }
+      base = {
+        ...base,
+        state: tr.next,
+        workingVersion: nextMinorVersion(base.activeBaseline),
+        lastActor: "agent",
+        userLockedState: false,
+        stateHistory: appendAudit(base.stateHistory, {
+          id: newAuditId(),
+          from: base.state,
+          to: tr.next,
+          actor: "agent",
+          reason: parsed.summary,
+          at: nowIso,
+        }),
+      };
     }
     if (base.state !== "revising") {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowRecordChangeInvalidState", { state: base.state }));
@@ -702,6 +909,73 @@ export function recordRevisionChange(
     const next: DesignWorkflowFile = { ...base, pendingChanges: pending.slice(-60), updatedAt: nowIso };
     return { file: next, result: { change: parsed, workflow: next } };
   }, designKey, env);
+}
+
+/**
+ * Manually sets a design's lifecycle state via `DESIGN_TRANSITION_TABLE`, records a `stateHistory`
+ * audit entry, writes `workflow.json`, and mirrors `workflow_state` in SQLite `design_records`.
+ * Direct non-approved -> approved bypasses without a baseline snapshot are strictly refused.
+ */
+export async function setDesignStateManual(
+  root: string,
+  slug: string,
+  state: DesignLifecycleState,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ state: DesignLifecycleState; updatedAt: string }> {
+  const dir = designDir(root, slug, designKey, env);
+  const key = designKeyFor(root, designKey);
+  const info = await stat(dir).catch(() => null);
+  if (!info?.isDirectory()) {
+    throw new Error(t("serverDesign.designNotFound", { design: `${key ?? path.basename(path.dirname(dir))}/${slug}` }));
+  }
+  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
+    const current = await readWorkflowFromDir(dir).catch(() => defaultWorkflow());
+    if (state === "approved" && current.state === "approved") {
+      await mirrorWorkflowStateToDb(key, slug, current.state, current.updatedAt, env, { upsert: true }).catch(() => undefined);
+      return { state: current.state, updatedAt: current.updatedAt };
+    }
+    const tr = transitionDesignState(current.state, state, {
+      actor: "user",
+      hasBaseline: false,
+      force: state !== "approved",
+    });
+    if (!tr.ok) {
+      throw new DesignWorkflowError("VALIDATION_ERROR", tr.reason);
+    }
+    const order: Record<DesignLifecycleState, number> = {
+      drafting: 0,
+      in_review: 1,
+      approved: 2,
+      implementing: 3,
+      delivered: 4,
+      revising: 2,
+    };
+    const isManualRollback = order[tr.next] < order[current.state];
+    const delivery = tr.next === "delivered"
+      ? (current.delivery ?? { deliveredAt: nowIso, summary: t("serverDesign.manualDeliveredSummary"), actor: "user" as const })
+      : tr.next === "drafting" || tr.next === "in_review" || isManualRollback ? null : current.delivery;
+    const next = designWorkflowFileSchema.parse({
+      ...current,
+      state: tr.next,
+      ...(delivery !== undefined ? { delivery } : {}),
+      lastActor: "user",
+      userLockedState: tr.next === "drafting" || tr.next === "in_review" || isManualRollback,
+      stateHistory: appendAudit(current.stateHistory, {
+        id: newAuditId(),
+        from: current.state,
+        to: tr.next,
+        actor: "user",
+        reason: t("serverDesign.manualStateReason", { state: tr.next }),
+        at: nowIso,
+      }),
+      updatedAt: nowIso,
+    });
+    await writeWorkflowFile(dir, next);
+    await mirrorWorkflowStateToDb(key, slug, next.state, next.updatedAt, env, { upsert: true }).catch(() => undefined);
+    return { state: next.state, updatedAt: next.updatedAt };
+  });
 }
 
 export interface MarkSyncedInput {

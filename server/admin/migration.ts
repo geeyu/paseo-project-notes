@@ -1,5 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
-import path from "node:path";
+import { existsSync } from "node:fs";
+import { effectiveItemPoolId } from "../../shared/display-labels";
 import { designRef } from "../../shared/links";
 import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { keyFromDirectory } from "../canvas/paths";
@@ -13,6 +13,8 @@ import {
 } from "../design-library";
 import type { LinkStore } from "../links";
 import { pluginDataRoot } from "../store";
+import { openUnifiedDb, unifiedDbPath } from "../unified-db";
+import { syncSingleTaskDesignsToPool } from "./board-ops/helpers";
 import { allItems, designsRoot, type AdminRuntime } from "./read-queries";
 
 export interface MigrateHistoricalOptions {
@@ -35,7 +37,7 @@ export interface MigrateHistoricalResult {
  * Washes historical plugin data into `links.json` + consistent metadata:
  * 1) Maps every `note-<uuid>/<slug>` design to `design_task` + `design_project`
  * 2) Maps every `ws-<sha256(cwd)[:12]>/<slug>` design to its live Paseo `workspaceId` (`design_space`) and repo's `projectId`
- * 3) Maps all `launches/*.json` workspace <-> task records into `space_task` (and propagates Space designs to bound tasks)
+ * 3) Maps all SQLite `execution_runs` workspace <-> task records into `space_task` (and propagates Space designs to bound tasks)
  * 4) Backfills `poolId` on active/done tasks whose `projectId` maps cleanly to a pool's bound repo
  * 5) Optionally cleans/archives unlinked standalone duplicate folders whose exact slug already lives under a task.
  */
@@ -101,28 +103,35 @@ export async function migrateHistoricalData(
     }
   }
 
-  // 0. Ingest historical launches/*.json to link workspaceId <-> taskId (`space_task`)
+  // 0. Ingest historical execution_runs from SQLite to link workspaceId <-> taskId (`space_task`)
   const taskByWorkspace = new Map<string, string>();
-  const launchesDir = path.join(pluginDataRoot(runtime.env), "launches");
-  const launchFiles = await readdir(launchesDir).catch(() => [] as string[]);
-  for (const name of launchFiles) {
-    if (!name.endsWith(".json")) continue;
-    const raw = await readFile(path.join(launchesDir, name), "utf8").catch(() => null);
-    if (!raw) continue;
-    let parsed: { workspaceId?: unknown; itemId?: unknown; agentId?: unknown } | null = null;
-    try { parsed = JSON.parse(raw) as { workspaceId?: unknown; itemId?: unknown; agentId?: unknown }; } catch { continue; }
-    const wsId = typeof parsed?.workspaceId === "string" && parsed.workspaceId.trim() ? parsed.workspaceId.trim() : null;
-    const itemId = typeof parsed?.itemId === "string" && parsed.itemId.trim() ? parsed.itemId.trim() : null;
-    if (!wsId || !itemId || !itemById.has(itemId)) continue;
-    taskByWorkspace.set(wsId, itemId);
-    await addEdge({
-      relation: "space_task",
-      fromType: "space",
-      fromId: wsId,
-      toType: "task",
-      toId: itemId,
-      ...(typeof parsed?.agentId === "string" && parsed.agentId ? { agentId: parsed.agentId } : {}),
-    });
+  const dataRoot = pluginDataRoot(runtime.env);
+  if (existsSync(unifiedDbPath(dataRoot, runtime.env))) {
+    const db = openUnifiedDb(dataRoot, runtime.env);
+    const rows = db
+      .prepare(
+        `SELECT workspace_id, item_id, agent_id
+         FROM execution_runs
+         WHERE workspace_id IS NOT NULL AND item_id != ''
+         ORDER BY updated_at DESC, launch_id ASC`,
+      )
+      .all() as Array<{ workspace_id: string | null; item_id: string; agent_id: string | null }>;
+    for (const row of rows) {
+      const wsId = typeof row.workspace_id === "string" && row.workspace_id.trim() ? row.workspace_id.trim() : null;
+      const itemId = typeof row.item_id === "string" && row.item_id.trim() ? row.item_id.trim() : null;
+      if (!wsId || !itemId || !itemById.has(itemId)) continue;
+      if (!taskByWorkspace.has(wsId)) {
+        taskByWorkspace.set(wsId, itemId);
+      }
+      await addEdge({
+        relation: "space_task",
+        fromType: "space",
+        fromId: wsId,
+        toType: "task",
+        toId: itemId,
+        ...(typeof row.agent_id === "string" && row.agent_id ? { agentId: row.agent_id } : {}),
+      });
+    }
   }
 
   for (const entry of entries) {
@@ -141,7 +150,7 @@ export async function migrateHistoricalData(
       if (await addEdge({ relation: "design_task", fromType: "design", fromId: ref, toType: "task", toId: taskId, role: "primary" })) {
         result.designsLinkedToTasks.push(`${ref} -> ${taskId}`);
       }
-      const taskPool = task.poolId ?? (task.repoId ? poolByRepo.get(task.repoId) : null) ?? (task.projectId !== INBOX_PROJECT_ID ? poolByRepo.get(task.projectId) ?? null : null);
+      const taskPool = effectiveItemPoolId(task) ?? (task.repoId ? poolByRepo.get(task.repoId) : null) ?? (task.projectId !== INBOX_PROJECT_ID ? poolByRepo.get(task.projectId) ?? null : null);
       if (taskPool) {
         if (await addEdge({ relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: taskPool })) {
           result.designsLinkedToProjects.push(`${ref} -> ${taskPool}`);
@@ -210,11 +219,14 @@ export async function migrateHistoricalData(
     if (!inferredPool) continue;
     result.tasksPoolBackfilled += 1;
     if (!dryRun) {
-      await runtime.boards.write({
+      const written = await runtime.boards.write({
         projectId: item.projectId,
         requestId: `migrate-pool-${item.id}`,
         operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId: inferredPool } },
-      }).catch(() => undefined);
+      }).catch(() => null);
+      if (written) {
+        await syncSingleTaskDesignsToPool(runtime.links, item.id, inferredPool, runtime.env).catch(() => undefined);
+      }
     }
   }
 

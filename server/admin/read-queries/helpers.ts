@@ -1,15 +1,12 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import pLimit from "p-limit";
+import type { DatabaseSync } from "node:sqlite";
 import type { AdminErrorCode } from "../../../shared/admin-contract";
-import {
-  effectiveDesignArchetype,
-  type AttachedReportMeta,
-  type DesignArchetype,
-  type DesignKind,
-  type DesignLifecycleState,
+import type {
+  AttachedReportMeta,
+  DesignArchetype,
+  DesignLifecycleState,
 } from "../../../shared/canvas/design";
-import { resolvePoolDisplayName } from "../../../shared/display-labels";
 import { designRef, parseDesignRef } from "../../../shared/links";
 import type { PromptItem } from "../../../shared/prompts-schema";
 import type { BoardItem, BoardProject } from "../../../shared/schema";
@@ -19,23 +16,22 @@ import { keyFromDirectory, resolveInside } from "../../canvas/paths";
 import {
   designLibraryRoot,
   listDesigns,
-  readDesignMeta,
   REPORT_LIBRARY_KEY,
-  type DesignMeta,
 } from "../../design-library";
-import {
-  listDesignsWithMetaForKeysInRoot,
-  listDesignsWithMetaForRoot,
-  readDesignManifestCached,
-  type DesignLibraryBundle,
-} from "../../design-library/meta";
 import { buildLinkIndex, type LinkSnapshotIndex, type LinkStore } from "../../links";
+import type { TransactionalOutbox } from "../../outbox";
+import { designCatalogProjection } from "../../projections/design-catalog-projection";
 import type { PromptStore } from "../../prompt-store";
 import type { SpaceStore } from "../../space-store";
 import type { WorkspaceStateBus } from "../../state-bus";
-import type { BoardStore, NoteItem } from "../../store";
+import { pluginDataRoot, type BoardStore, type NoteItem } from "../../store";
 import type { TaxonomyStore } from "../../taxonomy";
-import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../../workspace-sync";
+import { openUnifiedDb, withUnifiedTx } from "../../unified-db";
+import {
+  OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+  syncWorkspaceTaskStatsMetadata,
+  type PaseoWorkspaceSyncHost,
+} from "../../workspace-sync";
 
 export const EMPTY_ROLLUP: WorkTreeRollup = {
   totalDescendants: 0,
@@ -84,22 +80,24 @@ export interface AdminRuntime {
   readonly spaces: SpaceStore;
   readonly prompts: PromptStore;
   readonly stateBus?: WorkspaceStateBus;
+  readonly outbox?: Pick<TransactionalOutbox, "enqueue">;
   readonly launches?: {
     taskIdsForWorkspace(wsId: string): Promise<string[]>;
     taskIdsByWorkspaces?(wsIds: readonly string[]): Promise<Map<string, string[]>>;
     records?(options?: { itemId?: string; workspaceId?: string }): Promise<{
-      records: ReadonlyArray<{ workspaceId?: string | null; itemId?: string | null }>;
+      records: ReadonlyArray<{ workspaceId?: string | null; itemId?: string | null; archivedAt?: string | null }>;
     }>;
   };
   readonly designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
+  readonly onHostObserved?: (paseo: unknown, workspaceId?: string | null) => void;
   readonly onTaskDone?: (itemId: string) => Promise<void>;
-  readonly onTaskTransition?: (event: TaskTransitionEvent) => void;
+  readonly onTaskTransition?: (event: TaskTransitionEvent) => void | Promise<void>;
   readonly onPoolDeleted?: (poolId: string, paseo?: unknown) => Promise<void>;
   readonly onPoolUpdated?: (poolId: string, repoIds: readonly string[], paseo?: unknown) => Promise<void>;
   readonly extraWorkspaceIds?: () => Iterable<string>;
   readonly cliPath: string | null;
   readonly resolveCliPath?: () => Promise<string | null>;
-  readonly loadRepos: () => Promise<BoardProject[]>;
+  readonly loadRepos: () => Promise<BoardProject[] | null>;
   readonly loadWorkspaces: () => Promise<Array<{ workspaceId: string; projectId?: string | null; name?: string | null; cwd: string; status?: string | null }>>;
   readonly resolvePluginDirs: () => Promise<string[]>;
   readonly now: () => number;
@@ -221,12 +219,48 @@ export function triggerTaskStatsSync(
   runtime: AdminRuntime,
   ctx: AdminContext,
   workspaceIds: Iterable<string | null | undefined>,
+  options?: { db?: DatabaseSync },
 ): void {
   if (!ctx.paseo) return;
+  const cleanSpaces: string[] = [];
   const seen = new Set<string>();
-  for (const wsId of workspaceIds) {
+  for (const rawId of workspaceIds) {
+    const wsId = typeof rawId === "string" ? rawId.trim() : "";
     if (!wsId || wsId === "*" || seen.has(wsId)) continue;
     seen.add(wsId);
+    cleanSpaces.push(wsId);
+  }
+  if (cleanSpaces.length === 0) return;
+
+  if (runtime.outbox) {
+    for (const wsId of cleanSpaces) {
+      runtime.onHostObserved?.(ctx.paseo, wsId);
+    }
+    try {
+      const enqueueAll = (db: DatabaseSync) => {
+        for (const wsId of cleanSpaces) {
+          runtime.outbox!.enqueue(
+            OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+            { workspaceId: wsId, ...(ctx.workspaceId === wsId && ctx.cwd ? { cwd: ctx.cwd } : {}) },
+            { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
+          );
+        }
+      };
+      if (options?.db) {
+        enqueueAll(options.db);
+      } else {
+        const db = openUnifiedDb(pluginDataRoot(runtime.env), runtime.env);
+        withUnifiedTx(db, () => {
+          enqueueAll(db);
+        });
+      }
+      return;
+    } catch {
+      // Fall through to direct best-effort sync if outbox is unavailable during teardown.
+    }
+  }
+
+  for (const wsId of cleanSpaces) {
     void syncWorkspaceTaskStatsMetadata({
       paseo: ctx.paseo,
       workspaceId: wsId,
@@ -278,16 +312,10 @@ export async function listEnrichedDesigns(
   prefetched?: ListEnrichedDesignsPrefetched,
 ): Promise<EnrichedDesignRecord[]> {
   const root = designsRoot(runtime);
-  const [bundles, tax, meta, linkIndex, items] = await Promise.all([
-    prefetched?.keys !== undefined
-      ? (prefetched.keys.length > 0
-          ? listDesignsWithMetaForKeysInRoot(root, prefetched.keys).catch(() => [] as DesignLibraryBundle[])
-          : Promise.resolve([] as DesignLibraryBundle[]))
-      : listDesignsWithMetaForRoot(root).catch(() => [] as DesignLibraryBundle[]),
+  const [tax, linkIndex, items] = await Promise.all([
     prefetched?.taxonomy
       ? Promise.resolve(prefetched.taxonomy)
       : runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
-    readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({})),
     prefetched?.linkIndex
       ? Promise.resolve(prefetched.linkIndex)
       : runtime.links.snapshotIndex().catch(() => EMPTY_LINK_INDEX),
@@ -295,67 +323,47 @@ export async function listEnrichedDesigns(
       ? Promise.resolve(prefetched.items)
       : allItems(runtime),
   ]);
-  const poolNames = new Map(tax.pools.map(pool => [pool.id, pool.name]));
-  const itemById = new Map(items.map(item => [item.id, item]));
 
-  const limit = pLimit(10);
-  const resolved = await Promise.all(bundles.map(bundle => limit(async (): Promise<EnrichedDesignRecord | null> => {
-    const { entry, state } = bundle;
-    if (entry.key === REPORT_LIBRARY_KEY) return null;
-    const dir = path.join(root, entry.key, entry.slug);
-    const ref = designRef(entry.key, entry.slug);
-    const manifest = bundle.manifest ?? await readDesignManifestCached(dir).catch(() => null);
-    if (manifest?.kind === "report") return null;
+  const catalog = await designCatalogProjection.query({
+    root,
+    env: runtime.env,
+    ...(prefetched?.keys !== undefined ? { keys: prefetched.keys } : {}),
+    items,
+    pools: tax.pools,
+    linkIndex,
+    includeReports: false,
+    includeComments: false,
+    includeManifest: true,
+    excludeArchived: false,
+  });
 
-    const entryMeta = meta[ref];
-    const folderPool = meta[entry.key]?.poolId;
-    const folderNoteId = /^note-(.+)$/.exec(entry.key)?.[1];
-    const linkedTasks = linkIndex.tasksByDesign.get(ref) ?? [];
-    const linkedSpaces = linkIndex.spacesByDesign.get(ref) ?? [];
-    const linkedProject = linkIndex.projectByDesign.get(ref);
-
-    const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
-    const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(fallbackNoteId ? [fallbackNoteId] : [])])];
-    const primaryTask = taskIds[0] ? itemById.get(taskIds[0]) : undefined;
-    const projectId = linkedProject ?? (entryMeta?.poolId !== undefined ? entryMeta.poolId : folderPool !== undefined ? folderPool : (primaryTask?.poolId ?? null));
-    const archetype = manifest?.archetype ?? effectiveDesignArchetype(manifest ? {
-      kind: (manifest.kind as DesignKind) ?? "prototype",
-      stages: manifest.stages?.map((s, i) => ({
-        id: s.id,
-        title: s.title,
-        kind: (s.kind as "concept" | "structure" | "flow" | "screens" | "delivery" | "custom") ?? "custom",
-        order: s.order ?? i,
-      })),
-      artboards: manifest.artboards.map(a => ({ id: a.id, title: a.title, file: a.file, width: a.width ?? 1440 })),
-    } : null);
-
+  return catalog.items.map(item => {
     const record: EnrichedDesignRecord = {
-      designId: ref,
-      key: entry.key,
-      slug: entry.slug,
-      title: manifest?.title || entry.title,
-      archetype,
-      ...(manifest?.kind ? { kind: manifest.kind } : {}),
-      ...(manifest?.summary ? { summary: manifest.summary } : {}),
-      directory: dir,
-      projectId,
-      projectName: resolvePoolDisplayName(projectId, { lookup: poolNames, fallback: null }),
-      taskIds,
-      workspaceIds: linkedSpaces,
-      lifecycleState: state.workflow.state,
-      activeBaseline: state.workflow.activeBaseline ?? null,
-      workingVersion: state.workflow.workingVersion ?? "v1.0",
-      openDecisions: state.workflow.decisions.filter(d => d.status === "open").length,
-      openComments: state.openComments,
-      reportCount: state.reports.length,
-      artboardCount: manifest?.artboards.length ?? 0,
-      archived: Boolean(entryMeta?.archived),
-      updatedAt: entry.updatedAt,
+      designId: item.designId,
+      key: item.key,
+      slug: item.slug,
+      title: item.title,
+      archetype: item.archetype,
+      ...(item.kind ? { kind: item.kind } : {}),
+      ...(item.summary ? { summary: item.summary } : {}),
+      directory: item.directory,
+      projectId: item.poolId,
+      projectName: item.poolName,
+      taskIds: item.taskIds,
+      workspaceIds: item.workspaceIds,
+      lifecycleState: item.lifecycleState,
+      activeBaseline: item.activeBaseline,
+      workingVersion: item.workingVersion,
+      openDecisions: item.openDecisions,
+      openComments: item.openComments,
+      reportCount: item.reportCount,
+      artboardCount: item.artboardRefs.length,
+      archived: item.archived,
+      updatedAt: item.updatedAt,
     };
-    enrichedDesignReports.set(record, state.reports);
+    enrichedDesignReports.set(record, item.reports);
     return record;
-  })));
-  return resolved.filter((record): record is EnrichedDesignRecord => record !== null);
+  });
 }
 
 /** Resolves `<key>/<slug>` or unique `<slug>` against the design library with symlink/traversal guards. */

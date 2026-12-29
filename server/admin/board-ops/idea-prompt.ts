@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { pmIdeaPromptInputSchema, type PmIdeaPromptInput } from "../../../shared/admin-contract";
 import { INBOX_PROJECT_ID, fieldsSchema } from "../../../shared/schema";
+import { TaskService } from "../../services/task-service";
 import { createDesign } from "../design-ops";
 import {
   AdminError,
@@ -8,12 +9,27 @@ import {
   isInboxIdeaNode,
   resolvePromptId,
   resolveTaskId,
-  triggerTaskStatsSync,
   type AdminContext,
   type AdminRuntime,
 } from "../read-queries";
 import { normalizeNullableId, renderTemplateVars } from "./helpers";
 import { mutateTask } from "./task";
+
+function taskServiceFor(runtime: AdminRuntime): TaskService {
+  return new TaskService({
+    boards: runtime.boards,
+    links: runtime.links,
+    taxonomy: runtime.taxonomy,
+    launches: runtime.launches,
+    designs: runtime.designs,
+    stateBus: runtime.stateBus,
+    outbox: runtime.outbox,
+    env: runtime.env,
+    onHostObserved: runtime.onHostObserved,
+    onTaskDone: runtime.onTaskDone,
+    onTaskTransition: runtime.onTaskTransition,
+  });
+}
 
 export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptInput, ctx: AdminContext = {}) {
   assertWritableActor(ctx, "ideas and prompts");
@@ -37,20 +53,24 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
       })(),
       lastActor: actor,
     });
-    const written = await runtime.boards.write({ projectId: INBOX_PROJECT_ID, requestId, operation: { type: "create", fields } });
-    runtime.stateBus?.emit("*", "board");
-    return { idea: written.board.items.find(i => i.id === written.itemId), replayed: written.replayed };
+    const written = await taskServiceFor(runtime).writeBoard(
+      { projectId: INBOX_PROJECT_ID, requestId, operation: { type: "create", fields } },
+      { paseo: ctx.paseo },
+    );
+    return { idea: written.item ?? written.board.items.find(i => i.id === written.itemId), replayed: written.replayed };
   }
 
   if (input.action === "idea_archive") {
     const { item: idea } = await resolveTaskId(runtime.boards, input.id, { includeDeleted: false });
     if (!isInboxIdeaNode(idea)) throw new AdminError("NOT_FOUND", `Idea not found: ${input.id}`);
-    const written = await runtime.boards.write({
-      projectId: idea.projectId,
-      requestId: input.requestId ?? `admin-${randomUUID()}`,
-      operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
-    });
-    runtime.stateBus?.emit("*", "board");
+    const written = await taskServiceFor(runtime).writeBoard(
+      {
+        projectId: idea.projectId,
+        requestId: input.requestId ?? `admin-${randomUUID()}`,
+        operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
+      },
+      { previousItem: idea, paseo: ctx.paseo },
+    );
     return { archived: idea.id, replayed: written.replayed };
   }
 
@@ -73,29 +93,32 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
       const nextRepoId = nextPool
         ? (idea.repoId && nextPool.repoIds.includes(idea.repoId) ? idea.repoId : (nextPool.repoIds[0] ?? null))
         : (idea.repoId ?? null);
-      const written = await runtime.boards.write({
-        projectId: idea.projectId,
-        requestId: input.requestId ?? `admin-${randomUUID()}`,
-        operation: {
-          type: "update",
-          id: idea.id,
-          expectedRevision: idea.revision,
-          fields: fieldsSchema.partial().parse({
-            kind: "task",
-            status: "todo",
-            workType: input.workType,
-            poolId: targetProjectId,
-            repoId: nextRepoId,
-            lastActor: actor,
-          }),
+      const written = await taskServiceFor(runtime).writeBoard(
+        {
+          projectId: idea.projectId,
+          requestId: input.requestId ?? `admin-${randomUUID()}`,
+          operation: {
+            type: "update",
+            id: idea.id,
+            expectedRevision: idea.revision,
+            fields: fieldsSchema.partial().parse({
+              kind: "task",
+              status: "todo",
+              workType: input.workType,
+              poolId: targetProjectId,
+              repoId: nextRepoId,
+              lastActor: actor,
+            }),
+          },
         },
-      });
-      const updatedTask = written.board.items.find(i => i.id === idea.id)!;
-      const linkIndexAfter = await runtime.links.snapshotIndex().catch(() => null);
-      const affectedSpaces = [...(linkIndexAfter?.spacesByTask.get(idea.id) ?? [])];
-      if (ctx.workspaceId && !affectedSpaces.includes(ctx.workspaceId)) affectedSpaces.push(ctx.workspaceId);
-      runtime.stateBus?.emit([...affectedSpaces, "*"], "board");
-      triggerTaskStatsSync(runtime, ctx, affectedSpaces);
+        {
+          clearAutoTransitionOnStatus: true,
+          previousItem: idea,
+          paseo: ctx.paseo,
+          ...(ctx.workspaceId ? { extraWorkspaceIds: [ctx.workspaceId] } : {}),
+        },
+      );
+      const updatedTask = written.item ?? written.board.items.find(i => i.id === idea.id)!;
       return { sourceIdeaId: idea.id, task: updatedTask, inPlace: true, replayed: written.replayed };
     }
 
@@ -133,11 +156,14 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
     }, ctx);
     await runtime.links.link({ relation: "idea_origin", fromType: "idea", fromId: idea.id, toType: "design", toId: created.designId });
     if (!input.keepIdea) {
-      await runtime.boards.write({
-        projectId: idea.projectId,
-        requestId: `promote-design-${idea.id}`,
-        operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
-      }).catch(() => undefined);
+      await taskServiceFor(runtime).writeBoard(
+        {
+          projectId: idea.projectId,
+          requestId: `promote-design-${idea.id}`,
+          operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
+        },
+        { previousItem: idea, paseo: ctx.paseo },
+      ).catch(() => undefined);
     }
     runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
     return { sourceIdeaId: idea.id, design: created, linkCreated: "idea_origin" };

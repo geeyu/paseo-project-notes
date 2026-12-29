@@ -8,7 +8,18 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
-import { checkGitWorkspaceClean, checkWorkspaceArchiveSafety } from "../server/git-gate";
+import {
+  ActiveAgentsGuard,
+  BoundWorkspaceGuard,
+  CompositeArchiveGuard,
+  DirtyWorktreeGuard,
+  PendingReviewDesignGuard,
+  UnpushedCommitsGuard,
+  checkGitWorkspaceClean,
+  checkWorkspaceArchiveSafety,
+  type ArchiveGuardContext,
+} from "../server/git-gate";
+import { createRuntimeConfig } from "../server/runtime-config";
 import { pluginDataRoot } from "../server/store";
 
 const execFileAsync = promisify(execFile);
@@ -422,5 +433,106 @@ describe("P0-1 Read-only Git Archive Safety Gate (server/git-gate.ts)", () => {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;
     }
+  });
+
+  it("composes independently testable ArchiveGuard[] instances with structured warnings and RuntimeConfig", async () => {
+    const config = createRuntimeConfig({ ...process.env, PASEO_GIT_TIMEOUT_MS: "4500" });
+    expect(config.gitTimeoutMs).toBe(4500);
+
+    const baseCtx: ArchiveGuardContext = {
+      workspaceId: "wks_composite",
+      bound: false,
+      candidateAgentIds: [],
+      checkActiveTurns: true,
+      checkGit: async cwd => ({
+        isGitRepo: true,
+        isLinkedWorktree: true,
+        clean: false,
+        cwd,
+        branch: "notes/feature",
+        dirtyFiles: ["src/index.ts"],
+        untrackedFiles: ["tmp.log"],
+        unpushedCommits: ["abc1234 feat: work in progress"],
+        compareRef: "origin/main",
+        stashCount: 1,
+        stashes: ["stash@{0}: WIP on notes/feature: abc1234"],
+        reasons: [],
+      }),
+      config,
+      pendingReviewDesigns: [
+        { designId: "dsn-1/checkout", title: "Checkout", state: "in_review", openDecisions: 2 },
+        { designId: "dsn-2/shipped", title: "Shipped", state: "delivered", openDecisions: 0 },
+      ],
+      blockOnPendingReviewDesigns: true,
+      cwd: "/tmp/repo",
+      resolvedCwd: null,
+      git: {
+        isGitRepo: true,
+        isLinkedWorktree: true,
+        clean: false,
+        cwd: "/tmp/repo",
+        branch: "notes/feature",
+        dirtyFiles: ["src/index.ts"],
+        untrackedFiles: ["tmp.log"],
+        unpushedCommits: ["abc1234 feat: work in progress"],
+        compareRef: "origin/main",
+        stashCount: 1,
+        stashes: ["stash@{0}: WIP on notes/feature: abc1234"],
+        reasons: [],
+      },
+      activeTurnAgents: [],
+    };
+
+    // Each guard is independently testable and returns structured ArchiveGuardWarning items.
+    expect(new BoundWorkspaceGuard().evaluate({ ...baseCtx, bound: true })).toMatchObject({
+      allowed: false,
+      warnings: [expect.objectContaining({ guard: "bound-workspace", code: "bound_workspace", severity: "block" })],
+    });
+    expect(new DirtyWorktreeGuard().evaluate(baseCtx).warnings.map(w => w.code)).toEqual([
+      "dirty_worktree",
+      "untracked_files",
+      "git_stash",
+    ]);
+    expect(new UnpushedCommitsGuard().evaluate(baseCtx)).toMatchObject({
+      allowed: false,
+      warnings: [expect.objectContaining({ guard: "unpushed-commits", code: "unpushed_commits", severity: "block" })],
+    });
+    expect(new PendingReviewDesignGuard().evaluate(baseCtx)).toMatchObject({
+      allowed: false,
+      warnings: [expect.objectContaining({ guard: "pending-review-design", code: "pending_review_design", severity: "block" })],
+    });
+    expect(new PendingReviewDesignGuard().evaluate({ ...baseCtx, blockOnPendingReviewDesigns: false })).toMatchObject({
+      allowed: true,
+      warnings: [expect.objectContaining({ code: "pending_review_design", severity: "warn" })],
+    });
+
+    const composite = new CompositeArchiveGuard([
+      new BoundWorkspaceGuard(),
+      new ActiveAgentsGuard(),
+      new DirtyWorktreeGuard(),
+      new UnpushedCommitsGuard(),
+      new PendingReviewDesignGuard(),
+    ]);
+    const compositeResult = await composite.evaluate(baseCtx);
+    expect(compositeResult.allowed).toBe(false);
+    expect(compositeResult.warnings.map(w => w.code)).toEqual([
+      "dirty_worktree",
+      "untracked_files",
+      "git_stash",
+      "unpushed_commits",
+      "pending_review_design",
+    ]);
+
+    // checkWorkspaceArchiveSafety surfaces PendingReviewDesignGuard warnings cleanly alongside reasons.
+    const plainDir = await makeTemp("pn-design-guard-");
+    const safety = await checkWorkspaceArchiveSafety({
+      workspaceId: "wks_design_pending",
+      cwd: plainDir,
+      config,
+      pendingReviewDesigns: [{ designId: "dsn-1/spec", title: "Spec", state: "in_review", openDecisions: 1 }],
+    });
+    expect(safety.safe).toBe(false);
+    expect(safety.warnings?.some(w => w.code === "pending_review_design")).toBe(true);
+    expect(safety.reasons[0]).toContain("Spec");
   });
 });

@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { Platform } from "react-native";
+import { useMemo, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { BoardItem, TaskStatus } from "../shared/board";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
 import { buildWorkTree, flattenWorkTree } from "../shared/tree";
 import type { BoardView } from "./board-selectors";
 import { designMatchesSearch } from "./design-gallery";
+import { getPluginCommandRegistry, useCommandRegistration, type CommandDescriptor } from "./platform/command-registry";
+import { KEY_SCOPE_PRIORITY, useKeyScope } from "./platform/key-scope";
 import { itemKey } from "./ui";
-import { hasOpenWebOverlay, isEditableKeyTarget, listenWebKeydown } from "./web";
 
 export type KeyboardNavTarget =
   | { key: string; kind: "item"; item: BoardItem }
@@ -37,52 +37,10 @@ export interface UseBoardKeyboardInput {
   resetViewFilters: () => void;
 }
 
-const INTERACTIVE_TAG_RE = /^(BUTTON|A|SELECT)$/i;
-const INTERACTIVE_ROLE_RE = /^(button|link|menuitem|tab|checkbox|switch)$/i;
-const INTERACTIVE_SELECTOR = 'button, a, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"]';
-
-function isEditableElement(target: unknown): boolean {
-  if (typeof isEditableKeyTarget === "function" && isEditableKeyTarget(target)) return true;
-  if (!target || typeof target !== "object") return false;
-  const el = target as { tagName?: unknown; isContentEditable?: unknown; getAttribute?: unknown; closest?: unknown };
-  if (typeof el.tagName === "string" && /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName)) return true;
-  if (el.isContentEditable === true) return true;
-  if (typeof el.getAttribute === "function") {
-    const attr = el.getAttribute("contenteditable");
-    if (attr === "" || attr === "true" || attr === "plaintext-only") return true;
-  }
-  if (typeof el.closest === "function") {
-    try {
-      if (el.closest('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')) return true;
-    } catch {
-      // Ignore malformed host shims.
-    }
-  }
-  return false;
-}
-
-function isInteractiveControl(target: unknown): boolean {
-  if (!target || typeof target !== "object") return false;
-  const el = target as { tagName?: unknown; role?: unknown; getAttribute?: unknown; closest?: unknown };
-  if (typeof el.tagName === "string" && INTERACTIVE_TAG_RE.test(el.tagName)) return true;
-  if (typeof el.role === "string" && INTERACTIVE_ROLE_RE.test(el.role)) return true;
-  if (typeof el.getAttribute === "function") {
-    const role = el.getAttribute("role");
-    if (typeof role === "string" && INTERACTIVE_ROLE_RE.test(role)) return true;
-  }
-  if (typeof el.closest === "function") {
-    try {
-      if (el.closest(INTERACTIVE_SELECTOR)) return true;
-    } catch {
-      // Ignore malformed host shims.
-    }
-  }
-  return false;
-}
-
 /**
  * Desktop Linear-grade keyboard flow (`/` search, `n` new, `j`/`k`/`ArrowDown`/`ArrowUp` move,
- * `Enter` open, `f` filter toggle, `Escape` clear) with strict editable/interactive/portal guards.
+ * `Enter` open, `f` filter toggle, `Escape` clear) backed by the unified LIFO `useKeyScope`
+ * and typed `CommandRegistry` (zero bare DOM listeners or `[data-testid=...]` sniffing).
  */
 export function useBoardKeyboard({
   compact,
@@ -158,91 +116,109 @@ export function useBoardKeyboard({
     setKeyboardFocusKey,
   };
 
-  useEffect(() => {
-    if (Platform?.OS !== "web" || compact || anyModalOpen || typeof window === "undefined" || typeof listenWebKeydown !== "function") return;
-    return listenWebKeydown(event => {
-      if (event.defaultPrevented) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isEditableElement(event.target)) return;
-      if (typeof document !== "undefined" && document.activeElement && document.activeElement !== event.target && isEditableElement(document.activeElement)) return;
-      if (typeof hasOpenWebOverlay === "function" && hasOpenWebOverlay()) return;
+  const boardCommands = useMemo<readonly CommandDescriptor[]>(() => [
+    {
+      id: "board.focusSearch",
+      title: "Focus search",
+      scope: "board",
+      shortcut: { key: "/" },
+      when: () => typeof ctxRef.current.searchInputRef.current?.focus === "function",
+      execute: () => {
+        ctxRef.current.searchInputRef.current?.focus?.();
+      },
+    },
+    {
+      id: "board.createPrimary",
+      title: "Create item",
+      scope: "board",
+      shortcut: { key: "n" },
+      execute: () => {
+        const ctx = ctxRef.current;
+        if (ctx.view === "designs") {
+          ctx.openDesignCreate();
+        } else if (ctx.view === "inbox") {
+          if (ctx.focusInboxCaptureRef.current) ctx.focusInboxCaptureRef.current();
+          else ctx.openCreate("inbox");
+        } else if (ctx.view === "spaces") {
+          void ctx.instantStartSpace();
+        } else {
+          ctx.openCreate("todo");
+        }
+      },
+    },
+    {
+      id: "board.toggleFilterBar",
+      title: "Toggle filter bar",
+      scope: "board",
+      shortcut: { key: "f" },
+      execute: () => {
+        ctxRef.current.setFilterBarOpen(value => !value);
+      },
+    },
+  ], []);
+
+  useCommandRegistration(boardCommands);
+
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.BASE,
+    event => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return false;
+      if (event.targetIsEditable) return false;
 
       const ctx = ctxRef.current;
       const key = event.key;
 
-      if (key === "/") {
-        if (event.repeat) return;
-        const input = ctx.searchInputRef.current;
-        if (input && typeof input.focus === "function") {
+      if (!event.repeat) {
+        const matched = getPluginCommandRegistry().matchShortcut(event, "board");
+        if (matched) {
           event.preventDefault();
-          input.focus();
+          void matched.execute();
+          return true;
         }
-        return;
       }
-      if (key === "n") {
-        if (event.repeat) return;
-        event.preventDefault();
-        if (ctx.view === "designs") {
-          ctx.openDesignCreate();
-          return;
-        }
-        if (ctx.view === "inbox") {
-          if (ctx.focusInboxCaptureRef.current) {
-            ctx.focusInboxCaptureRef.current();
-            return;
-          }
-          ctx.openCreate("inbox");
-          return;
-        }
-        if (ctx.view === "spaces") {
-          void ctx.instantStartSpace();
-          return;
-        }
-        ctx.openCreate("todo");
-        return;
-      }
+
       if (key === "j" || key === "ArrowDown") {
-        if (!ctx.navItems.length) return;
+        if (!ctx.navItems.length) return false;
         event.preventDefault();
         const idx = ctx.focusKey ? ctx.navItems.findIndex(entry => entry.key === ctx.focusKey) : -1;
         const nextIdx = idx < 0 ? 0 : Math.min(idx + 1, ctx.navItems.length - 1);
         ctx.setKeyboardFocusKey(ctx.navItems[nextIdx]!.key);
-        return;
+        return true;
       }
+
       if (key === "k" || key === "ArrowUp") {
-        if (!ctx.navItems.length) return;
+        if (!ctx.navItems.length) return false;
         event.preventDefault();
         const idx = ctx.focusKey ? ctx.navItems.findIndex(entry => entry.key === ctx.focusKey) : -1;
         const nextIdx = idx < 0 ? ctx.navItems.length - 1 : Math.max(idx - 1, 0);
         ctx.setKeyboardFocusKey(ctx.navItems[nextIdx]!.key);
-        return;
+        return true;
       }
+
       if (key === "Enter") {
-        if (event.repeat || !ctx.focusKey) return;
-        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
-        if (isInteractiveControl(event.target) || isInteractiveControl(activeEl)) return;
+        if (event.repeat || !ctx.focusKey) return false;
+        if (event.targetIsInteractive) return false;
         const target = ctx.navItems.find(entry => entry.key === ctx.focusKey);
-        if (!target) return;
+        if (!target) return false;
         event.preventDefault();
         if (target.kind === "item") ctx.openDetail(target.item);
         else ctx.openDesignEntry(target.design);
-        return;
+        return true;
       }
-      if (key === "f") {
-        if (event.repeat) return;
-        event.preventDefault();
-        ctx.setFilterBarOpen(value => !value);
-        return;
-      }
+
       if (key === "Escape") {
-        if (event.repeat) return;
+        if (event.repeat) return false;
         if (ctx.focusKey !== null) {
           event.preventDefault();
           ctx.setKeyboardFocusKey(null);
-          return;
+          return true;
         }
         ctx.resetViewFilters();
+        return true;
       }
-    }, { platform: Platform?.OS });
-  }, [compact, anyModalOpen]);
+
+      return false;
+    },
+    !compact && !anyModalOpen,
+  );
 }

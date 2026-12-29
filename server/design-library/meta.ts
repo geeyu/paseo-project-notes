@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
 import { z } from "zod";
@@ -20,13 +20,17 @@ import {
   type ReportStage,
 } from "../../shared/report";
 import { t } from "../../shared/text";
-import { atomicWriteJson } from "../atomic-io";
-import { externalLockFile, withPathLock } from "../path-lock";
+import { setDesignStateManual } from "../canvas/workflow-store";
 import type { DesignManifestData } from "../report/types";
 import { pluginDataRoot } from "../store";
 import {
+  enqueueUnifiedDbWrite,
+  openUnifiedDb,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "../unified-db";
+import {
   assertSafeSegment,
-  clearJsonCache,
   designLibraryRoot,
   fingerprintCache,
   isSafeRelative,
@@ -520,51 +524,76 @@ export function needsDevSyncFor(workflow: DesignWorkflowFile, activeImplementati
   return activeImplementationAgentIds.some((agentId) => !baseline.syncedAgentIds.includes(agentId));
 }
 
-/** Editable folder metadata (name + note) kept beside the libraries, so folders can be renamed and annotated. */
+/** Editable folder metadata (name + note) persisted in SQLite `design_folders`. */
 export interface DesignFolderMeta {
   title?: string;
   note?: string;
   updatedAt?: string;
 }
 
+/** Legacy path helper kept for migration/compatibility only; live folder metadata is stored in SQLite `design_folders`. */
 export function designFoldersFile(env: Record<string, string | undefined> = process.env): string {
   return path.join(pluginDataRoot(env), "design-folders.json");
 }
 
 export async function readDesignFolders(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignFolderMeta>> {
   try {
-    const cached = await readJsonCached(designFoldersFile(env));
-    const raw: unknown = cached?.value ?? null;
-    if (!raw || typeof raw !== "object") return {};
+    const root = pluginDataRoot(env);
+    if (!existsSync(unifiedDbPath(root, env))) return {};
+    const db = openUnifiedDb(root, env);
+    const rows = db
+      .prepare("SELECT folder_key, title, note, updated_at FROM design_folders")
+      .all() as Array<{ folder_key: string; title: string | null; note: string | null; updated_at: string }>;
     const out: Record<string, DesignFolderMeta> = {};
-    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (!SEGMENT.test(key) || !value || typeof value !== "object") continue;
-      const record = value as Record<string, unknown>;
-      out[key] = {
-        ...(typeof record.title === "string" && record.title.trim() ? { title: record.title.trim().slice(0, 120) } : {}),
-        ...(typeof record.note === "string" && record.note.trim() ? { note: record.note.trim().slice(0, 2000) } : {}),
-        ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
+    for (const row of rows) {
+      if (!SEGMENT.test(row.folder_key)) continue;
+      out[row.folder_key] = {
+        ...(typeof row.title === "string" && row.title.trim() ? { title: row.title.trim().slice(0, 120) } : {}),
+        ...(typeof row.note === "string" && row.note.trim() ? { note: row.note.trim().slice(0, 2000) } : {}),
+        ...(typeof row.updated_at === "string" && row.updated_at ? { updatedAt: row.updated_at } : {}),
       };
     }
     return out;
-  } catch { return {}; }
+  } catch {
+    return {};
+  }
 }
 
-export async function updateDesignFolder(folderKey: string, patch: { title?: string; note?: string }, env: Record<string, string | undefined> = process.env): Promise<DesignFolderMeta> {
+export async function updateDesignFolder(
+  folderKey: string,
+  patch: { title?: string; note?: string },
+  env: Record<string, string | undefined> = process.env,
+): Promise<DesignFolderMeta> {
   assertSafeSegment(folderKey, t("serverDesign.segmentFolderKey"));
-  const file = designFoldersFile(env);
-  return withPathLock(`${file}.lock`, async (owned) => {
-    const all = await readDesignFolders(env);
-    const previous = all[folderKey] ?? {};
-    const next: DesignFolderMeta = {
-      ...(patch.title !== undefined ? (patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}) : previous.title ? { title: previous.title } : {}),
-      ...(patch.note !== undefined ? (patch.note.trim() ? { note: patch.note.trim().slice(0, 2000) } : {}) : previous.note ? { note: previous.note } : {}),
-      updatedAt: new Date().toISOString(),
-    };
-    all[folderKey] = next;
-    await atomicWriteJson(file, all, { beforeRename: owned });
-    clearJsonCache(file);
-    return next;
+  const root = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(root, env);
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(root, env);
+    return withUnifiedTx(db, () => {
+      const existing = db
+        .prepare("SELECT title, note FROM design_folders WHERE folder_key = ?")
+        .get(folderKey) as { title: string | null; note: string | null } | undefined;
+      const title = patch.title !== undefined
+        ? (patch.title.trim() ? patch.title.trim().slice(0, 120) : null)
+        : (existing?.title?.trim() ? existing.title.trim().slice(0, 120) : null);
+      const note = patch.note !== undefined
+        ? (patch.note.trim() ? patch.note.trim().slice(0, 2000) : null)
+        : (existing?.note?.trim() ? existing.note.trim().slice(0, 2000) : null);
+      const updatedAt = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO design_folders (folder_key, title, note, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(folder_key) DO UPDATE SET
+           title = excluded.title,
+           note = excluded.note,
+           updated_at = excluded.updated_at`,
+      ).run(folderKey, title, note, updatedAt);
+      return {
+        ...(title ? { title } : {}),
+        ...(note ? { note } : {}),
+        updatedAt,
+      };
+    });
   });
 }
 
@@ -574,53 +603,105 @@ export interface DesignMeta {
   noteId?: string | null;
   archived?: boolean;
   dismissedNeedsYouAt?: string | null;
+  workflowState?: DesignWorkflowFile["state"];
   updatedAt?: string;
 }
 
+/** Legacy path helper kept for migration/compatibility only; live metadata is stored in SQLite `design_records`. */
 export function designMetaFile(env: Record<string, string | undefined> = process.env): string {
   return path.join(pluginDataRoot(env), "design-meta.json");
 }
 
+interface DesignRecordRow {
+  id: string;
+  design_key: string;
+  slug: string | null;
+  pool_id: string | null;
+  note_id: string | null;
+  archived: number | null;
+  dismissed_needs_you_at: string | null;
+  workflow_state: string | null;
+  updated_at: string;
+}
+
+const VALID_WORKFLOW_STATES = new Set<DesignWorkflowFile["state"]>([
+  "drafting",
+  "in_review",
+  "approved",
+  "implementing",
+  "delivered",
+  "revising",
+]);
+
+/**
+ * Encoding for nullable ownership columns (`pool_id`, `note_id`) in `design_records`:
+ * - `NULL` => unset (`undefined`), so callers fall back to folder/note inheritance
+ * - `""`   => explicitly unbound (`null`), preventing inherited fallbacks
+ * - non-empty string => explicit binding
+ */
+function decodeOptionalNullableText(raw: string | null, max: number): string | null | undefined {
+  if (raw === null) return undefined;
+  if (raw === "") return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.slice(0, max) : null;
+}
+
+function encodeOptionalNullableText(
+  patchValue: string | null | undefined,
+  existingRaw: string | null,
+  max: number,
+): string | null {
+  if (patchValue === undefined) return existingRaw;
+  if (patchValue === null) return "";
+  const trimmed = patchValue.trim();
+  return trimmed ? trimmed.slice(0, max) : "";
+}
+
+function rowToDesignMeta(row: DesignRecordRow): DesignMeta {
+  const poolId = decodeOptionalNullableText(row.pool_id, 512);
+  const noteId = decodeOptionalNullableText(row.note_id, 160);
+  const archived = row.archived === 1 ? true : row.archived === 0 ? false : undefined;
+  const dismissedNeedsYouAt = typeof row.dismissed_needs_you_at === "string" && row.dismissed_needs_you_at.trim()
+    ? row.dismissed_needs_you_at.trim()
+    : undefined;
+  const workflowState = typeof row.workflow_state === "string" && VALID_WORKFLOW_STATES.has(row.workflow_state as DesignWorkflowFile["state"])
+    ? (row.workflow_state as DesignWorkflowFile["state"])
+    : undefined;
+  return {
+    ...(poolId !== undefined ? { poolId } : {}),
+    ...(noteId !== undefined ? { noteId } : {}),
+    ...(archived !== undefined ? { archived } : {}),
+    ...(dismissedNeedsYouAt !== undefined ? { dismissedNeedsYouAt } : {}),
+    ...(workflowState !== undefined ? { workflowState } : {}),
+    ...(typeof row.updated_at === "string" && row.updated_at ? { updatedAt: row.updated_at } : {}),
+  };
+}
+
 export async function readDesignMeta(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignMeta>> {
   try {
-    const cached = await readJsonCached(designMetaFile(env));
-    const raw: unknown = cached?.value ?? null;
-    if (!raw || typeof raw !== "object") return {};
+    const root = pluginDataRoot(env);
+    if (!existsSync(unifiedDbPath(root, env))) return {};
+    const db = openUnifiedDb(root, env);
+    const rows = db
+      .prepare(
+        `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
+         FROM design_records`,
+      )
+      .all() as unknown as DesignRecordRow[];
     const out: Record<string, DesignMeta> = {};
-    for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
-      const parts = id.split("/");
+    for (const row of rows) {
+      const parts = row.id.split("/");
       const valid = (parts.length === 1 && SEGMENT.test(parts[0]!)) || (parts.length === 2 && SEGMENT.test(parts[0]!) && SEGMENT.test(parts[1]!));
-      if (!valid || !value || typeof value !== "object") continue;
-      const record = value as Record<string, unknown>;
-      const poolId = record.poolId === null ? null : typeof record.poolId === "string" && record.poolId.trim() ? record.poolId.trim().slice(0, 512) : undefined;
-      const noteId = record.noteId === null ? null : typeof record.noteId === "string" && record.noteId.trim() ? record.noteId.trim().slice(0, 160) : undefined;
-      const archived = typeof record.archived === "boolean" ? record.archived : undefined;
-      const dismissedNeedsYouAt = typeof record.dismissedNeedsYouAt === "string" && record.dismissedNeedsYouAt.trim()
-        ? record.dismissedNeedsYouAt.trim()
-        : undefined;
-      out[id] = {
-        ...(poolId !== undefined ? { poolId } : {}),
-        ...(noteId !== undefined ? { noteId } : {}),
-        ...(archived !== undefined ? { archived } : {}),
-        ...(dismissedNeedsYouAt !== undefined ? { dismissedNeedsYouAt } : {}),
-        ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
-      };
+      if (!valid) continue;
+      out[row.id] = rowToDesignMeta(row);
     }
     return out;
-  } catch { return {}; }
+  } catch {
+    return {};
+  }
 }
 
-function normalizeMetaValue(value: string | null | undefined, max: number): string | null | undefined {
-  return value === undefined ? undefined : (value?.trim() ? value.trim().slice(0, max) : null);
-}
-
-async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<string, string | undefined>, beforeRename?: () => Promise<void>): Promise<void> {
-  const file = designMetaFile(env);
-  await atomicWriteJson(file, all, { beforeRename });
-  clearJsonCache(file);
-}
-
-/** Merges a patch into one design's metadata; `null` explicitly unbinds the pool/task or clears manual archive override. */
+/** Merges a patch into one design's metadata in SQLite `design_records`; `null` explicitly unbinds the pool/task or clears manual archive override. */
 export async function updateDesignMeta(
   key: string,
   slug: string,
@@ -629,34 +710,88 @@ export async function updateDesignMeta(
 ): Promise<DesignMeta> {
   assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
   assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
-  const file = designMetaFile(env);
-  return withPathLock(`${file}.lock`, async (owned) => {
-    const all = await readDesignMeta(env);
-    const id = `${key}/${slug}`;
-    const previous = all[id] ?? {};
-    const poolId = normalizeMetaValue(patch.poolId, 512);
-    const noteId = normalizeMetaValue(patch.noteId, 160);
-    const next: DesignMeta = {
-      ...previous,
-      ...(poolId !== undefined ? { poolId } : {}),
-      ...(noteId !== undefined ? { noteId } : {}),
-      updatedAt: new Date().toISOString(),
-    };
-    if (patch.archived === null) delete next.archived;
-    else if (typeof patch.archived === "boolean") next.archived = patch.archived;
-    if (patch.dismissedNeedsYouAt === null) delete next.dismissedNeedsYouAt;
-    else if (typeof patch.dismissedNeedsYouAt === "string" && patch.dismissedNeedsYouAt.trim()) {
-      next.dismissedNeedsYouAt = patch.dismissedNeedsYouAt.trim();
-    }
-    all[id] = next;
-    await writeDesignMetaAll(all, env, owned);
-    return next;
+  const root = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(root, env);
+  const id = `${key}/${slug}`;
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(root, env);
+    return withUnifiedTx(db, () => {
+      const existing = db
+        .prepare(
+          `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
+           FROM design_records WHERE id = ?`,
+        )
+        .get(id) as DesignRecordRow | undefined;
+      const poolId = encodeOptionalNullableText(patch.poolId, existing?.pool_id ?? null, 512);
+      const noteId = encodeOptionalNullableText(patch.noteId, existing?.note_id ?? null, 160);
+      const archived = patch.archived === null
+        ? null
+        : typeof patch.archived === "boolean"
+          ? (patch.archived ? 1 : 0)
+          : (existing?.archived ?? null);
+      const dismissedNeedsYouAt = patch.dismissedNeedsYouAt === null
+        ? null
+        : typeof patch.dismissedNeedsYouAt === "string" && patch.dismissedNeedsYouAt.trim()
+          ? patch.dismissedNeedsYouAt.trim()
+          : (existing?.dismissed_needs_you_at ?? null);
+      const workflowState = existing?.workflow_state ?? null;
+      const updatedAt = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO design_records
+           (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           design_key = excluded.design_key,
+           slug = excluded.slug,
+           pool_id = excluded.pool_id,
+           note_id = excluded.note_id,
+           archived = excluded.archived,
+           dismissed_needs_you_at = excluded.dismissed_needs_you_at,
+           workflow_state = excluded.workflow_state,
+           updated_at = excluded.updated_at`,
+      ).run(id, key, slug, poolId, noteId, archived, dismissedNeedsYouAt, workflowState, updatedAt);
+      return rowToDesignMeta({
+        id,
+        design_key: key,
+        slug,
+        pool_id: poolId,
+        note_id: noteId,
+        archived,
+        dismissed_needs_you_at: dismissedNeedsYouAt,
+        workflow_state: workflowState,
+        updated_at: updatedAt,
+      });
+    });
+  });
+}
+
+/** Deletes one design's metadata row (or all rows for `key` when `slug` is omitted) from SQLite `design_records`. */
+export async function deleteDesignMeta(
+  key: string,
+  slug?: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<boolean> {
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  if (slug !== undefined) {
+    assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
+  }
+  const root = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(root, env);
+  if (!existsSync(dbPath)) return false;
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(root, env);
+    return withUnifiedTx(db, () => {
+      const result = slug !== undefined
+        ? db.prepare("DELETE FROM design_records WHERE id = ?").run(`${key}/${slug}`)
+        : db.prepare("DELETE FROM design_records WHERE design_key = ?").run(key);
+      return Number(result.changes) > 0;
+    });
   });
 }
 
 /**
- * Manually sets a design's lifecycle state in `workflow.json` without triggering implementation,
- * agent launches, blocking decision checks, or baseline snapshot copies.
+ * Manually sets a design's lifecycle state by delegating to the single authoritative statechart
+ * writer (`setDesignStateManual` in `server/canvas/workflow-store.ts`), eliminating dual writes.
  */
 export async function setLibraryDesignState(
   key: string,
@@ -666,61 +801,7 @@ export async function setLibraryDesignState(
 ): Promise<{ state: DesignWorkflowFile["state"]; updatedAt: string }> {
   assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
   assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
-  const dir = path.join(designLibraryRoot(env), key, slug);
-  const info = await stat(dir).catch(() => null);
-  if (!info?.isDirectory()) throw new Error(t("serverDesign.designNotFound", { design: `${key}/${slug}` }));
-  const workflowFile = path.join(dir, "workflow.json");
-  return withPathLock(externalLockFile(dir, "workflow", env), async (owned) => {
-    let current = defaultWorkflow();
-    const raw = await readFile(workflowFile, "utf8").catch(() => null);
-    if (raw !== null) {
-      try {
-        const parsed = designWorkflowFileSchema.safeParse(JSON.parse(raw));
-        if (parsed.success) current = parsed.data;
-      } catch { /* fall back to default workflow */ }
-    }
-    if (state === "approved") {
-      if (current.state === "approved") {
-        return { state: current.state, updatedAt: current.updatedAt };
-      }
-      throw new Error("VALIDATION_ERROR: Cannot set design state directly to approved without locking a baseline snapshot; use approveDesign instead");
-    }
-    const nowIso = new Date().toISOString();
-    const order: Record<DesignWorkflowFile["state"], number> = {
-      drafting: 0,
-      in_review: 1,
-      approved: 2,
-      implementing: 3,
-      delivered: 4,
-      revising: 2,
-    };
-    const isManualRollback = order[state] < order[current.state];
-    const delivery = state === "delivered"
-      ? (current.delivery ?? { deliveredAt: nowIso, summary: t("serverDesign.manualDeliveredSummary"), actor: "user" as const })
-      : state === "drafting" || state === "in_review" || isManualRollback ? null : current.delivery;
-    const next = designWorkflowFileSchema.parse({
-      ...current,
-      state,
-      ...(delivery !== undefined ? { delivery } : {}),
-      lastActor: "user",
-      userLockedState: state === "drafting" || state === "in_review" || isManualRollback,
-      stateHistory: [
-        ...(current.stateHistory ?? []),
-        {
-          id: `t-${randomBytes(4).toString("hex")}`,
-          from: current.state,
-          to: state,
-          actor: "user" as const,
-          reason: t("serverDesign.manualStateReason", { state }),
-          at: nowIso,
-        },
-      ].slice(-40),
-      updatedAt: nowIso,
-    });
-    await atomicWriteJson(workflowFile, next, { beforeRename: owned });
-    clearJsonCache(workflowFile);
-    return { state: next.state, updatedAt: next.updatedAt };
-  });
+  return setDesignStateManual(`pn:key:${key}`, slug, state, new Date().toISOString(), key, env);
 }
 
 /** Default ownership for every design under one workspace/library key, e.g. a newly started independent design. */
@@ -730,18 +811,47 @@ export async function updateDesignKeyMeta(
   env: Record<string, string | undefined> = process.env,
 ): Promise<DesignMeta> {
   assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
-  const file = designMetaFile(env);
-  return withPathLock(`${file}.lock`, async (owned) => {
-    const all = await readDesignMeta(env);
-    const previous = all[key] ?? {};
-    const poolId = normalizeMetaValue(patch.poolId, 512);
-    const next: DesignMeta = {
-      ...previous,
-      ...(poolId !== undefined ? { poolId } : {}),
-      updatedAt: new Date().toISOString(),
-    };
-    all[key] = next;
-    await writeDesignMetaAll(all, env, owned);
-    return next;
+  const root = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(root, env);
+  return enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(root, env);
+    return withUnifiedTx(db, () => {
+      const existing = db
+        .prepare(
+          `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
+           FROM design_records WHERE id = ?`,
+        )
+        .get(key) as DesignRecordRow | undefined;
+      const poolId = encodeOptionalNullableText(patch.poolId, existing?.pool_id ?? null, 512);
+      const updatedAt = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO design_records
+           (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           pool_id = excluded.pool_id,
+           updated_at = excluded.updated_at`,
+      ).run(
+        key,
+        key,
+        poolId,
+        existing?.note_id ?? null,
+        existing?.archived ?? null,
+        existing?.dismissed_needs_you_at ?? null,
+        existing?.workflow_state ?? null,
+        updatedAt,
+      );
+      return rowToDesignMeta({
+        id: key,
+        design_key: key,
+        slug: null,
+        pool_id: poolId,
+        note_id: existing?.note_id ?? null,
+        archived: existing?.archived ?? null,
+        dismissed_needs_you_at: existing?.dismissed_needs_you_at ?? null,
+        workflow_state: existing?.workflow_state ?? null,
+        updated_at: updatedAt,
+      });
+    });
   });
 }

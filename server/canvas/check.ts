@@ -32,10 +32,12 @@ export interface CheckOptions {
   artboardCount?: number;
   /** Relative HTML filenames of artboards in the design (helps detect embedded cross-artboard tab shells). */
   artboardTargets?: readonly string[];
-  /** Optional category allowlist to filter returned findings. */
+  /** Optional category allowlist to filter executed rules before running. */
   categories?: readonly FindingCategory[];
-  /** Optional single artboard relative file path to filter returned findings to. */
+  /** Optional single artboard relative file path to filter target sources before running. */
   artboardFile?: string;
+  /** Optional custom rule registry override (defaults to `CHECK_RULES`). */
+  rules?: readonly CheckRule[];
 }
 
 /** Summarizes finding counts across all 5 quality gate categories. */
@@ -675,20 +677,68 @@ function checkDuplicatePageShell(
   }
 }
 
-interface AnalyzedSource {
-  source: CheckSource;
-  cssSummary: CssScanSummary;
+type HtmlCheckSource = Extract<CheckSource, { html: string }>;
+
+interface HtmlParseResult {
   elements: HtmlElement[];
+  cssBlocks: CssBlock[];
 }
 
-function analyzeSource(source: CheckSource): AnalyzedSource {
-  if (source.css !== undefined) {
-    return {
-      source,
-      cssSummary: scanCssBlocks([{ css: source.css, baseLine: 1, context: "stylesheet" }], source.file),
-      elements: [],
-    };
-  }
+interface ScriptSnippet {
+  baseLine: number;
+  code: string;
+  codeWithoutStrings: string;
+}
+
+export interface CheckContext {
+  readonly sources: readonly CheckSource[];
+  readonly targetSources: readonly CheckSource[];
+  readonly targetHtmlSources: readonly HtmlCheckSource[];
+  readonly options: CheckOptions;
+  readonly archetype: DesignArchetype | undefined;
+  readonly artboardCount: number;
+  readonly artboardTargets: readonly string[];
+  readonly artboardFile: string | undefined;
+  /** Lazily parses and caches HTML elements for an HTML source. */
+  getHtmlElements(source: HtmlCheckSource): readonly HtmlElement[];
+  /** Lazily caches normalized lowercase attribute maps for an HTML element. */
+  getAttrs(element: HtmlElement): ReadonlyMap<string, string>;
+  /** Lazily extracts comment-stripped `<script>` and inline `on*` snippets for an HTML source. */
+  getScriptSnippets(source: HtmlCheckSource): readonly ScriptSnippet[];
+  /** Lazily scans CSS blocks for a source (skipped entirely when no active rule needs CSS). */
+  getCssSummary(source: CheckSource): CssScanSummary;
+  /** Lazily parses external `.css` stylesheet ASTs shared across HTML artboards. */
+  getSharedStylesheetAsts(): readonly CssNode[];
+  /** Lazily collects `:root`/token CSS variables from target sources and shared stylesheets. */
+  getAllCssVars(): ReadonlyMap<string, CssVarEntry>;
+  /** Lazily checks whether any page or linked stylesheet defines a narrow-screen media query. */
+  hasNarrowLayout(): boolean;
+  /** Reports one finding into the run's output buffer. */
+  report(finding: Finding): void;
+}
+
+export interface CheckRule {
+  readonly id: string;
+  readonly category: FindingCategory;
+  run(ctx: CheckContext): readonly Finding[] | void;
+}
+
+const EMPTY_CSS_SUMMARY: CssScanSummary = {
+  stylesheetAsts: [],
+  remoteCssLines: [],
+  transitionAllLines: [],
+  outlineNoneLines: [],
+  tinyTextLines: [],
+  hardcodedColorLines: [],
+  cssVars: [],
+  ruleColorPairs: [],
+  hasAnimation: false,
+  hasReducedMotion: false,
+  hasFocusVisible: false,
+  hasNarrowMedia: false,
+};
+
+function parseHtmlSource(source: HtmlCheckSource): HtmlParseResult {
   const doc = source.parsedDoc ?? parse(source.html, { sourceCodeLocationInfo: true });
   const elements: HtmlElement[] = [];
   const cssBlocks: CssBlock[] = [];
@@ -705,201 +755,538 @@ function analyzeSource(source: CheckSource): AnalyzedSource {
       cssBlocks.push({ css: style, baseLine: attrLine(element, "style"), context: "declarationList" });
     }
   });
-  return {
-    source,
-    cssSummary: scanCssBlocks(cssBlocks, source.file),
-    elements,
-  };
+  return { elements, cssBlocks };
 }
 
-/** Checks every page and stylesheet of a design; a clean source yields no findings. */
-export function checkPages(sources: readonly CheckSource[], options: CheckOptions = {}): Finding[] {
-  const analyzed = sources.map(analyzeSource);
-  // An artboard without a fixed height reflows to the phone viewer's width (~390px); a narrow-screen
-  // media query in any page or linked stylesheet of the design is what makes it readable there.
-  const hasNarrowLayout = analyzed.some((entry) => entry.cssSummary.hasNarrowMedia);
-  const allCssVars = new Map<string, CssVarEntry>();
-  const sharedStylesheetAsts: CssNode[] = [];
-  for (const { source, cssSummary } of analyzed) {
-    if (source.css !== undefined) sharedStylesheetAsts.push(...cssSummary.stylesheetAsts);
-    for (const v of cssSummary.cssVars) {
-      allCssVars.set(v.name, { value: v.value, file: source.file, line: v.line });
-    }
-  }
-  const htmlSources = analyzed.filter((entry) => entry.source.css === undefined);
-  const effectiveArtboardCount = options.artboardCount ?? htmlSources.length;
-  const effectiveArtboardTargets = options.artboardTargets ?? htmlSources.map((entry) => entry.source.file);
-  const findings: Finding[] = [];
+function makeFinding(
+  file: string,
+  line: number,
+  rule: string,
+  level: FindingLevel,
+  category: FindingCategory,
+  message: string,
+  hint?: string,
+): Finding {
+  return { file, line, rule, level, category, message, ...(hint ? { hint } : {}) };
+}
 
-  for (const { source, cssSummary, elements } of analyzed) {
-    const push = (
-      line: number,
-      rule: string,
-      level: FindingLevel,
-      category: FindingCategory,
-      message: string,
-      hint?: string,
-    ) => {
-      findings.push({ file: source.file, line, rule, level, category, message, ...(hint ? { hint } : {}) });
-    };
-
-    if (source.css === undefined) {
-      let hasAnyDcId = false;
-      let hasViewportMeta = false;
-
-      for (const element of elements) {
-        const tag = element.tagName.toLowerCase();
-        const attrs = attrMap(element);
-
-        if (attrs.has("data-dc-id")) hasAnyDcId = true;
-
-        if (tag === "meta" && (attrs.get("name") ?? "").trim().toLowerCase() === "viewport") {
-          hasViewportMeta = true;
-          const content = attrs.get("content") ?? "";
-          if (/user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?\b/i.test(content)) {
-            push(attrLine(element, "content"), "zoom-disabled", "error", "a11y", MESSAGES.zoomDisabled, HINTS.zoomDisabled);
-          }
-        }
-
-        if ((tag === "div" || tag === "span") && attrs.has("onclick")) {
-          const role = (attrs.get("role") ?? "").trim().toLowerCase();
-          if (!INTERACTIVE_ROLES.has(role)) {
-            push(attrLine(element, "onclick"), "non-semantic-click", "warn", "a11y", MESSAGES.nonSemanticClick, HINTS.nonSemanticClick);
-          }
-        }
-
-        const classAttr = attrs.get("class");
-        if (classAttr) {
+/** Pre-filterable registry of all deterministic canvas quality-gate rules. */
+export const CHECK_RULES: readonly CheckRule[] = Object.freeze([
+  // --- HTML rules ---
+  {
+    id: "tailwind-arbitrary",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          const classAttr = ctx.getAttrs(element).get("class");
+          if (!classAttr) continue;
           TAILWIND_ARBITRARY_RE.lastIndex = 0;
           let m: RegExpExecArray | null;
           while ((m = TAILWIND_ARBITRARY_RE.exec(classAttr)) !== null) {
-            push(attrLine(element, "class"), "tailwind-arbitrary", "warn", "html", `${MESSAGES.tailwindArbitrary}: "${m[1]}"`, HINTS.tailwindArbitrary);
+            ctx.report(
+              makeFinding(
+                source.file,
+                attrLine(element, "class"),
+                "tailwind-arbitrary",
+                "warn",
+                "html",
+                `${MESSAGES.tailwindArbitrary}: "${m[1]}"`,
+                HINTS.tailwindArbitrary,
+              ),
+            );
           }
         }
-
-        if (NETWORK_RESOURCE_TAGS.has(tag)) {
+      }
+    },
+  },
+  {
+    id: "network-resource",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          const tag = element.tagName.toLowerCase();
+          if (!NETWORK_RESOURCE_TAGS.has(tag)) continue;
+          const attrs = ctx.getAttrs(element);
           for (const key of ["src", "href"]) {
             const val = attrs.get(key);
             if (val !== undefined && REMOTE_URL.test(val.trim())) {
-              push(attrLine(element, key), "network-resource", "error", "html", MESSAGES.networkResource, HINTS.networkResource);
+              ctx.report(makeFinding(source.file, attrLine(element, key), "network-resource", "error", "html", MESSAGES.networkResource, HINTS.networkResource));
             }
           }
-        }
-
-        if (tag === "script") {
-          const textNodes = element.childNodes.filter(isTextNode);
-          for (const node of textNodes) {
-            const baseLine = node.sourceCodeLocation?.startLine ?? elementLine(element);
-            const code = stripJsCommentsPreserveLines(node.value);
-            const codeWithoutStrings = stripJsCommentsAndStringsPreserveLines(node.value);
-            for (const line of findLineOffsets(code, /\b(?:fetch|XMLHttpRequest)\s*\(/, baseLine)) {
-              push(line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch);
-            }
-            for (const line of findLineOffsets(code, /\b(?:localStorage|sessionStorage)\b/, baseLine)) {
-              push(line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage);
-            }
-            for (const line of findLineOffsets(codeWithoutStrings, DC_STATE_OVERWRITE_RE, baseLine)) {
-              push(line, "dc-state-overwrite", "error", "html", MESSAGES.dcStateOverwrite, HINTS.dcStateOverwrite);
-            }
-          }
-        }
-
-        // Inline event handlers (onclick="...", etc.)
-        for (const [key, val] of attrs) {
-          if (!key.startsWith("on") || key.length <= 2) continue;
-          const baseLine = attrLine(element, key);
-          const code = stripJsCommentsPreserveLines(val);
-          const codeWithoutStrings = stripJsCommentsAndStringsPreserveLines(val);
-          for (const line of findLineOffsets(code, /\b(?:fetch|XMLHttpRequest)\s*\(/, baseLine)) {
-            push(line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch);
-          }
-          for (const line of findLineOffsets(code, /\b(?:localStorage|sessionStorage)\b/, baseLine)) {
-            push(line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage);
-          }
-          for (const line of findLineOffsets(codeWithoutStrings, DC_STATE_OVERWRITE_RE, baseLine)) {
-            push(line, "dc-state-overwrite", "error", "html", MESSAGES.dcStateOverwrite, HINTS.dcStateOverwrite);
-          }
-        }
-
-        if (tag === "button" || isButtonRole(attrs)) {
-          if (!hasAccessibleControlLabel(element, attrs)) {
-            push(elementLine(element), "unlabeled-control", "error", "a11y", MESSAGES.unlabeledControl, HINTS.unlabeledControl);
-          }
-        }
-
-        if (tag === "img" && !attrs.has("alt")) {
-          push(elementLine(element), "image-alt", "warn", "a11y", MESSAGES.imageAlt, HINTS.imageAlt);
-        }
-
-        if (CONTROL_TAGS.has(tag) && !attrs.has("data-dc-id")) {
-          push(elementLine(element), "missing-control-dc-id", "warn", "html", MESSAGES.missingControlDcId, HINTS.missingControlDcId);
         }
       }
-
-      if (!hasAnyDcId) {
-        push(1, "missing-dc-id", "warn", "html", MESSAGES.missingDcId, HINTS.missingDcId);
+    },
+  },
+  {
+    id: "network-fetch",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const snippet of ctx.getScriptSnippets(source)) {
+          for (const line of findLineOffsets(snippet.code, /\b(?:fetch|XMLHttpRequest)\s*\(/, snippet.baseLine)) {
+            ctx.report(makeFinding(source.file, line, "network-fetch", "error", "html", MESSAGES.networkFetch, HINTS.networkFetch));
+          }
+        }
       }
-
-      if (source.reflow === true) {
+    },
+  },
+  {
+    id: "web-storage",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const snippet of ctx.getScriptSnippets(source)) {
+          for (const line of findLineOffsets(snippet.code, /\b(?:localStorage|sessionStorage)\b/, snippet.baseLine)) {
+            ctx.report(makeFinding(source.file, line, "web-storage", "error", "html", MESSAGES.webStorage, HINTS.webStorage));
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "dc-state-overwrite",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const snippet of ctx.getScriptSnippets(source)) {
+          for (const line of findLineOffsets(snippet.codeWithoutStrings, DC_STATE_OVERWRITE_RE, snippet.baseLine)) {
+            ctx.report(makeFinding(source.file, line, "dc-state-overwrite", "error", "html", MESSAGES.dcStateOverwrite, HINTS.dcStateOverwrite));
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "missing-control-dc-id",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          const tag = element.tagName.toLowerCase();
+          if (CONTROL_TAGS.has(tag) && !ctx.getAttrs(element).has("data-dc-id")) {
+            ctx.report(makeFinding(source.file, elementLine(element), "missing-control-dc-id", "warn", "html", MESSAGES.missingControlDcId, HINTS.missingControlDcId));
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "missing-dc-id",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        const hasAnyDcId = ctx.getHtmlElements(source).some((el) => ctx.getAttrs(el).has("data-dc-id"));
+        if (!hasAnyDcId) {
+          ctx.report(makeFinding(source.file, 1, "missing-dc-id", "warn", "html", MESSAGES.missingDcId, HINTS.missingDcId));
+        }
+      }
+    },
+  },
+  {
+    id: "viewport-meta",
+    category: "html",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        if (source.reflow !== true) continue;
+        const hasViewportMeta = ctx.getHtmlElements(source).some((el) => {
+          if (el.tagName.toLowerCase() !== "meta") return false;
+          return (ctx.getAttrs(el).get("name") ?? "").trim().toLowerCase() === "viewport";
+        });
         if (!hasViewportMeta) {
-          push(1, "viewport-meta", "warn", "html", MESSAGES.viewportMeta, HINTS.viewportMeta);
-        }
-        if (!hasNarrowLayout) {
-          push(1, "phone-layout", "error", "html", MESSAGES.phoneLayout, HINTS.phoneLayout);
+          ctx.report(makeFinding(source.file, 1, "viewport-meta", "warn", "html", MESSAGES.viewportMeta, HINTS.viewportMeta));
         }
       }
+    },
+  },
+  {
+    id: "phone-layout",
+    category: "html",
+    run(ctx) {
+      const reflowSources = ctx.targetHtmlSources.filter((source) => source.reflow === true);
+      if (reflowSources.length === 0) return;
+      if (ctx.hasNarrowLayout()) return;
+      for (const source of reflowSources) {
+        ctx.report(makeFinding(source.file, 1, "phone-layout", "error", "html", MESSAGES.phoneLayout, HINTS.phoneLayout));
+      }
+    },
+  },
+  {
+    id: "duplicate-page-shell",
+    category: "html",
+    run(ctx) {
+      if (ctx.archetype !== "diagram" && ctx.archetype !== "spec") return;
+      for (const source of ctx.targetHtmlSources) {
+        const elements = ctx.getHtmlElements(source);
+        checkDuplicatePageShell(elements, ctx.archetype, ctx.artboardCount, ctx.artboardTargets, (line, rule, level, category, message, hint) => {
+          ctx.report(makeFinding(source.file, line, rule, level, category, message, hint));
+        });
+      }
+    },
+  },
 
-      checkDuplicatePageShell(elements, options.archetype, effectiveArtboardCount, effectiveArtboardTargets, push);
+  // --- Accessibility (a11y) rules ---
+  {
+    id: "zoom-disabled",
+    category: "a11y",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          if (element.tagName.toLowerCase() !== "meta") continue;
+          const attrs = ctx.getAttrs(element);
+          if ((attrs.get("name") ?? "").trim().toLowerCase() !== "viewport") continue;
+          const content = attrs.get("content") ?? "";
+          if (/user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?\b/i.test(content)) {
+            ctx.report(makeFinding(source.file, attrLine(element, "content"), "zoom-disabled", "error", "a11y", MESSAGES.zoomDisabled, HINTS.zoomDisabled));
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "non-semantic-click",
+    category: "a11y",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          const tag = element.tagName.toLowerCase();
+          if (tag !== "div" && tag !== "span") continue;
+          const attrs = ctx.getAttrs(element);
+          if (!attrs.has("onclick")) continue;
+          const role = (attrs.get("role") ?? "").trim().toLowerCase();
+          if (!INTERACTIVE_ROLES.has(role)) {
+            ctx.report(makeFinding(source.file, attrLine(element, "onclick"), "non-semantic-click", "warn", "a11y", MESSAGES.nonSemanticClick, HINTS.nonSemanticClick));
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "unlabeled-control",
+    category: "a11y",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          const tag = element.tagName.toLowerCase();
+          const attrs = ctx.getAttrs(element);
+          if (tag === "button" || isButtonRole(attrs)) {
+            if (!hasAccessibleControlLabel(element, attrs)) {
+              ctx.report(makeFinding(source.file, elementLine(element), "unlabeled-control", "error", "a11y", MESSAGES.unlabeledControl, HINTS.unlabeledControl));
+            }
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "image-alt",
+    category: "a11y",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        for (const element of ctx.getHtmlElements(source)) {
+          if (element.tagName.toLowerCase() === "img" && !ctx.getAttrs(element).has("alt")) {
+            ctx.report(makeFinding(source.file, elementLine(element), "image-alt", "warn", "a11y", MESSAGES.imageAlt, HINTS.imageAlt));
+          }
+        }
+      }
+    },
+  },
+  {
+    id: "outline-none",
+    category: "a11y",
+    run(ctx) {
+      for (const source of ctx.targetSources) {
+        const cssSummary = ctx.getCssSummary(source);
+        if (cssSummary.outlineNoneLines.length > 0 && !cssSummary.hasFocusVisible) {
+          for (const line of cssSummary.outlineNoneLines) {
+            ctx.report(makeFinding(source.file, line, "outline-none", "warn", "a11y", MESSAGES.outlineNone, HINTS.outlineNone));
+          }
+        }
+      }
+    },
+  },
 
-      const svgFindings = auditSvgElements(
-        elements,
-        [...sharedStylesheetAsts, ...cssSummary.stylesheetAsts],
-        source.file,
-        { cssVars: allCssVars },
-      );
-      findings.push(...svgFindings);
-    }
+  // --- SVG rule ---
+  {
+    id: "svg-audit",
+    category: "svg",
+    run(ctx) {
+      for (const source of ctx.targetHtmlSources) {
+        const elements = ctx.getHtmlElements(source);
+        if (!elements.some((el) => el.tagName.toLowerCase() === "svg")) continue;
+        const cssSummary = ctx.getCssSummary(source);
+        const svgFindings = auditSvgElements(
+          elements,
+          [...ctx.getSharedStylesheetAsts(), ...cssSummary.stylesheetAsts],
+          source.file,
+          { cssVars: ctx.getAllCssVars() },
+        );
+        for (const finding of svgFindings) ctx.report(finding);
+      }
+    },
+  },
 
-    for (const line of cssSummary.remoteCssLines) {
-      push(line, "network-css", "error", "css", MESSAGES.networkCss, HINTS.networkCss);
+  // --- CSS rules ---
+  {
+    id: "network-css",
+    category: "css",
+    run(ctx) {
+      for (const source of ctx.targetSources) {
+        for (const line of ctx.getCssSummary(source).remoteCssLines) {
+          ctx.report(makeFinding(source.file, line, "network-css", "error", "css", MESSAGES.networkCss, HINTS.networkCss));
+        }
+      }
+    },
+  },
+  {
+    id: "transition-all",
+    category: "css",
+    run(ctx) {
+      for (const source of ctx.targetSources) {
+        for (const line of ctx.getCssSummary(source).transitionAllLines) {
+          ctx.report(makeFinding(source.file, line, "transition-all", "warn", "css", MESSAGES.transitionAll, HINTS.transitionAll));
+        }
+      }
+    },
+  },
+  {
+    id: "reduced-motion",
+    category: "css",
+    run(ctx) {
+      for (const source of ctx.targetSources) {
+        const cssSummary = ctx.getCssSummary(source);
+        if (cssSummary.hasAnimation && !cssSummary.hasReducedMotion) {
+          ctx.report(makeFinding(source.file, 1, "reduced-motion", "warn", "css", MESSAGES.reducedMotion, HINTS.reducedMotion));
+        }
+      }
+    },
+  },
+  {
+    id: "tiny-text",
+    category: "css",
+    run(ctx) {
+      for (const source of ctx.targetSources) {
+        for (const line of ctx.getCssSummary(source).tinyTextLines) {
+          ctx.report(makeFinding(source.file, line, "tiny-text", "warn", "css", MESSAGES.tinyText, HINTS.tinyText));
+        }
+      }
+    },
+  },
+
+  // --- Color & token rules ---
+  {
+    id: "rule-contrast",
+    category: "color",
+    run(ctx) {
+      for (const source of ctx.targetSources) {
+        const cssSummary = ctx.getCssSummary(source);
+        if (cssSummary.ruleColorPairs.length === 0) continue;
+        const allCssVars = ctx.getAllCssVars();
+        for (const pair of cssSummary.ruleColorPairs) {
+          const issue = auditRuleContrast(pair.fg, pair.bg, allCssVars, source.file, pair.line);
+          if (issue) ctx.report(issue);
+        }
+      }
+    },
+  },
+  {
+    id: "hardcoded-color",
+    category: "color",
+    run(ctx) {
+      if (ctx.archetype !== "ui") return;
+      for (const source of ctx.targetSources) {
+        for (const item of ctx.getCssSummary(source).hardcodedColorLines) {
+          ctx.report(
+            makeFinding(
+              source.file,
+              item.line,
+              "hardcoded-color",
+              "warn",
+              "color",
+              `${MESSAGES.hardcodedColor} (${item.prop}: ${item.value})`,
+              HINTS.hardcodedColor,
+            ),
+          );
+        }
+      }
+    },
+  },
+  {
+    id: "semantic-tokens",
+    category: "color",
+    run(ctx) {
+      const tokenFindings = auditSemanticTokens(ctx.getAllCssVars());
+      for (const finding of tokenFindings) {
+        if (ctx.artboardFile && finding.file !== ctx.artboardFile) continue;
+        ctx.report(finding);
+      }
+    },
+  },
+]);
+
+/**
+ * Checks pages and stylesheets of a design through a pre-filtered `CheckRule[]` registry.
+ * Both `options.categories` and `options.artboardFile` filter BEFORE executing rules so unrequested
+ * categories (and their SVG/CSS/HTML parsers) and non-matching artboards are skipped completely.
+ */
+export function checkPages(sources: readonly CheckSource[], options: CheckOptions = {}): Finding[] {
+  const registry = options.rules ?? CHECK_RULES;
+  const allowedCategories = options.categories && options.categories.length > 0 ? new Set(options.categories) : null;
+  const activeRules = allowedCategories
+    ? registry.filter((rule) => allowedCategories.has(rule.category))
+    : registry;
+  if (activeRules.length === 0) return [];
+
+  const targetSources = options.artboardFile
+    ? sources.filter((source) => source.file === options.artboardFile)
+    : sources;
+  if (targetSources.length === 0) return [];
+
+  const targetHtmlSources = targetSources.filter((source): source is HtmlCheckSource => source.css === undefined);
+  const externalCssSources = sources.filter((source) => source.css !== undefined);
+  const allHtmlFiles = sources.filter((source) => source.css === undefined).map((source) => source.file);
+  const effectiveArtboardCount = options.artboardCount ?? allHtmlFiles.length;
+  const effectiveArtboardTargets = options.artboardTargets ?? allHtmlFiles;
+
+  const htmlCache = new Map<CheckSource, HtmlParseResult>();
+  const attrCache = new WeakMap<HtmlElement, Map<string, string>>();
+  const scriptCache = new Map<CheckSource, ScriptSnippet[]>();
+  const cssCache = new Map<CheckSource, CssScanSummary>();
+  let sharedStylesheetAstsCache: CssNode[] | null = null;
+  let allCssVarsCache: Map<string, CssVarEntry> | null = null;
+  let hasNarrowLayoutCache: boolean | null = null;
+
+  const getHtmlParsed = (source: HtmlCheckSource): HtmlParseResult => {
+    let parsed = htmlCache.get(source);
+    if (!parsed) {
+      parsed = parseHtmlSource(source);
+      htmlCache.set(source, parsed);
     }
-    for (const line of cssSummary.transitionAllLines) {
-      push(line, "transition-all", "warn", "css", MESSAGES.transitionAll, HINTS.transitionAll);
+    return parsed;
+  };
+
+  const getAttrs = (element: HtmlElement): ReadonlyMap<string, string> => {
+    let cached = attrCache.get(element);
+    if (!cached) {
+      cached = attrMap(element);
+      attrCache.set(element, cached);
     }
-    if (cssSummary.hasAnimation && !cssSummary.hasReducedMotion) {
-      push(1, "reduced-motion", "warn", "css", MESSAGES.reducedMotion, HINTS.reducedMotion);
+    return cached;
+  };
+
+  const getScriptSnippets = (source: HtmlCheckSource): readonly ScriptSnippet[] => {
+    let cached = scriptCache.get(source);
+    if (!cached) {
+      cached = [];
+      for (const element of getHtmlParsed(source).elements) {
+        const tag = element.tagName.toLowerCase();
+        if (tag === "script") {
+          for (const node of element.childNodes) {
+            if (!isTextNode(node)) continue;
+            cached.push({
+              baseLine: node.sourceCodeLocation?.startLine ?? elementLine(element),
+              code: stripJsCommentsPreserveLines(node.value),
+              codeWithoutStrings: stripJsCommentsAndStringsPreserveLines(node.value),
+            });
+          }
+        }
+        for (const [key, val] of getAttrs(element)) {
+          if (!key.startsWith("on") || key.length <= 2) continue;
+          cached.push({
+            baseLine: attrLine(element, key),
+            code: stripJsCommentsPreserveLines(val),
+            codeWithoutStrings: stripJsCommentsAndStringsPreserveLines(val),
+          });
+        }
+      }
+      scriptCache.set(source, cached);
     }
-    if (cssSummary.outlineNoneLines.length > 0 && !cssSummary.hasFocusVisible) {
-      for (const line of cssSummary.outlineNoneLines) {
-        push(line, "outline-none", "warn", "a11y", MESSAGES.outlineNone, HINTS.outlineNone);
+    return cached;
+  };
+
+  const getCssSummary = (source: CheckSource): CssScanSummary => {
+    let summary = cssCache.get(source);
+    if (!summary) {
+      if (source.css !== undefined) {
+        summary = source.css.trim()
+          ? scanCssBlocks([{ css: source.css, baseLine: 1, context: "stylesheet" }], source.file)
+          : EMPTY_CSS_SUMMARY;
+      } else {
+        const blocks = getHtmlParsed(source).cssBlocks;
+        summary = blocks.length > 0 ? scanCssBlocks(blocks, source.file) : EMPTY_CSS_SUMMARY;
+      }
+      cssCache.set(source, summary);
+    }
+    return summary;
+  };
+
+  const getSharedStylesheetAsts = (): readonly CssNode[] => {
+    if (!sharedStylesheetAstsCache) {
+      sharedStylesheetAstsCache = [];
+      for (const cssSource of externalCssSources) {
+        sharedStylesheetAstsCache.push(...getCssSummary(cssSource).stylesheetAsts);
       }
     }
-    for (const line of cssSummary.tinyTextLines) {
-      push(line, "tiny-text", "warn", "css", MESSAGES.tinyText, HINTS.tinyText);
-    }
-    for (const pair of cssSummary.ruleColorPairs) {
-      const contrastIssue = auditRuleContrast(pair.fg, pair.bg, allCssVars, source.file, pair.line);
-      if (contrastIssue) findings.push(contrastIssue);
-    }
-    if (options.archetype === "ui") {
-      for (const item of cssSummary.hardcodedColorLines) {
-        push(item.line, "hardcoded-color", "warn", "color", `${MESSAGES.hardcodedColor} (${item.prop}: ${item.value})`, HINTS.hardcodedColor);
+    return sharedStylesheetAstsCache;
+  };
+
+  const getAllCssVars = (): ReadonlyMap<string, CssVarEntry> => {
+    if (!allCssVarsCache) {
+      allCssVarsCache = new Map<string, CssVarEntry>();
+      // Collect CSS vars from target sources plus shared external stylesheets without parsing skipped HTML artboards.
+      const varSources = new Set<CheckSource>([...targetSources, ...externalCssSources]);
+      for (const source of varSources) {
+        for (const v of getCssSummary(source).cssVars) {
+          allCssVarsCache.set(v.name, { value: v.value, file: source.file, line: v.line });
+        }
       }
     }
+    return allCssVarsCache;
+  };
+
+  const hasNarrowLayout = (): boolean => {
+    if (hasNarrowLayoutCache !== null) return hasNarrowLayoutCache;
+    // Check target sources first, then shared stylesheets, and only fall back to other HTML sources if still false.
+    const ordered = new Set<CheckSource>([...targetSources, ...externalCssSources, ...sources]);
+    for (const source of ordered) {
+      if (getCssSummary(source).hasNarrowMedia) {
+        hasNarrowLayoutCache = true;
+        return true;
+      }
+    }
+    hasNarrowLayoutCache = false;
+    return false;
+  };
+
+  const findings: Finding[] = [];
+  const ctx: CheckContext = {
+    sources,
+    targetSources,
+    targetHtmlSources,
+    options,
+    archetype: options.archetype,
+    artboardCount: effectiveArtboardCount,
+    artboardTargets: effectiveArtboardTargets,
+    artboardFile: options.artboardFile,
+    getHtmlElements: (source) => getHtmlParsed(source).elements,
+    getAttrs,
+    getScriptSnippets,
+    getCssSummary,
+    getSharedStylesheetAsts,
+    getAllCssVars,
+    hasNarrowLayout,
+    report: (finding) => {
+      findings.push(finding);
+    },
+  };
+
+  for (const rule of activeRules) {
+    const returned = rule.run(ctx);
+    if (returned) {
+      for (const finding of returned) findings.push(finding);
+    }
   }
 
-  for (const tokenFinding of auditSemanticTokens(allCssVars)) {
-    findings.push(tokenFinding);
-  }
-
-  let filtered = findings;
-  if (options.artboardFile) {
-    filtered = filtered.filter((finding) => finding.file === options.artboardFile);
-  }
-  if (options.categories && options.categories.length > 0) {
-    const allowed = new Set(options.categories);
-    filtered = filtered.filter((finding) => allowed.has(finding.category));
-  }
-
-  return filtered;
+  return findings;
 }

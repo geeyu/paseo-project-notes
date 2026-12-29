@@ -1,7 +1,7 @@
 import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, View } from "react-native";
+import { View } from "react-native";
 import type { AgentStatus, CanvasApi, CanvasHandle } from "./canvas/canvas";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
 import { pickZip } from "./canvas/files";
@@ -15,6 +15,7 @@ import {
   resolveCanvasHostId,
   updateDesignCommentsCache,
 } from "./canvas/use-design-session";
+import { isWeb } from "./platform/capabilities";
 import { queryKeys } from "./queries/keys";
 import { newDesignPrompt } from "../shared/canvas/prompts";
 import {
@@ -107,6 +108,10 @@ function DesignCanvasDesktopBody({
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
+  const workspaceBridgeRef = useRef<{
+    handleTopEscape(): boolean;
+    toggleCommandPalette(): void;
+  } | null>(null);
   const latest = useRef({
     hostId: resolvedHostId,
     onEscape,
@@ -219,7 +224,7 @@ function DesignCanvasDesktopBody({
   const [canvasChunkState, setCanvasChunkState] = useState<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>({ state: "idle" });
   const [canvasAttempt, setCanvasAttempt] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== "web" || compact || !keepCanvasMounted) {
+    if (!isWeb() || compact || !keepCanvasMounted) {
       setCanvasChunkState({ state: "idle" });
       return;
     }
@@ -245,6 +250,8 @@ function DesignCanvasDesktopBody({
         initialSlug: entry.slug,
         onSlugChange: () => undefined,
         sendDisabledReason: effectiveAgentId ? null : latest.current.translate(entry.live ? "noAgent" : "snapshotNoAgent"),
+        onTopEscape: () => workspaceBridgeRef.current?.handleTopEscape() ?? false,
+        onCommandPalette: () => workspaceBridgeRef.current?.toggleCommandPalette(),
         ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
       });
       handleRef.current = handle;
@@ -279,6 +286,7 @@ function DesignCanvasDesktopBody({
         translate={translate}
         hostRef={hostRef}
         canvasHandleRef={handleRef}
+        workspaceBridgeRef={workspaceBridgeRef}
         onCanvasActiveChange={setCanvasActive}
         readOnly={readOnly}
         agentId={effectiveAgentId}

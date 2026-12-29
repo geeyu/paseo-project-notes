@@ -1,9 +1,9 @@
 import * as paseoClient from "@getpaseo/plugin/client";
-import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import { getDesign, getDesignVersion, watchDesign, type DesignView } from "../../shared/canvas/rpc";
-import { queryKeys } from "../queries/keys";
+import { queryKeys, usePluginQueryClient } from "../queries/keys";
 import { useForeground } from "../use-foreground";
 import type { CallRpc } from "./types";
 
@@ -244,8 +244,7 @@ export interface DesignSessionResult {
 
 /**
  * Shared design-canvas data session used by both Desktop (workbench, compare) and Mobile viewers.
- * Uses TanStack Query with `hostId`-scoped query keys whenever a `QueryClientProvider` is mounted,
- * and falls back cleanly to local request state when standalone lightweight tests render without one.
+ * Backed unconditionally by TanStack Query via `usePluginQueryClient()` with `hostId`-scoped keys.
  */
 export function useDesignSession({
   hostId,
@@ -262,23 +261,7 @@ export function useDesignSession({
   const resolvedHostId = resolveCanvasHostId(hostId);
   const activeSlug = slug?.trim() || null;
   const activeVersion = version?.trim() || null;
-
-  const contextClient = useContext(QueryClientContext);
-  const useTanStack = Boolean(contextClient);
-
-  // Component-scoped inert QueryClient allocated only when rendered outside a QueryClientProvider.
-  // All useQuery hooks stay disabled in that mode, and the client is cleared on unmount (zero leaks).
-  const inertClientRef = useRef<QueryClient | null>(null);
-  if (!contextClient && !inertClientRef.current) {
-    inertClientRef.current = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-  }
-  useEffect(() => () => {
-    inertClientRef.current?.clear();
-    inertClientRef.current = null;
-  }, []);
-  const queryClient = contextClient ?? inertClientRef.current!;
+  const queryClient = usePluginQueryClient();
 
   const designKey = useMemo(
     () => queryKeys.canvasDesign(resolvedHostId, workspaceId, activeSlug ?? ""),
@@ -305,12 +288,11 @@ export function useDesignSession({
   const activeSlugRef = useRef(activeSlug);
   activeSlugRef.current = activeSlug;
 
-  // --- TanStack Query mode (production & all QueryClientProvider-wrapped surfaces) ---
   const liveQuery = useQuery<DesignView>(
     {
       queryKey: designKey,
       queryFn: () => callRpc(getDesign, { workspaceId, slug: activeSlug! }),
-      enabled: useTanStack && liveEnabled,
+      enabled: liveEnabled,
       gcTime: CANVAS_GC_TIME_MS,
       retry: false,
       refetchOnWindowFocus: false,
@@ -348,14 +330,14 @@ export function useDesignSession({
   const [pollArmed, setPollArmed] = useState(false);
   useEffect(() => {
     setPollArmed(false);
-    if (!useTanStack || !pollEnabled || !hasLiveData) return;
+    if (!pollEnabled || !hasLiveData) return;
     const timer = setTimeout(() => {
       setPollArmed(true);
     }, effectivePollMs);
     return () => clearTimeout(timer);
-  }, [useTanStack, pollEnabled, hasLiveData, resolvedHostId, workspaceId, activeSlug, effectivePollMs]);
+  }, [pollEnabled, hasLiveData, resolvedHostId, workspaceId, activeSlug, effectivePollMs]);
 
-  const pollQueryActive = useTanStack && pollEnabled && hasLiveData && pollArmed;
+  const pollQueryActive = pollEnabled && hasLiveData && pollArmed;
 
   const pollQuery = useQuery<{ version: string }>(
     {
@@ -384,7 +366,7 @@ export function useDesignSession({
     {
       queryKey: queryVersionKey,
       queryFn: () => callRpc(getDesign, { workspaceId, slug: activeSlug!, baselineVersion: activeVersion! }),
-      enabled: useTanStack && versionEnabled,
+      enabled: versionEnabled,
       retry: false,
       staleTime: VERSION_STALE_TIME_MS,
       gcTime: CANVAS_GC_TIME_MS,
@@ -406,7 +388,7 @@ export function useDesignSession({
 
   const appliedVersionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!useTanStack || !liveEnabled || !activeSlug) return;
+    if (!liveEnabled || !activeSlug) return;
     const remote = remoteSignalVersion;
     if (!remote) return;
     const token = `${resolvedHostId}:${workspaceId}:${activeSlug}:${remote}`;
@@ -426,7 +408,6 @@ export function useDesignSession({
       }
     });
   }, [
-    useTanStack,
     liveEnabled,
     resolvedHostId,
     workspaceId,
@@ -439,183 +420,20 @@ export function useDesignSession({
     liveQuery.isError,
   ]);
 
-  // --- Lightweight standalone fallback (only active when no QueryClientProvider exists) ---
-  const [fallbackLive, setFallbackLive] = useState<{ slug: string; view: DesignView } | null>(null);
-  const [fallbackLiveLoading, setFallbackLiveLoading] = useState(false);
-  const [fallbackLiveError, setFallbackLiveError] = useState<unknown>(null);
-  const [fallbackVersion, setFallbackVersion] = useState<{ slug: string; version: string; view: DesignView } | null>(null);
-  const [fallbackVersionLoading, setFallbackVersionLoading] = useState(false);
-  const [fallbackVersionError, setFallbackVersionError] = useState<unknown>(null);
-
-  const fallbackLiveRef = useRef(fallbackLive);
-  fallbackLiveRef.current = fallbackLive;
-  const fallbackLiveReqRef = useRef(0);
-  const fallbackVersionReqRef = useRef(0);
-
-  const fetchFallbackLive = useCallback(
-    async (targetSlug: string, options?: { force?: boolean }): Promise<DesignView | null> => {
-      const token = ++fallbackLiveReqRef.current;
-      setFallbackLiveError(null);
-      setFallbackLiveLoading(true);
-      try {
-        const existing = fallbackLiveRef.current;
-        if (!options?.force && existing?.slug === targetSlug) {
-          const { version: remoteVersion } = await callRpc(getDesignVersion, { workspaceId, slug: targetSlug });
-          if (token !== fallbackLiveReqRef.current || activeSlugRef.current !== targetSlug) return null;
-          if (remoteVersion === existing.view.version) return existing.view;
-        }
-        const next = await callRpc(getDesign, { workspaceId, slug: targetSlug });
-        if (token !== fallbackLiveReqRef.current || activeSlugRef.current !== targetSlug) return null;
-        setFallbackLive({ slug: targetSlug, view: next });
-        return next;
-      } catch (failure) {
-        if (token === fallbackLiveReqRef.current && activeSlugRef.current === targetSlug) {
-          setFallbackLiveError(failure);
-        }
-        return null;
-      } finally {
-        if (token === fallbackLiveReqRef.current) setFallbackLiveLoading(false);
-      }
-    },
-    [callRpc, workspaceId],
-  );
-
-  const fetchFallbackVersion = useCallback(
-    async (targetSlug: string, targetVersion: string): Promise<DesignView | null> => {
-      const token = ++fallbackVersionReqRef.current;
-      setFallbackVersionLoading(true);
-      setFallbackVersionError(null);
-      try {
-        const snapshot = await callRpc(getDesign, { workspaceId, slug: targetSlug, baselineVersion: targetVersion });
-        if (token !== fallbackVersionReqRef.current || activeSlugRef.current !== targetSlug) return null;
-        setFallbackVersion({ slug: targetSlug, version: targetVersion, view: snapshot });
-        return snapshot;
-      } catch (failure) {
-        if (token === fallbackVersionReqRef.current && activeSlugRef.current === targetSlug) {
-          setFallbackVersionError(failure);
-        }
-        return null;
-      } finally {
-        if (token === fallbackVersionReqRef.current) setFallbackVersionLoading(false);
-      }
-    },
-    [callRpc, workspaceId],
-  );
-
-  useEffect(() => {
-    if (useTanStack) return;
-    if (!liveEnabled || !activeSlug) {
-      fallbackLiveReqRef.current += 1;
-      setFallbackLive(null);
-      setFallbackLiveLoading(false);
-      setFallbackLiveError(null);
-      return;
-    }
-    void fetchFallbackLive(activeSlug);
-  }, [useTanStack, liveEnabled, activeSlug, fetchFallbackLive]);
-
-  useEffect(() => {
-    if (useTanStack) return;
-    if (!versionEnabled || !activeSlug || !activeVersion) {
-      fallbackVersionReqRef.current += 1;
-      setFallbackVersion(null);
-      setFallbackVersionLoading(false);
-      setFallbackVersionError(null);
-      return;
-    }
-    void fetchFallbackVersion(activeSlug, activeVersion);
-  }, [useTanStack, versionEnabled, activeSlug, activeVersion, fetchFallbackVersion]);
-
-  // Standalone push refresh when `watchDesign` fires outside a QueryClientProvider.
-  useEffect(() => {
-    if (useTanStack || !liveEnabled || !activeSlug) return;
-    if (!pushedVersion || pushedVersion.token !== currentScopeToken) return;
-    const existing = fallbackLiveRef.current;
-    if (!existing || existing.slug !== activeSlug || existing.view.version === pushedVersion.version) return;
-    void fetchFallbackLive(activeSlug, { force: true }).then((next) => {
-      if (next) onRemoteUpdateRef.current?.(next);
-    });
-  }, [useTanStack, liveEnabled, activeSlug, pushedVersion, currentScopeToken, fetchFallbackLive]);
-
-  useEffect(() => {
-    if (useTanStack || !pollEnabled || !activeSlug) return;
-    let cancelled = false;
-    let inFlight = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let failures = 0;
-    const polledSlug = activeSlug;
-    const scheduleNext = () => {
-      if (cancelled) return;
-      const delay = Math.min(MAX_BACKOFF_POLL_MS, basePollMs * Math.pow(2, Math.min(failures, 3)));
-      timer = setTimeout(() => {
-        if (cancelled || inFlight || activeSlugRef.current !== polledSlug) {
-          scheduleNext();
-          return;
-        }
-        const existing = fallbackLiveRef.current;
-        if (!existing || existing.slug !== polledSlug) {
-          scheduleNext();
-          return;
-        }
-        inFlight = true;
-        void (async () => {
-          try {
-            const versionRes = await callRpc(getDesignVersion, { workspaceId, slug: polledSlug });
-            failures = 0;
-            if (cancelled || activeSlugRef.current !== polledSlug) return;
-            const remoteVersion = versionRes?.version;
-            if (!remoteVersion || remoteVersion === fallbackLiveRef.current?.view.version) return;
-            const token = ++fallbackLiveReqRef.current;
-            const next = await callRpc(getDesign, { workspaceId, slug: polledSlug });
-            if (cancelled || token !== fallbackLiveReqRef.current || activeSlugRef.current !== polledSlug) return;
-            setFallbackLive({ slug: polledSlug, view: next });
-            onRemoteUpdateRef.current?.(next);
-          } catch {
-            failures = Math.min(failures + 1, 3);
-            // Silent background poll: transient errors back off without disrupting reading.
-          } finally {
-            inFlight = false;
-            scheduleNext();
-          }
-        })();
-      }, delay);
-    };
-    scheduleNext();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [useTanStack, pollEnabled, activeSlug, callRpc, workspaceId, basePollMs]);
-
-  // --- Shared imperative helpers ---
-  const liveView = useTanStack
-    ? (liveEnabled ? (liveQuery.data ?? null) : null)
-    : (fallbackLive && fallbackLive.slug === activeSlug ? fallbackLive.view : null);
-
-  const versionView = useTanStack
-    ? (versionEnabled ? (versionQuery.data ?? null) : null)
-    : (fallbackVersion && fallbackVersion.slug === activeSlug && fallbackVersion.version === activeVersion
-        ? fallbackVersion.view
-        : null);
-
+  const liveView = liveEnabled ? (liveQuery.data ?? null) : null;
+  const versionView = versionEnabled ? (versionQuery.data ?? null) : null;
   const displayedView = activeVersion ? versionView : liveView;
 
   const refetch = useCallback(async (): Promise<DesignView | null> => {
     if (!activeSlug) return null;
-    if (useTanStack) {
-      const result = await liveRefetchRef.current();
-      return result.data ?? null;
-    }
-    return fetchFallbackLive(activeSlug, { force: true });
-  }, [activeSlug, useTanStack, fetchFallbackLive]);
+    const result = await liveRefetchRef.current();
+    return result.data ?? null;
+  }, [activeSlug]);
 
   const refreshLive = useCallback(
     async (options?: { force?: boolean; slug?: string }): Promise<DesignView | null> => {
       const targetSlug = options?.slug?.trim() || activeSlugRef.current;
       if (!targetSlug) return null;
-      if (!useTanStack) {
-        return fetchFallbackLive(targetSlug, options);
-      }
       const key = queryKeys.canvasDesign(resolvedHostId, workspaceId, targetSlug);
       const cached = queryClient.getQueryData<DesignView>(key);
       if (!options?.force && cached) {
@@ -631,36 +449,25 @@ export function useDesignSession({
       queryClient.setQueryData<DesignView>(key, next);
       return next;
     },
-    [useTanStack, fetchFallbackLive, resolvedHostId, workspaceId, queryClient, callRpc],
+    [resolvedHostId, workspaceId, queryClient, callRpc],
   );
 
   const refetchVersion = useCallback(async (): Promise<DesignView | null> => {
     if (!activeSlug || !activeVersion) return null;
-    if (useTanStack) {
-      const result = await versionRefetchRef.current();
-      return result.data ?? null;
-    }
-    return fetchFallbackVersion(activeSlug, activeVersion);
-  }, [activeSlug, activeVersion, useTanStack, fetchFallbackVersion]);
+    const result = await versionRefetchRef.current();
+    return result.data ?? null;
+  }, [activeSlug, activeVersion]);
 
   const setLiveData = useCallback(
     (updater: (previous: DesignView | null) => DesignView | null, targetSlug?: string) => {
       const slugKey = targetSlug?.trim() || activeSlugRef.current;
       if (!slugKey) return;
-      if (useTanStack) {
-        queryClient.setQueryData<DesignView | undefined>(
-          queryKeys.canvasDesign(resolvedHostId, workspaceId, slugKey),
-          (previous) => updater(previous ?? null) ?? undefined,
-        );
-      } else {
-        setFallbackLive((previous) => {
-          const existing = previous && previous.slug === slugKey ? previous.view : null;
-          const next = updater(existing);
-          return next ? { slug: slugKey, view: next } : null;
-        });
-      }
+      queryClient.setQueryData<DesignView | undefined>(
+        queryKeys.canvasDesign(resolvedHostId, workspaceId, slugKey),
+        (previous) => updater(previous ?? null) ?? undefined,
+      );
     },
-    [useTanStack, queryClient, resolvedHostId, workspaceId],
+    [queryClient, resolvedHostId, workspaceId],
   );
 
   const updateComments = useCallback(
@@ -694,19 +501,17 @@ export function useDesignSession({
     async (opts?: { includeLibrary?: boolean; includeReports?: boolean }) => {
       const slugKey = activeSlugRef.current;
       if (!slugKey) return;
-      if (useTanStack) {
-        await invalidateDesignSession(queryClient, resolvedHostId, workspaceId, slugKey, opts);
-      }
+      await invalidateDesignSession(queryClient, resolvedHostId, workspaceId, slugKey, opts);
     },
-    [useTanStack, queryClient, resolvedHostId, workspaceId],
+    [queryClient, resolvedHostId, workspaceId],
   );
 
-  const isPending = useTanStack ? (liveEnabled && liveQuery.isPending) : fallbackLiveLoading;
-  const isError = useTanStack ? (liveEnabled && liveQuery.isError) : fallbackLiveError !== null;
-  const error = useTanStack ? (liveEnabled ? liveQuery.error : null) : fallbackLiveError;
-  const isVersionPending = useTanStack ? (versionEnabled && versionQuery.isPending) : fallbackVersionLoading;
-  const isVersionError = useTanStack ? (versionEnabled && versionQuery.isError) : fallbackVersionError !== null;
-  const versionError = useTanStack ? (versionEnabled ? versionQuery.error : null) : fallbackVersionError;
+  const isPending = liveEnabled && liveQuery.isPending;
+  const isError = liveEnabled && liveQuery.isError;
+  const error = liveEnabled ? liveQuery.error : null;
+  const isVersionPending = versionEnabled && versionQuery.isPending;
+  const isVersionError = versionEnabled && versionQuery.isError;
+  const versionError = versionEnabled ? versionQuery.error : null;
 
   return useMemo<DesignSessionResult>(
     () => ({

@@ -1,19 +1,17 @@
-import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { workTypeOf } from "../shared/organize";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
-import {
-  createWorkbenchStore,
-  type WorkbenchState,
-  type WorkbenchStateStore,
-} from "./workbench-state";
 
-/** The one shared filter state of the board, list and search results. */
+/**
+ * Shared filter contract for pure filter helpers (`matchesFilters`, `hasActiveFilters`, `activeFilterList`).
+ * Accepts both `"all"` and `null` for `workType`/`priority` so `WorkbenchState` is directly compatible
+ * without wrapper adapters or translation objects.
+ */
 export interface NotesFilters {
   kind: NoteKind | "all";
   poolId: string | null;
-  workType: WorkType | "all";
-  priority: "all" | "high";
+  workType: WorkType | "all" | null;
+  priority: "all" | "high" | null;
   includeTrash: boolean;
 }
 
@@ -24,9 +22,6 @@ export const DEFAULT_NOTES_FILTERS: Readonly<NotesFilters> = {
 /** A task's work type; kept here so pure filter helpers need no React Native imports. */
 export type WorkType = NonNullable<BoardItem["workType"]>;
 export const defaultNotesFilters = (): NotesFilters => ({ ...DEFAULT_NOTES_FILTERS });
-
-/** Legacy key constant retained for compatibility; persistent filter state now lives solely in `workbench-state.ts`. */
-export const NOTES_FILTERS_STORAGE_KEY = "project-notes.filters";
 
 /** Page states a task card and the page list show: launch phases and the server's live workspace states. */
 export type PagePillState = "running" | "queued" | "waiting" | "check" | "failed" | "rejected" | "idle" | "done" | "archived" | "other";
@@ -84,7 +79,7 @@ export interface FilterMatchOptions {
 export function matchesFilters(item: BoardItem, filters: NotesFilters, options: FilterMatchOptions = {}): boolean {
   if (!filters.includeTrash && item.deletedAt !== null) return false;
   if (filters.kind !== "all" && item.kind !== filters.kind) return false;
-  if (filters.workType !== "all" && (item.kind !== "task" || workTypeOf(item) !== filters.workType)) return false;
+  if (filters.workType !== null && filters.workType !== "all" && (item.kind !== "task" || workTypeOf(item) !== filters.workType)) return false;
   if (filters.priority === "high" && item.priority !== "high") return false;
   if (filters.poolId !== null) {
     const pool = options.poolId !== undefined ? options.poolId : item.poolId ?? item.projectId;
@@ -94,97 +89,11 @@ export function matchesFilters(item: BoardItem, filters: NotesFilters, options: 
 }
 
 export function hasActiveFilters(filters: NotesFilters): boolean {
-  return filters.kind !== "all" || filters.poolId !== null || filters.workType !== "all"
-    || filters.priority !== "all" || filters.includeTrash;
-}
-
-interface NotesUiState { filters: NotesFilters; search: string }
-export interface NotesUiStore {
-  getState(): NotesUiState;
-  subscribe(listener: () => void): () => void;
-  setFilters(patch: Partial<NotesFilters>): void;
-  clearFilters(): void;
-  setSearch(value: string): void;
-}
-
-function projectNotesUiState(wb: WorkbenchState): NotesUiState {
-  return {
-    filters: {
-      kind: wb.kind,
-      poolId: wb.poolId,
-      workType: wb.workType ?? "all",
-      priority: wb.priority ?? "all",
-      includeTrash: wb.includeTrash,
-    },
-    search: wb.search,
-  };
-}
-
-/**
- * Thin `NotesUiStore` adapter backed by the unified `WorkbenchStateStore` engine in `client/workbench-state.ts`.
- * When called without an explicit backing store, creates a pure in-memory session workbench store (`persist: false`)
- * so legacy callers and `preview/index.jsx` share one state engine without touching persisted per-host preferences.
- */
-export function createNotesUiStore(backing?: WorkbenchStateStore): NotesUiStore {
-  const workbench = backing ?? createWorkbenchStore("__notes-ui__", undefined, { persist: false });
-  let cachedWb = workbench.getState();
-  let cachedSnapshot = projectNotesUiState(cachedWb);
-
-  const getState = (): NotesUiState => {
-    const nextWb = workbench.getState();
-    if (nextWb !== cachedWb) {
-      cachedWb = nextWb;
-      cachedSnapshot = projectNotesUiState(nextWb);
-    }
-    return cachedSnapshot;
-  };
-
-  return {
-    getState,
-    subscribe: workbench.subscribe,
-    setFilters(patch) {
-      const next: Partial<WorkbenchState> = {};
-      if (patch.kind !== undefined) next.kind = patch.kind;
-      if (patch.poolId !== undefined) next.poolId = patch.poolId;
-      if (patch.workType !== undefined) next.workType = patch.workType === "all" ? null : patch.workType;
-      if (patch.priority !== undefined) next.priority = patch.priority === "all" ? null : patch.priority;
-      if (patch.includeTrash !== undefined) next.includeTrash = patch.includeTrash;
-      workbench.patch(next);
-    },
-    clearFilters() {
-      workbench.resetFilters();
-    },
-    setSearch(value) {
-      workbench.setSearch(value);
-    },
-  };
-}
-
-let defaultStoreInstance: NotesUiStore | null = null;
-function getDefaultStore(): NotesUiStore {
-  return defaultStoreInstance ?? (defaultStoreInstance = createNotesUiStore());
-}
-const NotesUiContext = createContext<NotesUiStore | null>(null);
-
-/** Wraps the board so every child shares one session filter/search state. Optional: hooks fall back to the lazy module store. */
-export function NotesUiProvider({ children, store }: { children: ReactNode; store?: NotesUiStore }) {
-  const value = useMemo(() => store ?? getDefaultStore(), [store]);
-  return createElement(NotesUiContext.Provider, { value }, children);
-}
-
-export function useNotesUi(): {
-  filters: NotesFilters;
-  setFilters(patch: Partial<NotesFilters>): void;
-  clearFilters(): void;
-  search: string;
-  setSearch(value: string): void;
-} {
-  const store = useContext(NotesUiContext) ?? getDefaultStore();
-  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
-  const setFilters = useCallback((patch: Partial<NotesFilters>) => store.setFilters(patch), [store]);
-  const clearFilters = useCallback(() => store.clearFilters(), [store]);
-  const setSearch = useCallback((value: string) => store.setSearch(value), [store]);
-  return { filters: state.filters, setFilters, clearFilters, search: state.search, setSearch };
+  return filters.kind !== "all"
+    || filters.poolId !== null
+    || (filters.workType !== null && filters.workType !== "all")
+    || (filters.priority !== null && filters.priority !== "all")
+    || filters.includeTrash;
 }
 
 export {

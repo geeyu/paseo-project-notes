@@ -2,8 +2,10 @@ import { withTimeout } from "../timeout";
 import {
   asHost,
   extractEntries,
+  extractStringLabels,
   isRecord,
   isSubagentLike,
+  nonEmptyString,
   normalizeHostAgent,
   unwrapAgentRecord,
   type HostAgentSnapshot,
@@ -25,6 +27,27 @@ export interface InspectAgentOptions {
   includeArchivedInList?: boolean;
   requireMeaningfulFields?: boolean;
   preferCurrentFirst?: boolean;
+}
+
+export interface AgentCachedSnapshot {
+  status: string | null;
+  cwd: string | null;
+  labels: Record<string, string> | null;
+  metadata: Record<string, unknown> | null;
+}
+
+export interface AgentTimelineRefetchOptions {
+  direction?: "tail" | "before";
+  limit?: number;
+  projection?: "projected" | "raw";
+  wholeTurns?: boolean;
+  timeoutMs?: number;
+}
+
+export interface AgentTimelineRefetchResult {
+  entries: unknown[];
+  agent: AgentCachedSnapshot | null;
+  afterCurrent: AgentCachedSnapshot | null;
 }
 
 type ListAgentsFn = (
@@ -330,5 +353,81 @@ export async function appendAgentTimeline(
     return false;
   } catch {
     return false;
+  }
+}
+
+function extractAgentCachedSnapshot(
+  raw: unknown,
+  fallbackMetadata?: unknown,
+): AgentCachedSnapshot | null {
+  const cur = unwrapAgentRecord(raw);
+  const metadata = (cur && isRecord(cur.metadata) ? cur.metadata : null)
+    ?? (isRecord(fallbackMetadata) ? fallbackMetadata : null);
+  const labels = cur ? (extractStringLabels(cur.labels) ?? null) : null;
+  const status = cur && typeof cur.status === "string" && cur.status.trim() ? cur.status : null;
+  const cwd = cur ? nonEmptyString(cur.cwd) : null;
+  if (!metadata && !labels && !status && !cwd) return null;
+  return { status, cwd, labels, metadata };
+}
+
+/** Reads sync cached snapshot from `agents.ref(id).current()` / `ref.metadata` with zero I/O. */
+export function readAgentCachedSnapshot(
+  paseo: unknown,
+  agentId: string | null | undefined,
+): AgentCachedSnapshot | null {
+  const id = typeof agentId === "string" ? agentId.trim() : "";
+  if (!id) return null;
+  const host = asHost(paseo);
+  const agentsApi = host && isRecord(host.agents) ? host.agents : null;
+  if (!agentsApi || typeof agentsApi.ref !== "function") return null;
+  try {
+    const handle = agentsApi.ref(id);
+    if (!isRecord(handle)) return null;
+    const curRaw = typeof handle.current === "function" ? handle.current() : null;
+    return extractAgentCachedSnapshot(curRaw, handle.metadata);
+  } catch {
+    return null;
+  }
+}
+
+/** Refetches an agent's timeline page via `agents.ref(id).timeline.refetch(...)` and returns normalized entries & snapshots. */
+export async function refetchAgentTimeline(
+  paseo: unknown,
+  agentId: string | null | undefined,
+  options: AgentTimelineRefetchOptions = {},
+): Promise<AgentTimelineRefetchResult | null> {
+  const id = typeof agentId === "string" ? agentId.trim() : "";
+  if (!id) return null;
+  const host = asHost(paseo);
+  const agentsApi = host && isRecord(host.agents) ? host.agents : null;
+  if (!agentsApi || typeof agentsApi.ref !== "function") return null;
+  try {
+    const handle = agentsApi.ref(id);
+    if (!isRecord(handle) || !isRecord(handle.timeline) || typeof handle.timeline.refetch !== "function") {
+      return null;
+    }
+    const pageRaw = await withTimeout(
+      Promise.resolve(
+        handle.timeline.refetch({
+          direction: options.direction ?? "tail",
+          limit: options.limit ?? 24,
+          projection: options.projection ?? "projected",
+          ...(options.wholeTurns !== undefined ? { wholeTurns: options.wholeTurns } : {}),
+        }),
+      ),
+      options.timeoutMs ?? 5_000,
+    );
+    const page = isRecord(pageRaw) ? pageRaw : null;
+    const entries = page && Array.isArray(page.entries)
+      ? page.entries
+      : page && Array.isArray(page.rows)
+        ? page.rows
+        : [];
+    const agent = page && isRecord(page.agent) ? extractAgentCachedSnapshot(page.agent) : null;
+    const afterCurrentRaw = typeof handle.current === "function" ? handle.current() : null;
+    const afterCurrent = extractAgentCachedSnapshot(afterCurrentRaw, handle.metadata);
+    return { entries, agent, afterCurrent };
+  } catch {
+    return null;
   }
 }

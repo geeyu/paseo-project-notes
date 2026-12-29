@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import type * as paseoUi from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useRef, useState, type ComponentType } from "react";
+import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../../shared/display-labels";
 import { undoReconcileDesignRpc, undoTaskTransitionRpc } from "../../shared/reconcile";
@@ -29,8 +29,10 @@ import {
   space,
   toneColor,
 } from "../kit";
-import { openDesignCanvas, openTaskPeek } from "../primitives/host-bridge";
+import { getTaskMutationService } from "../mutations/task-mutation-service";
+import { openDesignCanvas, openTaskPeek, resolveHostId } from "../primitives/host-bridge";
 import { statusLabel } from "../primitives/task-status";
+import { usePluginQueryClient } from "../queries/keys";
 import { designLifecycleLabel, safeUiExport, type ExtendedHookServices } from "./cockpit-bridge";
 
 function PoolChoiceRow({
@@ -82,9 +84,12 @@ function PoolChoiceRow({
  * plugin client and resident services.
  */
 export function createTimelineCards(client: PluginClientContext, services: ExtendedHookServices) {
-  function TurnDigestCard({ theme, layout, agentId, item }: PluginTimelineItemProps<TurnDigestTimelineData>) {
+  function TurnDigestCard({ theme, layout, host, agentId, item }: PluginTimelineItemProps<TurnDigestTimelineData>) {
     useI18n();
     const { colors } = theme;
+    const hostId = resolveHostId(host);
+    const queryClient = usePluginQueryClient();
+    const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
     const HostIcon = safeUiExport("Icon") as ComponentType<paseoUi.IconProps> | undefined;
     const data = item.data;
     const [undoneMap, setUndoneMap] = useState<Record<string, boolean>>({});
@@ -211,7 +216,13 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
                 <Button
                   theme={theme as PluginTheme} size="sm" variant="secondary" tone="warning" compact={layout.compact}
                   disabled={busyKey !== null} busy={busyKey === key} label={t("boot.digestUndo")}
-                  onPress={() => void runUndo(key, () => client.rpc(undoTaskTransitionRpc, { projectId: tr.projectId, itemId: tr.itemId }))}
+                  onPress={() => void runUndo(key, () => mutationService.undoAutoTransition({
+                    queryClient,
+                    hostId,
+                    projectId: tr.projectId,
+                    itemId: tr.itemId,
+                    execute: input => client.rpc(undoTaskTransitionRpc, input),
+                  }))}
                 />
               ) : null}
             </View>

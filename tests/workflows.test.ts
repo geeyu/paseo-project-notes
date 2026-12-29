@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { designDocTemplate, issuesForWorkflow, mergeWorkflowConfig, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, formatSkillGuidance, resolveDesignStageSkills, resolveHandoffSkills, resolveSkill } from "../server/workflows";
+import { closeUnifiedDb, openUnifiedDb, setMeta, setMetaJson, unifiedDbPath } from "../server/unified-db";
 import { handoffPrompt, newDesignPrompt } from "../shared/canvas/prompts";
 
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => {
+  closeUnifiedDb();
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
 async function temp(prefix = "notes-workflows-") { const value = await mkdtemp(join(tmpdir(), prefix)); roots.push(value); return value; }
 
 describe("workflow templates", () => {
@@ -206,27 +211,53 @@ describe("workflow validation and skills", () => {
 });
 
 describe("workflow store", () => {
-  it("reads a legacy workflows.json with old role presets without errors", async () => {
+  it("falls back to shipped defaults when DB is absent without creating an empty database file", async () => {
     const dir = await temp();
-    await writeFile(join(dir, "workflows.json"), JSON.stringify({
-      revision: 3,
-      roles: { orchestrator: "implementation", designer: "implementation", reviewer: "review" },
-    }));
     const store = new WorkflowStore(dir);
     const read = await store.read();
+    expect(read.revision).toBe(0);
+    expect(read.config).toEqual(DEFAULT_WORKFLOW_CONFIG);
+    expect(existsSync(unifiedDbPath(dir))).toBe(false);
+  });
+
+  it("reads an override patch with old role presets from SQLite schema_meta without errors", async () => {
+    const dir = await temp();
+    const db = openUnifiedDb(dir);
+    setMetaJson(db, "workflow_config_patch", {
+      roles: { orchestrator: "implementation", designer: "implementation", reviewer: "review" },
+    });
+    setMeta(db, "workflows_revision", "3");
+    const store = new WorkflowStore(dir);
+    const read = await store.read();
+    expect(read.revision).toBe(3);
     expect(read.config.roles.orchestrator).toBe("implementation");
     expect(read.config.templates.designDoc).toBe(DEFAULT_WORKFLOW_CONFIG.templates.designDoc);
     const issues = await store.validate(read.config, { availableProfiles: ["design"], checkSkills: false });
     expect(issues.filter(issue => issue.code === "profile.missing" || issue.code === "role.unmapped")).toEqual([]);
   });
 
-  it("merges the user overlay file over the shipped defaults key by key", async () => {
+  it("writes and merges user overrides via SQLite schema_meta key by key without creating workflows.json", async () => {
     const dir = await temp();
-    await writeFile(join(dir, "workflows.json"), JSON.stringify({ revision: 2, space: { concurrent: 2 } }));
+    const store = new WorkflowStore(dir);
+    const written1 = await store.write({ space: { concurrent: 2 } });
+    expect(written1.revision).toBe(1);
+    expect(written1.config.space.concurrent).toBe(2);
+    expect(existsSync(join(dir, "workflows.json"))).toBe(false);
+
+    const written2 = await store.write({ space: { concurrent: 4 } });
+    expect(written2.revision).toBe(2);
+
     const read = await new WorkflowStore(dir).read();
     expect(read.revision).toBe(2);
-    expect(read.config.space.concurrent).toBe(2);
+    expect(read.config.space.concurrent).toBe(4);
     expect(read.config.space.mode).toBe("per-task");
     expect(read.config.space.isolation).toBe("worktree");
+  });
+
+  it("falls back safely to shipped defaults if schema_meta contains malformed workflow_config_patch JSON", async () => {
+    const dir = await temp();
+    setMeta(openUnifiedDb(dir), "workflow_config_patch", "{not-json");
+    const read = await new WorkflowStore(dir).read();
+    expect(read.config).toEqual(DEFAULT_WORKFLOW_CONFIG);
   });
 });

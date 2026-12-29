@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID } from "../shared/board";
-import { isRawInternalId } from "../shared/display-labels";
+import { effectiveItemPoolId, isRawInternalId } from "../shared/display-labels";
 import type { BoardSnapshot } from "../shared/schema";
 import { NO_REPO_ID, type LaunchRecord } from "../shared/launch";
 import {
@@ -10,6 +10,7 @@ import {
 import { renderSpaceTitle, type SpaceConfig, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
 import { fetchDaemonWorkspace, invalidateDaemonWorkspaceCache, restoreWorkspace, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
+import { paseoHostGateway, wrapPaseoHost } from "./paseo-host-gateway";
 import { SpaceStore } from "./space-store";
 
 export { SpaceStore } from "./space-store";
@@ -29,7 +30,7 @@ export function assertWorkspaceArchived(result: { archivedAt?: string | null; er
 export function spaceKeyFor(mode: SpaceConfig["mode"], target: { poolId?: string | null; projectId?: string | null; repoId?: string | null }): string | null {
   if (mode === "per-task") return null;
   if (mode === "per-pool") {
-    const poolId = target.poolId ?? target.projectId;
+    const poolId = effectiveItemPoolId(target);
     return poolId ? `pool:${poolId}` : null;
   }
   const repoId = target.repoId ?? target.projectId;
@@ -38,7 +39,7 @@ export function spaceKeyFor(mode: SpaceConfig["mode"], target: { poolId?: string
 
 /** The Space key a board note belongs to under the configured mode. */
 export function spaceKeyForNote(mode: SpaceConfig["mode"], note: { poolId?: string | null; projectId?: string | null; repoId?: string | null }, repoId?: string | null): string | null {
-  if (mode === "per-pool") return spaceKeyFor(mode, { poolId: note.poolId ?? note.projectId });
+  if (mode === "per-pool") return spaceKeyFor(mode, { poolId: effectiveItemPoolId(note) });
   if (mode === "per-repo") return spaceKeyFor(mode, { repoId: repoId ?? note.repoId ?? note.projectId });
   return null;
 }
@@ -236,12 +237,9 @@ export class SpacesService {
   }
 
   private async workspaceUsable(paseo: Paseo, workspaceId: string): Promise<boolean> {
-    const ref = (paseo.workspaces as unknown as { ref?: (id: string) => { refresh?: () => Promise<unknown> } }).ref?.(workspaceId);
-    if (ref && typeof ref.refresh === "function") {
-      try {
-        const workspace = await ref.refresh();
-        if (isObject(workspace)) return isUsableWorkspaceDescriptor(workspace);
-      } catch { /* fall through to daemon loopback fallback */ }
+    const refreshed = await paseoHostGateway.refreshWorkspaceDescriptor(paseo, workspaceId);
+    if (refreshed.supported) {
+      if (refreshed.workspace) return isUsableWorkspaceDescriptor(refreshed.workspace);
       const daemonWs = await this.fetchWorkspace(workspaceId).catch(() => null);
       return isUsableWorkspaceDescriptor(daemonWs);
     }
@@ -324,27 +322,13 @@ export class SpacesService {
     return updated;
   }
 
-  /** Overlay `design.keys[itemId] = <designKey>` on the Space metadata, keeping existing keys; failures propagate. */
+  /** Sets `"design.key"` on the Space metadata via `PaseoHostGateway`, keeping existing keys; failures propagate. */
   async bindDesign(paseo: Paseo, workspaceId: string, itemId: string, designKey = `note-${itemId}`): Promise<void> {
-    const ref = paseo.workspaces.ref(workspaceId) as unknown as {
-      metadata?: unknown; current?: () => { metadata?: unknown } | null; refresh?: () => Promise<{ metadata?: unknown } | null>;
-      setMetadata?: (patch: Record<string, unknown>) => Promise<void>;
-    };
-    if (!ref || typeof ref.setMetadata !== "function") throw new Error(t("spaces.metadataUnsupported"));
-    let metadata: unknown = ref.metadata;
-    if (!isObject(metadata)) metadata = ref.current?.()?.metadata;
-    if (!isObject(metadata) && typeof ref.refresh === "function") {
-      try {
-        const fresh = await ref.refresh();
-        metadata = fresh?.metadata;
-      } catch { /* fall through to daemon loopback fallback */ }
+    const gateway = wrapPaseoHost(paseo);
+    if (!gateway.supportsWorkspaceMetadata(workspaceId)) {
+      throw new Error(t("spaces.metadataUnsupported"));
     }
-    if (!isObject(metadata)) {
-      const daemonWs = await this.fetchWorkspace(workspaceId).catch(() => null);
-      metadata = daemonWs?.metadata;
-    }
-    const keys = isObject(metadata) && isObject(metadata["design.keys"]) ? metadata["design.keys"] : {};
-    await ref.setMetadata({ ...(isObject(metadata) ? metadata : {}), "design.keys": { ...keys, [itemId]: designKey }, "design.key": designKey });
+    await gateway.setWorkspaceMetadataOrThrow(workspaceId, { "design.key": designKey });
   }
 
   async closeSpace(paseo: Paseo, selector: { key?: string; workspaceId?: string }, records: readonly LaunchRecord[]): Promise<SpaceEntry> {
@@ -385,39 +369,21 @@ export class SpacesService {
       visited.add(next); cursor = next;
     }
     if (agents.length === 0 && knownAgentIds) {
-      const refFn = (paseo.agents as unknown as {
-        ref?: (id: string) => { refresh?: () => Promise<unknown>; get?: () => Promise<unknown> } | null | undefined;
-      })?.ref;
-      if (typeof refFn === "function") {
-        const ids = [...new Set(knownAgentIds)]
-          .map(id => id.trim())
-          .filter(id => id && !seen.has(id))
-          .slice(0, 40);
-        await Promise.all(ids.map(async id => {
-          try {
-            const ref = refFn.call(paseo.agents, id);
-            const reader = ref && typeof ref.refresh === "function"
-              ? ref.refresh
-              : ref && typeof ref.get === "function"
-                ? ref.get
-                : null;
-            if (!reader) return;
-            const raw = await reader.call(ref);
-            if (!isObject(raw)) return;
-            const candidate = isObject(raw.agent) ? raw.agent : raw;
-            if (candidate.archivedAt) return;
-            const agentWsId = typeof candidate.workspaceId === "string" ? candidate.workspaceId : null;
-            if (agentWsId && agentWsId !== workspaceId) return;
-            const status = typeof candidate.status === "string" ? candidate.status : null;
-            if (!status) return;
-            const resolvedId = typeof candidate.id === "string" && candidate.id ? candidate.id : id;
-            if (!seen.has(resolvedId)) {
-              seen.add(resolvedId);
-              agents.push({ id: resolvedId, status });
-            }
-          } catch { /* ignore individual refresh failures */ }
-        }));
-      }
+      const ids = [...new Set(knownAgentIds)]
+        .map(id => id.trim())
+        .filter(id => id && !seen.has(id))
+        .slice(0, 40);
+      await Promise.all(ids.map(async id => {
+        const candidate = await paseoHostGateway.refreshAgentByRef(paseo, id);
+        if (!candidate || candidate.archivedAt) return;
+        if (candidate.workspaceId && candidate.workspaceId !== workspaceId) return;
+        if (!candidate.status) return;
+        const resolvedId = candidate.id || id;
+        if (!seen.has(resolvedId)) {
+          seen.add(resolvedId);
+          agents.push({ id: resolvedId, status: candidate.status });
+        }
+      }));
     }
     return agents;
   }
@@ -452,7 +418,7 @@ export class SpacesService {
 
 function taskBelongsToSpace(entry: SpaceEntry, item: { kind?: string; poolId?: string | null; projectId?: string | null; repoId?: string | null }, mode: SpaceConfig["mode"]): boolean {
   if (item.kind !== "task") return false;
-  if (mode === "per-pool") return (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length));
+  if (mode === "per-pool") return effectiveItemPoolId(item) === (entry.poolId ?? entry.key.slice("pool:".length));
   if (mode === "per-repo") return Boolean(entry.projectId) && (item.repoId ?? null) === entry.projectId;
   return false;
 }

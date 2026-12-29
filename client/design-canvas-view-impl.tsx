@@ -1,7 +1,7 @@
-import { Platform } from "react-native";
 import { canvasWorkspaceId, sendAgentQueued, type DesignCanvasViewProps } from "./design-canvas-api";
 import { DesignCanvasDesktopView } from "./design-canvas-desktop-view";
 import { DesignCanvasMobileView } from "./design-canvas-mobile-view";
+import { isWeb } from "./platform/capabilities";
 
 export { canvasWorkspaceId, sendAgentQueued, DesignCanvasDesktopView, DesignCanvasMobileView };
 export type { DesignCanvasViewProps };
@@ -12,6 +12,6 @@ export type { DesignCanvasViewProps };
  * `design-canvas-mobile-view` separately so neither chunk bundles the other platform's code.
  */
 export function DesignCanvasView(props: DesignCanvasViewProps) {
-  if (Platform.OS !== "web" || props.compact) return <DesignCanvasMobileView {...props} />;
+  if (!isWeb() || props.compact) return <DesignCanvasMobileView {...props} />;
   return <DesignCanvasDesktopView {...props} />;
 }

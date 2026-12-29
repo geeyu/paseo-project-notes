@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -9,14 +8,27 @@ import {
   expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
   WorkflowError, type SkillMode, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
 } from "../shared/workflows";
-import { statKey } from "./atomic-io";
 import { pluginDataRoot } from "./store";
+import {
+  bumpMetaRevision,
+  enqueueUnifiedDbWrite,
+  getMeta,
+  getMetaInt,
+  getMetaWithUpdatedAt,
+  openUnifiedDb,
+  setMetaJson,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "./unified-db";
 
 /** The single source of generic defaults shipped with the plugin; never holds private skills or prompts. */
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = workflowsConfigSchema.parse(defaultsJson);
 
-const fileSchema = workflowConfigPatchSchema.extend({
-  revision: z.number().int().nonnegative().default(0),
+const WORKFLOW_CONFIG_PATCH_KEY = "workflow_config_patch";
+const WORKFLOWS_REVISION_KEY = "workflows_revision";
+
+const storedPatchSchema = workflowConfigPatchSchema.extend({
+  revision: z.number().int().nonnegative().optional(),
 });
 
 export interface ResolvedSkill { name: string; root: string; path: string; content: string }
@@ -31,40 +43,75 @@ export interface WorkflowValidationOptions {
 }
 
 const missingKey = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
-const JSON_EXT = ".json";
 
-/** Reads and writes `plugin-data/paseo-project-notes/workflows.json`; the merged view falls back to the shipped defaults. */
+/** Reads and writes optional user workflow overrides in SQLite `schema_meta('workflow_config_patch')`; falls back cleanly to shipped defaults. */
 export class WorkflowStore {
   private cache: { key: string; value: { revision: number; config: WorkflowConfig; defaults: WorkflowConfig } } | null = null;
 
   constructor(private readonly root = pluginDataRoot()) {}
 
-  get file() { return join(this.root, "workflows" + JSON_EXT); }
-
-  private async load(): Promise<{ patch: WorkflowConfigPatch; revision: number }> {
-    const raw = await readFile(this.file, "utf8").catch(error => { if (missingKey(error)) return null; throw error; });
-    if (raw === null) return { patch: {}, revision: 0 };
-    try {
-      const parsed = fileSchema.parse(JSON.parse(raw));
-      const { revision, ...patch } = parsed;
-      return { patch, revision };
-    } catch {
-      // Never destructively rename on a lock-free read path; fall back safely to shipped defaults.
-      return { patch: {}, revision: 0 };
-    }
+  private get dbPath(): string {
+    return unifiedDbPath(this.root);
   }
 
   async read(): Promise<{ revision: number; config: WorkflowConfig; defaults: WorkflowConfig }> {
-    const info = await stat(this.file, { bigint: true }).catch(error => {
-      if (missingKey(error)) return null;
-      throw error;
+    if (!existsSync(this.dbPath)) {
+      this.cache = null;
+      return { revision: 0, config: DEFAULT_WORKFLOW_CONFIG, defaults: DEFAULT_WORKFLOW_CONFIG };
+    }
+    try {
+      const db = openUnifiedDb(this.root);
+      const revRaw = getMeta(db, WORKFLOWS_REVISION_KEY);
+      const patchMeta = getMetaWithUpdatedAt(db, WORKFLOW_CONFIG_PATCH_KEY);
+      const cacheKey = `${revRaw ?? "0"}:${patchMeta?.updatedAt ?? "missing"}`;
+      if (this.cache?.key === cacheKey) return this.cache.value;
+
+      let patch: WorkflowConfigPatch = {};
+      let patchRevision = 0;
+      if (patchMeta) {
+        try {
+          const parsed = storedPatchSchema.safeParse(JSON.parse(patchMeta.value));
+          if (parsed.success) {
+            const { revision, ...rest } = parsed.data;
+            patch = rest;
+            patchRevision = revision ?? 0;
+          }
+        } catch {
+          /* fall back safely to shipped defaults on malformed override JSON */
+        }
+      }
+      const revision = revRaw !== null ? getMetaInt(db, WORKFLOWS_REVISION_KEY, patchRevision) : patchRevision;
+      const value = {
+        revision,
+        config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch),
+        defaults: DEFAULT_WORKFLOW_CONFIG,
+      };
+      this.cache = { key: cacheKey, value };
+      return value;
+    } catch {
+      this.cache = null;
+      return { revision: 0, config: DEFAULT_WORKFLOW_CONFIG, defaults: DEFAULT_WORKFLOW_CONFIG };
+    }
+  }
+
+  /** Persists a validated user workflow config override patch in SQLite `schema_meta` and increments `workflows_revision`. */
+  async write(patch: WorkflowConfigPatch): Promise<{ revision: number; config: WorkflowConfig; defaults: WorkflowConfig }> {
+    const checked = workflowConfigPatchSchema.parse(patch);
+    return enqueueUnifiedDbWrite(this.dbPath, async () => {
+      const db = openUnifiedDb(this.root);
+      return withUnifiedTx(db, () => {
+        const nowIso = new Date().toISOString();
+        setMetaJson(db, WORKFLOW_CONFIG_PATCH_KEY, checked, nowIso);
+        const revision = bumpMetaRevision(db, WORKFLOWS_REVISION_KEY, nowIso);
+        const value = {
+          revision,
+          config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, checked),
+          defaults: DEFAULT_WORKFLOW_CONFIG,
+        };
+        this.cache = { key: `${revision}:${nowIso}`, value };
+        return value;
+      });
     });
-    const key = info ? statKey(info) : "missing";
-    if (this.cache?.key === key) return this.cache.value;
-    const { patch, revision } = info ? await this.load() : { patch: {}, revision: 0 };
-    const value = { revision, config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch), defaults: DEFAULT_WORKFLOW_CONFIG };
-    this.cache = { key, value };
-    return value;
   }
 
   /** Static validation plus skill-file existence and (when given) Paseo Agent 配置 existence. */

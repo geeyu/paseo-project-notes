@@ -26,6 +26,7 @@ export function applyTheme(root: HTMLElement, colors: ThemeColors, fontSizes?: P
     "--dc-success": colors.statusSuccess,
     "--dc-warning": colors.statusWarning,
     "--dc-danger": colors.statusDanger,
+    "--dc-backdrop": "color-mix(in srgb, var(--dc-fg) 42%, transparent)",
   };
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
 }
@@ -115,7 +116,7 @@ export const CANVAS_CSS = `
 .dc-textarea:focus { border-color: var(--dc-accent); }
 .dc-row { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 10px; }
 .dc-hint { color: var(--dc-muted); font-size: var(--dc-font-sm, 12px); margin-right: auto; }
-.dc-modal { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(0,0,0,.35); padding: 24px; }
+.dc-modal { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: var(--dc-backdrop, color-mix(in srgb, var(--dc-fg) 42%, transparent)); padding: 24px; }
 .dc-popover { position: absolute; z-index: 10; width: 320px; padding: 12px; border-radius: 12px; background: var(--dc-surface);
   border: 1px solid var(--dc-border); box-shadow: 0 10px 28px color-mix(in srgb, var(--dc-fg) 18%, transparent); }
 .dc-popover .dc-textarea { min-height: 72px; }

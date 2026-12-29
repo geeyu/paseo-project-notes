@@ -18,7 +18,6 @@ import { AgentLockPool } from "./deferred-lock";
 import { DeferredDelivery } from "./deferred-send/delivery";
 import {
   MAX_SCHEDULE_MS,
-  mirrorLedgerToUnifiedDb,
   note,
   RPC_BUDGET_MS,
   type DeferredRuntimeContext,
@@ -51,14 +50,12 @@ export class DeferredSend {
   private readonly locks: AgentLockPool;
   private readonly delivery: DeferredDelivery;
   private readonly watcher: DeferredWatcher;
-  private readonly ledgerFile: string;
   private paseo: DeferredPaseo | null = null;
   private stopped = false;
 
   constructor(options: DeferredSendOptions) {
     const now = options.now ?? Date.now;
     const log = options.log ?? ((message, detail) => console.warn(`deferred-send: ${message}`, detail ?? ""));
-    this.ledgerFile = options.file;
     this.ledger = new DeferredLedger(options.file, now, log, () => note("tooManyQueued"));
     const lockDir = options.lockDirectory ?? join(dirname(dirname(options.file)), ".deferred-send-locks");
     this.locks = new AgentLockPool(lockDir, RECEIPT_MS, now, log, () => note("lockUnusable"));
@@ -90,15 +87,8 @@ export class DeferredSend {
     });
   }
 
-  private async changeLedger<T>(update: (store: DeferredStore) => T): Promise<T> {
-    let snapshot: DeferredStore | null = null;
-    const result = await this.ledger.change((store) => {
-      const value = update(store);
-      snapshot = store;
-      return value;
-    });
-    if (snapshot && !this.stopped) mirrorLedgerToUnifiedDb(this.ledgerFile, snapshot);
-    return result;
+  private changeLedger<T>(update: (store: DeferredStore) => T): Promise<T> {
+    return this.ledger.change(update);
   }
 
   /** Remember an API handle from any RPC or hook context: after a reload the queue has none until one arrives. */

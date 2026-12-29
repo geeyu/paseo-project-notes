@@ -86,12 +86,21 @@ export class AutoOrganizer {
     if (this.stopped) return;
     const current = after?.items.find(entry => entry.id === job.itemId);
     if (!current || current.deletedAt || current.revision !== item.revision) return;
+    const locked = new Set(current.lockedFields ?? []);
     const suggestion = result.suggestion, task = current.kind === "task";
     const changes: Partial<NoteFields> = {};
-    if (job.scope.title && suggestion.title.trim() && suggestion.title !== current.title) changes.title = suggestion.title;
-    if (task && job.scope.workType && suggestion.workType !== (current.workType ?? "requirement")) changes.workType = suggestion.workType;
-    if (job.scope.priority && suggestion.priority !== current.priority) changes.priority = suggestion.priority;
-    if (task && job.scope.pool && suggestion.poolId && suggestion.poolId !== current.poolId) changes.poolId = suggestion.poolId;
+    if (job.scope.title && !locked.has("title") && suggestion.title.trim() && suggestion.title !== current.title) {
+      changes.title = suggestion.title;
+    }
+    if (task && job.scope.workType && !locked.has("workType") && suggestion.workType !== (current.workType ?? "requirement")) {
+      changes.workType = suggestion.workType;
+    }
+    if (job.scope.priority && !locked.has("priority") && suggestion.priority !== current.priority) {
+      changes.priority = suggestion.priority;
+    }
+    if (task && job.scope.pool && !locked.has("poolId") && suggestion.poolId && suggestion.poolId !== current.poolId) {
+      changes.poolId = suggestion.poolId;
+    }
     if (!Object.keys(changes).length) return;
     if (this.stopped) return;
     const written = await this.store.write({

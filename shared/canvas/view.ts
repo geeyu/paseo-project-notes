@@ -2,16 +2,22 @@ import type {
   Artboard,
   ArtboardChangeKind,
   Comment,
-  DesignDecision,
   DesignRevisionSnapshot,
-  DesignWorkflowFile,
   Manifest,
   RevisionChangeItem,
   Stage,
-  WorkflowTransitionAudit,
 } from "./design";
-import { revisionIdSchema } from "./design";
-import type { ArtboardView, DevAgent } from "./rpc";
+import type { ArtboardView } from "./rpc";
+import type { RevisionRound } from "./workflow-presenter";
+
+export {
+  blockingOpenDecisions,
+  isRevisionSnapshotId,
+  latestReconcilerTransition,
+  needsDevSyncOf,
+  openDecisionsOf,
+  type RevisionRound,
+} from "./workflow-presenter";
 
 /** The overview page's content, accepting the legacy summary/goals/nonGoals aliases and description fallback. */
 export function overviewContentOf(manifest: Pick<Manifest, "description" | "overview"> | null | undefined): {
@@ -68,32 +74,6 @@ export function pendingChangeOf(artboardId: string, changes: readonly RevisionCh
   return changes.find((change) => change.artboardId === artboardId);
 }
 
-export function openDecisionsOf(workflow: DesignWorkflowFile): DesignDecision[] {
-  return workflow.decisions.filter((decision) => decision.status === "open");
-}
-
-export function blockingOpenDecisions(workflow: DesignWorkflowFile): DesignDecision[] {
-  return workflow.decisions.filter((decision) => decision.status === "open" && decision.blocking);
-}
-
-/** A confirmed baseline that at least one active implementation page has not received yet. */
-export function needsDevSyncOf(workflow: DesignWorkflowFile, devAgents: readonly DevAgent[]): boolean {
-  if ((workflow.state !== "approved" && workflow.state !== "implementing") || !workflow.activeBaseline) return false;
-  return devAgents.some((agent) => agent.syncedVersion !== workflow.activeBaseline);
-}
-
-/** Latest automatic transition that led to the current state, when undoable by the user. */
-export function latestReconcilerTransition(workflow: DesignWorkflowFile): WorkflowTransitionAudit | null {
-  if (workflow.lastActor !== "reconciler") return null;
-  const history = workflow.stateHistory;
-  if (!history?.length) return null;
-  for (let i = history.length - 1; i >= 0; i--) {
-    const entry = history[i]!;
-    if (entry.actor === "reconciler" && entry.to === workflow.state) return entry;
-  }
-  return null;
-}
-
 /** A freshly created design whose only page is the empty starter placeholder, not a real screen yet. */
 export function isStarterPlaceholderDesign(view: { artboards: readonly Pick<ArtboardView, "id" | "html">[] } | null | undefined): boolean {
   if (!view || view.artboards.length !== 1) return false;
@@ -114,22 +94,6 @@ export function changeMarkKey(kind: ArtboardChangeKind): string {
 
 export function changeKindKey(kind: ArtboardChangeKind): string {
   return kind === "added" ? "changeAdded" : kind === "deprecated" ? "changeDeprecated" : "changeModified";
-}
-
-export function isRevisionSnapshotId(value: string | null | undefined): boolean {
-  return typeof value === "string" && revisionIdSchema.safeParse(value).success;
-}
-
-export interface RevisionRound {
-  id: string;
-  /** 1-based chronological round index (1 = oldest). */
-  round: number;
-  /** Timestamp (ms) representing when this round completed. */
-  at: number;
-  /** Backing auto-captured snapshot if present on disk. */
-  snapshot: DesignRevisionSnapshot | null;
-  /** Resolved comments settled in this round, sorted by comment number ascending. */
-  comments: Comment[];
 }
 
 const REVISION_ROUND_WINDOW_MS = 3 * 60 * 1000;

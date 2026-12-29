@@ -111,8 +111,8 @@ function searchPromptItems(prompts: readonly PromptItem[], query: string): Compo
 
 /**
  * Full-text prompt & note search for the chat composer.
- * Reads decoupled global prompts from `PromptStore` when wired (with automatic legacy migration)
- * and searches WorkNodes via SQLite FTS5 (`trigram` + `bm25`) in `BoardStore` with Fuse.js typo fallback.
+ * Reads decoupled global prompts from `PromptStore` (`prompts` table) and searches tasks via SQLite FTS5
+ * (`trigram` + `bm25`) in `BoardStore` (`tasks` table) with Fuse.js typo fallback.
  */
 export class ComposerLibrary {
   constructor(

@@ -10,7 +10,11 @@ import type {
 } from "../../shared/canvas/design";
 import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { groupRevisionRounds } from "../../shared/canvas/view";
-import { toneColor } from "../kit";
+import {
+  deriveConfirmPresentation,
+  type WorkflowConfirmKind,
+} from "../../shared/canvas/workflow-presenter";
+import { fontSize, radius, space, toneColor } from "../kit";
 import { MobileOverlay } from "./mobile-drawer";
 import {
   CanvasBaselineCardBody,
@@ -24,7 +28,7 @@ export {
   MobileCommentDialog,
   MobileCommentDraftOverlay,
   MobilePendingCommentsSheet,
-  PIN_COLORS,
+  pinStatusColor,
   STATUS_LABELS,
   type MobileCommentDialogProps,
   type MobileCommentDraftOverlayProps,
@@ -32,11 +36,7 @@ export {
   type MobileReviewTab,
 } from "./mobile-comment-dialogs";
 
-export const MOBILE_SPACE = { xs: 4, sm: 8, md: 12, lg: 16 } as const;
-export const MOBILE_FONT = { meta: 12, small: 13, body: 14, title: 16, lg: 20 } as const;
-export const MOBILE_RADIUS = { sm: 6, md: 8, lg: 12, full: 999 } as const;
-
-export type ConfirmKind = "approve" | "sync" | "discard";
+export type ConfirmKind = WorkflowConfirmKind;
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -48,7 +48,7 @@ export interface MobileConfirmDialogProps {
   activeBaseline: string | null;
   activeBaselineRecord: DesignBaseline | null;
   confirmVersion: string;
-  blocking: DesignDecision[];
+  blocking: readonly DesignDecision[];
   busy: boolean;
   error: string | null;
   onClose(): void;
@@ -74,31 +74,22 @@ export function MobileConfirmDialog({
   onConfirm,
 }: MobileConfirmDialogProps) {
   const colors = theme.colors;
-  const size = MOBILE_FONT;
-  const space = MOBILE_SPACE;
-  const radius = MOBILE_RADIUS;
   if (!confirm || !workflow) return null;
-  const title =
-    confirm === "sync"
-      ? t("syncTitle", { version: activeBaseline ?? confirmVersion })
-      : confirm === "discard"
-        ? t("discardTitle")
-        : workflow.state === "revising"
-          ? t("confirmRevisionTitle", { version: confirmVersion })
-          : t("confirmDesignTitle", { version: confirmVersion });
-  const confirmLabel =
-    confirm === "approve"
-      ? blocking.length > 0
-        ? t("acceptRecommendedAndConfirm")
-        : t("confirm")
-      : confirm === "sync"
-        ? t("syncConfirm")
-        : t("discardConfirm");
+  const presentation = deriveConfirmPresentation(
+    {
+      confirm,
+      workflow,
+      activeBaseline,
+      workingVersion: confirmVersion,
+      blockingCount: blocking.length,
+    },
+    t,
+  );
   return (
     <MobileOverlay
       open={confirm !== null}
       theme={theme}
-      title={title}
+      title={presentation.title}
       closeLabel={t("close")}
       dismissible={!busy}
       onClose={onClose}
@@ -121,33 +112,57 @@ export function MobileConfirmDialog({
             accessibilityLabel={t("cancel")}
             disabled={busy}
             onPress={onCancel}
-            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+            style={{
+              minHeight: 44,
+              paddingHorizontal: 14,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.border,
+            }}
           >
-            <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("cancel")}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</Text>
           </Pressable>
-          {confirm === "approve" && blocking.length > 0 ? (
+          {presentation.showGoResolveDecisions ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("goResolveDecisions")}
               disabled={busy}
               onPress={onResolveDecisions}
-              style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+              style={{
+                minHeight: 44,
+                paddingHorizontal: 14,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
             >
-              <Text style={{ color: colors.foreground, fontSize: size.small }}>{t("goResolveDecisions")}</Text>
+              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{t("goResolveDecisions")}</Text>
             </Pressable>
           ) : null}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={confirmLabel}
+            accessibilityLabel={presentation.primaryLabel}
             disabled={busy}
             onPress={() => onConfirm(confirm)}
-            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: confirm === "discard" ? colors.statusDanger : colors.accent, opacity: busy ? 0.5 : 1 }}
+            style={{
+              minHeight: 44,
+              paddingHorizontal: 14,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              backgroundColor: presentation.isDestructive ? colors.statusDanger : colors.accent,
+              opacity: busy ? 0.5 : 1,
+            }}
           >
             {busy ? (
               <ActivityIndicator size="small" color={colors.accentForeground} />
             ) : (
-              <Text style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>
-                {confirmLabel}
+              <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
+                {presentation.primaryLabel}
               </Text>
             )}
           </Pressable>
@@ -184,10 +199,7 @@ export function MobileHistoryDialog({
   onClose,
 }: MobileHistoryDialogProps) {
   const colors = theme.colors;
-  const size = MOBILE_FONT;
-  const space = MOBILE_SPACE;
-  const radius = MOBILE_RADIUS;
-  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
   const baselines = workflow?.baselines ?? [];
   const rounds = useMemo(() => groupRevisionRounds(comments, revisions), [comments, revisions]);
 
@@ -216,10 +228,10 @@ export function MobileHistoryDialog({
             justifyContent: "space-between",
           })}
         >
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
             {t("mobileHistoryViewing", { version: viewingVersion })}
           </Text>
-          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small, fontWeight: "600" }}>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
             {t("mobileHistoryReturn")}
           </Text>
         </Pressable>
@@ -231,7 +243,7 @@ export function MobileHistoryDialog({
           <>
             {baselines.length > 0 ? (
               <View style={{ gap: 6 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: size.meta, fontWeight: "600" }}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t("desktopHistoryBaselinesSection", { count: baselines.length })}
                 </Text>
                 {[...baselines].reverse().map((baseline) => {
@@ -245,11 +257,11 @@ export function MobileHistoryDialog({
                       isActive={baseline.version === activeBaseline}
                       actions={
                         viewing ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "700" }}>
+                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "700" }}>
                             {t("desktopHistoryViewingSnapshot")}
                           </Text>
                         ) : interactive ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>
+                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
                             {t("desktopViewBaseline")}
                           </Text>
                         ) : null
@@ -258,7 +270,17 @@ export function MobileHistoryDialog({
                   );
                   if (!interactive) {
                     return (
-                      <View key={baseline.version} style={{ gap: 2, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                      <View
+                        key={baseline.version}
+                        style={{
+                          gap: space.xxs,
+                          padding: space.sm,
+                          borderRadius: radius.md,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface1,
+                        }}
+                      >
                         {cardBody}
                       </View>
                     );
@@ -271,7 +293,7 @@ export function MobileHistoryDialog({
                       accessibilityState={{ selected: viewing }}
                       onPress={() => chooseVersion(viewing ? null : baseline.version)}
                       style={({ pressed }) => ({
-                        gap: 2,
+                        gap: space.xxs,
                         padding: space.sm,
                         borderRadius: radius.md,
                         borderWidth: 1,
@@ -288,7 +310,7 @@ export function MobileHistoryDialog({
 
             {rounds.length > 0 ? (
               <View style={{ gap: 6, marginTop: baselines.length > 0 ? space.xs : 0 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: size.meta, fontWeight: "600" }}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t("mobileHistoryRevisions")}
                 </Text>
                 {rounds.map((round) => {
@@ -299,30 +321,30 @@ export function MobileHistoryDialog({
                   const body = (
                     <>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                        <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
+                        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
                           {round.comments.length === 0 && round.snapshot?.trigger === "review"
                             ? t("desktopHistoryRoundReview", { round: round.round })
                             : t("desktopHistoryRoundTitle", { round: round.round })}
                         </Text>
                         {round.comments.length > 0 ? (
-                          <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>
+                          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
                             {t("desktopHistoryRoundCount", { count: round.comments.length })}
                           </Text>
                         ) : null}
                         <View style={{ flex: 1 }} />
                         {viewing ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "700" }}>
+                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "700" }}>
                             {t("desktopHistoryViewingSnapshot")}
                           </Text>
                         ) : canPreview ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>
+                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
                             {t("desktopHistoryViewSnapshot")}
                           </Text>
                         ) : null}
                       </View>
                       {timeLabel ? <Text style={muted}>{timeLabel}</Text> : null}
                       {round.snapshot?.summary ? (
-                        <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: size.small, lineHeight: 18 }}>
+                        <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>
                           {round.snapshot.summary}
                         </Text>
                       ) : null}
@@ -330,7 +352,17 @@ export function MobileHistoryDialog({
                   );
                   if (!canPreview || !snapshotId) {
                     return (
-                      <View key={round.id} style={{ gap: 2, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                      <View
+                        key={round.id}
+                        style={{
+                          gap: space.xxs,
+                          padding: space.sm,
+                          borderRadius: radius.md,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface1,
+                        }}
+                      >
                         {body}
                       </View>
                     );
@@ -343,7 +375,7 @@ export function MobileHistoryDialog({
                       accessibilityState={{ selected: viewing }}
                       onPress={() => chooseVersion(viewing ? null : snapshotId)}
                       style={({ pressed }) => ({
-                        gap: 2,
+                        gap: space.xxs,
                         padding: space.sm,
                         borderRadius: radius.md,
                         borderWidth: 1,
@@ -392,9 +424,6 @@ export function MobileGateResultDialog({
   onClose,
 }: MobileGateResultDialogProps) {
   const colors = theme.colors;
-  const size = MOBILE_FONT;
-  const space = MOBILE_SPACE;
-  const radius = MOBILE_RADIUS;
   if (!result) return null;
   return (
     <MobileOverlay
@@ -413,9 +442,18 @@ export function MobileGateResultDialog({
             accessibilityLabel={t("gateRerun")}
             disabled={busy}
             onPress={onRerun}
-            style={{ minHeight: 44, paddingHorizontal: 12, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, opacity: busy ? 0.5 : 1 }}
+            style={{
+              minHeight: 44,
+              paddingHorizontal: space.md,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.border,
+              opacity: busy ? 0.5 : 1,
+            }}
           >
-            <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
+            <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
               {busy ? t("gateRunning") : t("gateRerun")}
             </Text>
           </Pressable>
@@ -425,9 +463,18 @@ export function MobileGateResultDialog({
               accessibilityLabel={t("gateViewReport")}
               disabled={busy}
               onPress={() => onOpenReport(result.reportId!)}
-              style={{ minHeight: 44, paddingHorizontal: 12, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent, opacity: busy ? 0.5 : 1 }}
+              style={{
+                minHeight: 44,
+                paddingHorizontal: space.md,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: colors.accent,
+                opacity: busy ? 0.5 : 1,
+              }}
             >
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small, fontWeight: "600" }}>
+              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
                 {t("gateViewReport")}
               </Text>
             </Pressable>
@@ -437,9 +484,18 @@ export function MobileGateResultDialog({
               accessibilityLabel={t("gateAttachReport")}
               disabled={busy}
               onPress={onAttachReport}
-              style={{ minHeight: 44, paddingHorizontal: 12, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent, opacity: busy ? 0.5 : 1 }}
+              style={{
+                minHeight: 44,
+                paddingHorizontal: space.md,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: colors.accent,
+                opacity: busy ? 0.5 : 1,
+              }}
             >
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small, fontWeight: "600" }}>
+              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
                 {t("gateAttachReport")}
               </Text>
             </Pressable>
@@ -449,9 +505,16 @@ export function MobileGateResultDialog({
             accessibilityLabel={t("close")}
             disabled={busy}
             onPress={onClose}
-            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: colors.accent }}
+            style={{
+              minHeight: 44,
+              paddingHorizontal: 14,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              backgroundColor: colors.accent,
+            }}
           >
-            <Text style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>{t("close")}</Text>
+            <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>{t("close")}</Text>
           </Pressable>
         </>
       }
@@ -460,7 +523,7 @@ export function MobileGateResultDialog({
         <CanvasGateSummaryHeader theme={theme} t={t} result={result} showSummary pillBorder />
         <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
           {result.issues.length === 0 ? (
-            <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
               {t("gateNoIssues", { count: result.artboardCount })}
             </Text>
           ) : (

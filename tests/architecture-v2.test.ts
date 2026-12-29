@@ -22,7 +22,13 @@ import { LinkStore } from "../server/links";
 import { PromptStore } from "../server/prompt-store";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore, applyTaxonomyOperation } from "../server/taxonomy";
-import { flushPendingProjectAction, recomputeWorkspaceNeedsYou } from "../server/workspace-sync";
+import {
+  OUTBOX_KIND_PROJECT_ACTION_CARD,
+  flushPendingProjectAction,
+  hasPendingProjectAction,
+  recomputeWorkspaceNeedsYou,
+} from "../server/workspace-sync";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { WORKSPACE_META_KEYS, spaceNeedsYouMetaSchema } from "../shared/space-checklist-schema";
 import {
@@ -44,6 +50,8 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  closeUnifiedDb();
   clearWorkbenchStoreCache();
   await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
@@ -130,11 +138,14 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
     }
   });
 
-  it("persists PENDING_PROJECT_ACTION when agentId is null and delivers once on flushPendingProjectAction with staleness guard", async () => {
+  it("queues workspace.project_action_card in SQLite outbox when agentId is null and delivers once on flushPendingProjectAction with staleness guard", async () => {
     const root = await makeTempDir();
-    const boards = new BoardStore(join(root, "boards"));
-    const taxonomy = new TaxonomyStore(root);
-    const links = new LinkStore({ file: join(root, "links.json") });
+    vi.stubEnv("PASEO_HOME", root);
+    const env = { ...process.env, PASEO_HOME: root };
+    const dataRoot = join(root, "plugin-data", "paseo-project-notes");
+    const boards = new BoardStore(join(dataRoot, "boards"));
+    const taxonomy = new TaxonomyStore(dataRoot);
+    const links = new LinkStore({ file: join(dataRoot, "links.json") });
     const metadataStore = new Map<string, Record<string, unknown>>();
     const emitted: Array<{ agentId: string; kind: string; data: unknown }> = [];
 
@@ -160,7 +171,7 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
     try {
       // Auto-create pool during workspace.create.after (agentId is null, emitCard is true)
       const res = await ensureSpaceProject(
-        { boards, taxonomy, links },
+        { boards, taxonomy, links, env },
         {
           workspaceId: "wks_fresh",
           agentId: null,
@@ -175,20 +186,29 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
       expect(res.status).toBe("created_and_bound");
       expect(res.createdPool).toBe(true);
       expect(emitted).toHaveLength(0);
-      expect(metadataStore.get("wks_fresh")?.[WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]).toBeTruthy();
+      // Persisted purely in SQLite outbox_events (never ad-hoc workspace metadata).
+      expect(hasPendingProjectAction("wks_fresh", { rootDir: dataRoot, env })).toBe(true);
+      const db = openUnifiedDb(dataRoot, env);
+      const queuedRows = db
+        .prepare("SELECT kind, status FROM outbox_events WHERE kind = ? AND status = 'pending'")
+        .all(OUTBOX_KIND_PROJECT_ACTION_CARD) as Array<{ kind: string; status: string }>;
+      expect(queuedRows).toEqual([{ kind: OUTBOX_KIND_PROJECT_ACTION_CARD, status: "pending" }]);
+      expect(metadataStore.get("wks_fresh")?.["project-notes.pendingProjectAction"]).toBeUndefined();
 
-      // First flush delivers the timeline card once and clears PENDING_PROJECT_ACTION
+      // First flush delivers the timeline card once and completes the outbox row
       const delivered = await flushPendingProjectAction({
         paseo,
         workspaceId: "wks_fresh",
         agentId: "ag_first",
         links,
         taxonomy,
+        rootDir: dataRoot,
+        env,
       });
       expect(delivered).toBe(true);
       expect(emitted).toHaveLength(1);
       expect(emitted[0]!.kind).toBe("project-action");
-      expect(metadataStore.get("wks_fresh")?.[WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]).toBeUndefined();
+      expect(hasPendingProjectAction("wks_fresh", { rootDir: dataRoot, env })).toBe(false);
 
       // Second flush is a no-op
       const deliveredAgain = await flushPendingProjectAction({
@@ -197,6 +217,8 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
         agentId: "ag_first",
         links,
         taxonomy,
+        rootDir: dataRoot,
+        env,
       });
       expect(deliveredAgain).toBe(false);
       expect(emitted).toHaveLength(1);
@@ -206,7 +228,7 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
       const otherPool = await taxonomy.write(currentTax.revision, current => applyTaxonomyOperation(current, { type: "pool.create", name: "Manual Pool" }));
       const manualPoolId = otherPool.pools.find(p => p.name === "Manual Pool")!.id;
       await ensureSpaceProject(
-        { boards, taxonomy, links },
+        { boards, taxonomy, links, env },
         {
           workspaceId: "wks_stale",
           agentId: null,
@@ -216,6 +238,7 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
           paseo,
         },
       );
+      expect(hasPendingProjectAction("wks_stale", { rootDir: dataRoot, env })).toBe(true);
       await links.setSpaceProject("wks_stale", manualPoolId);
       const staleDelivered = await flushPendingProjectAction({
         paseo,
@@ -223,11 +246,14 @@ describe("Architecture v2 — Backend Core, Admin Protocol & Sync", () => {
         agentId: "ag_stale",
         links,
         taxonomy,
+        rootDir: dataRoot,
+        env,
       });
       expect(staleDelivered).toBe(false);
-      expect(metadataStore.get("wks_stale")?.[WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]).toBeUndefined();
+      expect(hasPendingProjectAction("wks_stale", { rootDir: dataRoot, env })).toBe(false);
     } finally {
       boards.close();
+      closeUnifiedDb(dataRoot, env);
     }
   });
 

@@ -1,14 +1,17 @@
-import { t } from "../shared/text";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import pLimit from "p-limit";
 import PQueue from "p-queue";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
-import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
+import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
+import { INBOX_PROJECT_ID } from "../shared/board";
+import type { DesignArchetype } from "../shared/canvas/design";
+import { buildDesignLaunchPrompt, inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
+import { ENABLED_LABEL } from "../shared/canvas/prompts";
+import type { UiTokenTheme } from "../shared/canvas/themes";
+import { effectiveItemPoolId } from "../shared/display-labels";
 import {
   launchInputSchema,
-  NO_REPO_ID,
   type BindableWorkspace,
   type ChatNote,
   type LaunchAgent,
@@ -17,23 +20,22 @@ import {
   type LaunchReceipt,
   type LaunchRecord,
 } from "../shared/launch";
-import { INBOX_PROJECT_ID } from "../shared/board";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
-import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
-import { ProjectDirectory, withTimeout } from "./dashboard";
-import { BoardStore, defaultStorageRoot } from "./store";
-import { acquireFileLock, isFileLockHeld } from "./file-lock";
-import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
+import { t } from "../shared/text";
 import type { WorkflowConfig } from "../shared/workflows";
-import { resolveNoteRepoId } from "./orchestrate";
 import { keyFromDirectory } from "./canvas/paths";
+import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
+import { ProjectDirectory } from "./dashboard";
 import { updateDesignKeyMeta } from "./design-library";
-import { LinkStore } from "./links";
-import type { DesignArchetype } from "../shared/canvas/design";
-import { buildDesignLaunchPrompt, inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
-import type { UiTokenTheme } from "../shared/canvas/themes";
-import { ENABLED_LABEL } from "../shared/canvas/prompts";
-import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
+import { acquireFileLock, isFileLockHeld } from "./file-lock";
+import {
+  bindableWorkspaces as listBindableWorkspaces,
+  bindNewWorkspace,
+  bindWorkspace,
+  draftFromAgent as buildDraftFromAgent,
+  unbindWorkspace,
+  type LaunchBindRuntime,
+} from "./launch-bind";
 import {
   agentPresets,
   budget,
@@ -47,14 +49,17 @@ import {
   type AgentPreset,
 } from "./launch-presets";
 import {
-  bindableWorkspaces as listBindableWorkspaces,
-  bindNewWorkspace,
-  bindWorkspace,
-  draftFromAgent as buildDraftFromAgent,
-  syntheticLinkLaunchId,
-  unbindWorkspace,
-  type LaunchBindRuntime,
-} from "./launch-bind";
+  createDefaultWorkspaceProvisioners,
+  DirectWorkspaceProvisioner,
+  LaunchQueueReclaimer,
+  ManagedWorktreeProvisioner,
+  ReuseWorkspaceProvisioner,
+  selectWorkspaceProvisioner,
+  spaceLockPath,
+  type WorkspaceProvisioner,
+  type WorkspaceProvisionRequest,
+  type WorkspaceProvisionResult,
+} from "./launch-provisioner";
 import {
   attachmentText,
   createManagedWorkspace,
@@ -64,8 +69,6 @@ import {
   launchSuffix,
   listItemAgents,
   MAX_LISTED_RECORDS,
-  probeGitHeadShort,
-  readAgentSnapshotByRef,
   syncWorktreeBaselineHead,
   toLaunchReceipt,
   toLaunchRecord,
@@ -74,17 +77,31 @@ import {
   type PreparedLaunch,
   type WorkspaceOwnershipInfo,
 } from "./launch-store";
+import { LinkStore } from "./links";
+import { resolveNoteRepoId } from "./orchestrate";
+import { SpacesService, spaceKeyForNote } from "./spaces";
 import {
-  canTransitionLaunchStage,
-  isActiveLaunchAgentStatus,
   isPendingLaunchStage,
-  isSettledLaunchStage,
   isTerminalLaunchStage,
+  transitionLaunchState,
   type LaunchJournalStage,
 } from "./statechart";
+import { BoardStore, defaultStorageRoot } from "./store";
+import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
 
-export { agentPresets, clearProviderCatalogs, loadLaunchOptions, syntheticLinkLaunchId, type AgentPreset };
+export { agentPresets, clearProviderCatalogs, loadLaunchOptions, type AgentPreset };
 export { createManagedWorkspace, LaunchStore, type WorkspaceOwnershipInfo };
+export {
+  createDefaultWorkspaceProvisioners,
+  DirectWorkspaceProvisioner,
+  LaunchQueueReclaimer,
+  ManagedWorktreeProvisioner,
+  ReuseWorkspaceProvisioner,
+  selectWorkspaceProvisioner,
+  type WorkspaceProvisioner,
+  type WorkspaceProvisionRequest,
+  type WorkspaceProvisionResult,
+};
 
 type Paseo = PluginHandlerContext["paseo"];
 type Prepared = PreparedLaunch;
@@ -92,6 +109,21 @@ const message = (e: unknown) => (e instanceof Error ? e.message : t("serverLaunc
 
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
+
+/** Typed statechart error thrown on any illegal launch stage transition without `{ force: true }`. */
+export class InvalidLaunchTransitionError extends Error {
+  readonly code = "INVALID_LAUNCH_TRANSITION" as const;
+
+  constructor(
+    readonly launchId: string,
+    readonly from: LaunchJournalStage,
+    readonly to: LaunchJournalStage,
+    readonly reason: "terminal_state" | "invalid_transition",
+  ) {
+    super(`Illegal launch stage transition for ${launchId}: ${from} -> ${to} (${reason})`);
+    this.name = "InvalidLaunchTransitionError";
+  }
+}
 
 export interface LaunchServiceOptions {
   /** When present, launches follow the configured Space mode; absent keeps the legacy per-task behaviour. */
@@ -102,26 +134,28 @@ export interface LaunchServiceOptions {
   links?: LinkStore;
   /** The pool library, read when an independent design picks its default repository and records pool ownership. */
   taxonomy?: { read(): Promise<{ pools: Array<{ id: string; repoIds?: readonly string[] }> }> };
+  /** Optional custom workspace provisioner strategies (defaults to Reuse -> ManagedWorktree -> Direct). */
+  provisioners?: readonly WorkspaceProvisioner[];
   /** Optional callback invoked when a launch links a task to a workspace (`space_task`). */
   onSpaceTaskLinked?: (info: { workspaceId: string; itemId: string; title?: string | null }) => void;
 }
 
 /**
- * Orchestrates asynchronous task & design launches using explicit Statechart stage transitions,
- * SQLite WAL-backed `LaunchStore` persistence, and `p-queue` per-Space serialization.
+ * Orchestrates asynchronous task & design launches using strict `transitionLaunchState` enforcement,
+ * `WorkspaceProvisioner` strategies, `LaunchQueueReclaimer`, SQLite WAL v2 `LaunchStore` persistence,
+ * and `p-queue` per-Space serialization.
  */
 export class LaunchService {
   private accepting = new Map<string, Promise<LaunchReceipt>>();
   private active = new Map<string, { record: Journal; done: Promise<void> }>();
   private stopping = false;
-  private reclaiming: Promise<void> | null = null;
-  private reclaimPending = false;
-  private resuming = new Set<string>();
   /** Per-Space `p-queue` gate: concurrent check and page creation of one Space never interleave. */
   private spaceGates = new Map<string, PQueue>();
   private readonly launchStore: LaunchStore;
   private readonly spaces: SpacesService;
   private readonly links: LinkStore;
+  private readonly provisioners: readonly WorkspaceProvisioner[];
+  private readonly reclaimer: LaunchQueueReclaimer;
   private readonly bindRuntime: LaunchBindRuntime;
 
   constructor(
@@ -136,14 +170,29 @@ export class LaunchService {
       ? path.join(path.dirname(this.root), "links.json")
       : path.join(this.root, "links.json");
     this.links = options.links ?? new LinkStore({ file: defaultLinksFile });
+    this.provisioners = options.provisioners ?? createDefaultWorkspaceProvisioners(this.spaces);
+    this.reclaimer = new LaunchQueueReclaimer({
+      launchStore: this.launchStore,
+      spaces: this.spaces,
+      launchLabel: LAUNCH_LABEL,
+      getWorkflowConfig: () => this.workflowConfig(),
+      isStopping: () => this.stopping,
+      getActive: id => this.active.get(id),
+      setActive: (id, entry) => { this.active.set(id, entry); },
+      deleteActiveIfMatch: (id, done) => {
+        if (this.active.get(id)?.done === done) this.active.delete(id);
+      },
+      listActive: () => this.active.values(),
+      getAccepting: id => this.accepting.get(id),
+      transitionStage: (record, next, opts) => this.advanceStage(record, next, opts),
+      executeLaunch: (record, input, paseo) => this.run(record, input, paseo),
+    });
     this.bindRuntime = {
       boards: this.boards,
       links: this.links,
       scanRecords: () => this.scanRecords(),
       save: record => this.save(record),
-      invalidateRecord: name => this.invalidateRecord(name),
-      file: id => this.file(id),
-      journalLock: id => this.journalLock(id),
+      deleteRecord: id => this.deleteRecord(id),
       read: id => this.read(id),
     };
   }
@@ -155,36 +204,29 @@ export class LaunchService {
   }
 
   // Storage delegation wrappers kept on LaunchService for `LaunchBindRuntime` and unit-test spies.
-  private file(id: string) { return this.launchStore.file(id); }
-  private journalLock(id: string) { return this.launchStore.journalLock(id); }
   private read(id: string): Promise<Journal | null> { return this.launchStore.read(id); }
   private save(record: Journal): Promise<void> { return this.launchStore.save(record); }
-  private invalidateRecord(name: string) { this.launchStore.invalidateRecord(name); }
+  private deleteRecord(id: string): Promise<void> { return this.launchStore.deleteRecord(id); }
   private scanRecords(): Promise<LaunchRecord[]> { return this.launchStore.scanRecords(); }
   private saveQueuedInput(input: LaunchInput): Promise<void> { return this.launchStore.saveQueuedInput(input); }
-  private readQueuedInput(id: string): Promise<LaunchInput | null> { return this.launchStore.readQueuedInput(id); }
   private clearQueuedInput(id: string): Promise<void> { return this.launchStore.clearQueuedInput(id); }
 
-  private advanceStage(
+  /**
+   * Advances a launch journal stage strictly through `transitionLaunchState` / `LAUNCH_TRANSITION_TABLE`.
+   * Throws `InvalidLaunchTransitionError` on any illegal stage jump unless `{ force: true }` is passed
+   * for explicit error-recovery or reset paths.
+   */
+  advanceStage(
     record: Journal,
     next: LaunchJournalStage,
-    options: { allowErrorFallback?: boolean } = {},
+    options: { force?: boolean } = {},
   ): void {
     if (record.stage === next) return;
-    if (!canTransitionLaunchStage(record.stage, next)) {
-      if (options.allowErrorFallback && next === "uncertain") {
-        console.warn(
-          `[project-notes] downgrading launch ${record.launchId} from ${record.stage} to uncertain after persistence/runtime failure`,
-        );
-        record.stage = next;
-        return;
-      }
-      console.warn(
-        `[project-notes] ignoring illegal launch stage transition for ${record.launchId}: ${record.stage} -> ${next}`,
-      );
-      return;
+    const verdict = transitionLaunchState(record.stage, next, options);
+    if (!verdict.allowed) {
+      throw new InvalidLaunchTransitionError(record.launchId, record.stage, next, verdict.reason);
     }
-    record.stage = next;
+    record.stage = verdict.to;
   }
 
   private effectiveStage(record: Pick<LaunchRecord, "launchId" | "stage">): LaunchJournalStage {
@@ -227,7 +269,8 @@ export class LaunchService {
         return toLaunchReceipt(latest, true);
       }
       if (record.stage === "prepared" && record.projectId && isolation === "worktree" && lookupComplete && !workspaceId && !found && !record.agentId) {
-        const rejected: Journal = { ...record, stage: "rejected", error: t("serverLaunch.interruptedBeforeCreate") };
+        const rejected: Journal = { ...record, error: t("serverLaunch.interruptedBeforeCreate") };
+        this.advanceStage(rejected, "rejected");
         await this.save(rejected);
         return toLaunchReceipt(rejected, true);
       }
@@ -237,9 +280,9 @@ export class LaunchService {
         isolation,
         workspaceId,
         agentId: record.agentId ?? found?.agentId ?? null,
-        stage: "uncertain",
         error: record.stage === "uncertain" ? record.error : t("serverLaunch.interruptedUncertain"),
       };
+      this.advanceStage(recovered, "uncertain");
       if (found || workspaceId !== record.workspaceId) await this.save(recovered);
       return toLaunchReceipt(recovered, true);
     }
@@ -430,21 +473,47 @@ export class LaunchService {
     try {
       const prepared = await this.validate(input, paseo);
       const config = await this.workflowConfig();
-      this.checkAlive(); this.advanceStage(record, "creating_workspace"); await this.save(record); this.checkAlive();
-      const project = prepared.project;
-      const poolId = prepared.note.poolId ?? (prepared.note.projectId !== INBOX_PROJECT_ID ? prepared.note.projectId : null);
-      const realPoolId = poolId && poolId !== INBOX_PROJECT_ID ? poolId : null;
-      const spaceKey = config ? spaceKeyForNote(config.space.mode, prepared.note, project?.id ?? null) : null;
-      const canUseSharedSpace = Boolean(config && spaceKey && (config.space.mode === "per-pool" || project !== null));
+      this.checkAlive();
+      this.advanceStage(record, "creating_workspace");
+      await this.save(record);
+      this.checkAlive();
 
-      if (canUseSharedSpace && config && spaceKey) {
-        await this.runInSharedSpace(record, input, prepared, paseo, config, spaceKey, project, realPoolId);
+      const realPoolId = effectiveItemPoolId(prepared.note);
+      const spaceKey = config
+        ? spaceKeyForNote(config.space.mode, prepared.note, prepared.project?.id ?? null)
+        : null;
+
+      const provisionReq: WorkspaceProvisionRequest = {
+        paseo,
+        launchId: record.launchId,
+        input,
+        prepared,
+        config,
+        realPoolId,
+        spaceKey,
+        onWorkspaceReplaced: async (fromId, toId) => {
+          await this.migrateWorkspace(fromId, toId).catch(() => undefined);
+          await this.links.migrateWorkspaceLinks(fromId, toId).catch(() => undefined);
+        },
+        onPoolBound: async (workspaceId, poolId) => {
+          await this.links.setSpaceProject(workspaceId, poolId).catch(() => undefined);
+        },
+      };
+
+      const provisioner = selectWorkspaceProvisioner(this.provisioners, provisionReq);
+      if (provisioner.strategy === "reuse-workspace" && config && spaceKey) {
+        await this.runInSharedSpace(record, input, prepared, paseo, config, spaceKey, provisioner, provisionReq);
       } else {
-        await this.runPerTaskWorkspace(record, input, prepared, paseo, project, realPoolId);
+        const provisioned = await provisioner.provision(provisionReq);
+        record.workspaceId = provisioned.workspaceId;
+        this.advanceStage(record, "workspace_ready");
+        await this.save(record);
+        await this.createPage(record, input, prepared, provisioned.workspaceHandle);
       }
     } catch (e) {
       const noMutation = record.stage === "prepared" || record.stage === "queued";
-      this.advanceStage(record, noMutation ? "rejected" : "uncertain", { allowErrorFallback: !noMutation });
+      // Error-recovery fallback (`!noMutation`): explicitly uses `{ force: true }` so post-`started` fsync failures downgrade cleanly to `uncertain`.
+      this.advanceStage(record, noMutation ? "rejected" : "uncertain", { force: !noMutation });
       const failure = noMutation ? "serverLaunch.failedBeforeCreate" : "serverLaunch.failedUncertain";
       const guidanceLength = Array.from(t(failure, { cause: "" })).length;
       const cause = clip(message(e), Math.max(1, Math.min(MAX_ERROR_CHARS, MAX_ERROR_CHARS + 100 - guidanceLength)));
@@ -461,82 +530,21 @@ export class LaunchService {
     paseo: Paseo,
     config: WorkflowConfig,
     spaceKey: string,
-    project: Prepared["project"],
-    realPoolId: string | null,
+    provisioner: WorkspaceProvisioner,
+    provisionReq: WorkspaceProvisionRequest,
   ): Promise<void> {
     await this.withSpaceGate(spaceKey, async () => {
-      const spaceLock = await acquireFileLock(
-        path.join(this.root, `space-${createHash("sha256").update(spaceKey).digest("hex").slice(0, 32)}.lock`),
-      );
+      const spaceLock = await acquireFileLock(spaceLockPath(this.root, spaceKey));
       try {
-        const spacePoolId = prepared.note.poolId ?? prepared.note.projectId;
-        const title = spaceTitle(config, {
-          poolName: input.poolName ?? null,
-          repoName: project?.name ?? null,
-          title: input.title,
-          projectId: project?.id ?? null,
-          poolId: spacePoolId,
-          repoId: project?.id ?? null,
-        });
-        let createdHandle: PaseoWorkspaceHandle | null = null;
-        const spaceIsolation = project ? config.space.isolation : "managed";
-        const baselineHead = project?.path ? await probeGitHeadShort(project.path) : null;
-        const sharedMeta: Record<string, string> = {
-          ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
-          ...(baselineHead ? { [WORKSPACE_META_KEYS.LAST_HEAD]: baselineHead } : {}),
-        };
-        const hasSharedMeta = Object.keys(sharedMeta).length > 0;
-        const ensured = await this.spaces.ensureSpace(
-          paseo,
-          config,
-          {
-            key: spaceKey,
-            projectId: project?.id ?? null,
-            projectPath: project?.path ?? null,
-            projectKind: project?.kind ?? null,
-            poolId: spacePoolId,
-            poolName: input.poolName ?? null,
-            repoName: project?.name ?? null,
-            title,
-            isolation: spaceIsolation,
-          },
-          async (idempotencyKey, workspaceTitle, isolation) => {
-            const suffix = launchSuffix(idempotencyKey);
-            if (!project || isolation === "managed") {
-              createdHandle = (await createManagedWorkspace(paseo, {
-                idempotencyKey,
-                title: workspaceTitle,
-                ...(hasSharedMeta ? { metadata: sharedMeta } : {}),
-                scratchFolder: "managed-workspaces",
-                scratchPrefix: "space",
-                suffix,
-              })).workspace;
-              return createdHandle;
-            }
-            createdHandle = await paseo.workspaces.create({
-              idempotencyKey,
-              title: workspaceTitle,
-              ...(hasSharedMeta ? { metadata: sharedMeta } : {}),
-              source: isolation === "worktree"
-                ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) }
-                : { kind: "directory", projectId: project.id, path: project.path },
-            });
-            return createdHandle;
-          },
-        );
-        const workspaceId = ensured.entry.workspaceId;
-        if (ensured.replacedWorkspaceId && ensured.replacedWorkspaceId !== workspaceId && ensured.migrateOldSpace) {
-          await this.migrateWorkspace(ensured.replacedWorkspaceId, workspaceId).catch(() => undefined);
-          await this.links.migrateWorkspaceLinks(ensured.replacedWorkspaceId, workspaceId).catch(() => undefined);
-        }
-        if (realPoolId) await this.links.setSpaceProject(workspaceId, realPoolId).catch(() => undefined);
+        const provisioned = await provisioner.provision(provisionReq);
+        const workspaceId = provisioned.workspaceId;
         record.workspaceId = workspaceId;
-        record.spaceId = workspaceId;
+        record.spaceId = provisioned.spaceId ?? workspaceId;
         this.advanceStage(record, "workspace_ready");
         await this.save(record);
         this.checkAlive();
 
-        const running = ensured.created ? 0 : await this.runningInSpace(paseo, workspaceId, record.launchId);
+        const running = provisioned.created ? 0 : await this.reclaimer.runningInSpace(paseo, workspaceId, record.launchId);
         if (running >= config.space.concurrent) {
           this.advanceStage(record, "queued");
           record.error = null;
@@ -544,77 +552,37 @@ export class LaunchService {
           await this.save(record);
           return;
         }
-        if (ensured.created && project && spaceIsolation === "worktree") {
-          await syncWorktreeBaselineHead(paseo, workspaceId, createdHandle, project.path, baselineHead, error => {
-            console.warn(`[project-notes] shared worktree LAST_HEAD metadata write failed: ${message(error)}`);
-          });
+        if (provisioned.created && prepared.project && provisioned.spaceIsolation === "worktree") {
+          await syncWorktreeBaselineHead(
+            paseo,
+            workspaceId,
+            provisioned.createdHandle,
+            prepared.project.path,
+            provisioned.baselineHead,
+            error => {
+              console.warn(`[project-notes] shared worktree LAST_HEAD metadata write failed: ${message(error)}`);
+            },
+          );
         }
-        if (!project || spaceIsolation === "managed") {
+        if (!prepared.project || provisioned.spaceIsolation === "managed") {
           try { await this.spaces.bindDesign(paseo, workspaceId, input.itemId); }
           catch (error) { console.warn(`[project-notes] managed space design metadata write failed: ${message(error)}`); }
         } else {
           await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
         }
-        await this.createPage(record, input, prepared, createdHandle ?? paseo.workspaces.ref(workspaceId));
+        await this.createPage(record, input, prepared, provisioned.workspaceHandle);
       } finally {
         await spaceLock.release().catch(() => undefined);
       }
     });
   }
 
-  private async runPerTaskWorkspace(
-    record: Journal,
-    input: LaunchInput,
-    prepared: Prepared,
-    paseo: Paseo,
-    project: Prepared["project"],
-    realPoolId: string | null,
-  ): Promise<void> {
-    const suffix = launchSuffix(input.launchId);
-    const notifyOwner = input.labels?.["paseo.notify.owner"]?.trim() || null;
-    const baselineHead = project?.path ? await probeGitHeadShort(project.path) : null;
-    const perTaskMeta: Record<string, string> = {
-      ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
-      ...(notifyOwner ? { "paseo.notify.owner": notifyOwner } : {}),
-      ...(baselineHead ? { [WORKSPACE_META_KEYS.LAST_HEAD]: baselineHead } : {}),
-    };
-    const hasPerTaskMeta = Object.keys(perTaskMeta).length > 0;
-    const agentWorkspace: PaseoWorkspaceHandle = !project || input.isolation === "managed"
-      ? (await createManagedWorkspace(paseo, {
-          idempotencyKey: `project-notes:${input.launchId}:workspace`,
-          title: input.title,
-          ...(hasPerTaskMeta ? { metadata: perTaskMeta } : {}),
-          scratchFolder: "managed-workspaces",
-          scratchPrefix: "task",
-          suffix,
-        })).workspace
-      : await paseo.workspaces.create({
-          idempotencyKey: `project-notes:${input.launchId}:workspace`,
-          title: input.title,
-          ...(hasPerTaskMeta ? { metadata: perTaskMeta } : {}),
-          source: input.isolation === "worktree"
-            ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) }
-            : { kind: "directory", projectId: project.id, path: project.path },
-        });
-    record.workspaceId = agentWorkspace.id;
-    this.advanceStage(record, "workspace_ready");
-    await this.save(record);
-    if (realPoolId) await this.links.setSpaceProject(agentWorkspace.id, realPoolId).catch(() => undefined);
-    const wsDir = agentWorkspace.directory ?? agentWorkspace.current?.()?.workspaceDirectory ?? null;
-    const actualHead = (wsDir && wsDir !== project?.path ? await probeGitHeadShort(wsDir) : null) ?? baselineHead;
-    try {
-      await paseo.workspaces.ref(record.workspaceId ?? "").setMetadata({
-        "design.key": `note-${input.itemId}`,
-        ...(realPoolId ? { [WORKSPACE_META_KEYS.POOL_ID]: realPoolId } : {}),
-        ...(notifyOwner ? { "paseo.notify.owner": notifyOwner } : {}),
-        ...(actualHead ? { [WORKSPACE_META_KEYS.LAST_HEAD]: actualHead } : {}),
-      });
-    } catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
-    await this.createPage(record, input, prepared, agentWorkspace);
-  }
-
   private async createPage(record: Journal, input: LaunchInput, prepared: Prepared, agentWorkspace: PaseoWorkspaceHandle): Promise<void> {
-    this.checkAlive(); this.advanceStage(record, "creating_agent"); await this.save(record); this.checkAlive();
+    this.checkAlive();
+    this.advanceStage(record, "creating_agent");
+    await this.save(record);
+    this.checkAlive();
+
     const eventSaveQueue = new PQueue({ concurrency: 1 });
     let settled = false;
     let agent: Awaited<ReturnType<PaseoWorkspaceHandle["agents"]["create"]>>;
@@ -675,170 +643,19 @@ export class LaunchService {
     await this.clearQueuedInput(input.launchId);
   }
 
-  /** Running pages of one Space; the agent directory is authoritative, SQLite launch records are the offline fallback. */
-  private async runningInSpace(paseo: Paseo, workspaceId: string, excludeLaunchId?: string): Promise<number> {
-    const seenAgents = new Set<string>(), seenLaunches = new Set<string>();
-    let count = 0, listed = false;
-    try {
-      let cursor: string | undefined, complete = false;
-      const visited = new Set<string>();
-      for (let page = 0; page < 50; page++) {
-        const result = await withTimeout(
-          paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } }),
-          5_000,
-          t("serverLaunch.agentLookupTimeout"),
-        );
-        for (const { agent } of result.entries) {
-          if (agent.workspaceId !== workspaceId) continue;
-          seenAgents.add(agent.id);
-          const launchId = (agent.labels ?? {})[LAUNCH_LABEL];
-          if (launchId) seenLaunches.add(launchId);
-          if (agent.archivedAt || !isActiveLaunchAgentStatus(agent.status)) continue;
-          count++;
-        }
-        if (!result.pageInfo?.hasMore) { complete = true; break; }
-        const next = result.pageInfo.nextCursor;
-        if (!next || visited.has(next)) break;
-        visited.add(next); cursor = next;
-      }
-      listed = complete;
-    } catch { listed = false; }
-
-    if (!listed) {
-      count = 0; seenAgents.clear(); seenLaunches.clear();
-      for (const record of await this.launchStore.listByWorkspaceId(workspaceId)) {
-        if (record.stage !== "started" || !record.agentId || record.archivedAt) continue;
-        count++;
-        seenAgents.add(record.agentId);
-        seenLaunches.add(record.launchId);
-      }
-    } else {
-      const missingRecords = (await this.launchStore.listByWorkspaceId(workspaceId)).filter(
-        record =>
-          record.stage === "started" && record.agentId && !record.archivedAt
-          && record.launchId !== excludeLaunchId && !seenAgents.has(record.agentId),
-      );
-      if (missingRecords.length > 0) {
-        const limit = pLimit(6);
-        await Promise.all(missingRecords.slice(0, 40).map(record => limit(async () => {
-          const candidate = await readAgentSnapshotByRef(paseo, record.agentId!);
-          if (!candidate) return;
-          seenAgents.add(record.agentId!);
-          seenLaunches.add(record.launchId);
-          const status = typeof candidate.status === "string" ? candidate.status : "";
-          if (!candidate.archivedAt && isActiveLaunchAgentStatus(status)) count++;
-        })));
-      }
-    }
-    for (const { record } of this.active.values()) {
-      if (record.workspaceId !== workspaceId || record.launchId === excludeLaunchId) continue;
-      if (isSettledLaunchStage(record.stage) && record.stage !== "started") continue;
-      if (record.stage === "prepared" || record.stage === "creating_workspace") continue;
-      if (record.agentId && seenAgents.has(record.agentId)) continue;
-      if (seenLaunches.has(record.launchId)) continue;
-      count++;
-    }
-    return count;
-  }
-
   /** Resume queued launches in FIFO order when their Space has a free concurrent slot; called from reads and agent events. */
-  async reclaimQueued(paseo: Paseo): Promise<void> {
-    if (this.stopping) return;
-    if (this.reclaiming) { this.reclaimPending = true; return this.reclaiming; }
-    let run!: Promise<void>;
-    run = (async () => {
-      try {
-        for (;;) {
-          this.reclaimPending = false;
-          if (this.stopping) return;
-          await this.doReclaim(paseo);
-          if (this.reclaimPending && !this.stopping) continue;
-          if (this.reclaiming === run) this.reclaiming = null;
-          return;
-        }
-      } finally {
-        if (this.reclaiming === run) this.reclaiming = null;
-        if (this.reclaimPending && !this.stopping) {
-          this.reclaimPending = false;
-          void this.reclaimQueued(paseo).catch(error => console.warn(`[project-notes] woken queue failed: ${message(error)}`));
-        }
-      }
-    })();
-    this.reclaiming = run;
-    return run;
-  }
-
-  private async doReclaim(paseo: Paseo): Promise<void> {
-    const config = await this.workflowConfig();
-    if (!config || config.space.mode === "per-task") return;
-    const records = await this.launchStore.listByStatus("queued");
-    if (!records.length) return;
-    const file = await this.spaces.read();
-    const base = new Map<string, number>();
-    const reserved = new Map<string, number>();
-    for (const record of records) {
-      const active = this.active.get(record.launchId);
-      if (active) {
-        if (active.record.stage === "queued") void active.done.then(() => this.reclaimQueued(paseo)).catch(() => undefined);
-        continue;
-      }
-      const accepting = this.accepting.get(record.launchId);
-      if (accepting) { void accepting.then(() => this.reclaimQueued(paseo)).catch(() => undefined); continue; }
-      const workspaceId = record.workspaceId;
-      if (!workspaceId) continue;
-      const entry = Object.values(file.entries).find(value => value.workspaceId === workspaceId);
-      if (!entry || entry.state === "archived") { await this.rejectQueued(record.launchId, t("spaces.spaceClosed")); continue; }
-      if (!base.has(workspaceId)) base.set(workspaceId, await this.runningInSpace(paseo, workspaceId));
-      const used = base.get(workspaceId)! + (reserved.get(workspaceId) ?? 0);
-      if (used >= config.space.concurrent) continue;
-      const input = await this.readQueuedInput(record.launchId).catch(() => null);
-      if (!input) { await this.rejectQueued(record.launchId, t("serverLaunch.queueInputMissing")); continue; }
-      const current = await this.read(record.launchId);
-      if (!current || current.stage !== "queued") continue;
-      reserved.set(workspaceId, (reserved.get(workspaceId) ?? 0) + 1);
-      this.resuming.add(record.launchId);
-      const op = (async () => {
-        const lock = await acquireFileLock(this.launchStore.runLock(record.launchId));
-        try {
-          const latest = await this.read(record.launchId);
-          if (!latest || latest.stage !== "queued") return;
-          const activeEntry = this.active.get(record.launchId);
-          if (activeEntry) activeEntry.record = latest;
-          await this.run(latest, input, paseo);
-        } finally { await lock.release().catch(() => undefined); }
-      })().finally(() => this.resuming.delete(record.launchId));
-      this.active.set(record.launchId, { record: current, done: op });
-      void op
-        .finally(() => { if (this.active.get(record.launchId)?.done === op) this.active.delete(record.launchId); })
-        .catch(() => undefined);
-    }
-  }
-
-  private async rejectQueued(launchId: string, error: string) {
-    if (this.resuming.has(launchId)) return;
-    const record = await this.read(launchId);
-    if (!record || record.stage !== "queued") return;
-    await this.save({ ...record, stage: "rejected", error });
-    await this.clearQueuedInput(launchId);
+  reclaimQueued(paseo: Paseo): Promise<void> {
+    return this.reclaimer.reclaimQueued(paseo);
   }
 
   /** Cancel one queued launch; a launch already started or finished is refused. */
-  async cancelQueued(launchId: string): Promise<void> {
-    const record = await this.read(launchId);
-    if (!record) throw new Error(t("serverLaunch.invalidId"));
-    if (record.stage === "rejected") return;
-    if (record.stage !== "queued" || this.resuming.has(launchId)) throw new Error(t("serverLaunch.notQueued"));
-    await this.save({ ...record, stage: "rejected", error: t("spaces.queuedCancelled") });
-    await this.clearQueuedInput(launchId);
+  cancelQueued(launchId: string): Promise<void> {
+    return this.reclaimer.cancelQueued(launchId);
   }
 
   /** Cancel every queued page of a Space, e.g. when the person closes it by hand. */
-  async cancelQueuedInWorkspace(workspaceId: string): Promise<void> {
-    for (const record of await this.launchStore.listByWorkspaceId(workspaceId)) {
-      if (record.stage === "queued" && !this.resuming.has(record.launchId)) {
-        await this.rejectQueued(record.launchId, t("spaces.spaceClosed"));
-      }
-    }
+  cancelQueuedInWorkspace(workspaceId: string): Promise<void> {
+    return this.reclaimer.cancelQueuedInWorkspace(workspaceId);
   }
 
   // ---- Workspace binding, restore, & ledger queries ----------------------------------
@@ -899,12 +716,25 @@ export class LaunchService {
     return { restored: false, agentId, workspaceId, wasProjectless };
   }
 
-  async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {
+  async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{
+    revision: string;
+    records: LaunchRecord[];
+    agents?: LaunchAgent[];
+    linkedWorkspaceIds?: string[];
+    linkedWorkspaceIdsByItem?: Record<string, string[]>;
+  }> {
     if (!options.itemId) {
-      const { revision, records } = await this.launchStore.buildUnifiedLedger(this.links, record => this.effectiveStage(record));
-      return { revision, records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS) };
+      const { revision, records, linkedWorkspaceIdsByItem } = await this.launchStore.buildUnifiedLedger(
+        this.links,
+        record => this.effectiveStage(record),
+      );
+      return {
+        revision,
+        records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS),
+        linkedWorkspaceIdsByItem,
+      };
     }
-    const { records } = await this.launchStore.buildItemLedger(
+    const { records, linkedWorkspaceIds } = await this.launchStore.buildItemLedger(
       options.itemId,
       this.links,
       record => this.effectiveStage(record),
@@ -922,8 +752,8 @@ export class LaunchService {
         merged = [...records, ...extras].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
       }
     }
-    const revision = createHash("sha256").update(JSON.stringify(merged)).digest("hex").slice(0, 16);
-    return { revision, records: merged, agents };
+    const revision = createHash("sha256").update(JSON.stringify({ records: merged, linkedWorkspaceIds })).digest("hex").slice(0, 16);
+    return { revision, records: merged, agents, linkedWorkspaceIds };
   }
 
   async getRecordByLaunchId(launchId: string): Promise<LaunchRecord | null> {
@@ -965,19 +795,16 @@ export class LaunchService {
 
   async stop() {
     this.stopping = true;
-    this.reclaimPending = false;
     clearProviderCatalogs();
     await Promise.allSettled([
       ...this.accepting.values(),
-      ...(this.reclaiming ? [this.reclaiming] : []),
+      this.reclaimer.stop(),
     ]);
     await Promise.allSettled([...this.active.values()].map(run => run.done));
     while (this.spaceGates.size > 0) {
       await Promise.allSettled([...this.spaceGates.values()].map(gate => gate.onIdle()));
       if ([...this.spaceGates.values()].every(gate => gate.size === 0 && gate.pending === 0)) break;
     }
-    if (this.reclaiming) {
-      await Promise.allSettled([this.reclaiming]);
-    }
+    await this.reclaimer.stop();
   }
 }

@@ -1,15 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { updateExportRecord, upsertExportRecord } from "../server/report/export-store";
 import {
   clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, desiredHubBindHost, ensureHubServer, findFreeReportPort,
   listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, reportServerStateFile, selectReportHost, shareConfigFile,
   stopHubProcess, verifyReportServer, writeReportServerState, writeShareConfig,
 } from "../server/report-server";
-import { clearServingRecordsCache, readServingRecordsCached } from "../server/report-server/config";
+import { clearServingRecordsCache, readServingRecordsCached, resolveServingDirCached } from "../server/report-server/config";
 import {
   ACTIVE_NON_HTML_CSP,
   applySecurityHeaders,
@@ -19,10 +21,12 @@ import {
   MAX_INLINE_CSS_FILES,
   MAX_INLINE_CSS_TOTAL_BYTES,
 } from "../server/report-server/html-shell";
+import { closeUnifiedDb, openUnifiedDb, setMeta } from "../server/unified-db";
 
 const directories: string[] = [];
 
 afterEach(async () => {
+  closeUnifiedDb();
   await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
@@ -182,8 +186,8 @@ describe("createReportHubServer", () => {
     if (!lanHost) return; // no external IPv4 interface in this environment
     const { root, dir } = await exportFixture();
     const shareId = randomBytes(16).toString("hex");
-    const record = { id: "exp-1", dir, title: "导出", scope: "design", createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: lanHost, port: 0, status: "serving" };
-    await writeFile(path.join(root, "exports.json"), JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    const record = { id: "exp-1", dir, title: "导出", scope: "design" as const, createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: lanHost, port: 0, status: "serving" as const };
+    await upsertExportRecord(record, { root });
 
     const hub = await createReportHubServer({ root, host: lanHost, port: 0 });
     try {
@@ -214,12 +218,12 @@ describe("createReportHubServer", () => {
     }
   });
 
-  it("resolves share ids through exports.json and stops serving a record once it is stopped", async () => {
+  it("resolves share ids through SQLite published_exports and stops serving a record once it is stopped", async () => {
     const { root, dir } = await exportFixture();
     const shareId = randomBytes(16).toString("hex");
-    const recordsFile = path.join(root, "exports.json");
-    const record = { id: "exp-1", dir, title: "导出", scope: "design", createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "127.0.0.1", port: 0, status: "serving" };
-    await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    const record = { id: "exp-1", dir, title: "导出", scope: "design" as const, createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "127.0.0.1", port: 0, status: "serving" as const };
+    await upsertExportRecord(record, { root });
+    expect(existsSync(path.join(root, "exports.json"))).toBe(false);
     const hub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
     try {
       const ok = await request(hub.port, `/s/${shareId}/index.html`);
@@ -256,7 +260,7 @@ describe("createReportHubServer", () => {
       expect(board.body).not.toContain('href="base.css"');
       expect((await request(hub.port, `/s/${"1".repeat(32)}/index.html`)).status).toBe(404);
 
-      await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, status: "stopped" }] }), "utf8");
+      await updateExportRecord(record.id, { status: "stopped" }, { root });
       expect((await request(hub.port, `/s/${shareId}/index.html`)).status).toBe(404);
     } finally {
       await hub.close();
@@ -318,8 +322,9 @@ describe("report server state safety", () => {
     const startedAt = "2026-01-01T00:00:00.000Z";
     await expect(writeReportServerState(root, { pid: process.pid, host: "0.0.0.0", port: 18788, startedAt })).rejects.toThrow();
     await expect(writeReportServerState(root, { pid: 1, host: "127.0.0.1", port: 18788, startedAt })).rejects.toThrow();
-    await writeFile(reportServerStateFile(root), JSON.stringify({ pid: 999999, host: "::", port: 18788, startedAt }), "utf8");
+    setMeta(openUnifiedDb(root), "report_server_state", JSON.stringify({ pid: 999999, host: "::", port: 18788, startedAt }));
     expect(await readReportServerState(root)).toBeNull();
+    expect(existsSync(reportServerStateFile(root))).toBe(false);
   });
 
   it("clears state for our own pid without signalling this process", async () => {
@@ -372,23 +377,22 @@ describe("report server state safety", () => {
 });
 
 describe("share address configuration", () => {
-  it("persists mode and custom origin in share-config.json and falls back to LAN on a broken file", async () => {
+  it("persists mode and custom origin in SQLite schema_meta and falls back to LAN on invalid data", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-share-config-"));
     directories.push(root);
     expect(await readShareConfig(root)).toEqual({ mode: "lan" });
     expect(await writeShareConfig(root, { mode: "custom", customOrigin: " https://share.example.com " }))
       .toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
     expect(shareConfigFile(root)).toBe(path.join(root, "share-config.json"));
-    expect(JSON.parse(await readFile(shareConfigFile(root), "utf8")))
-      .toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
+    expect(existsSync(shareConfigFile(root))).toBe(false);
     expect(await readShareConfig(root)).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
     expect(await writeShareConfig(root, { mode: "local" })).toEqual({ mode: "local" });
     expect(await readShareConfig(root)).toEqual({ mode: "local" });
     expect(await writeShareConfig(root, { mode: "lan", allowAllInterfaces: true })).toEqual({ mode: "lan", allowAllInterfaces: true });
     expect(await readShareConfig(root)).toEqual({ mode: "lan", allowAllInterfaces: true });
-    await writeFile(shareConfigFile(root), "{broken", "utf8");
+    setMeta(openUnifiedDb(root), "share_config", "{broken");
     expect(await readShareConfig(root)).toEqual({ mode: "lan" });
-    await writeFile(shareConfigFile(root), JSON.stringify({ mode: "custom", customOrigin: "has space" }), "utf8");
+    setMeta(openUnifiedDb(root), "share_config", JSON.stringify({ mode: "custom", customOrigin: "has space" }));
     expect(await readShareConfig(root)).toEqual({ mode: "lan" });
   });
 
@@ -488,37 +492,37 @@ describe("report-server P0 hardening (active non-HTML CSP, DoS caps, exports cac
     }
   });
 
-  it("caches exports.json lookups by file mtimeMs+size and invalidates on update or removal", async () => {
+  it("queries serving published_exports directly from SQLite and reflects updates/deletions immediately", async () => {
     const { root, dir } = await exportFixture();
     const shareId = randomBytes(16).toString("hex");
-    const recordsFile = path.join(root, "exports.json");
     const record = {
       id: "exp-cache-1",
       dir,
       title: "Cached Export",
-      scope: "design",
+      scope: "design" as const,
       createdAt: "2026-01-01T00:00:00.000Z",
       snapshotAt: "2026-01-01T00:00:00.000Z",
       shareId,
       host: "127.0.0.1",
       port: 0,
-      status: "serving",
+      status: "serving" as const,
     };
     clearServingRecordsCache(root);
-    await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    expect(await readServingRecordsCached(root)).toEqual([]);
+    expect(await resolveServingDirCached(root, shareId)).toBeNull();
+
+    await upsertExportRecord(record, { root });
     const first = await readServingRecordsCached(root);
     const second = await readServingRecordsCached(root);
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(1);
     expect(second[0]?.shareId).toBe(shareId);
+    expect(await resolveServingDirCached(root, shareId)).toBe(dir);
 
-    // Updating exports.json invalidates the cache immediately
-    await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, title: "Updated Export Title", status: "stopped" }] }), "utf8");
+    // Updating status to stopped takes effect immediately
+    await updateExportRecord(record.id, { title: "Updated Export Title", status: "stopped" }, { root });
     expect(await readServingRecordsCached(root)).toEqual([]);
-
-    // Removing exports.json clears cache
-    await rm(recordsFile);
-    expect(await readServingRecordsCached(root)).toEqual([]);
+    expect(await resolveServingDirCached(root, shareId)).toBeNull();
   });
 
   it("blocks non-loopback Hub index enumeration by default while allowing loopback index, LAN /s/<shareId>/, and opt-in allowLanIndex", async () => {
@@ -528,15 +532,15 @@ describe("report-server P0 hardening (active non-HTML CSP, DoS caps, exports cac
       id: "exp-lan-1",
       dir,
       title: "机密设计稿标题",
-      scope: "design",
+      scope: "design" as const,
       createdAt: "2026-01-01T00:00:00.000Z",
       snapshotAt: "2026-01-01T00:00:00.000Z",
       shareId,
       host: "127.0.0.1",
       port: 0,
-      status: "serving",
+      status: "serving" as const,
     };
-    await writeFile(path.join(root, "exports.json"), JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    await upsertExportRecord(record, { root });
     await writeShareConfig(root, { mode: "custom", customOrigin: "https://share.lan.example" });
 
     // 1. Non-loopback Host header (e.g. reverse proxy or LAN hostname) is rejected on /, /index.html, /s/, /s/index.html

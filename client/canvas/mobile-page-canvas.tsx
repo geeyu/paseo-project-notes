@@ -5,8 +5,8 @@ import { Image, Pressable, Text, View } from "react-native";
 import type { Comment } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { ImageStage, type ImageStageHandle } from "./image-stage";
-import { PIN_COLORS } from "./mobile-dialogs";
-import { contrast } from "../kit";
+import { pinStatusColor } from "./mobile-dialogs";
+import { contrastForeground, toneColor } from "../kit";
 
 /** How the phone viewer lays out an artboard: at its designed desktop width, or reflowed to the phone. */
 export type ViewMode = "desktop" | "phone";
@@ -54,8 +54,9 @@ export interface PageCanvasProps {
   onRefresh(): void;
   onMessage(message: unknown): void;
   onFrame(handle: HtmlFrameHandle | null): void;
+  theme?: PluginTheme;
   colors: PluginTheme["colors"];
-  size: { meta: number; small: number; body: number; title: number; lg: number };
+  size: { meta: number; small: number; body: number; title: number; lg?: number };
   labels: {
     pageMissing: string;
     retry: string;
@@ -97,10 +98,12 @@ export function PageCanvas({
   onRefresh,
   onMessage,
   onFrame,
+  theme,
   colors,
   size,
   labels,
 }: PageCanvasProps) {
+  const resolvedTheme = theme ?? ({ colors } as PluginTheme);
   const image = artboard.kind === "image" ? artboard.image : null;
   const imageRef = useRef<ImageStageHandle | null>(null);
   const fixed = artboard.height != null;
@@ -119,8 +122,7 @@ export function PageCanvas({
   const stageHeight = phoneFlow ? Math.max(1, viewport.height) : frameHeight;
   // Fitting only ever shrinks, so a page at 100% toggles to it and a page showing it reads as fitted.
   const fitted = fit < 1 && Math.abs(scale - fit) < 0.02;
-  const dark = contrast(colors.surface0, "#ffffff") > contrast(colors.surface0, "#000000");
-  const accentText = contrast(colors.accent, colors.surface0) >= 4.5 ? colors.accent : dark ? "#34D399" : "#047857";
+  const accentText = toneColor(resolvedTheme, "accent", "text");
   const pill = { minHeight: 26, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 13, backgroundColor: colors.surface1 };
   const pillText = { color: colors.foregroundMuted, fontSize: size.meta };
 
@@ -248,6 +250,7 @@ export function PageCanvas({
               // Compensate for the parent scale transform so every 24×24 pin exposes a >= 44px touch target.
               const pinHitSlop = Math.ceil(10 / Math.max(scale, 0.1));
               const box = comment.anchor.rect;
+              const pinBg = pinStatusColor(resolvedTheme, comment.status);
               return (
                 <Pressable
                   key={comment.id}
@@ -264,13 +267,13 @@ export function PageCanvas({
                     borderRadius: dot / 2,
                     alignItems: "center",
                     justifyContent: "center",
-                    backgroundColor: PIN_COLORS[comment.status],
+                    backgroundColor: pinBg,
                     borderWidth: 1.5 / scale,
                     borderColor: colors.surface0,
                     opacity: comment.status === "resolved" ? 0.55 : 1,
                   }}
                 >
-                  <Text style={{ color: "#ffffff", fontSize: 12 / scale, fontWeight: "600" }}>{comment.number}</Text>
+                  <Text style={{ color: contrastForeground(pinBg), fontSize: 12 / scale, fontWeight: "600" }}>{comment.number}</Text>
                 </Pressable>
               );
             })}

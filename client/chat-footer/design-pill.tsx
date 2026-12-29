@@ -1,11 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Platform, Pressable, Text } from "react-native";
+import { Pressable, Text } from "react-native";
 import type { BoardItem } from "../../shared/board";
 import type { ChatNote, DesignStatus } from "../../shared/launch";
 import { t } from "../../shared/text";
 import type { NotesServices } from "../board-controller";
 import { clampedPillLabel, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
+import { isWeb } from "../platform/capabilities";
 
 export type FooterNote = ChatNote & { lastActor?: BoardItem["lastActor"] };
 export type FooterServices = NotesServices & {
@@ -99,7 +100,7 @@ export function DesignPill({ theme, label, compact, variant, onPress }: DesignPi
       >
         <Icon name="Palette" size={iconSize.sm} color={accentMark} />
         <Text
-          numberOfLines={Platform?.OS === "web" ? undefined : 1}
+          numberOfLines={isWeb() ? undefined : 1}
           style={{ ...clampedPillLabel(compact ? 160 : 220), fontSize: fontSize.meta, fontWeight: "500", color: accentText }}
         >
           {label}
@@ -131,7 +132,7 @@ export function DesignPill({ theme, label, compact, variant, onPress }: DesignPi
     >
       <Icon name="Palette" size={iconSize.sm} color={accentMark} />
       <Text
-        numberOfLines={Platform?.OS === "web" ? undefined : 1}
+        numberOfLines={isWeb() ? undefined : 1}
         style={{ ...clampedPillLabel(compact ? 104 : 168), fontSize: fontSize.meta, fontWeight: "600", color: accentText }}
       >
         {label}

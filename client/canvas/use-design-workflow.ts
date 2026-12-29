@@ -1,6 +1,7 @@
 import { copyText } from "@getpaseo/plugin/client/ui";
-import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
+import type { AttachedReportMeta } from "../../shared/canvas/design";
 import { starterDraftPrompt } from "../../shared/canvas/view";
+import { formatWorkflowStatusLabel, type WorkflowPresenterTranslate } from "../../shared/canvas/workflow-presenter";
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
 import { sendAgentQueued, type QueuedAgentHost } from "../design-canvas-api";
 import type { CallRpc } from "./types";
@@ -14,27 +15,10 @@ import {
   syncRevisionToDevRpc,
 } from "./workflow-actions";
 
-export type WorkflowTranslate = (key: string, values?: Record<string, string | number>) => string;
+export type WorkflowTranslate = WorkflowPresenterTranslate;
 
 export type PaseoAgentSender = QueuedAgentHost;
-export { sendAgentQueued };
-
-/** Shared status pill text for both desktop and mobile canvas workbenches. */
-export function formatWorkflowStatusLabel(
-  workflow: DesignWorkflowFile | null | undefined,
-  isReadOnly: boolean,
-  t: WorkflowTranslate,
-): string | null {
-  const activeBaseline = workflow?.activeBaseline ?? null;
-  if (isReadOnly) return activeBaseline ? `${t("statusArchived")} · ${activeBaseline}` : t("statusArchived");
-  if (!workflow) return null;
-  if (workflow.state === "drafting") return t("statusDraft");
-  if (workflow.state === "in_review") return t("statusInReview");
-  if (workflow.state === "revising") return t("statusRevising", { version: workflow.workingVersion });
-  if (workflow.state === "delivered") return t("statusDelivered", { version: activeBaseline ?? workflow.workingVersion });
-  if (workflow.state === "implementing") return t("statusImplementing", { version: activeBaseline ?? workflow.workingVersion });
-  return t("statusApproved", { version: activeBaseline ?? workflow.workingVersion });
-}
+export { formatWorkflowStatusLabel, sendAgentQueued };
 
 /** Splits a leading two-digit chapter index (e.g. `01 业务流程图`) so sidebar numbers align cleanly in a tabular column. */
 export function splitChapterNumber(title: string): { num: string | null; label: string } {
