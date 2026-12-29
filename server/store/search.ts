@@ -140,14 +140,35 @@ export function querySearchItems(
     return { matches: [], allActive: [] };
   }
 
-  const lookup = db.prepare(`SELECT item_json FROM items WHERE project_id = ? AND item_id = ? AND deleted_at IS NULL${kindClause}`);
-  const matches: Array<{ item: BoardItem; rank: number }> = [];
-  for (const [key, rank] of intersection) {
+  const idsByProject = new Map<string, string[]>();
+  for (const key of intersection.keys()) {
     const sep = key.indexOf("\0");
     const projectId = key.slice(0, sep);
     const itemId = key.slice(sep + 1);
-    const row = lookup.get(projectId, itemId) as { item_json: string } | undefined;
-    if (row) matches.push({ item: parseItem(row.item_json), rank });
+    let list = idsByProject.get(projectId);
+    if (!list) {
+      list = [];
+      idsByProject.set(projectId, list);
+    }
+    list.push(itemId);
+  }
+
+  const matches: Array<{ item: BoardItem; rank: number }> = [];
+  const CHUNK_SIZE = 400;
+  for (const [projectId, itemIds] of idsByProject) {
+    for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
+      const chunk = itemIds.slice(i, i + CHUNK_SIZE);
+      const inPlaceholders = chunk.map(() => "?").join(", ");
+      const rows = db
+        .prepare(
+          `SELECT item_id, item_json FROM items WHERE project_id = ? AND item_id IN (${inPlaceholders}) AND deleted_at IS NULL${kindClause}`,
+        )
+        .all(projectId, ...chunk) as Array<{ item_id: string; item_json: string }>;
+      for (const row of rows) {
+        const rank = intersection.get(`${projectId}\0${row.item_id}`);
+        if (rank !== undefined) matches.push({ item: parseItem(row.item_json), rank });
+      }
+    }
   }
   return { matches, allActive: null };
 }

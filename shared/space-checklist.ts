@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { spaceInboxSnapshotSchema } from "./space-checklist-schema";
+import { spaceInboxSnapshotSchema, spaceTotalsSchema } from "./space-checklist-schema";
 
 export * from "./space-checklist-schema";
 
@@ -49,8 +49,16 @@ export const spaceInboxRpc = defineRpc({
   input: z.object({
     poolId: z.string().max(512).nullable().optional(),
     workspaceId: z.string().max(512).optional(),
+    /** When false, omits task body text (`""`); otherwise truncates body to UI display cap (1,200 chars). */
+    includeBody: z.boolean().optional(),
   }),
   output: spaceInboxSnapshotSchema,
+});
+
+export const spaceTotalsRpc = defineRpc({
+  name: "project-notes.space-totals",
+  input: z.object({}),
+  output: spaceTotalsSchema,
 });
 
 export const spaceDismissNeedsYouRpc = defineRpc({

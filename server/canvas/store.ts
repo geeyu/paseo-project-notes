@@ -39,6 +39,7 @@ import {
   listRevisionSnapshots,
   type CaptureRevisionInput,
 } from "../design-library";
+import { createInlineAssetMemo } from "./inline";
 import { parseMarkdown } from "./markdown";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { readTweakValuesFromDir } from "./page-ops";
@@ -508,14 +509,23 @@ export async function designVersion(root: string, slug: string, designKey?: stri
   return designVersionFromDir(designDir(root, slug, designKey, env));
 }
 
-export async function listVersion(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string> {
-  const slugs = await listSlugs(root, designKey, env);
+async function listVersionForSlugs(
+  root: string,
+  slugs: readonly string[],
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<string> {
   const limit = pLimit(12);
   const keys = await Promise.all(
     slugs.map((slug) => limit(() => statKey(path.join(designDir(root, slug, designKey, env), MANIFEST_FILE)))),
   );
   keys.push(await statKey(path.join(designRoot(root, designKey, env), CANVAS_FILE)));
   return hash(keys);
+}
+
+export async function listVersion(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string> {
+  const slugs = await listSlugs(root, designKey, env);
+  return listVersionForSlugs(root, slugs, designKey, env);
 }
 
 /** Changes when any file of any design in these workspaces changes, or one starts using the canvas. */
@@ -525,11 +535,14 @@ export async function workspacesVersion(roots: readonly string[], designKey?: st
   const keys = await Promise.all(
     roots.map((root) => rootLimit(async () => {
       const slugs = await listSlugs(root, designKey, env);
-      const designs = await Promise.all(
-        slugs.map((slug) => designLimit(async () => `${slug}:${await designVersion(root, slug, designKey, env)}`)),
-      );
+      const [designs, version] = await Promise.all([
+        Promise.all(
+          slugs.map((slug) => designLimit(async () => `${slug}:${await designVersion(root, slug, designKey, env)}`)),
+        ),
+        listVersionForSlugs(root, slugs, designKey, env),
+      ]);
       designs.sort();
-      return `${root}\n${await listVersion(root, designKey, env)}\n${designs.join("\n")}`;
+      return `${root}\n${version}\n${designs.join("\n")}`;
     })),
   );
   keys.sort();
@@ -591,8 +604,9 @@ export async function viewDesignFromDir(dir: string, slug: string, directory: st
     };
   }
   const artboardLimit = pLimit(8);
+  const assetMemo = createInlineAssetMemo();
   const artboards = await Promise.all(
-    read.manifest.artboards.map((artboard) => artboardLimit(() => renderArtboardFromDir(dir, artboard))),
+    read.manifest.artboards.map((artboard) => artboardLimit(() => renderArtboardFromDir(dir, artboard, { assetMemo }))),
   );
   const tweakValues = prune(
     read.manifest.tweaks ?? [],

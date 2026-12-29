@@ -30,6 +30,7 @@ import {
   designLibraryRoot,
   fingerprintCache,
   isSafeRelative,
+  listCachedDesignRootKeysForRoot,
   readJsonCached,
   REPORT_LIBRARY_KEY,
   SEGMENT,
@@ -204,6 +205,9 @@ function parseCommentsCached(raw: unknown): { openComments: number; comments: Re
       });
     });
   }
+  if (!strict.success && loose.success) {
+    openComments = comments.filter(comment => comment.status !== "resolved").length;
+  }
   const result = strict.success || loose.success ? { openComments, comments } : null;
   parsedCommentsCache.set(raw, result);
   return result;
@@ -335,19 +339,15 @@ export async function readDesignLibraryEntry(root: string, key: string, slug: st
 
 /** Every design folder currently in `root`, newest updated first. */
 export async function listDesignsForRoot(root: string): Promise<DesignLibraryEntry[]> {
-  const rootEntries = await readdir(root, { withFileTypes: true }).catch(error => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  });
-  const keyNames = rootEntries
-    .filter(entry => entry.isDirectory() && !entry.name.startsWith("."))
-    .map(entry => entry.name);
+  const keyNames = [...(await listCachedDesignRootKeysForRoot(root))];
+  if (keyNames.length === 0) return [];
   return listDesignsForKeysInRoot(root, keyNames);
 }
 
 /** Only the named key folders under `root`, used by status polling to avoid walking the whole library. */
 export async function listDesignsForKeysInRoot(root: string, keys: readonly string[]): Promise<DesignLibraryEntry[]> {
   const validKeys = [...new Set(keys)].filter(key => SEGMENT.test(key) && key !== "." && key !== "..");
+  if (validKeys.length === 0) return [];
   const keyLimit = pLimit(8);
   const entryLimit = pLimit(12);
   const nested = await Promise.all(validKeys.map(key => keyLimit(async () => {
@@ -357,6 +357,103 @@ export async function listDesignsForKeysInRoot(root: string, keys: readonly stri
     return Promise.all(slugs.map(slugEntry => entryLimit(() => readDesignLibraryEntry(root, key, slugEntry.name))));
   })));
   return sortEntries(nested.flat());
+}
+
+export interface DesignLibraryBundle {
+  entry: DesignLibraryEntry;
+  manifest: DesignManifestData | null;
+  state: DesignStateSnapshot;
+}
+
+/** Reads entry metadata, full manifest, and workflow/reports/open-comment state in one pass without duplicate stat() calls. */
+export async function readDesignLibraryBundle(
+  root: string,
+  key: string,
+  slug: string,
+): Promise<{ bundle: DesignLibraryBundle; updatedNs: bigint }> {
+  const absolute = path.join(root, key, slug);
+  const [manifestFile, workflowFile, reportsFile, commentsFile] = await Promise.all([
+    readJsonCached(path.join(absolute, "design.json")),
+    readJsonCached(path.join(absolute, "workflow.json")),
+    readJsonCached(path.join(absolute, "reports.json")),
+    readJsonCached(path.join(absolute, "comments.json")),
+  ]);
+  const manifest = manifestFile ? parseManifestCached(manifestFile.value) : null;
+  const fallbackManifest = manifest ? null : (manifestFile ? parseManifestArtboards(manifestFile.value) : null);
+  const title = manifest?.title || fallbackManifest?.title || slug;
+  const parsedWorkflow = workflowFile ? parseWorkflowCached(workflowFile.value) : null;
+  let lastCommit: string | null = null;
+  let baselineUpdatedAt: string | null = null;
+  if (parsedWorkflow) {
+    const baseline = parsedWorkflow.baselines.find(candidate => candidate.version === parsedWorkflow.activeBaseline)
+      ?? parsedWorkflow.baselines.at(-1);
+    if (baseline) {
+      lastCommit = baseline.commit;
+      baselineUpdatedAt = baseline.approvedAt ?? null;
+    }
+  }
+  const cachedFingerprint = fingerprintCache.get(absolute);
+  if (!lastCommit && cachedFingerprint) lastCommit = cachedFingerprint.commit;
+  const timesNs = [manifestFile?.mtimeNs, workflowFile?.mtimeNs, reportsFile?.mtimeNs]
+    .filter((value): value is bigint => typeof value === "bigint" && value > 0n);
+  const updatedNs = timesNs.length ? timesNs.reduce((max, value) => (value > max ? value : max), 0n) : 0n;
+  const updatedAt = updatedNs > 0n
+    ? new Date(Number(updatedNs / 1_000_000n)).toISOString()
+    : baselineUpdatedAt ?? cachedFingerprint?.updatedAt ?? null;
+  const workflow = parsedWorkflow ?? defaultWorkflow();
+  const reports = (reportsFile ? parseReportsCached(reportsFile.value) : null) ?? [];
+  const parsedComments = commentsFile ? parseCommentsCached(commentsFile.value) : null;
+  return {
+    updatedNs,
+    bundle: {
+      entry: {
+        key,
+        slug,
+        title,
+        dir: `${key}/${slug}`,
+        lastCommit: lastCommit || null,
+        lastCommitAt: updatedAt,
+        updatedAt,
+      },
+      manifest,
+      state: {
+        workflow,
+        reports,
+        openComments: parsedComments?.openComments ?? 0,
+      },
+    },
+  };
+}
+
+/** Lists designs for specific keys along with cached manifest & state in a single disk pass (newest first). */
+export async function listDesignsWithMetaForKeysInRoot(
+  root: string,
+  keys: readonly string[],
+): Promise<DesignLibraryBundle[]> {
+  const existingKeys = await listCachedDesignRootKeysForRoot(root);
+  const validKeys = [...new Set(keys)].filter(
+    key => SEGMENT.test(key) && key !== "." && key !== ".." && existingKeys.has(key),
+  );
+  if (validKeys.length === 0) return [];
+  const keyLimit = pLimit(8);
+  const entryLimit = pLimit(12);
+  const nested = await Promise.all(validKeys.map(key => keyLimit(async () => {
+    const keyPath = path.join(root, key);
+    const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
+    const slugs = slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."));
+    return Promise.all(slugs.map(slugEntry => entryLimit(() => readDesignLibraryBundle(root, key, slugEntry.name))));
+  })));
+  return nested
+    .flat()
+    .sort((a, b) => (a.updatedNs < b.updatedNs ? 1 : a.updatedNs > b.updatedNs ? -1 : 0) || a.bundle.entry.dir.localeCompare(b.bundle.entry.dir))
+    .map(item => item.bundle);
+}
+
+/** Lists every design under `root` along with cached manifest & state in a single disk pass (newest first). */
+export async function listDesignsWithMetaForRoot(root: string): Promise<DesignLibraryBundle[]> {
+  const existingKeys = await listCachedDesignRootKeysForRoot(root);
+  if (existingKeys.size === 0) return [];
+  return listDesignsWithMetaForKeysInRoot(root, [...existingKeys]);
 }
 
 export interface DesignStateSnapshot {

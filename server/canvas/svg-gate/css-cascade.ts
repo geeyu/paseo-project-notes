@@ -258,11 +258,74 @@ export function extractCssRules(
   return { rules, vars };
 }
 
+const EMPTY_CLASS_SET: ReadonlySet<string> = new Set<string>();
+const elementClassSetCache = new WeakMap<HtmlElement, ReadonlySet<string>>();
+
+/** Returns a precomputed, WeakMap-cached class token set per SVG/HTML element (eliminates repeated regex splits). */
+function getElementClassSet(element: HtmlElement, attrs: ReadonlyMap<string, string>): ReadonlySet<string> {
+  let cached = elementClassSetCache.get(element);
+  if (cached !== undefined) return cached;
+  const raw = attrs.get("class");
+  if (!raw || !raw.trim()) {
+    cached = EMPTY_CLASS_SET;
+  } else {
+    const set = new Set<string>();
+    for (const token of raw.trim().split(/\s+/)) {
+      if (token) set.add(token);
+    }
+    cached = set;
+  }
+  elementClassSetCache.set(element, cached);
+  return cached;
+}
+
+interface RuleBucketIndex {
+  byId: Map<string, ParsedSelectorChain[]>;
+  byClass: Map<string, ParsedSelectorChain[]>;
+  byTag: Map<string, ParsedSelectorChain[]>;
+  universal: ParsedSelectorChain[];
+}
+
+const ruleBucketCache = new WeakMap<readonly ParsedSelectorChain[], RuleBucketIndex>();
+
+function getRuleBuckets(rules: readonly ParsedSelectorChain[]): RuleBucketIndex {
+  let cached = ruleBucketCache.get(rules);
+  if (cached) return cached;
+  const byId = new Map<string, ParsedSelectorChain[]>();
+  const byClass = new Map<string, ParsedSelectorChain[]>();
+  const byTag = new Map<string, ParsedSelectorChain[]>();
+  const universal: ParsedSelectorChain[] = [];
+  for (const rule of rules) {
+    const subject = rule.parts[rule.parts.length - 1];
+    if (!subject) continue;
+    if (subject.id) {
+      let list = byId.get(subject.id);
+      if (!list) { list = []; byId.set(subject.id, list); }
+      list.push(rule);
+    } else if (subject.classes.length > 0) {
+      const key = subject.classes[0]!;
+      let list = byClass.get(key);
+      if (!list) { list = []; byClass.set(key, list); }
+      list.push(rule);
+    } else if (subject.tag) {
+      let list = byTag.get(subject.tag);
+      if (!list) { list = []; byTag.set(subject.tag, list); }
+      list.push(rule);
+    } else {
+      universal.push(rule);
+    }
+  }
+  cached = { byId, byClass, byTag, universal };
+  ruleBucketCache.set(rules, cached);
+  return cached;
+}
+
 function matchesPart(element: HtmlElement, attrs: ReadonlyMap<string, string>, part: ParsedSelectorPart): boolean {
   if (part.tag && element.tagName.toLowerCase() !== part.tag) return false;
   if (part.id && attrs.get("id") !== part.id) return false;
   if (part.classes.length > 0) {
-    const classSet = new Set((attrs.get("class") ?? "").split(/\s+/).filter(Boolean));
+    const classSet = getElementClassSet(element, attrs);
+    if (classSet.size === 0) return false;
     for (const cls of part.classes) {
       if (!classSet.has(cls)) return false;
     }
@@ -446,8 +509,37 @@ export function computeStyle(
   }
 
   const matched: ParsedSelectorChain[] = [];
-  for (const rule of rules) {
-    if (matchesChain(rule, stack)) matched.push(rule);
+  if (rules.length > 0 && stack.length > 0) {
+    const buckets = getRuleBuckets(rules);
+    const subject = stack[stack.length - 1]!;
+    const subjectId = subject.attrs.get("id");
+    if (subjectId) {
+      const idRules = buckets.byId.get(subjectId);
+      if (idRules) {
+        for (const rule of idRules) {
+          if (matchesChain(rule, stack)) matched.push(rule);
+        }
+      }
+    }
+    const classSet = getElementClassSet(subject.element, subject.attrs);
+    if (classSet.size > 0 && buckets.byClass.size > 0) {
+      for (const cls of classSet) {
+        const clsRules = buckets.byClass.get(cls);
+        if (!clsRules) continue;
+        for (const rule of clsRules) {
+          if (matchesChain(rule, stack)) matched.push(rule);
+        }
+      }
+    }
+    const tagRules = buckets.byTag.get(subject.element.tagName.toLowerCase());
+    if (tagRules) {
+      for (const rule of tagRules) {
+        if (matchesChain(rule, stack)) matched.push(rule);
+      }
+    }
+    for (const rule of buckets.universal) {
+      if (matchesChain(rule, stack)) matched.push(rule);
+    }
   }
   matched.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
   for (const rule of matched) {

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import pLimit from "p-limit";
 import {
@@ -8,6 +10,7 @@ import {
   readHistoryRpc,
   readMediaRpc,
   readTaskContextRpc,
+  searchItemsRpc,
   uploadMediaPathRpc,
   uploadMediaRpc,
   writeBoardRpc,
@@ -52,12 +55,12 @@ import { boardProjects } from "../dashboard";
 import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "../design-library";
 import { resolveTaskDevAgentIds } from "../dev-agents";
 import { probeProject } from "../enhance";
-import { readFilePreview } from "../files";
+import { isSameOrInside, readFilePreview } from "../files";
 import { loadLaunchOptions } from "../launch";
 import { readMediaList, saveMedia, saveMediaFromPath } from "../media";
 import { isSubagentLike, isWorkspaceArchived } from "../paseo-host-gateway";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
-import { defaultStorageRoot } from "../store";
+import { defaultStorageRoot, pluginDataRoot } from "../store";
 import { applyTaxonomyOperation } from "../taxonomy";
 import { syncWorkspaceMetadataSafe } from "../workspace-sync";
 import type { PluginContainer } from "./container";
@@ -105,9 +108,10 @@ export function registerBoardRpcs(container: PluginContainer): void {
   const emitBoardState = (
     targets: string | readonly string[],
     kind: "board" | "launch" | "link",
+    meta?: { originRequestId?: string; totals?: Record<string, number> },
   ): void => {
     const workspaceIds = Array.isArray(targets) ? [...targets] : [targets];
-    stateBus.emit(workspaceIds, kind);
+    stateBus.emit(workspaceIds, kind, meta);
   };
 
   handle(promptsReadRpc, input => promptStore.read({ includeDeleted: input.includeDeleted }));
@@ -321,14 +325,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
   handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
   handle(readFileRpc, async ({ path: file, projectId }, { paseo }) => {
-    const [listed, boards] = await Promise.all([projects.list(paseo).catch(() => []), store.readAll().catch(() => [])]);
-    const explicit = new Set<string>();
-    for (const board of boards) {
-      for (const item of board.items) {
-        if (item.deletedAt !== null) continue;
-        for (const reference of fileReferences(item.body)) explicit.add(reference.path);
-      }
-    }
+    const listed = await projects.list(paseo).catch(() => []);
     const trimmed = file.trim();
     const isRelative =
       trimmed !== "~"
@@ -338,13 +335,106 @@ export function registerBoardRpcs(container: PluginContainer): void {
     const baseDir = isRelative && projectId
       ? listed.find(project => project.projectId === projectId)?.projectRootPath
       : undefined;
+    const allowedRoots = listed.map(project => project.projectRootPath);
+
+    // Fast path: when target path (and its realpath) already resides inside a bound project root or plugin data dir,
+    // skip scanning all boards for explicit note file references.
+    const candidatePath = isRelative && baseDir
+      ? path.resolve(baseDir, trimmed)
+      : trimmed.startsWith("~/")
+        ? path.join(homedir(), trimmed.slice(2))
+        : path.resolve(trimmed);
+    const realCandidate = await realpath(candidatePath).catch(() => candidatePath);
+    const rootCandidates = [pluginDataRoot(), ...(baseDir ? [baseDir] : []), ...allowedRoots];
+    const resolvedRoots = await Promise.all(
+      rootCandidates.map(root => realpath(root).catch(() => path.resolve(root))),
+    );
+    const insideAllowedRoot = resolvedRoots.some(root => isSameOrInside(realCandidate, root));
+
+    let explicit: Set<string> | undefined;
+    if (!insideAllowedRoot) {
+      explicit = new Set<string>();
+      const baseName = path.basename(candidatePath);
+      let matchedViaSearch = false;
+      if (baseName.length >= 3) {
+        const scope = await store.prepareSearchScope(INBOX_PROJECT_ID, false).catch(() => null);
+        if (scope && scope.eligibleProjectIds.length > 0) {
+          const searchRes = await store
+            .searchItems({
+              query: baseName,
+              eligibleProjectIds: scope.eligibleProjectIds,
+              promptsOnly: false,
+              projectNames: new Map(),
+              fallbackProjectName: "",
+            })
+            .catch(() => null);
+          if (searchRes) {
+            for (const entry of searchRes.matches) {
+              if (entry.item.deletedAt !== null) continue;
+              for (const reference of fileReferences(entry.item.body)) {
+                explicit.add(reference.path);
+                const refAbs = reference.path.startsWith("~/")
+                  ? path.join(homedir(), reference.path.slice(2))
+                  : path.resolve(reference.path);
+                if (refAbs === candidatePath || refAbs === realCandidate) matchedViaSearch = true;
+              }
+            }
+          }
+        }
+      }
+      if (!matchedViaSearch) {
+        const boards = await store.readAll().catch(() => []);
+        for (const board of boards) {
+          for (const item of board.items) {
+            if (item.deletedAt !== null) continue;
+            for (const reference of fileReferences(item.body)) explicit.add(reference.path);
+          }
+        }
+      }
+    }
+
     return readFilePreview(file, {
-      allowedRoots: listed.map(project => project.projectRootPath),
-      explicitPaths: explicit,
+      allowedRoots,
+      ...(explicit ? { explicitPaths: explicit } : {}),
       ...(baseDir ? { baseDir } : {}),
     });
   });
-  handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));
+  handle(readDashboardRpc, (input, { paseo }) =>
+    dashboard.read(paseo, input.revision, input.refreshProjectIds, {
+      projection: input.projection,
+      includeTrash: input.includeTrash,
+    }),
+  );
+  handle(searchItemsRpc, async (input, { paseo }) => {
+    const scope = await store.prepareSearchScope(INBOX_PROJECT_ID, false);
+    const eligibleProjectIds = input.projectId
+      ? scope.eligibleProjectIds.filter(id => id === input.projectId)
+      : scope.eligibleProjectIds;
+    if (eligibleProjectIds.length === 0) return { ids: [] };
+    const listed = await projects.listStaleWhileRevalidate(paseo).catch(() => []);
+    const projectNames = new Map<string, string>(listed.map(p => [p.projectId, p.projectDisplayName]));
+    projectNames.set(INBOX_PROJECT_ID, t("serverStore.inbox"));
+    const { matches } = await store.searchItems({
+      query: input.query,
+      eligibleProjectIds,
+      promptsOnly: false,
+      projectNames,
+      fallbackProjectName: t("serverStore.removedProject"),
+    });
+    const limit = input.limit ?? 100;
+    const sorted = matches
+      .filter(entry => entry.item.kind !== "prompt")
+      .sort((a, b) => a.rank - b.rank || b.item.updatedAt.localeCompare(a.item.updatedAt));
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const entry of sorted) {
+      if (seen.has(entry.item.id)) continue;
+      seen.add(entry.item.id);
+      ids.push(entry.item.id);
+      if (ids.length >= limit) break;
+    }
+    return { ids };
+  });
 
   handle(readTaskContextRpc, async ({ itemId }, { paseo }) => {
     const trimmedId = itemId.trim();
@@ -556,15 +646,23 @@ export function registerBoardRpcs(container: PluginContainer): void {
 
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
   handle(writeBoardRpc, async (input, { paseo }) => {
-    const before = await store.read(input.projectId);
+    const targetId = "id" in input.operation ? input.operation.id : null;
+    const needsBeforeDiff =
+      targetId !== null
+      && input.operation.type !== "purge"
+      && input.operation.type !== "repairHistory";
+    const previous = needsBeforeDiff
+      ? (await store.getItem(targetId).catch(() => null))?.item ?? null
+      : null;
     // Derive user-locked fields, default lastActor="user", and clear stale lastAutoTransition inside BoardStore
     // AFTER receipt replay checks so idempotent retries never fail with requestReused.
+    const compactRequested = input.compactResponse === true;
     const result = await store.write(input, {
       deriveUserLocks: true,
       clearAutoTransitionOnStatus: true,
+      compact: compactRequested,
     });
-    const previous = before.items.find(item => item.id === result.itemId);
-    const current = result.board.items.find(item => item.id === result.itemId);
+    const current = result.item ?? result.board.items.find(item => item.id === result.itemId) ?? null;
     if (!result.replayed && current && previous && current.kind === "task") {
       if ((previous.poolId ?? null) !== (current.poolId ?? null)) {
         await syncSingleTaskDesignsToPool(links, current.id, current.poolId ?? null).catch(() => undefined);
@@ -586,7 +684,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
     const affected = new Set<string>(["*"]);
     for (const wsId of linkIdx?.spacesByTask.get(result.itemId) ?? []) affected.add(wsId);
     for (const r of launchRes.records) if (r.workspaceId) affected.add(r.workspaceId);
-    emitBoardState([...affected], "board");
+    emitBoardState([...affected], "board", { originRequestId: input.requestId });
     for (const wsId of affected) syncSpaceTaskStats(paseo, wsId);
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (!result.replayed && current && input.operation.type === "create" && input.operation.organize) {
@@ -597,7 +695,10 @@ export function registerBoardRpcs(container: PluginContainer): void {
         scope,
         paseo,
         analyze: async () => {
-          const library = await taxonomy.read(() => legacyPools(paseo));
+          const [library, boardSnapshot] = await Promise.all([
+            taxonomy.read(() => legacyPools(paseo)),
+            store.read(input.projectId).catch(() => ({ items: [] as BoardItem[] })),
+          ]);
           return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze({
             projectId: input.projectId,
             itemId: current.id,
@@ -605,11 +706,28 @@ export function registerBoardRpcs(container: PluginContainer): void {
             title: current.title,
             kind: current.kind,
             pools: library.pools.map(({ id, name }) => ({ id, name })),
-            knownTags: [...new Set(before.items.flatMap(item => item.tags ?? []))],
+            knownTags: [...new Set(boardSnapshot.items.flatMap(item => item.tags ?? []))],
           });
         },
       });
     }
-    return result;
+    if (compactRequested) {
+      const dashboardRevision = await dashboard.currentRevision(paseo).catch(() => undefined);
+      return {
+        compact: true,
+        board: {
+          projectId: input.projectId,
+          revision: result.board.revision,
+          items: current ? [current] : [],
+        },
+        item: current,
+        ...(input.operation.type === "purge" ? { deletedItemId: result.itemId } : {}),
+        itemId: result.itemId,
+        replayed: result.replayed,
+        boardRevision: result.board.revision,
+        ...(dashboardRevision ? { dashboardRevision } : {}),
+      };
+    }
+    return { board: result.board, itemId: result.itemId, replayed: result.replayed };
   });
 }

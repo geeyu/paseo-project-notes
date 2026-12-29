@@ -409,9 +409,9 @@ export async function buildUnifiedLedgerProjection(
   links: LinkStore,
   resolveStage: (record: LaunchRecord) => LaunchJournalStage,
 ): Promise<{ revision: string; records: LaunchRecord[] }> {
-  const [scanned, spaceTaskEdges] = await Promise.all([
+  const [scanned, linkIndex] = await Promise.all([
     scanRecords(),
-    links.list({ relation: "space_task" }).catch(() => []),
+    links.snapshotIndex().catch(() => null),
   ]);
   const journalRecords = scanned.map(record => ({ ...record, stage: resolveStage(record) }));
   const coveredPairs = new Set<string>();
@@ -419,24 +419,47 @@ export async function buildUnifiedLedgerProjection(
     if (record.workspaceId && record.itemId) coveredPairs.add(`${record.workspaceId}\0${record.itemId}`);
   }
   const synthetic: LaunchRecord[] = [];
-  for (const edge of spaceTaskEdges) {
-    const workspaceId = edge.fromId;
-    const taskId = edge.toId;
-    if (!workspaceId || !taskId) continue;
-    const pairKey = `${workspaceId}\0${taskId}`;
-    if (coveredPairs.has(pairKey)) continue;
-    coveredPairs.add(pairKey);
-    synthetic.push({
-      launchId: syntheticLinkLaunchId(workspaceId, taskId),
-      itemId: taskId,
-      stage: "started",
-      workspaceId,
-      agentId: null,
-      error: null,
-      at: edge.createdAt,
-      archivedAt: null,
-      bound: true,
-    });
+  const spaceTaskEdges = linkIndex?.edgesByRelation?.get("space_task");
+  if (spaceTaskEdges) {
+    for (const edge of spaceTaskEdges) {
+      const workspaceId = edge.fromId;
+      const taskId = edge.toId;
+      if (!workspaceId || !taskId) continue;
+      const pairKey = `${workspaceId}\0${taskId}`;
+      if (coveredPairs.has(pairKey)) continue;
+      coveredPairs.add(pairKey);
+      synthetic.push({
+        launchId: syntheticLinkLaunchId(workspaceId, taskId),
+        itemId: taskId,
+        stage: "started",
+        workspaceId,
+        agentId: null,
+        error: null,
+        at: edge.createdAt,
+        archivedAt: null,
+        bound: true,
+      });
+    }
+  } else if (linkIndex) {
+    for (const [workspaceId, taskIds] of linkIndex.tasksBySpace.entries()) {
+      for (const taskId of taskIds) {
+        if (!workspaceId || !taskId) continue;
+        const pairKey = `${workspaceId}\0${taskId}`;
+        if (coveredPairs.has(pairKey)) continue;
+        coveredPairs.add(pairKey);
+        synthetic.push({
+          launchId: syntheticLinkLaunchId(workspaceId, taskId),
+          itemId: taskId,
+          stage: "started",
+          workspaceId,
+          agentId: null,
+          error: null,
+          at: "",
+          archivedAt: null,
+          bound: true,
+        });
+      }
+    }
   }
   const records = synthetic.length > 0
     ? [...journalRecords, ...synthetic].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId))

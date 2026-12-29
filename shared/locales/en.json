@@ -540,7 +540,8 @@
     "uncertainHint": "Retrying reuses any created page and will not open another; abandoning closes this record.",
     "openSpace": "Open session",
     "design": "Design",
-    "designMultiple": "Designs · {{count}}"
+    "designMultiple": "Designs · {{count}}",
+    "expandAllHistory": "Show all {{count}}"
   },
   "launchUi": {
     "requestFailed": "The request did not complete. Try again.",
@@ -1327,7 +1328,8 @@
     "reviewDesign": "Review and confirm design",
     "viewRevision": "Review and confirm revision",
     "syncDev": "Sync changes to development",
-    "developFromDesign": "Start development from design"
+    "developFromDesign": "Start development from design",
+    "expandAllSubtasks": "Show all {{count}}"
   },
   "spacePanelUi": {
     "roleDesign": "Design",

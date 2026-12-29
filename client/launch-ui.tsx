@@ -12,7 +12,7 @@ import { resolveSpaceDisplayTitle, sanitizeDisplayTitle } from "../shared/displa
 import { stageKind, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
-import { Badge, Banner, Button, NO_WRAP_LABEL, SearchField, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, type Tone } from "./kit";
+import { Badge, Banner, Button, NO_WRAP_LABEL, SearchField, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, useSurfaceVisible, type Tone } from "./kit";
 import { LIVE_PHASES, PHASE_TONES, byRecent, launchEntries, launchPending, lastActivity, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { Breathe, Ping } from "./motion";
 import { queryKeys } from "./queries/keys";
@@ -65,10 +65,11 @@ function subscribeMinute(listener: () => void) {
   return () => { tickers.delete(listener); if (!tickers.size && timer) { clearInterval(timer); timer = undefined; } };
 }
 const idle = () => () => undefined;
-/** Re-renders once a minute while `active` and the app is in front, so "3 minutes ago" stays true. */
+/** Re-renders once a minute while `active`, the app is in front, and the surface is visible, so "3 minutes ago" stays true. */
 function useMinute(active: boolean) {
   const foreground = useForeground();
-  useSyncExternalStore(active && foreground ? subscribeMinute : idle, () => minute, () => minute);
+  const visible = useSurfaceVisible();
+  useSyncExternalStore(active && foreground && visible ? subscribeMinute : idle, () => minute, () => minute);
 }
 
 /** What of the directory one note's launches depend on: a card re-renders only when this changes. */
@@ -153,11 +154,18 @@ export function PhaseDot({ theme, phase, size = 8 }: { theme: PluginTheme; phase
   </View>;
 }
 
+type WorkspaceBinderProps = { theme: PluginTheme; hostId: string; item: { id: string; projectId: string } | null; open: boolean; compact?: boolean; onOpenChange: (open: boolean) => void };
+
 /**
  * Links a workspace that already exists to this note. The list comes from Paseo's own workspaces; a workspace already
  * linked elsewhere is refused by the server, so picking one cannot steal another note's session.
  */
-export function WorkspaceBinder({ theme, hostId, item, open, compact = false, onOpenChange }: { theme: PluginTheme; hostId: string; item: { id: string; projectId: string } | null; open: boolean; compact?: boolean; onOpenChange: (open: boolean) => void }) {
+export function WorkspaceBinder(props: WorkspaceBinderProps) {
+  if (!props.open) return null;
+  return <WorkspaceBinderContent {...props} />;
+}
+
+function WorkspaceBinderContent({ theme, hostId, item, open, compact = false, onOpenChange }: WorkspaceBinderProps) {
   const list = useRpc(bindableWorkspacesRpc), bind = useRpc(bindWorkspaceRpc), queryClient = useQueryClient();
   const [search, setSearch] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -253,19 +261,14 @@ export function useVisibleLaunchChip(
   return primary;
 }
 
-/**
- * The task card's line for what its launches are doing: a colored dot and the most urgent state (blue running, amber
- * needs you, green done unread, red failed, grey idle or ended), how many more, sub-agents, last activity. Pressing it
- * opens that agent. Nothing shows for a note that never launched.
- */
-export function LaunchChip({ theme, links, itemId, itemStatus, hasDesign = false }: {
-  theme: PluginTheme; links: LaunchLinks; itemId: string; itemStatus?: TaskStatus; hasDesign?: boolean;
+/** Pure presentational launch chip; callers that already computed `primary` via `useVisibleLaunchChip` avoid a second directory subscription. */
+export function LaunchChipView({ theme, primary, open }: {
+  theme: PluginTheme; primary: LaunchEntry | null; open?: (agentId: string) => void;
 }) {
-  const primary = useVisibleLaunchChip(links, itemId, itemStatus, hasDesign);
   if (!primary) return null;
   const tone = PHASE_TONES[primary.phase], muted = theme.colors.foregroundMuted;
   const label = phaseLabel(primary.phase);
-  const openable = !!(primary.agentId && links.open && primary.phase !== "ended");
+  const openable = !!(primary.agentId && open && primary.phase !== "ended");
   const quietEnded = primary.phase === "ended";
   const body = <>
     <PhaseDot theme={theme} phase={primary.phase} />
@@ -281,9 +284,23 @@ export function LaunchChip({ theme, links, itemId, itemStatus, hasDesign = false
     ...(quietEnded ? { opacity: 0.72 } : {}),
   };
   if (!openable) return <View accessible accessibilityLabel={t("launchStatus.chipLabel", { status: label })} style={frame}>{body}</View>;
-  return <Pressable accessibilityRole="button" accessibilityLabel={t("launchStatus.openAgent", { status: label })} hitSlop={{ top: 6, bottom: 6 }} onPress={() => links.open!(primary.agentId!)}
+  return <Pressable accessibilityRole="button" accessibilityLabel={t("launchStatus.openAgent", { status: label })} hitSlop={{ top: 6, bottom: 6 }} onPress={() => open!(primary.agentId!)}
     style={state => [frame, hoverable(state).pressed ? { opacity: 0.75 } : null]}>{body}</Pressable>;
 }
+
+/**
+ * The task card's line for what its launches are doing: a colored dot and the most urgent state (blue running, amber
+ * needs you, green done unread, red failed, grey idle or ended), how many more, sub-agents, last activity. Pressing it
+ * opens that agent. Nothing shows for a note that never launched.
+ */
+export function LaunchChip({ theme, links, itemId, itemStatus, hasDesign = false }: {
+  theme: PluginTheme; links: LaunchLinks; itemId: string; itemStatus?: TaskStatus; hasDesign?: boolean;
+}) {
+  const primary = useVisibleLaunchChip(links, itemId, itemStatus, hasDesign);
+  return <LaunchChipView theme={theme} primary={primary} open={links.open} />;
+}
+
+const LAUNCH_HISTORY_PAGE_SIZE = 20;
 
 /**
  * Every launch of one note, newest first, in its detail: state, agent, sub-agents, when, and 打开. Reads the note's
@@ -295,6 +312,8 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
   const readWorkflows = useRpc(workflowsReadRpc), toast = useToast();
   const [cancelling, setCancelling] = useState<string | null>(null), [cancelError, setCancelError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null), [restoring, setRestoring] = useState<string | null>(null), [abandoned, setAbandoned] = useState<ReadonlySet<string>>(new Set());
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setShowAll(false); }, [itemId]);
   const cancel = async (launchId: string) => {
     if (cancelling) return;
     setCancelling(launchId); setCancelError(null);
@@ -316,6 +335,10 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
   const entries = useItemLaunches(links.directory, itemId, data?.records ?? links.records(itemId), data?.agents);
   const workflows = useQuery({ queryKey: queryKeys.workflows(hostId, currentLanguage()), queryFn: () => readWorkflows({}), enabled: foreground && entries.length > 0, retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   useMinute(entries.length > 0);
+  const sortedVisible = useMemo(
+    () => entries.filter(entry => !entry.launchId || !abandoned.has(entry.launchId)).sort(byRecent),
+    [entries, abandoned],
+  );
   if (!entries.length && !onBind) return null;
   const { colors } = theme;
   const config: WorkflowConfig | null = workflows.data?.config ?? null;
@@ -382,7 +405,10 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
       setCancelError(t("launchStatus.restoreFailed", { error: errorMessage(failure) }));
     } finally { setRestoring(null); }
   };
-  const visible = entries.filter(entry => !entry.launchId || !abandoned.has(entry.launchId));
+  const displayed = showAll || sortedVisible.length <= LAUNCH_HISTORY_PAGE_SIZE
+    ? sortedVisible
+    : sortedVisible.slice(0, LAUNCH_HISTORY_PAGE_SIZE);
+  const hasMore = !showAll && sortedVisible.length > LAUNCH_HISTORY_PAGE_SIZE;
   const showBindInHeader = Boolean(onBind && (!onOpenSpace || !onNewSession));
   const showBindBelow = Boolean(onBind && onOpenSpace && onNewSession);
   return <View testID="launch-history" style={{ gap: space.sm }}>
@@ -397,7 +423,7 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
       </View>
     </View>
     {cancelError ? <Banner theme={theme} tone="danger" message={cancelError} onDismiss={() => setCancelError(null)} /> : null}
-    {[...visible].sort(byRecent).map(entry => {
+    {displayed.map(entry => {
       const uncertain = entry.phase === "check";
       const archived = entry.phase === "ended" && Boolean(entry.archived);
       const ended = entry.phase === "ended" || entry.phase === "failed" || entry.phase === "rejected";
@@ -432,6 +458,20 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
         </View>
       </View>;
     })}
+    {hasMore ? (
+      <View style={{ alignSelf: "flex-start" }}>
+        <Button
+          theme={theme}
+          testID="launch-history-expand-all"
+          label={t("launchStatus.expandAllHistory", { count: sortedVisible.length })}
+          icon="ChevronDown"
+          size="sm"
+          compact={compact}
+          variant="ghost"
+          onPress={() => setShowAll(true)}
+        />
+      </View>
+    ) : null}
     {showBindBelow && onBind ? (
       <View style={{ alignSelf: "flex-start" }}>
         <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" compact={compact} variant="secondary" onPress={onBind} />

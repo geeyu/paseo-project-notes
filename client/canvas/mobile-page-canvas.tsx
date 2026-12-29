@@ -205,7 +205,7 @@ export function PageCanvas({
           }}
         >
           <HtmlFrame
-            key={`${artboard.id}:${artboard.version}:${viewMode}:${grayscale ? "gray" : "color"}`}
+            key={`${artboard.id}:${artboard.version}:${viewMode}`}
             ref={onFrame}
             html={html}
             autoHeight={phoneFlow || fixed ? false : { min: 160, max: 6000 }}

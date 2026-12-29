@@ -82,6 +82,8 @@ function comparePrompts(a: PromptItem, b: PromptItem): number {
  */
 export class PromptStore {
   private cache: { key: string; value: StoredPromptsFile } | null = null;
+  /** Set once `state_document_meta` exists and legacy `prompts.json` was observed absent, skipping hot-path stat(). */
+  private legacyMigratedAbsent = false;
   private readonly root: string;
 
   constructor(
@@ -115,6 +117,15 @@ export class PromptStore {
   }
 
   private readDbSync(db: DatabaseSync): { value: StoredPromptsFile; exists: boolean; key: string | null } {
+    const versionMeta = readStateDocumentVersion(db, NAMESPACE);
+    if (!versionMeta) {
+      this.cache = null;
+      return { value: emptyStoredFile(), exists: false, key: null };
+    }
+    const versionKey = `v${versionMeta.version}:${versionMeta.updatedAt}`;
+    if (this.cache?.key === versionKey) {
+      return { value: this.cache.value, exists: true, key: versionKey };
+    }
     const stored = readStateDocument<unknown>(db, NAMESPACE);
     if (!stored) return { value: emptyStoredFile(), exists: false, key: null };
     try {
@@ -129,8 +140,17 @@ export class PromptStore {
   }
 
   private async importExternalJsonIfNeeded(quarantine: boolean): Promise<void> {
+    if (this.legacyMigratedAbsent) return;
     const legacyInfo = await this.statLegacy();
-    if (!legacyInfo) return;
+    if (!legacyInfo) {
+      if (existsSync(this.dbPath)) {
+        const db = openUnifiedDb(this.root);
+        if (getStateDocumentMeta(db, NAMESPACE)) {
+          this.legacyMigratedAbsent = true;
+        }
+      }
+      return;
+    }
 
     const db = openUnifiedDb(this.root);
     const existingVersion = readStateDocumentVersion(db, NAMESPACE);
@@ -146,6 +166,9 @@ export class PromptStore {
         if (res.value) {
           const ver = readStateDocumentVersion(db, NAMESPACE);
           this.cache = { key: ver ? `v${ver.version}:${ver.updatedAt}` : "migrated", value: res.value };
+        }
+        if (res.migrated && res.backupPath) {
+          this.legacyMigratedAbsent = true;
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -193,31 +216,38 @@ export class PromptStore {
   }
 
   private async loadFast(): Promise<{ value: StoredPromptsFile; exists: boolean }> {
-    const legacyInfo = await this.statLegacy();
-    if (legacyInfo) {
-      await this.importExternalJsonIfNeeded(false);
-    }
-    if (!existsSync(this.dbPath)) {
-      this.cache = null;
-      return { value: emptyStoredFile(), exists: false };
+    if (!this.legacyMigratedAbsent) {
+      const legacyInfo = await this.statLegacy();
+      if (legacyInfo) {
+        await this.importExternalJsonIfNeeded(false);
+      }
+      if (!existsSync(this.dbPath)) {
+        this.cache = null;
+        return { value: emptyStoredFile(), exists: false };
+      }
+      if (!legacyInfo) {
+        const db = openUnifiedDb(this.root);
+        if (getStateDocumentMeta(db, NAMESPACE)) {
+          this.legacyMigratedAbsent = true;
+        }
+      }
     }
     const db = openUnifiedDb(this.root);
-    const versionMeta = readStateDocumentVersion(db, NAMESPACE);
-    if (!versionMeta) {
-      this.cache = null;
-      return { value: emptyStoredFile(), exists: false };
-    }
-    const cacheKey = `v${versionMeta.version}:${versionMeta.updatedAt}`;
-    if (this.cache?.key === cacheKey) {
-      return { value: this.cache.value, exists: true };
-    }
     const loaded = this.readDbSync(db);
     return { value: loaded.value, exists: loaded.exists };
   }
 
-  private persistInTx(db: DatabaseSync, stored: StoredPromptsFile): StoredPromptsFile {
-    const validated = storedPromptsFileSchema.parse(stored);
+  private persistInTx(
+    db: DatabaseSync,
+    stored: StoredPromptsFile,
+    options?: { skipFullValidation?: boolean },
+  ): StoredPromptsFile {
+    const validated = options?.skipFullValidation ? stored : storedPromptsFileSchema.parse(stored);
     const written = writeStateDocument(db, NAMESPACE, validated);
+    if (!this.legacyMigratedAbsent && !getStateDocumentMeta(db, NAMESPACE)) {
+      setStateDocumentMeta(db, NAMESPACE, null, null, written.updatedAt);
+      this.legacyMigratedAbsent = true;
+    }
     this.cache = { key: `v${written.version}:${written.updatedAt}`, value: validated };
     return validated;
   }
@@ -402,12 +432,16 @@ export class PromptStore {
           ? [...current.receipts, { requestId: input.requestId, hash: opHash, promptId }].slice(-MAX_RECEIPTS)
           : current.receipts;
 
-        const next = this.persistInTx(db, {
-          ...current,
-          revision: current.revision + 1,
-          prompts,
-          receipts: nextReceipts,
-        });
+        const next = this.persistInTx(
+          db,
+          {
+            ...current,
+            revision: current.revision + 1,
+            prompts,
+            receipts: nextReceipts,
+          },
+          { skipFullValidation: true },
+        );
         return { file: toPublicFile(next, true), promptId, replayed: false };
       });
     });

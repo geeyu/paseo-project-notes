@@ -8,6 +8,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import MagicString from "magic-string";
 import mime from "mime";
+import pLimit from "p-limit";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { parseCss, walkCss, type CssNode } from "./css-ast";
 import { resolveInside } from "./paths";
@@ -20,6 +21,33 @@ type HtmlNode = DefaultTreeAdapterTypes.Node;
 type HtmlElement = DefaultTreeAdapterTypes.Element;
 type HtmlTemplate = DefaultTreeAdapterTypes.Template;
 type HtmlParentNode = DefaultTreeAdapterTypes.ParentNode;
+
+type LoadedAssetResult =
+  | { kind: "ok"; file: string; bytes: Buffer }
+  | { kind: "missing"; missingPath: string }
+  | { kind: "skip"; file?: string };
+
+/**
+ * Per-design-view shared memoization cache so multiple artboards sharing `tokens.css`, fonts,
+ * or icons read disk, parse CSS ASTs, and base64-encode each asset at most once.
+ */
+export interface InlineAssetMemo {
+  files: Map<string, Promise<LoadedAssetResult>>;
+  dataUrls: Map<string, Promise<string | null>>;
+  stylesheets: Map<string, Promise<{ css: string; files: string[] }>>;
+}
+
+export function createInlineAssetMemo(): InlineAssetMemo {
+  return {
+    files: new Map(),
+    dataUrls: new Map(),
+    stylesheets: new Map(),
+  };
+}
+
+export interface InlineHtmlOptions {
+  assetMemo?: InlineAssetMemo;
+}
 
 export interface InlineResult {
   html: string;
@@ -86,10 +114,36 @@ const ASSET_ATTRS = new Set(["src", "poster", "href", "xlink:href"]);
  * Inlines a page's local CSS, scripts, images, fonts and media, so it renders in an iframe that
  * can reach nothing. Only files inside `allowedRoot` are read; anything else keeps its URL.
  */
-export async function inlineHtml(html: string, htmlFile: string, allowedRoot: string): Promise<InlineResult> {
+export async function inlineHtml(
+  html: string,
+  htmlFile: string,
+  allowedRoot: string,
+  options?: InlineHtmlOptions,
+): Promise<InlineResult> {
   const files = new Set<string>();
+  const memo = options?.assetMemo ?? createInlineAssetMemo();
+  const assetLimit = pLimit(8);
 
-  async function load(fromDir: string, reference: string): Promise<{ file: string; bytes: Buffer } | null> {
+  async function loadAssetRaw(fromDir: string, relative: string): Promise<LoadedAssetResult> {
+    try {
+      const file = await resolveInside(allowedRoot, fromDir, relative);
+      const info = await stat(file);
+      if (!info.isFile() || info.size > MAX_ASSET_BYTES) return { kind: "skip", file };
+      return { kind: "ok", file, bytes: await readFile(file) };
+    } catch (error) {
+      // A missing file inside the root is still tracked, so the page reloads once it appears (tweaks.css).
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { kind: "missing", missingPath: path.resolve(fromDir, relative) };
+      }
+      return { kind: "skip" };
+    }
+  }
+
+  async function load(
+    fromDir: string,
+    reference: string,
+    fileSink: Set<string>,
+  ): Promise<{ file: string; bytes: Buffer } | null> {
     if (!isLocalReference(reference)) return null;
     let relative: string;
     try {
@@ -97,24 +151,37 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
     } catch {
       return null;
     }
-    try {
-      const file = await resolveInside(allowedRoot, fromDir, relative);
-      files.add(file);
-      const info = await stat(file);
-      if (!info.isFile() || info.size > MAX_ASSET_BYTES) return null;
-      return { file, bytes: await readFile(file) };
-    } catch (error) {
-      // A missing file inside the root is still tracked, so the page reloads once it appears (tweaks.css).
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") files.add(path.resolve(fromDir, relative));
+    const cacheKey = `${allowedRoot}\0${fromDir}\0${relative}`;
+    let pending = memo.files.get(cacheKey);
+    if (!pending) {
+      pending = loadAssetRaw(fromDir, relative);
+      memo.files.set(cacheKey, pending);
+    }
+    const result = await pending;
+    if (result.kind === "ok") {
+      fileSink.add(result.file);
+      return { file: result.file, bytes: result.bytes };
+    }
+    if (result.kind === "missing") {
+      fileSink.add(result.missingPath);
       return null;
     }
+    if (result.file) fileSink.add(result.file);
+    return null;
   }
 
-  async function dataUrl(fromDir: string, reference: string): Promise<string | null> {
-    const loaded = await load(fromDir, reference);
+  async function dataUrl(fromDir: string, reference: string, fileSink: Set<string>): Promise<string | null> {
+    const loaded = await load(fromDir, reference, fileSink);
     if (!loaded) return null;
-    const contentType = mime.getType(loaded.file) ?? "application/octet-stream";
-    return `data:${contentType};base64,${loaded.bytes.toString("base64")}`;
+    let pending = memo.dataUrls.get(loaded.file);
+    if (!pending) {
+      pending = Promise.resolve().then(() => {
+        const contentType = mime.getType(loaded.file) ?? "application/octet-stream";
+        return `data:${contentType};base64,${loaded.bytes.toString("base64")}`;
+      });
+      memo.dataUrls.set(loaded.file, pending);
+    }
+    return pending;
   }
 
   async function inlineCss(
@@ -122,6 +189,7 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
     fromDir: string,
     depth: number,
     context: "stylesheet" | "declarationList" = "stylesheet",
+    fileSink: Set<string> = files,
   ): Promise<string> {
     if (!css.trim()) return css;
     let ast: CssNode;
@@ -150,9 +218,9 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
                 start,
                 end,
                 apply: async () => {
-                  const loaded = await load(fromDir, reference);
+                  const loaded = await load(fromDir, reference, fileSink);
                   if (!loaded) return null;
-                  const inner = await inlineCss(loaded.bytes.toString("utf8"), path.dirname(loaded.file), depth + 1, "stylesheet");
+                  const inner = await inlineStylesheetMemoized(loaded, depth + 1, fileSink);
                   return media ? `@media ${media} {\n${inner}\n}` : inner;
                 },
               });
@@ -168,7 +236,7 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
             start,
             end,
             apply: async () => {
-              const url = await dataUrl(fromDir, reference);
+              const url = await dataUrl(fromDir, reference, fileSink);
               return url ? `url("${url}")` : null;
             },
           });
@@ -177,16 +245,37 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
     });
 
     if (edits.length === 0) return css;
+    const replacements = await Promise.all(edits.map((edit) => assetLimit(() => edit.apply())));
     const patched = new MagicString(css);
     let changed = false;
-    for (const edit of edits) {
-      const replacement = await edit.apply();
-      if (replacement !== null) {
-        patched.overwrite(edit.start, edit.end, replacement);
+    for (let i = 0; i < edits.length; i += 1) {
+      const replacement = replacements[i];
+      if (replacement !== null && replacement !== undefined) {
+        patched.overwrite(edits[i]!.start, edits[i]!.end, replacement);
         changed = true;
       }
     }
     return changed ? patched.toString() : css;
+  }
+
+  async function inlineStylesheetMemoized(
+    loaded: { file: string; bytes: Buffer },
+    depth: number,
+    fileSink: Set<string>,
+  ): Promise<string> {
+    const cacheKey = `${loaded.file}\0${depth}`;
+    let pending = memo.stylesheets.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        const subFiles = new Set<string>();
+        const inlined = await inlineCss(loaded.bytes.toString("utf8"), path.dirname(loaded.file), depth, "stylesheet", subFiles);
+        return { css: inlined, files: [...subFiles] };
+      })();
+      memo.stylesheets.set(cacheKey, pending);
+    }
+    const result = await pending;
+    for (const f of result.files) fileSink.add(f);
+    return result.css;
   }
 
   const pageDir = path.dirname(htmlFile);
@@ -194,8 +283,8 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
   const elements: HtmlElement[] = [];
   walkElements(doc, (element) => elements.push(element));
 
-  const patched = new MagicString(html);
-  let changed = false;
+  type HtmlPatchTask = { start: number; end: number; apply: () => Promise<string | null> };
+  const tasks: HtmlPatchTask[] = [];
 
   for (const element of elements) {
     const loc = element.sourceCodeLocation;
@@ -209,28 +298,34 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
       const rel = (getAttr(element, "rel") ?? "").toLowerCase().split(/\s+/);
       const href = getAttr(element, "href");
       if (href && rel.includes("stylesheet")) {
-        const loaded = await load(pageDir, href);
-        let replacement: string | null = null;
-        if (!loaded) {
-          // A local stylesheet that can't be read would only be blocked by the CSP; leave an empty one.
-          if (isLocalReference(href)) replacement = `<style data-dc-href="${escapeAttribute(href)}"></style>`;
-        } else {
-          const css = await inlineCss(loaded.bytes.toString("utf8"), path.dirname(loaded.file), 0, "stylesheet");
-          const media = getAttr(element, "media");
-          const mediaAttr = media ? ` media="${escapeAttribute(media)}"` : "";
-          replacement = `<style data-dc-href="${escapeAttribute(href)}"${mediaAttr}>\n${css}\n</style>`;
-        }
-        if (replacement !== null) {
-          patched.overwrite(loc.startOffset, loc.endOffset, replacement);
-          changed = true;
-          continue;
-        }
+        const media = getAttr(element, "media");
+        const start = loc.startOffset;
+        const end = loc.endOffset;
+        tasks.push({
+          start,
+          end,
+          apply: async () => {
+            const loaded = await load(pageDir, href, files);
+            if (!loaded) {
+              // A local stylesheet that can't be read would only be blocked by the CSP; leave an empty one.
+              return isLocalReference(href) ? `<style data-dc-href="${escapeAttribute(href)}"></style>` : null;
+            }
+            const css = await inlineStylesheetMemoized(loaded, 0, files);
+            const mediaAttr = media ? ` media="${escapeAttribute(media)}"` : "";
+            return `<style data-dc-href="${escapeAttribute(href)}"${mediaAttr}>\n${css}\n</style>`;
+          },
+        });
+        continue;
       } else if (href && rel.includes("icon") && attrLocs.href) {
-        const url = await dataUrl(pageDir, href);
-        if (url) {
-          patched.overwrite(attrLocs.href.startOffset, attrLocs.href.endOffset, `href="${escapeAttribute(url)}"`);
-          changed = true;
-        }
+        const { startOffset, endOffset } = attrLocs.href;
+        tasks.push({
+          start: startOffset,
+          end: endOffset,
+          apply: async () => {
+            const url = await dataUrl(pageDir, href, files);
+            return url ? `href="${escapeAttribute(url)}"` : null;
+          },
+        });
       }
     }
 
@@ -239,20 +334,30 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
       const src = getAttr(element, "src");
       const srcLoc = attrLocs.src;
       if (src && srcLoc && loc.endTag) {
-        const loaded = await load(pageDir, src);
-        if (loaded) {
-          const rawStart = html.slice(startTag.startOffset, startTag.endOffset);
-          let relStart = srcLoc.startOffset - startTag.startOffset;
-          const relEnd = srcLoc.endOffset - startTag.startOffset;
-          while (relStart > 0 && /\s/.test(rawStart[relStart - 1]!)) relStart -= 1;
-          const openWithoutSrc = `${rawStart.slice(0, relStart)}${rawStart.slice(relEnd)}`;
-          const closeIndex = openWithoutSrc.endsWith("/>") ? openWithoutSrc.length - 2 : openWithoutSrc.length - 1;
-          const openPatched = `${openWithoutSrc.slice(0, closeIndex)} data-dc-src="${escapeAttribute(src)}">`;
-          const code = loaded.bytes.toString("utf8").replace(/<\/script/gi, "<\\/script");
-          patched.overwrite(loc.startOffset, loc.endOffset, `${openPatched}\n${code}\n</script>`);
-          changed = true;
-          continue;
-        }
+        const start = loc.startOffset;
+        const end = loc.endOffset;
+        const startTagStart = startTag.startOffset;
+        const startTagEnd = startTag.endOffset;
+        const srcStart = srcLoc.startOffset;
+        const srcEnd = srcLoc.endOffset;
+        tasks.push({
+          start,
+          end,
+          apply: async () => {
+            const loaded = await load(pageDir, src, files);
+            if (!loaded) return null;
+            const rawStart = html.slice(startTagStart, startTagEnd);
+            let relStart = srcStart - startTagStart;
+            const relEnd = srcEnd - startTagStart;
+            while (relStart > 0 && /\s/.test(rawStart[relStart - 1]!)) relStart -= 1;
+            const openWithoutSrc = `${rawStart.slice(0, relStart)}${rawStart.slice(relEnd)}`;
+            const closeIndex = openWithoutSrc.endsWith("/>") ? openWithoutSrc.length - 2 : openWithoutSrc.length - 1;
+            const openPatched = `${openWithoutSrc.slice(0, closeIndex)} data-dc-src="${escapeAttribute(src)}">`;
+            const code = loaded.bytes.toString("utf8").replace(/<\/script/gi, "<\\/script");
+            return `${openPatched}\n${code}\n</script>`;
+          },
+        });
+        continue;
       }
     }
 
@@ -261,11 +366,14 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
       const contentStart = startTag.endOffset;
       const contentEnd = loc.endTag.startOffset;
       const rawCss = html.slice(contentStart, contentEnd);
-      const inlined = await inlineCss(rawCss, pageDir, 0, "stylesheet");
-      if (inlined !== rawCss) {
-        patched.overwrite(contentStart, contentEnd, inlined);
-        changed = true;
-      }
+      tasks.push({
+        start: contentStart,
+        end: contentEnd,
+        apply: async () => {
+          const inlined = await inlineCss(rawCss, pageDir, 0, "stylesheet", files);
+          return inlined !== rawCss ? inlined : null;
+        },
+      });
     }
 
     // 4. Asset attributes on media/image/use elements
@@ -276,11 +384,15 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
         if (!ASSET_ATTRS.has(lower)) continue;
         const aLoc = attrLocs[lower] ?? attrLocs[key];
         if (!aLoc) continue;
-        const url = await dataUrl(pageDir, attr.value);
-        if (url) {
-          patched.overwrite(aLoc.startOffset, aLoc.endOffset, `${key}="${escapeAttribute(url)}"`);
-          changed = true;
-        }
+        const value = attr.value;
+        tasks.push({
+          start: aLoc.startOffset,
+          end: aLoc.endOffset,
+          apply: async () => {
+            const url = await dataUrl(pageDir, value, files);
+            return url ? `${key}="${escapeAttribute(url)}"` : null;
+          },
+        });
       }
     }
 
@@ -289,12 +401,29 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
     const styleAttr = getAttr(element, "style");
     if (styleLoc && styleAttr !== null && styleAttr.includes("url(")) {
       const quote = rawAttrQuote(html, styleLoc.startOffset, styleLoc.endOffset);
-      const inlined = await inlineCss(styleAttr, pageDir, MAX_IMPORT_DEPTH, "declarationList");
-      if (inlined !== styleAttr) {
-        const escaped = quote === '"' ? inlined.replace(/"/g, "&quot;") : inlined.replace(/'/g, "&#39;");
-        patched.overwrite(styleLoc.startOffset, styleLoc.endOffset, `style=${quote}${escaped}${quote}`);
-        changed = true;
-      }
+      tasks.push({
+        start: styleLoc.startOffset,
+        end: styleLoc.endOffset,
+        apply: async () => {
+          const inlined = await inlineCss(styleAttr, pageDir, MAX_IMPORT_DEPTH, "declarationList", files);
+          if (inlined === styleAttr) return null;
+          const escaped = quote === '"' ? inlined.replace(/"/g, "&quot;") : inlined.replace(/'/g, "&#39;");
+          return `style=${quote}${escaped}${quote}`;
+        },
+      });
+    }
+  }
+
+  if (tasks.length === 0) return { html, files: [...files] };
+
+  const results = await Promise.all(tasks.map((task) => assetLimit(() => task.apply())));
+  const patched = new MagicString(html);
+  let changed = false;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const replacement = results[i];
+    if (replacement !== null && replacement !== undefined) {
+      patched.overwrite(tasks[i]!.start, tasks[i]!.end, replacement);
+      changed = true;
     }
   }
 

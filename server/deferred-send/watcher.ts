@@ -70,7 +70,7 @@ function scheduleSegmentedTimer(atMs: number, cb: () => void): { cancel: () => v
  */
 export class DeferredWatcher {
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private readonly notifyTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly notifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Exact one-shot segmented wake timer for the earliest pending `notBefore` schedule. */
   private scheduledJob: { at: number; cancel: () => void } | null = null;
 
@@ -91,12 +91,16 @@ export class DeferredWatcher {
   notify(agentId: string, paseo?: DeferredPaseo | null): void {
     this.ctx.use(paseo);
     if (this.ctx.isStopped() || this.ctx.ledger.hasMessages === false) return;
+    const existing = this.notifyTimers.get(agentId);
+    if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
-      this.notifyTimers.delete(timer);
+      if (this.notifyTimers.get(agentId) === timer) {
+        this.notifyTimers.delete(agentId);
+      }
       if (this.ctx.isStopped()) return;
       void this.flush(agentId).catch((error) => this.ctx.log("delivery failed", error));
     }, 400);
-    this.notifyTimers.add(timer);
+    this.notifyTimers.set(agentId, timer);
     (timer as { unref?: () => void }).unref?.();
   }
 
@@ -403,7 +407,7 @@ export class DeferredWatcher {
   stopTimersAndQueues(): Promise<void> {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    for (const timer of this.notifyTimers) clearTimeout(timer);
+    for (const timer of this.notifyTimers.values()) clearTimeout(timer);
     this.notifyTimers.clear();
     this.clearScheduledJob();
     for (const off of this.hostQueueSubs.values()) {

@@ -2,8 +2,8 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginClientContext, PluginSidebarViewProps, WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { QueryClient, QueryClientContext, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { QueryClientContext, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID } from "../shared/board";
 import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../shared/display-labels";
@@ -16,7 +16,7 @@ import type { NotesServices } from "./board-controller";
 import { useI18n } from "./i18n-client";
 import { Button, StatusDot, control, fontSize, hairline, hoverable, iconSize, radius, space, type Tone } from "./kit";
 import { openSpaceCockpit, openSpaceWorkspace, openTaskPeek, resolveHostId } from "./primitives/host-bridge";
-import { queryKeys, useWorkspaceStateInvalidation } from "./queries/keys";
+import { getSharedFallbackQueryClient, queryKeys, useWorkspaceStateInvalidation } from "./queries/keys";
 
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | undefined {
   try {
@@ -65,17 +65,7 @@ export type ProjectTreeSidebarViewProps = PluginSidebarViewProps & {
 
 function SidebarQueryBoundary({ children }: { children: ReactNode }) {
   const existing = useContext(QueryClientContext);
-  const localRef = useRef<QueryClient | null>(null);
-  if (!existing && !localRef.current) {
-    localRef.current = new QueryClient({
-      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
-    });
-  }
-  useEffect(() => () => {
-    localRef.current?.clear();
-    localRef.current = null;
-  }, []);
-  return existing ? <>{children}</> : <QueryClientProvider client={localRef.current!}>{children}</QueryClientProvider>;
+  return existing ? <>{children}</> : <QueryClientProvider client={getSharedFallbackQueryClient()}>{children}</QueryClientProvider>;
 }
 
 /**
@@ -121,7 +111,7 @@ function ProjectTreeSidebarBody({
 
   const inboxQuery = useQuery({
     queryKey: queryKeys.spaceInbox(hostId),
-    queryFn: () => client.rpc(spaceInboxRpc, {}),
+    queryFn: () => client.rpc(spaceInboxRpc, { includeBody: false }),
     staleTime: 10_000,
     refetchOnWindowFocus: false,
     retry: false,

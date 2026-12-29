@@ -10,7 +10,7 @@ import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
 import { Button, IconButton, NO_WRAP_LABEL, ProjectMark, StatusDot, Tabs, cardElevation, clampedPillLabel, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
-import { LaunchChip, useVisibleLaunchChip, type LaunchLinks } from "./launch-ui";
+import { LaunchChipView, useVisibleLaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
 import { StatusGlyph, StatusSegmented } from "./primitives/task-status";
@@ -38,9 +38,19 @@ export const ALL_PROJECT_ID = "__all_projects__";
 export function statusColor(theme: PluginTheme, status: TaskStatus) { return toneColor(theme, STATUS_TONES[status], "mark"); }
 /** Colored text for a status label; 待办 / 收集箱 keep the regular text color. */
 export function statusText(theme: PluginTheme, status: TaskStatus) { return status === "todo" || status === "inbox" ? theme.colors.foreground : toneColor(theme, STATUS_TONES[status]); }
+const EXCERPT_CACHE_LIMIT = 1000;
+const excerptCache = new Map<string, string>();
 /** One-line preview of a body: whitespace and list markers collapse, so two lines show two lines of content. */
 export function excerpt(body: string) {
-  const text = body.slice(0, 2000)
+  if (!body) return "";
+  const key = body.length <= 2000 ? body : body.slice(0, 2000);
+  const cached = excerptCache.get(key);
+  if (cached !== undefined) {
+    excerptCache.delete(key);
+    excerptCache.set(key, cached);
+    return cached;
+  }
+  const text = key
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .split("\n").filter(line => !/^\s*(?:https?:\/\/|www\.|\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])\S*\s*$/i.test(line)).join("\n")
@@ -53,7 +63,13 @@ export function excerpt(body: string) {
       return chars.length > 48 ? `${chars.slice(0, 45).join("")}…` : token;
     })
     .replace(/\s+/g, " ").trim();
-  return Array.from(text).slice(0, 240).join("");
+  const result = Array.from(text).slice(0, 240).join("");
+  if (excerptCache.size >= EXCERPT_CACHE_LIMIT) {
+    const oldest = excerptCache.keys().next().value;
+    if (oldest !== undefined) excerptCache.delete(oldest);
+  }
+  excerptCache.set(key, result);
+  return result;
 }
 export const itemKey = (item: Pick<BoardItem, "projectId" | "id">) => `${item.projectId}:${item.id}`;
 
@@ -297,7 +313,7 @@ function CardMetaBadges({ theme, item, rollup, pagePill, launches, design, onOpe
       {showPagePill ? (
         <PagePill theme={theme} stage={pagePill!.stage} status={pagePill!.status} queuedPosition={pagePill!.queuedPosition} />
       ) : visibleLaunch && launches ? (
-        <LaunchChip theme={theme} links={launches} itemId={item.id} itemStatus={item.status} hasDesign={showDesign} />
+        <LaunchChipView theme={theme} primary={visibleLaunch} open={launches.open} />
       ) : null}
       {showDesign ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
       {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={onUndo} /> : null}

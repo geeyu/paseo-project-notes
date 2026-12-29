@@ -410,7 +410,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       store.listSlugs(root),
       store.listVersion(root),
     ]);
-    const designs = await Promise.all(slugs.map((slug) => store.summarize(root, slug)));
+    const limit = pLimit(10);
+    const designs = await Promise.all(slugs.map((slug) => limit(() => store.summarize(root, slug))));
     return { initialized, designs, version };
   });
 
@@ -671,8 +672,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       .catch(() => []);
     const directory = designDir(root, slug);
     const realDesignDir = await realpath(directory).catch(() => null);
+    const linkLimit = pLimit(10);
     const links = await Promise.all(
-      (read.manifest?.artboards ?? []).filter((artboard) => artboardKind(artboard) === "html").map(async (artboard) => {
+      (read.manifest?.artboards ?? []).filter((artboard) => artboardKind(artboard) === "html").map((artboard) => linkLimit(async () => {
         if (!realDesignDir || path.isAbsolute(artboard.file)) {
           return { file: artboard.file, targets: [] };
         }
@@ -686,7 +688,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         }
         const html = await readFile(realFile, "utf8").catch(() => "");
         return { file: artboard.file, targets: linksOf(html) };
-      }),
+      })),
     );
     const workflowConfig = options.readWorkflowConfig
       ? await options.readWorkflowConfig().catch(() => DEFAULT_WORKFLOW_CONFIG)

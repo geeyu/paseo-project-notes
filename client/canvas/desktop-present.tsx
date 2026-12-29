@@ -51,6 +51,101 @@ export interface DesktopPresentProps {
 }
 
 const PRESENT_WINDOW_RADIUS = 2;
+const EMPTY_PINS: readonly Pin[] = [];
+
+/**
+ * Isolates comment composer `draftText` state inside the floating popover subtree so typing
+ * triggers zero re-renders of `DesktopPresent` or any `PresentSlideCard` / `SlideFrame`.
+ */
+function IsolatedPresentPopover({
+  theme,
+  t,
+  popover,
+  activeExistingComment,
+  submitting,
+  popoverError,
+  canUpdate,
+  canDelete,
+  onClose,
+  onStepPick,
+  onSubmitNew,
+  onSubmitEdit,
+  onToggleStatus,
+  onDelete,
+  onSetEditing,
+}: {
+  theme: PluginTheme;
+  t: PresentTranslate;
+  popover: PresentPopover | null;
+  activeExistingComment: Comment | null;
+  submitting: boolean;
+  popoverError: string | null;
+  canUpdate: boolean;
+  canDelete: boolean;
+  onClose(): void;
+  onStepPick(delta: 1 | -1): void;
+  onSubmitNew(draftText: string): void;
+  onSubmitEdit(comment: Comment, draftText: string): void;
+  onToggleStatus(comment: Comment): void;
+  onDelete(comment: Comment): void;
+  onSetEditing(editing: boolean): void;
+}) {
+  const [draftText, setDraftText] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const prevTargetRef = useRef<{ kind: "new" | "existing"; artboardId: string; commentId?: string } | null>(null);
+
+  useEffect(() => {
+    if (!popover) {
+      prevTargetRef.current = null;
+      setDraftText("");
+      return;
+    }
+    const prev = prevTargetRef.current;
+    if (popover.kind === "new") {
+      const keepDraft = prev?.kind === "new" && prev.artboardId === popover.artboardId;
+      if (!keepDraft) setDraftText("");
+      prevTargetRef.current = { kind: "new", artboardId: popover.artboardId };
+    } else {
+      const sameComment = prev?.kind === "existing" && prev.commentId === popover.commentId;
+      if (!sameComment && !popover.editing) setDraftText("");
+      prevTargetRef.current = { kind: "existing", artboardId: popover.artboardId, commentId: popover.commentId };
+    }
+  }, [popover]);
+
+  useEffect(() => {
+    if (Platform?.OS !== "web") return;
+    if (popover && (popover.kind === "new" || popover.editing)) {
+      const id = window.setTimeout(() => textareaRef.current?.focus(), 0);
+      return () => window.clearTimeout(id);
+    }
+  }, [popover]);
+
+  return (
+    <PresentCommentPopover
+      theme={theme}
+      t={t}
+      popover={popover}
+      activeExistingComment={activeExistingComment}
+      draftText={draftText}
+      submitting={submitting}
+      popoverError={popoverError}
+      textareaRef={textareaRef}
+      canUpdate={canUpdate}
+      canDelete={canDelete}
+      onChangeDraft={setDraftText}
+      onClose={onClose}
+      onStepPick={onStepPick}
+      onSubmitNew={() => onSubmitNew(draftText)}
+      onSubmitEdit={(comment) => onSubmitEdit(comment, draftText)}
+      onToggleStatus={onToggleStatus}
+      onDelete={onDelete}
+      onSetEditing={(editing, initialBody) => {
+        if (initialBody !== undefined) setDraftText(initialBody);
+        onSetEditing(editing);
+      }}
+    />
+  );
+}
 
 function toPin(comment: Comment): Pin {
   return {
@@ -106,7 +201,6 @@ export function DesktopPresent({
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [showBackTop, setShowBackTop] = useState(false);
   const [popover, setPopover] = useState<PresentPopover | null>(null);
-  const [draftText, setDraftText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [popoverError, setPopoverError] = useState<string | null>(null);
   const [anchorIndex, setAnchorIndex] = useState(0);
@@ -115,7 +209,6 @@ export function DesktopPresent({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const frameRefs = useRef<Map<string, SlideFrameBridge>>(new Map());
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const spaceDragRef = useRef<{ startY: number; startTop: number } | null>(null);
   const activeRef = useRef<string | null>(null);
   const suppressSpyUntil = useRef<number>(0);
@@ -136,7 +229,6 @@ export function DesktopPresent({
       if (previous) frameRefs.current.get(previous.artboardId)?.post({ type: "clear-selection" });
       return null;
     });
-    setDraftText("");
     setPopoverError(null);
     setSubmitting(false);
   }, []);
@@ -368,29 +460,25 @@ export function DesktopPresent({
     onStepSlide: stepSlide,
   });
 
-  useEffect(() => {
-    if (Platform?.OS !== "web") return;
-    if (popover && (popover.kind === "new" || popover.editing)) {
-      const id = window.setTimeout(() => textareaRef.current?.focus(), 0);
-      return () => window.clearTimeout(id);
-    }
-  }, [popover]);
+  const handleOpenLightbox = useCallback(
+    (index: number) => {
+      closePopover();
+      setLightboxIndex(index);
+    },
+    [closePopover],
+  );
 
   const handleSlidePick = useCallback(
     (payload: { artboardId: string; picked: Picked; anchorRect: ScreenBox; canExpand: boolean; canShrink: boolean }) => {
       clearSelectionInFrames(payload.artboardId);
       setPopoverError(null);
-      setPopover((previous) => {
-        const keepDraft = previous?.kind === "new" && previous.artboardId === payload.artboardId;
-        if (!keepDraft) setDraftText("");
-        return {
-          kind: "new",
-          artboardId: payload.artboardId,
-          picked: payload.picked,
-          anchorRect: payload.anchorRect,
-          canExpand: payload.canExpand,
-          canShrink: payload.canShrink,
-        };
+      setPopover({
+        kind: "new",
+        artboardId: payload.artboardId,
+        picked: payload.picked,
+        anchorRect: payload.anchorRect,
+        canExpand: payload.canExpand,
+        canShrink: payload.canShrink,
       });
     },
     [clearSelectionInFrames],
@@ -400,7 +488,6 @@ export function DesktopPresent({
     (payload: { artboardId: string; id: string; anchorRect: ScreenBox }) => {
       clearSelectionInFrames(payload.artboardId);
       setPopoverError(null);
-      setDraftText("");
       setPopover({
         kind: "existing",
         artboardId: payload.artboardId,
@@ -460,25 +547,28 @@ export function DesktopPresent({
     [popover],
   );
 
-  const submitNewComment = useCallback(async () => {
-    if (!popover || popover.kind !== "new" || !onAddComment || submitting) return;
-    const text = draftText.trim();
-    if (!text) return;
-    setSubmitting(true);
-    setPopoverError(null);
-    try {
-      await onAddComment(popover.artboardId, text, { artboardId: popover.artboardId, ...popover.picked });
-      closePopover();
-    } catch (error) {
-      setPopoverError(t("commentFailed", { error: describeError(error) }));
-      setSubmitting(false);
-    }
-  }, [closePopover, draftText, onAddComment, popover, submitting, t]);
+  const submitNewComment = useCallback(
+    async (rawText: string) => {
+      if (!popover || popover.kind !== "new" || !onAddComment || submitting) return;
+      const text = rawText.trim();
+      if (!text) return;
+      setSubmitting(true);
+      setPopoverError(null);
+      try {
+        await onAddComment(popover.artboardId, text, { artboardId: popover.artboardId, ...popover.picked });
+        closePopover();
+      } catch (error) {
+        setPopoverError(t("commentFailed", { error: describeError(error) }));
+        setSubmitting(false);
+      }
+    },
+    [closePopover, onAddComment, popover, submitting, t],
+  );
 
   const submitEditComment = useCallback(
-    async (comment: Comment) => {
+    async (comment: Comment, rawText: string) => {
       if (!onUpdateComment || submitting) return;
-      const text = draftText.trim();
+      const text = rawText.trim();
       if (!text) return;
       setSubmitting(true);
       setPopoverError(null);
@@ -492,7 +582,7 @@ export function DesktopPresent({
         setSubmitting(false);
       }
     },
-    [draftText, onUpdateComment, submitting, t],
+    [onUpdateComment, submitting, t],
   );
 
   const toggleCommentStatus = useCallback(
@@ -586,14 +676,11 @@ export function DesktopPresent({
               canAnnotate={canAnnotate}
               presentTool={presentTool}
               modHeld={modHeld}
-              pins={pinsByArtboard.get(artboard.id) ?? []}
+              pins={pinsByArtboard.get(artboard.id) ?? EMPTY_PINS}
               selectedPinId={popover?.artboardId === artboard.id ? selectedPinId : null}
               linkTitles={linkTitles}
               registerFrame={registerFrame}
-              onOpenLightbox={() => {
-                closePopover();
-                setLightboxIndex(index);
-              }}
+              onOpenLightbox={handleOpenLightbox}
               onAnnotateArtboard={onAnnotateArtboard}
               onPick={handleSlidePick}
               onPin={handleSlidePin}
@@ -625,26 +712,22 @@ export function DesktopPresent({
   );
 
   const popoverOverlay = (
-    <PresentCommentPopover
+    <IsolatedPresentPopover
       theme={theme}
       t={t}
       popover={popover}
       activeExistingComment={activeExistingComment}
-      draftText={draftText}
       submitting={submitting}
       popoverError={popoverError}
-      textareaRef={textareaRef}
       canUpdate={Boolean(onUpdateComment)}
       canDelete={Boolean(onDeleteComment)}
-      onChangeDraft={setDraftText}
       onClose={closePopover}
       onStepPick={handleStepPick}
-      onSubmitNew={() => void submitNewComment()}
-      onSubmitEdit={(comment) => void submitEditComment(comment)}
+      onSubmitNew={(text) => void submitNewComment(text)}
+      onSubmitEdit={(comment, text) => void submitEditComment(comment, text)}
       onToggleStatus={(comment) => void toggleCommentStatus(comment)}
       onDelete={(comment) => void removeComment(comment)}
-      onSetEditing={(editing, initialBody) => {
-        if (initialBody !== undefined) setDraftText(initialBody);
+      onSetEditing={(editing) => {
         setPopover((previous) => (previous && previous.kind === "existing" ? { ...previous, editing } : previous));
       }}
     />

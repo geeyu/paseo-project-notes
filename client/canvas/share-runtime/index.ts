@@ -35,6 +35,8 @@ export interface ShareReportMeta {
   kind: string;
   format: "markdown" | "html" | "compare";
   content: string;
+  /** Optional server-prerendered, XSS-sanitized HTML for markdown reports. */
+  contentHtml?: string;
 }
 
 export interface SharePayload {
@@ -489,11 +491,14 @@ function mountShareRuntime(): ShareRuntimeHandle {
   }
 
   let resetSpatialPointers = (): void => {};
+  let suspendSpatialIframes = (): void => {};
+  let hydrateSpatialVisible = (_priorityId?: string): void => {};
 
   function showView(view: ShareViewKind): void {
     state.view = view;
     if (view !== "spatial") {
       resetSpatialPointers();
+      suspendSpatialIframes();
     }
     if (view !== "demo" && view !== "spatial") {
       if (inkTool !== "off") setShareInk("off");
@@ -975,7 +980,8 @@ function mountShareRuntime(): ShareRuntimeHandle {
     }
     const article = document.createElement("article");
     article.className = "prose";
-    article.innerHTML = renderMarkdownToHtml(report.content);
+    article.innerHTML =
+      typeof report.contentHtml === "string" ? report.contentHtml : renderMarkdownToHtml(report.content);
     reportBody.appendChild(article);
   }
 
@@ -1118,8 +1124,27 @@ function mountShareRuntime(): ShareRuntimeHandle {
     y: number;
     zoom: number;
     animRaf: number;
+    transformRaf: number;
     mounted: boolean;
-  } = { x: 48, y: 64, zoom: 0.55, animRaf: 0, mounted: false };
+    lastLabelZoom: number;
+  } = { x: 48, y: 64, zoom: 0.55, animRaf: 0, transformRaf: 0, mounted: false, lastLabelZoom: -1 };
+
+  let spatialStageRect: { left: number; top: number; width: number; height: number } | null = null;
+  let spatialHydrateTimer = 0;
+
+  function refreshSpatialStageRect(): { left: number; top: number; width: number; height: number } {
+    if (spatialStage) {
+      const rect = spatialStage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        spatialStageRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      }
+    }
+    return spatialStageRect ?? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+  }
+
+  function getCachedSpatialStageRect(): { left: number; top: number; width: number; height: number } {
+    return spatialStageRect ?? refreshSpatialStageRect();
+  }
 
   const spatialNodes = new Map<string, SpatialNodeRecord>();
   const spatialRects = new Map<string, Rect>();
@@ -1141,17 +1166,92 @@ function mountShareRuntime(): ShareRuntimeHandle {
     newestEdgeId: null,
   };
 
-  function applySpatialTransform(): void {
-    if (!spatialWorld) return;
-    spatialWorld.style.transform = `translate(${spatialView.x}px,${spatialView.y}px) scale(${spatialView.zoom})`;
-    const showLbl = spatialView.zoom >= 0.18;
+  function hydrateSpatialNode(board: ShareBoardMeta): void {
+    const node = spatialNodes.get(board.id);
+    const ifr = node?.iframe;
+    if (!ifr) return;
+    if (ifr.getAttribute("data-loaded") === "1") return;
+    ifr.setAttribute("data-loaded", "1");
+    ifr.src = board.src;
+  }
+
+  hydrateSpatialVisible = (priorityId?: string): void => {
+    if (!spatialView.mounted || state.view !== "spatial") return;
+    const stageRect = getCachedSpatialStageRect();
+    const vw = Math.max(320, stageRect.width || window.innerWidth);
+    const vh = Math.max(320, stageRect.height || window.innerHeight);
+    const z = Math.max(0.05, spatialView.zoom);
+    const padX = vw / z;
+    const padY = vh / z;
+    const left = -spatialView.x / z - padX;
+    const top = -spatialView.y / z - padY;
+    const right = (vw - spatialView.x) / z + padX;
+    const bottom = (vh - spatialView.y) / z + padY;
+
     for (const board of boards) {
-      const node = spatialNodes.get(board.id);
-      if (node?.label) {
-        node.label.style.transform = `scale(${showLbl ? 1 / spatialView.zoom : 1})`;
-        node.label.style.opacity = showLbl ? "1" : "0";
+      if (board.isImage) continue;
+      if (spatialStory.active && !spatialStory.revealed.has(board.id) && board.id !== priorityId) continue;
+      if (boards.length <= 4 || board.id === priorityId) {
+        hydrateSpatialNode(board);
+        continue;
+      }
+      const r = spatialRects.get(board.id);
+      if (!r) continue;
+      const intersects = r.x + r.width >= left && r.x <= right && r.y + r.height >= top && r.y <= bottom;
+      if (intersects) hydrateSpatialNode(board);
+    }
+  };
+
+  suspendSpatialIframes = (): void => {
+    if (!spatialView.mounted) return;
+    if (spatialHydrateTimer) {
+      window.clearTimeout(spatialHydrateTimer);
+      spatialHydrateTimer = 0;
+    }
+    if (spatialView.transformRaf) {
+      cancelAnimationFrame(spatialView.transformRaf);
+      spatialView.transformRaf = 0;
+    }
+    for (const node of spatialNodes.values()) {
+      const ifr = node.iframe;
+      if (!ifr || ifr.getAttribute("data-loaded") !== "1") continue;
+      ifr.setAttribute("data-loaded", "0");
+      ifr.src = "about:blank";
+    }
+  };
+
+  function scheduleSpatialHydrate(): void {
+    if (spatialHydrateTimer) window.clearTimeout(spatialHydrateTimer);
+    spatialHydrateTimer = window.setTimeout(() => {
+      spatialHydrateTimer = 0;
+      hydrateSpatialVisible();
+    }, 80);
+  }
+
+  function applySpatialTransform(): void {
+    spatialView.transformRaf = 0;
+    if (!spatialWorld) return;
+    spatialWorld.style.transform = `translate3d(${spatialView.x}px,${spatialView.y}px,0) scale(${spatialView.zoom})`;
+    if (spatialView.lastLabelZoom !== spatialView.zoom) {
+      const prevShow = spatialView.lastLabelZoom >= 0.18;
+      const showLbl = spatialView.zoom >= 0.18;
+      spatialView.lastLabelZoom = spatialView.zoom;
+      if (showLbl || prevShow) {
+        for (const board of boards) {
+          const node = spatialNodes.get(board.id);
+          if (node?.label) {
+            node.label.style.transform = `scale(${showLbl ? 1 / spatialView.zoom : 1})`;
+            node.label.style.opacity = showLbl ? "1" : "0";
+          }
+        }
       }
     }
+    scheduleSpatialHydrate();
+  }
+
+  function scheduleSpatialTransform(): void {
+    if (spatialView.transformRaf) return;
+    spatialView.transformRaf = requestAnimationFrame(applySpatialTransform);
   }
 
   function animateSpatialTo(target: { x: number; y: number; zoom: number }, animate: boolean): void {
@@ -1207,7 +1307,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
 
   function fitSpatial(animate: boolean): void {
     if (!spatialStage) return;
-    const rect = spatialStage.getBoundingClientRect();
+    const rect = refreshSpatialStageRect();
     const vw = Math.max(320, rect.width || window.innerWidth);
     const vh = Math.max(320, rect.height || window.innerHeight);
     const bottomReserve = 76;
@@ -1219,12 +1319,14 @@ function mountShareRuntime(): ShareRuntimeHandle {
       { zoom: z, x: (vw - b.width * z) / 2 - b.x * z, y: (usableH - b.height * z) / 2 - b.y * z },
       animate,
     );
+    hydrateSpatialVisible();
   }
 
   function focusSpatialNode(id: string, animate: boolean): void {
     const r = spatialRects.get(id);
     if (!spatialStage || !r) return;
-    const rect = spatialStage.getBoundingClientRect();
+    hydrateSpatialVisible(id);
+    const rect = getCachedSpatialStageRect();
     const vw = Math.max(320, rect.width || window.innerWidth);
     const vh = Math.max(320, rect.height || window.innerHeight);
     const bottomReserve = 76;
@@ -1556,10 +1658,13 @@ function mountShareRuntime(): ShareRuntimeHandle {
       } else {
         const ifr = document.createElement("iframe");
         ifr.setAttribute("sandbox", "allow-scripts");
+        ifr.setAttribute("loading", "lazy");
         ifr.setAttribute("data-board-id", b.id);
+        ifr.setAttribute("data-src", b.src);
+        ifr.setAttribute("data-loaded", "0");
         ifr.title = b.title;
-        ifr.src = b.src;
         ifr.addEventListener("load", () => {
+          if (ifr.getAttribute("data-loaded") !== "1") return;
           bindFrameKeys(ifr);
           requestFrameSize(ifr);
         });
@@ -1569,11 +1674,20 @@ function mountShareRuntime(): ShareRuntimeHandle {
       }
     }
 
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(() => {
+        if (state.view === "spatial") {
+          refreshSpatialStageRect();
+          scheduleSpatialHydrate();
+        }
+      }).observe(spatialStage);
+    }
+
     spatialStage.addEventListener(
       "wheel",
       (ev) => {
         ev.preventDefault();
-        const rect = spatialStage.getBoundingClientRect();
+        const rect = getCachedSpatialStageRect();
         const px = ev.clientX - rect.left;
         const py = ev.clientY - rect.top;
         if (ev.ctrlKey || ev.metaKey || (Math.abs(ev.deltaY) > 0 && Math.abs(ev.deltaX) === 0)) {
@@ -1588,7 +1702,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
           spatialView.x -= ev.deltaX;
           spatialView.y -= ev.deltaY;
         }
-        applySpatialTransform();
+        scheduleSpatialTransform();
       },
       { passive: false },
     );
@@ -1640,7 +1754,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
         cancelAnimationFrame(spatialView.animRaf);
         spatialView.animRaf = 0;
       }
-      const rect = spatialStage.getBoundingClientRect();
+      const rect = refreshSpatialStageRect();
       const px = ev.clientX - rect.left;
       const py = ev.clientY - rect.top;
       activePointers.set(ev.pointerId, { x: px, y: py });
@@ -1671,7 +1785,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
 
     spatialStage.addEventListener("pointermove", (ev) => {
       if (!activePointers.has(ev.pointerId)) return;
-      const rect = spatialStage.getBoundingClientRect();
+      const rect = getCachedSpatialStageRect();
       const px = ev.clientX - rect.left;
       const py = ev.clientY - rect.top;
       activePointers.set(ev.pointerId, { x: px, y: py });
@@ -1693,14 +1807,14 @@ function mountShareRuntime(): ShareRuntimeHandle {
         spatialView.y = stepped.y;
         spatialView.zoom = stepped.scale;
         pinchPrev = next;
-        applySpatialTransform();
+        scheduleSpatialTransform();
       } else if (singleDrag && singleDrag.id === ev.pointerId) {
         const dx = px - singleDrag.startX;
         const dy = py - singleDrag.startY;
         if (Math.hypot(dx, dy) > 5) singleDrag.moved = true;
         spatialView.x = singleDrag.vx + dx;
         spatialView.y = singleDrag.vy + dy;
-        applySpatialTransform();
+        scheduleSpatialTransform();
       }
     });
 
@@ -1772,6 +1886,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
     if (spatialStory.immersive) document.body.setAttribute("data-spatial-immersive", "true");
     else document.body.removeAttribute("data-spatial-immersive");
     showView("spatial");
+    refreshSpatialStageRect();
     if (pushHash) setHash("#spatial");
     if (immersive || connections.length) {
       startSpatialStory();
@@ -1781,6 +1896,7 @@ function mountShareRuntime(): ShareRuntimeHandle {
       renderSpatialBar();
       fitSpatial(false);
     }
+    hydrateSpatialVisible();
   }
 
   function handleSpatialNavBoard(matchedId: string): void {

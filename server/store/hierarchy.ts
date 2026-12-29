@@ -1,16 +1,28 @@
 import type { DatabaseSync } from "node:sqlite";
 import { t as i18nT } from "../../shared/i18n";
-import { wouldCreateCycle } from "../../shared/tree";
 import {
+  baseBoardOverheadBytes,
   boardToken,
   compactBoardBytes,
+  fastBoardToken,
   loadReceipts,
   loadStoredItems,
   parseItem,
   stripItem,
+  type BoardItem,
   type HierarchyNode,
   type StoredItem,
 } from "./schema";
+
+interface HierarchyPointRow {
+  project_id: string;
+  parent_id: string | null;
+  kind: string | null;
+  deleted_at: string | null;
+}
+
+const HIERARCHY_POINT_SQL =
+  "SELECT project_id, json_extract(item_json, '$.parentId') AS parent_id, json_extract(item_json, '$.kind') AS kind, deleted_at FROM items WHERE item_id = ? LIMIT 1";
 
 export function loadGlobalHierarchy(
   db: DatabaseSync,
@@ -45,11 +57,14 @@ export function loadGlobalHierarchy(
   return nodes;
 }
 
-/** Validates that `parentId` points to an active, non-prompt WorkNode (same board or cross-board in SQLite) without creating a cycle. */
+/**
+ * Validates that `parentId` points to an active, non-prompt WorkNode (same board or cross-board in SQLite)
+ * without creating a cycle, walking only the ancestor chain in O(depth) via `idx_items_item_id`.
+ */
 export function validateParent(
   db: DatabaseSync,
-  projectId: string,
-  items: readonly StoredItem[],
+  _projectId: string,
+  _items: readonly StoredItem[] | null,
   nodeId: string | null,
   parentId: string | null | undefined,
   nodeKind: string,
@@ -59,37 +74,23 @@ export function validateParent(
   if (nodeKind === "prompt") throw new Error(invalidMessage());
   if (nodeId && parentId === nodeId) throw new Error(invalidMessage());
 
-  const localById = new Map(items.map(entry => [entry.id, entry]));
-  const localParent = localById.get(parentId);
-  if (localParent) {
-    if (localParent.deletedAt !== null || localParent.kind === "prompt") {
-      throw new Error(invalidMessage());
-    }
-    if (!nodeId) return;
-    // Fast path: walk the ancestor chain locally; query SQLite globally only if any ancestor crosses boards.
-    const visited = new Set<string>([nodeId]);
-    let cursor: string | null = localParent.id;
-    let crossesBoard = false;
-    while (cursor) {
-      if (visited.has(cursor)) throw new Error(invalidMessage());
-      visited.add(cursor);
-      const node = localById.get(cursor);
-      if (!node) {
-        crossesBoard = true;
-        break;
-      }
-      cursor = node.parentId ?? null;
-    }
-    if (!crossesBoard) return;
+  const lookup = db.prepare(HIERARCHY_POINT_SQL);
+  const parentRow = lookup.get(parentId) as HierarchyPointRow | undefined;
+  if (!parentRow || parentRow.deleted_at !== null || parentRow.kind === "prompt") {
+    throw new Error(invalidMessage());
   }
+  if (!nodeId) return;
 
-  const globalItems = loadGlobalHierarchy(db, projectId, items, false);
-  const globalParent = globalItems.find(entry => entry.id === parentId);
-  if (!globalParent || globalParent.deletedAt !== null || globalParent.kind === "prompt") {
-    throw new Error(invalidMessage());
-  }
-  if (nodeId && wouldCreateCycle(globalItems, nodeId, parentId)) {
-    throw new Error(invalidMessage());
+  const visited = new Set<string>([nodeId, parentId]);
+  let cursor: string | null = parentRow.parent_id ?? null;
+  let guard = 0;
+  while (cursor && guard < 512) {
+    if (visited.has(cursor)) throw new Error(invalidMessage());
+    visited.add(cursor);
+    const anc = lookup.get(cursor) as HierarchyPointRow | undefined;
+    if (!anc || anc.deleted_at !== null) break;
+    cursor = anc.parent_id ?? null;
+    guard += 1;
   }
 }
 
@@ -110,6 +111,35 @@ export function resolveLiveFallbackParent(
     if (!node) return null;
     if (!excludedIds.has(node.id) && node.deletedAt === null && node.kind !== "prompt") return node.id;
     cursor = node.parentId ?? null;
+  }
+  return null;
+}
+
+/** O(depth) SQLite ancestor resolver avoiding full-database hierarchy loads during child promotion. */
+function resolveLiveFallbackParentSql(
+  lookup: ReturnType<DatabaseSync["prepare"]>,
+  removedParentById: ReadonlyMap<string, string | null>,
+  candidateId: string | null | undefined,
+  excludedIds: ReadonlySet<string>,
+): string | null {
+  if (!candidateId) return null;
+  const visited = new Set<string>();
+  let cursor: string | null = candidateId;
+  let guard = 0;
+  while (cursor && guard < 512) {
+    if (visited.has(cursor)) return null;
+    visited.add(cursor);
+    guard += 1;
+    if (removedParentById.has(cursor)) {
+      cursor = removedParentById.get(cursor) ?? null;
+      continue;
+    }
+    const row = lookup.get(cursor) as HierarchyPointRow | undefined;
+    if (!row) return null;
+    if (!excludedIds.has(cursor) && row.deleted_at === null && row.kind !== "prompt") {
+      return cursor;
+    }
+    cursor = row.parent_id ?? null;
   }
   return null;
 }
@@ -154,6 +184,107 @@ export function sanitizeLegacyParents(items: StoredItem[]): void {
   for (const item of items) {
     item.parentId = safeParent.get(item.id) ?? null;
   }
+}
+
+export interface IncrementalReparentResult {
+  reparentedCurrent: Array<{ before: BoardItem; after: BoardItem }>;
+  currentBytesDelta: number;
+}
+
+/**
+ * Incrementally promotes active direct children of removed/demoted nodes (both in `currentProjectId` and across
+ * all other boards in the same SQLite transaction) using `idx_items_parent_id` + O(depth) ancestor point lookups.
+ */
+export function promoteDirectChildrenIncremental(
+  db: DatabaseSync,
+  currentProjectId: string,
+  removedTargets: ReadonlyArray<{ id: string; parentId?: string | null }>,
+  now: string,
+  touchedOtherProjects: Set<string>,
+): IncrementalReparentResult {
+  if (removedTargets.length === 0) {
+    return { reparentedCurrent: [], currentBytesDelta: 0 };
+  }
+  const removedIds = removedTargets.map(target => target.id);
+  const removedSet = new Set(removedIds);
+  const removedParentById = new Map<string, string | null>(
+    removedTargets.map(target => [target.id, target.parentId ?? null]),
+  );
+
+  const childRows: Array<{ project_id: string; item_id: string; item_json: string }> = [];
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < removedIds.length; i += CHUNK_SIZE) {
+    const chunk = removedIds.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const rows = db
+      .prepare(
+        `SELECT project_id, item_id, item_json FROM items WHERE deleted_at IS NULL AND json_extract(item_json, '$.parentId') IN (${placeholders})`,
+      )
+      .all(...chunk) as Array<{ project_id: string; item_id: string; item_json: string }>;
+    for (const row of rows) {
+      if (!removedSet.has(row.item_id)) childRows.push(row);
+    }
+  }
+
+  if (childRows.length === 0) {
+    return { reparentedCurrent: [], currentBytesDelta: 0 };
+  }
+
+  const lookup = db.prepare(HIERARCHY_POINT_SQL);
+  const updateItemStmt = db.prepare(
+    "UPDATE items SET item_json = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
+  );
+  const reparentedCurrent: Array<{ before: BoardItem; after: BoardItem }> = [];
+  let currentBytesDelta = 0;
+  const otherDeltas = new Map<string, { firstChildId: string; bytesDelta: number }>();
+
+  for (const row of childRows) {
+    const before = parseItem(row.item_json);
+    if (before.deletedAt !== null || !before.parentId || !removedSet.has(before.parentId)) continue;
+    const excluded = new Set(removedSet);
+    excluded.add(before.id);
+    const nextParent = resolveLiveFallbackParentSql(lookup, removedParentById, before.parentId, excluded);
+    const after: BoardItem = {
+      ...before,
+      parentId: nextParent,
+      revision: before.revision + 1,
+      updatedAt: now,
+    };
+    const afterJson = JSON.stringify(after);
+    const delta = Buffer.byteLength(afterJson) - Buffer.byteLength(row.item_json);
+    updateItemStmt.run(afterJson, now, row.project_id, after.id);
+
+    if (row.project_id === currentProjectId) {
+      reparentedCurrent.push({ before, after });
+      currentBytesDelta += delta;
+    } else {
+      const existing = otherDeltas.get(row.project_id);
+      if (existing) existing.bytesDelta += delta;
+      else otherDeltas.set(row.project_id, { firstChildId: after.id, bytesDelta: delta });
+    }
+  }
+
+  if (otherDeltas.size > 0) {
+    const selectOtherBoard = db.prepare("SELECT revision, approx_bytes FROM boards WHERE project_id = ?");
+    const updateOtherBoard = db.prepare(
+      "UPDATE boards SET revision = ?, token = ?, approx_bytes = ?, updated_at = ? WHERE project_id = ?",
+    );
+    for (const [otherProjectId, info] of otherDeltas) {
+      const boardRow = selectOtherBoard.get(otherProjectId) as
+        | { revision: number; approx_bytes: number }
+        | undefined;
+      const otherRevision = (boardRow?.revision ?? 0) + 1;
+      const otherToken = fastBoardToken(otherProjectId, otherRevision, info.firstChildId, now, "reparent");
+      const otherApproxBytes = Math.max(
+        baseBoardOverheadBytes(otherProjectId),
+        (boardRow?.approx_bytes ?? baseBoardOverheadBytes(otherProjectId)) + info.bytesDelta,
+      );
+      updateOtherBoard.run(otherRevision, otherToken, otherApproxBytes, now, otherProjectId);
+      touchedOtherProjects.add(otherProjectId);
+    }
+  }
+
+  return { reparentedCurrent, currentBytesDelta };
 }
 
 /**

@@ -101,3 +101,43 @@ export function resolveTaskDevAgentIds(
 ): string[] {
   return [...new Set(resolveTaskDevAgents({ itemId, launchRecords: records, activeAgentIds }).map(agent => agent.agentId))];
 }
+
+/** Pre-indexes launch records by `itemId` in a single O(R) pass to eliminate O(R²) / O(D×T×R) rescans. */
+export function indexLaunchRecordsByItem(
+  records: readonly DevAgentLaunchRecord[],
+): Map<string, DevAgentLaunchRecord[]> {
+  const byItem = new Map<string, DevAgentLaunchRecord[]>();
+  for (const record of records) {
+    if (!record.itemId) continue;
+    let bucket = byItem.get(record.itemId);
+    if (!bucket) {
+      bucket = [];
+      byItem.set(record.itemId, bucket);
+    }
+    bucket.push(record);
+  }
+  return byItem;
+}
+
+/** O(k) indexed counterpart to `resolveTaskDevAgentIds` backed by `indexLaunchRecordsByItem`. */
+export function resolveTaskDevAgentIdsIndexed(
+  byItem: ReadonlyMap<string, readonly DevAgentLaunchRecord[]>,
+  itemId: string,
+  activeAgentIds?: ReadonlySet<string> | null,
+): string[] {
+  const records = byItem.get(itemId);
+  if (!records || records.length === 0) return [];
+  const bound = new Set<string>();
+  for (const record of records) {
+    if (record.bound === true && typeof record.agentId === "string" && record.agentId) {
+      bound.add(record.agentId);
+    }
+  }
+  const ids = new Set<string>();
+  for (const record of records) {
+    if (!isActiveDevLaunch(record, activeAgentIds)) continue;
+    const agentId = record.agentId!;
+    if (!bound.has(agentId)) ids.add(agentId);
+  }
+  return [...ids];
+}

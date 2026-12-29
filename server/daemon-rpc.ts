@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
+import { statKey } from "./atomic-io";
 import { paseoHome } from "./store";
 
 const DEFAULT_PORT = 6767;
@@ -48,6 +49,18 @@ const keyInvalidationGeneration = new LRUCache<string, number>({
   max: INVALIDATION_GEN_MAX_ENTRIES,
 });
 
+interface CachedDaemonFiles {
+  home: string;
+  configKey: string;
+  passwordKey: string;
+  configListen: string | undefined;
+  configExists: boolean;
+  password: string;
+  passwordExists: boolean;
+}
+
+let daemonFilesCache: CachedDaemonFiles | null = null;
+
 /** Clears the in-memory daemon workspace TTL cache and singleflight table (primarily for unit tests). */
 export function clearDaemonWorkspaceCache(): void {
   cacheGeneration += 1;
@@ -55,6 +68,7 @@ export function clearDaemonWorkspaceCache(): void {
   workspaceCache.clear();
   inFlightWorkspaceFetches.clear();
   keyInvalidationGeneration.clear();
+  daemonFilesCache = null;
 }
 
 /**
@@ -274,34 +288,66 @@ function parseListenAddress(rawListen: string): string | null {
   return `ws://${loopback.includes(":") ? `[${loopback}]` : loopback}:${portNum}/ws`;
 }
 
+/** Reads `$PASEO_HOME/config.json` and `$PASEO_HOME/cli-password` with `statKey` caching so unchanged files skip disk reads. */
+async function readCachedDaemonFiles(): Promise<CachedDaemonFiles> {
+  const home = paseoHome();
+  const configPath = join(home, "config.json");
+  const passwordPath = join(home, "cli-password");
+  const [configInfo, passwordInfo] = await Promise.all([
+    stat(configPath, { bigint: true }).catch(() => null),
+    stat(passwordPath, { bigint: true }).catch(() => null),
+  ]);
+  const configKey = configInfo?.isFile() ? statKey(configInfo) : "missing";
+  const passwordKey = passwordInfo?.isFile() ? statKey(passwordInfo) : "missing";
+  if (
+    daemonFilesCache
+    && daemonFilesCache.home === home
+    && daemonFilesCache.configKey === configKey
+    && daemonFilesCache.passwordKey === passwordKey
+  ) {
+    return daemonFilesCache;
+  }
+  const [configRaw, passwordRaw] = await Promise.all([
+    configKey !== "missing" ? readFile(configPath, "utf8").catch(() => null) : Promise.resolve(null),
+    passwordKey !== "missing" ? readFile(passwordPath, "utf8").catch(() => null) : Promise.resolve(null),
+  ]);
+  let configListen: string | undefined;
+  if (configRaw !== null) {
+    try {
+      configListen = ConfigSchema.parse(JSON.parse(configRaw)).daemon?.listen;
+    } catch {
+      configListen = undefined;
+    }
+  }
+  const entry: CachedDaemonFiles = {
+    home,
+    configKey,
+    passwordKey,
+    configListen,
+    configExists: configRaw !== null,
+    password: (passwordRaw ?? "").trim(),
+    passwordExists: passwordRaw !== null,
+  };
+  daemonFilesCache = entry;
+  return entry;
+}
+
 /**
  * Resolves loopback WS endpoint + CLI password; returns `null` immediately when neither
  * `PASEO_LISTEN` nor `$PASEO_HOME/config.json` nor `$PASEO_HOME/cli-password` exists.
  */
 async function readDaemonLoopbackConfig(): Promise<{ url: string; password: string } | null> {
-  const home = paseoHome();
   const envListen = process.env.PASEO_LISTEN?.trim() || undefined;
-  const [configRaw, passwordRaw] = await Promise.all([
-    readFile(join(home, "config.json"), "utf8").catch(() => null),
-    readFile(join(home, "cli-password"), "utf8").catch(() => null),
-  ]);
-  if (!envListen && configRaw === null && passwordRaw === null) {
+  const files = await readCachedDaemonFiles();
+  if (!envListen && !files.configExists && !files.passwordExists) {
     return null;
   }
-  let listen = envListen;
-  if (!listen && configRaw !== null) {
-    try {
-      listen = ConfigSchema.parse(JSON.parse(configRaw)).daemon?.listen;
-    } catch {
-      listen = undefined;
-    }
-  }
-  listen ??= `127.0.0.1:${process.env.PORT ?? DEFAULT_PORT}`;
+  const listen = envListen ?? files.configListen ?? `127.0.0.1:${process.env.PORT ?? DEFAULT_PORT}`;
   const url = parseListenAddress(listen);
   if (!url) return null;
   return {
     url,
-    password: (passwordRaw ?? "").trim(),
+    password: files.password,
   };
 }
 
@@ -466,8 +512,9 @@ export function unarchiveAgent(agentId: string): Promise<void> {
 async function request(build: (requestId: string) => Record<string, unknown>, settle: (type: string, reply: z.infer<typeof ReplySchema>) => string | null | undefined): Promise<void> {
   // Read the endpoint and password before opening the socket: handlers attach in the same synchronous block, so the
   // dial can never complete (and fire `open`) while this function is still awaiting the password file.
-  const url = await daemonWebSocketUrl();
-  const password = (await readFile(join(paseoHome(), "cli-password"), "utf8").catch(() => "")).trim();
+  const files = await readCachedDaemonFiles();
+  const url = resolveDaemonWebSocketUrl(files);
+  const password = files.password;
   const requestId = randomUUID();
   const socket = new WebSocket(url);
   let settled = false;
@@ -540,13 +587,8 @@ function errorText(error: unknown, fallback: string): string {
 }
 
 /** The local daemon's WebSocket endpoint: its configured listen address, else the default port. */
-async function daemonWebSocketUrl(): Promise<string> {
-  const raw = await readFile(join(paseoHome(), "config.json"), "utf8").catch(() => "{}");
-  let listen = process.env.PASEO_LISTEN?.trim() || undefined;
-  if (!listen) {
-    try { listen = ConfigSchema.parse(JSON.parse(raw)).daemon?.listen; } catch { listen = undefined; }
-  }
-  listen ??= `127.0.0.1:${process.env.PORT ?? DEFAULT_PORT}`;
+function resolveDaemonWebSocketUrl(files: CachedDaemonFiles): string {
+  const listen = process.env.PASEO_LISTEN?.trim() || files.configListen || `127.0.0.1:${process.env.PORT ?? DEFAULT_PORT}`;
   if (listen.startsWith("/") || listen.startsWith("unix:")) throw new Error(`The daemon listens on a Unix socket (${listen}), which this plugin does not support`);
   const url = parseListenAddress(listen);
   if (!url) throw new Error(`Invalid daemon listen address (${listen})`);

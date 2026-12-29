@@ -228,6 +228,9 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
 
     const g = doc.createElementNS(SVG_NS, "g");
     g.setAttribute("class", `dc-edge${bothRevealed ? " is-revealed" : " is-hint"}${conn.id === newestEdgeId ? " is-newest" : ""}`);
+    g.setAttribute("data-edge-id", conn.id);
+    g.setAttribute("data-from", conn.from);
+    g.setAttribute("data-to", conn.to);
     g.style.cursor = "pointer";
     g.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -290,4 +293,70 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
 
     svg.append(g);
   }
+}
+
+/**
+ * Incrementally updates SVG connector paths and label pills connected to `boardId` during a board
+ * drag without tearing down and rebuilding the entire SVG tree. Returns `false` if a full redraw
+ * is needed (for example when the new coordinates expand beyond the SVG viewBox).
+ */
+export function updateEdgesForBoard(
+  svg: SVGSVGElement,
+  rects: ReadonlyMap<string, Rect>,
+  connections: readonly ArtboardConnection[],
+  boardId: string,
+): boolean {
+  if (connections.length === 0) return true;
+  if (typeof svg.querySelectorAll !== "function") return false;
+  const vb = (svg.getAttribute("viewBox") || "").split(/\s+/).map(Number);
+  if (vb.length !== 4 || vb.some((v) => !Number.isFinite(v))) return false;
+  const [vx, vy, vw, vh] = vb as [number, number, number, number];
+  const movedRect = rects.get(boardId);
+  if (!movedRect) return false;
+  const pad = 120;
+  if (
+    movedRect.x < vx + pad ||
+    movedRect.y < vy + pad ||
+    movedRect.x + movedRect.width > vx + vw - pad ||
+    movedRect.y + movedRect.height > vy + vh - pad
+  ) {
+    return false;
+  }
+
+  let matchedAny = false;
+  for (const conn of connections) {
+    if (conn.from !== boardId && conn.to !== boardId) continue;
+    const fromRect = rects.get(conn.from);
+    const toRect = rects.get(conn.to);
+    if (!fromRect || !toRect) continue;
+    const groups = svg.querySelectorAll<SVGGElement>("g.dc-edge");
+    let group: SVGGElement | null = null;
+    for (let i = 0; i < groups.length; i += 1) {
+      if (groups[i]!.getAttribute("data-edge-id") === conn.id) {
+        group = groups[i]!;
+        break;
+      }
+    }
+    if (!group) continue;
+    matchedAny = true;
+    const routed = routeConnection(conn, fromRect, toRect);
+    const paths = group.querySelectorAll("path");
+    for (let i = 0; i < paths.length; i += 1) {
+      paths[i]!.setAttribute("d", routed.d);
+    }
+    if (conn.label) {
+      const textLen = Math.min(220, Math.max(48, conn.label.length * 13 + 22));
+      const pill = group.querySelector("rect");
+      if (pill) {
+        pill.setAttribute("x", String(routed.labelX - textLen / 2));
+        pill.setAttribute("y", String(routed.labelY - 14));
+      }
+      const txt = group.querySelector("text");
+      if (txt) {
+        txt.setAttribute("x", String(routed.labelX));
+        txt.setAttribute("y", String(routed.labelY + 4));
+      }
+    }
+  }
+  return matchedAny || !connections.some((c) => c.from === boardId || c.to === boardId);
 }

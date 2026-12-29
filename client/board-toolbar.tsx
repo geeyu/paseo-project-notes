@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import type { MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import type { Pool } from "../shared/taxonomy";
 import { t as translateKey } from "../shared/i18n";
@@ -90,6 +90,8 @@ export interface BoardToolbarProps {
   onChangeBoardLayout?: (board: boolean) => void;
 }
 
+const SEARCH_DEBOUNCE_MS = 160;
+
 function ToolbarSearchField({
   theme,
   value,
@@ -104,9 +106,52 @@ function ToolbarSearchField({
   inputRef?: MutableRefObject<{ focus?: () => void } | null>;
 }) {
   const { colors } = theme;
-  const { input, seed, generation, onType } = useOwnedText(value, onChangeText, false);
+  const [draft, setDraft] = useState(value);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onChangeRef = useRef(onChangeText);
+  onChangeRef.current = onChangeText;
+  const lastPropRef = useRef(value);
+
+  useEffect(() => {
+    if (value === lastPropRef.current) return;
+    lastPropRef.current = value;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setDraft(value);
+  }, [value]);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const handleDebouncedType = useCallback((next: string) => {
+    setDraft(next);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      lastPropRef.current = next;
+      onChangeRef.current(next);
+    }, SEARCH_DEBOUNCE_MS);
+  }, []);
+
+  const handleClear = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    lastPropRef.current = "";
+    setDraft("");
+    onChangeRef.current("");
+  }, []);
+
+  const { input, seed, generation, onType } = useOwnedText(draft, handleDebouncedType, false);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md, paddingLeft: 10, paddingRight: value ? space.xxs : 10, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md, paddingLeft: 10, paddingRight: draft ? space.xxs : 10, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
       <Icon name="Search" size={14} color={colors.foregroundMuted} />
       <TextInput
         key={generation}
@@ -125,7 +170,7 @@ function ToolbarSearchField({
         returnKeyType="search"
         style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 16, paddingVertical: 6 }}
       />
-      {value ? <IconButton theme={theme} icon="X" label={translateKey("kitUi.clearSearch")} size="sm" onPress={() => onChangeText("")} /> : null}
+      {draft ? <IconButton theme={theme} icon="X" label={translateKey("kitUi.clearSearch")} size="sm" onPress={handleClear} /> : null}
     </View>
   );
 }
@@ -289,7 +334,7 @@ export function BoardToolbar({
         { value: "tree", label: t("board.viewTree"), icon: "ListTree", count: workCounts.tasks },
         { value: "board", label: t("board.viewBoard"), icon: "Columns3", count: workCounts.tasks },
         { value: "inbox", label: t("board.viewInbox"), icon: "Inbox", count: workCounts.inbox },
-        { value: "designs", label: t("designLibrary.title"), icon: "Palette", count: designCountForFilter },
+        { value: "designs", label: t("designLibrary.title"), icon: "Palette", count: designCountForFilter > 0 ? designCountForFilter : undefined },
         { value: "spaces", label: t("board.viewSpaces"), icon: "Layers", count: activeSpacesCount > 0 ? activeSpacesCount : undefined },
       ]}
       onChange={onSwitchView}

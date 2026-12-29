@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, type MutableRefObject } from "react";
+import { createElement, memo, useEffect, type MutableRefObject } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { ArtboardChangeKind } from "../../shared/canvas/design";
 import type { LinkTitle, Picked, Pin } from "../../shared/canvas/runtime-protocol";
@@ -353,7 +353,7 @@ export function DesktopPresentHeader({
   );
 }
 
-export function PresentSlideCard({
+export const PresentSlideCard = memo(function PresentSlideCard({
   theme,
   t,
   slide,
@@ -396,7 +396,7 @@ export function PresentSlideCard({
   selectedPinId: string | null;
   linkTitles: readonly LinkTitle[];
   registerFrame(artboardId: string, bridge: SlideFrameBridge | null): void;
-  onOpenLightbox(): void;
+  onOpenLightbox(index: number): void;
   onAnnotateArtboard(artboardId: string): void;
   onPick(payload: { artboardId: string; picked: Picked; anchorRect: ScreenBox; canExpand: boolean; canShrink: boolean }): void;
   onPin(payload: { artboardId: string; id: string; anchorRect: ScreenBox }): void;
@@ -491,7 +491,7 @@ export function PresentSlideCard({
           testID={`present-lightbox-${artboard.id}`}
           accessibilityRole="button"
           accessibilityLabel={`${t("lightboxOpen")} · ${artboard.title}`}
-          onPress={onOpenLightbox}
+          onPress={() => onOpenLightbox(index)}
           style={({ pressed }) => ({
             flexDirection: "row",
             alignItems: "center",
@@ -553,7 +553,7 @@ export function PresentSlideCard({
       />
     </View>
   );
-}
+});
 
 export function PresentStatusPill({
   theme,

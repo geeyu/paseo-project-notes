@@ -40,7 +40,7 @@ export function useMobileDesign({
   onBaselineError,
 }: UseMobileDesignOptions) {
   const [tabState, setTabState] = useState<{ slug: string | null }>({ slug: initialSlug });
-  const [designs, setDesigns] = useState<DesignSummary[] | null>(null);
+  const [loadedDesigns, setLoadedDesigns] = useState<DesignSummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [mode, setMode] = useState<MobileCanvasMode | null>(null);
@@ -61,7 +61,7 @@ export function useMobileDesign({
     setListError(null);
     try {
       const result = await callRpc(listDesigns, { workspaceId });
-      setDesigns(result.designs);
+      setLoadedDesigns(result.designs);
       return result.designs;
     } catch (failure) {
       setListError(describeError(failure));
@@ -69,17 +69,19 @@ export function useMobileDesign({
     }
   }, [callRpc, workspaceId]);
 
+  // Skip the concurrent full-directory `listDesigns` scan when `initialSlug` is already known;
+  // callers can invoke `loadDesigns()` on demand when opening the design switcher or refreshing.
   useEffect(() => {
-    void loadDesigns();
-  }, [loadDesigns]);
+    if (!initialSlug) void loadDesigns();
+  }, [initialSlug, loadDesigns]);
 
   // The design on screen: the one the tab remembers, else the first one there is.
   const activeSlug = useMemo(() => {
     const wanted = tabState.slug;
-    if (designs === null) return wanted;
-    if (wanted && designs.some((design) => design.slug === wanted)) return wanted;
-    return designs[0]?.slug ?? null;
-  }, [tabState.slug, designs]);
+    if (loadedDesigns === null) return wanted;
+    if (wanted && loadedDesigns.some((design) => design.slug === wanted)) return wanted;
+    return loadedDesigns[0]?.slug ?? null;
+  }, [tabState.slug, loadedDesigns]);
   activeSlugRef.current = activeSlug;
 
   useEffect(() => {
@@ -99,6 +101,23 @@ export function useMobileDesign({
   });
 
   const liveView = session.view;
+  const designs = useMemo<DesignSummary[] | null>(() => {
+    if (loadedDesigns !== null) return loadedDesigns;
+    if (!activeSlug) return null;
+    const openComments = liveView
+      ? liveView.comments.filter((comment) => comment.status !== "resolved").length
+      : 0;
+    return [
+      {
+        slug: activeSlug,
+        title: liveView?.manifest?.title ?? activeSlug,
+        kind: liveView?.manifest?.kind ?? null,
+        artboards: liveView?.artboards.length ?? 0,
+        openComments,
+        error: liveView?.error ?? null,
+      },
+    ];
+  }, [loadedDesigns, activeSlug, liveView]);
   const view = useMemo(
     () => (activeSlug && liveView ? { slug: activeSlug, view: liveView } : null),
     [activeSlug, liveView],
@@ -210,7 +229,7 @@ export function useMobileDesign({
   }, [current, mode, artboards, reports]);
 
   return {
-    designs, listError, view, setView, designError, refreshing, refresh, loadDesign,
+    designs, loadDesigns, listError, view, setView, designError, refreshing, refresh, loadDesign,
     liveView, baselineLoading, baselineError,
     activeSlug, activeSlugRef, current, artboards, stages, reports, workflow, starter,
     mode, setMode, activeBoard, reportMeta,

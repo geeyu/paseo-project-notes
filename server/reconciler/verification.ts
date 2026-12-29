@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileOptions } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import pLimit from "p-limit";
 import type { z } from "zod";
 import { compareReportBodySchema, isUserResolvedDecision } from "../../shared/canvas/design";
 import type { BoardItem } from "../../shared/schema";
@@ -25,6 +26,90 @@ import {
 } from "./types";
 
 const execFileAsync = promisify(execFile);
+
+/** Global concurrency limiter for background reconciler `git` subprocesses (prevents spawn storms across 50+ active Spaces). */
+export const gitExecLimit = pLimit(6);
+
+export function runGitLimited(
+  args: readonly string[],
+  opts: ExecFileOptions & { encoding?: BufferEncoding },
+): Promise<{ stdout: string; stderr: string }> {
+  return gitExecLimit(() =>
+    execFileAsync("git", [...args], { ...opts, encoding: "utf8" }) as Promise<{ stdout: string; stderr: string }>,
+  );
+}
+
+export interface PrecomputedGitStatusEntry {
+  /** Index/staged status char (`'.'` when unmodified, `'?'` when untracked). */
+  x: string;
+  /** Worktree/unstaged status char (`'.'` when unmodified, `'?'` when untracked). */
+  y: string;
+  path: string;
+  origPath?: string;
+}
+
+export interface ParsedGitStatusV2 {
+  headCommit: string | null;
+  branch: string | null;
+  entries: PrecomputedGitStatusEntry[];
+}
+
+function unquoteGitPath(raw: string): string {
+  return raw.replace(/^"(.*)"$/, "$1").trim();
+}
+
+function sliceAfterNthSpace(line: string, n: number): string {
+  let idx = -1;
+  for (let i = 0; i < n; i += 1) {
+    idx = line.indexOf(" ", idx + 1);
+    if (idx < 0) return "";
+  }
+  return line.slice(idx + 1);
+}
+
+/** Parses `git status --porcelain=v2 --branch -unormal` output into HEAD commit, branch, and per-file XY entries. */
+export function parseGitStatusPorcelainV2(stdout: string): ParsedGitStatusV2 {
+  let headCommit: string | null = null;
+  let branch: string | null = null;
+  const entries: PrecomputedGitStatusEntry[] = [];
+
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line) continue;
+    if (line.startsWith("# branch.oid ")) {
+      const oid = line.slice("# branch.oid ".length).trim();
+      headCommit = oid && oid !== "(initial)" ? oid.slice(0, 12) : null;
+      continue;
+    }
+    if (line.startsWith("# branch.head ")) {
+      const head = line.slice("# branch.head ".length).trim();
+      branch = head === "(detached)" ? "HEAD" : (head || null);
+      continue;
+    }
+    if (line.startsWith("# ") || line.startsWith("! ")) continue;
+
+    if (line.startsWith("1 ") && line.length >= 4) {
+      const filePath = unquoteGitPath(sliceAfterNthSpace(line, 8));
+      if (filePath) entries.push({ x: line[2]!, y: line[3]!, path: filePath });
+    } else if (line.startsWith("2 ") && line.length >= 4) {
+      const pathAndOrig = sliceAfterNthSpace(line, 9);
+      const tabIdx = pathAndOrig.indexOf("\t");
+      const filePath = unquoteGitPath(tabIdx >= 0 ? pathAndOrig.slice(0, tabIdx) : pathAndOrig);
+      const origPath = tabIdx >= 0 ? unquoteGitPath(pathAndOrig.slice(tabIdx + 1)) : undefined;
+      if (filePath) {
+        entries.push({ x: line[2]!, y: line[3]!, path: filePath, ...(origPath ? { origPath } : {}) });
+      }
+    } else if (line.startsWith("u ") && line.length >= 4) {
+      const filePath = unquoteGitPath(sliceAfterNthSpace(line, 10));
+      if (filePath) entries.push({ x: line[2]!, y: line[3]!, path: filePath });
+    } else if (line.startsWith("? ")) {
+      const filePath = unquoteGitPath(line.slice(2));
+      if (filePath) entries.push({ x: "?", y: "?", path: filePath });
+    }
+  }
+
+  return { headCommit, branch, entries };
+}
 
 function normalizePorcelainPath(raw: string): string {
   const arrowIdx = raw.indexOf(" -> ");
@@ -68,20 +153,23 @@ function scanDiffForTestSkips(
 export async function detectFirstTurnBaselineAhead(
   cwd: string,
   earliestTaskCreatedAt: string | null,
+  knownBranch?: string | null,
 ): Promise<{ ahead: boolean; baseRef: string | null }> {
   if (!cwd || cwd.startsWith("pn:")) return { ahead: false, baseRef: null };
   const opts = { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 128 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } };
-  const branch = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], opts)
-    .then(r => r.stdout.trim() || null)
-    .catch(() => null);
+  const branch = knownBranch !== undefined
+    ? knownBranch
+    : await runGitLimited(["rev-parse", "--abbrev-ref", "HEAD"], opts)
+        .then(r => r.stdout.trim() || null)
+        .catch(() => null);
   const candidates = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
   for (const candidate of candidates) {
     if ((candidate === "main" || candidate === "master") && branch === candidate) continue;
-    const exists = await execFileAsync("git", ["rev-parse", "--verify", "--quiet", candidate], opts)
+    const exists = await runGitLimited(["rev-parse", "--verify", "--quiet", candidate], opts)
       .then(() => true)
       .catch(() => false);
     if (!exists) continue;
-    const aheadLog = await execFileAsync("git", ["log", "--format=%H %cI", "-n", "5", `${candidate}..HEAD`], opts)
+    const aheadLog = await runGitLimited(["log", "--format=%H %cI", "-n", "5", `${candidate}..HEAD`], opts)
       .then(r => r.stdout.trim())
       .catch(() => "");
     if (!aheadLog) continue;
@@ -111,7 +199,7 @@ export async function detectFirstTurnBaselineAhead(
  */
 export async function probeGitVerificationSignals(
   cwd: string,
-  options: { commitChanged?: boolean; prevHead?: string | null } = {},
+  options: { commitChanged?: boolean; prevHead?: string | null; precomputedStatus?: readonly PrecomputedGitStatusEntry[] } = {},
 ): Promise<{ deletedTestFiles: string[]; addedTestSkips: Array<{ file: string; line: string }> }> {
   const deletedTestFiles = new Set<string>();
   const addedTestSkips: Array<{ file: string; line: string }> = [];
@@ -129,44 +217,60 @@ export async function probeGitVerificationSignals(
     const stagedTestFiles = new Set<string>();
     const committedTestFiles = new Set<string>();
     let commitRange: string | null = null;
+    let hasAnyStaged = false;
 
-    // 1. Working tree + index status (`-unormal` stays fast on large untracked folders).
-    const statusRes = await execFileAsync("git", [...gitBase, "status", "--porcelain=v1", "-unormal"], opts).catch(() => null);
-    for (const rawLine of (statusRes?.stdout ?? "").split("\n")) {
-      const line = rawLine.replace(/\r$/, "");
-      if (line.length < 4) continue;
-      const xy = line.slice(0, 2);
-      const filePath = normalizePorcelainPath(line.slice(3));
-      if (!TEST_FILE_RE.test(filePath)) continue;
-      if (xy[0] === "D" || xy[1] === "D") {
-        deletedTestFiles.add(filePath);
-        continue;
+    // 1. Working tree + index status (reuses precomputed status from `defaultProbeGit` when available).
+    if (options.precomputedStatus !== undefined) {
+      for (const entry of options.precomputedStatus) {
+        if (entry.x !== "." && entry.x !== "?") hasAnyStaged = true;
+        const filePath = entry.path;
+        if (!TEST_FILE_RE.test(filePath)) continue;
+        if (entry.x === "D" || entry.y === "D") {
+          deletedTestFiles.add(filePath);
+          continue;
+        }
+        if (entry.x !== "." && entry.x !== "?") stagedTestFiles.add(filePath);
+        if (entry.y !== "." && entry.y !== "?") unstagedTestFiles.add(filePath);
       }
-      if (xy[0] !== " " && xy[0] !== "?") stagedTestFiles.add(filePath);
-      if (xy[1] !== " " && xy[1] !== "?") unstagedTestFiles.add(filePath);
+    } else {
+      const statusRes = await runGitLimited([...gitBase, "status", "--porcelain=v1", "-unormal"], opts).catch(() => null);
+      for (const rawLine of (statusRes?.stdout ?? "").split("\n")) {
+        const line = rawLine.replace(/\r$/, "");
+        if (line.length < 4) continue;
+        const xy = line.slice(0, 2);
+        if (xy[0] !== " " && xy[0] !== "?") hasAnyStaged = true;
+        const filePath = normalizePorcelainPath(line.slice(3));
+        if (!TEST_FILE_RE.test(filePath)) continue;
+        if (xy[0] === "D" || xy[1] === "D") {
+          deletedTestFiles.add(filePath);
+          continue;
+        }
+        if (xy[0] !== " " && xy[0] !== "?") stagedTestFiles.add(filePath);
+        if (xy[1] !== " " && xy[1] !== "?") unstagedTestFiles.add(filePath);
+      }
     }
 
-    // 2. Explicit staged name-status scan (catches staged renames/deletes cleanly).
-    const stagedNames = await execFileAsync(
-      "git",
-      [...gitBase, "diff", "--cached", "--name-status", "--no-color", "--no-ext-diff"],
-      opts,
-    ).catch(() => null);
-    for (const rawLine of (stagedNames?.stdout ?? "").split("\n")) {
-      const parts = rawLine.trim().split(/\t+/);
-      const statusCode = parts[0] ?? "";
-      const filePath = parts[2] ?? parts[1] ?? "";
-      if (!filePath || !TEST_FILE_RE.test(filePath)) continue;
-      if (statusCode.startsWith("D")) deletedTestFiles.add(filePath);
-      else stagedTestFiles.add(filePath);
+    // 2. Explicit staged name-status scan (only when staged entries exist; catches staged renames/deletes cleanly).
+    if (hasAnyStaged) {
+      const stagedNames = await runGitLimited(
+        [...gitBase, "diff", "--cached", "--name-status", "--no-color", "--no-ext-diff"],
+        opts,
+      ).catch(() => null);
+      for (const rawLine of (stagedNames?.stdout ?? "").split("\n")) {
+        const parts = rawLine.trim().split(/\t+/);
+        const statusCode = parts[0] ?? "";
+        const filePath = parts[2] ?? parts[1] ?? "";
+        if (!filePath || !TEST_FILE_RE.test(filePath)) continue;
+        if (statusCode.startsWith("D")) deletedTestFiles.add(filePath);
+        else stagedTestFiles.add(filePath);
+      }
     }
 
     // 3. Multi-commit range scan (`prevHead..HEAD`, falling back to `HEAD~1..HEAD`).
     if (options.commitChanged) {
       const candidateRanges = options.prevHead ? [`${options.prevHead}..HEAD`, "HEAD~1..HEAD"] : ["HEAD~1..HEAD"];
       for (const range of candidateRanges) {
-        const nameStatus = await execFileAsync(
-          "git",
+        const nameStatus = await runGitLimited(
           [...gitBase, "diff", "--name-status", "--no-color", "--no-ext-diff", range],
           opts,
         ).catch(() => null);
@@ -190,17 +294,17 @@ export async function probeGitVerificationSignals(
 
     if (unstagedTestFiles.size > 0) {
       const targets = [...unstagedTestFiles].slice(0, 40);
-      const out = (await execFileAsync("git", [...diffBase, "--", ...targets], opts).catch(() => null))?.stdout ?? "";
+      const out = (await runGitLimited([...diffBase, "--", ...targets], opts).catch(() => null))?.stdout ?? "";
       scanDiffForTestSkips(out, seenSkips, addedTestSkips);
     }
     if (stagedTestFiles.size > 0 && addedTestSkips.length < 20) {
       const targets = [...stagedTestFiles].slice(0, 40);
-      const out = (await execFileAsync("git", [...diffBase, "--cached", "--", ...targets], opts).catch(() => null))?.stdout ?? "";
+      const out = (await runGitLimited([...diffBase, "--cached", "--", ...targets], opts).catch(() => null))?.stdout ?? "";
       scanDiffForTestSkips(out, seenSkips, addedTestSkips);
     }
     if (commitRange && committedTestFiles.size > 0 && addedTestSkips.length < 20) {
       const targets = [...committedTestFiles].slice(0, 40);
-      const out = (await execFileAsync("git", [...diffBase, commitRange, "--", ...targets], opts).catch(() => null))?.stdout ?? "";
+      const out = (await runGitLimited([...diffBase, commitRange, "--", ...targets], opts).catch(() => null))?.stdout ?? "";
       scanDiffForTestSkips(out, seenSkips, addedTestSkips);
     }
   } catch {

@@ -3,13 +3,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report-schema";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { reportListRpc } from "../shared/report-rpc";
 import { reconcileNowRpc } from "../shared/reconcile";
-import { EmptyState, IconButton, NO_WRAP_LABEL, ProjectMark, Skeleton, Spacer, StatusDot, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";
+import { EmptyState, IconButton, NO_WRAP_LABEL, ProjectMark, Skeleton, Spacer, StatusDot, VirtualFlatList, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";
 import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 
 export type DesignGalleryStatus = "all" | "in_review" | "approved" | "implementing" | "delivered" | "revising" | "drafting" | "archived" | "report";
@@ -257,7 +257,9 @@ function ProjectMeta({ theme, poolName, linked, commentCount, time, alignEnd = f
   </View>;
 }
 
-function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = false, tight = false, horizontal = false, compact = false, onOpen, onMore, onShare, onStatus }: {
+const designKeyExtractor = (design: DesignLibraryEntryView) => `${design.key}/${design.slug}`;
+
+const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = false, tight = false, horizontal = false, compact = false, onOpen, onMore, onShare, onStatus }: {
   theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean; shareBusy?: boolean; dense?: boolean; tight?: boolean; horizontal?: boolean; compact?: boolean;
   onOpen(design: DesignLibraryEntryView): void; onMore(design: DesignLibraryEntryView): void; onShare(design: DesignLibraryEntryView): void;
   onStatus?(design: DesignLibraryEntryView): void;
@@ -405,7 +407,7 @@ function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = fals
     </View>
     <View style={{ position: "absolute", top: 8, right: 8 }}>{moreButton}</View>
   </View>;
-}
+});
 
 function reportKindMeta(kind: AttachedReportSummary["kind"]): { label: string; tone: Tone } {
   switch (kind) {
@@ -452,7 +454,16 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
   const runReconcile = useRpc(reconcileNowRpc);
   const [reconciling, setReconciling] = useState(false);
   const reports = useQuery({ queryKey: queryKeys.reportExports(resolvedHostId), queryFn: () => listReports({}), retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
-  const serving = (reports.data?.exports ?? []).filter(record => record.status === "serving" && record.scope === "design" && record.designSlug);
+  const { servingByKeySlug, servingBySlug } = useMemo(() => {
+    const byKeySlug = new Set<string>();
+    const bySlug = new Set<string>();
+    for (const record of reports.data?.exports ?? []) {
+      if (record.status !== "serving" || record.scope !== "design" || !record.designSlug) continue;
+      if (record.designKey) byKeySlug.add(`${record.designKey}/${record.designSlug}`);
+      else bySlug.add(record.designSlug);
+    }
+    return { servingByKeySlug: byKeySlug, servingBySlug: bySlug };
+  }, [reports.data?.exports]);
   const [statusFilter, setStatusFilter] = useState<DesignGalleryStatus>("all");
   const handleReconcile = async () => {
     if (reconciling) return;
@@ -472,38 +483,77 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
       setReconciling(false);
     }
   };
-  const inPool = (design: DesignLibraryEntryView) => poolFilterId === null || design.poolId === poolFilterId;
-  const allDesigns = designs
-    .filter(design => design.kind !== "report" && design.key !== "reports")
-    .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
-  const legacyReports = designs
-    .filter(design => design.kind === "report" || design.key === "reports")
-    .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
-  const projectDesigns = allDesigns.filter(inPool);
-  const activeDesigns = projectDesigns.filter(design => !design.archived);
-  const archivedDesigns = projectDesigns.filter(design => design.archived);
-  const projectLegacyReports = legacyReports.filter(inPool);
-  const projectReports = attachedReports.filter(report => poolFilterId === null || report.poolId === poolFilterId);
-  const reportDesigns = projectDesigns.filter(design => (design.reportCount ?? 0) > 0);
-  const counts: Record<DesignGalleryStatus, number> = {
-    all: activeDesigns.length,
-    in_review: activeDesigns.filter(design => designLifecycleOf(design) === "in_review").length,
-    approved: activeDesigns.filter(design => designLifecycleOf(design) === "approved").length,
-    implementing: activeDesigns.filter(design => designLifecycleOf(design) === "implementing").length,
-    delivered: activeDesigns.filter(design => designLifecycleOf(design) === "delivered").length,
-    revising: activeDesigns.filter(design => designLifecycleOf(design) === "revising").length,
-    drafting: activeDesigns.filter(design => designLifecycleOf(design) === "drafting").length,
-    archived: archivedDesigns.length,
-    report: reportDesigns.length + projectReports.length + projectLegacyReports.length,
-  };
-  const visibleDesigns = (statusFilter === "all" ? activeDesigns
-    : statusFilter === "archived" ? archivedDesigns
-      : statusFilter === "report" ? []
-        : activeDesigns.filter(design => designLifecycleOf(design) === statusFilter))
-    .filter(design => designMatchesSearch(design, needle, poolNameOf(design)));
-  const visibleReportDesigns = statusFilter === "report" ? reportDesigns.filter(design => designMatchesSearch(design, needle, poolNameOf(design))) : [];
-  const visibleAttachedReports = statusFilter === "report" ? projectReports.filter(report => reportMatchesSearch(report, needle)) : [];
-  const visibleLegacyReports = statusFilter === "report" ? projectLegacyReports.filter(design => designMatchesSearch(design, needle, poolNameOf(design))) : [];
+  const { allDesigns, legacyReports } = useMemo(() => {
+    const regular: DesignLibraryEntryView[] = [];
+    const legacy: DesignLibraryEntryView[] = [];
+    for (const design of designs) {
+      if (design.kind === "report" || design.key === "reports") legacy.push(design);
+      else regular.push(design);
+    }
+    const byUpdated = (a: DesignLibraryEntryView, b: DesignLibraryEntryView) =>
+      (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? "");
+    regular.sort(byUpdated);
+    legacy.sort(byUpdated);
+    return { allDesigns: regular, legacyReports: legacy };
+  }, [designs]);
+
+  const { activeDesigns, archivedDesigns, projectLegacyReports, projectReports, reportDesigns, counts } = useMemo(() => {
+    const inPool = (design: DesignLibraryEntryView) => poolFilterId === null || design.poolId === poolFilterId;
+    const active: DesignLibraryEntryView[] = [];
+    const archived: DesignLibraryEntryView[] = [];
+    const withReports: DesignLibraryEntryView[] = [];
+    const c: Record<DesignGalleryStatus, number> = {
+      all: 0, in_review: 0, approved: 0, implementing: 0, delivered: 0, revising: 0, drafting: 0, archived: 0, report: 0,
+    };
+    for (const design of allDesigns) {
+      if (!inPool(design)) continue;
+      if ((design.reportCount ?? 0) > 0) withReports.push(design);
+      if (design.archived) {
+        archived.push(design);
+      } else {
+        active.push(design);
+        c[designLifecycleOf(design)]++;
+      }
+    }
+    const legacyInPool = legacyReports.filter(inPool);
+    const reportsInPool = attachedReports.filter(report => poolFilterId === null || report.poolId === poolFilterId);
+    c.all = active.length;
+    c.archived = archived.length;
+    c.report = withReports.length + reportsInPool.length + legacyInPool.length;
+    return {
+      activeDesigns: active,
+      archivedDesigns: archived,
+      projectLegacyReports: legacyInPool,
+      projectReports: reportsInPool,
+      reportDesigns: withReports,
+      counts: c,
+    };
+  }, [allDesigns, legacyReports, attachedReports, poolFilterId]);
+
+  const visibleDesigns = useMemo(() => {
+    const base = statusFilter === "all" ? activeDesigns
+      : statusFilter === "archived" ? archivedDesigns
+        : statusFilter === "report" ? []
+          : activeDesigns.filter(design => designLifecycleOf(design) === statusFilter);
+    if (!needle) return base;
+    return base.filter(design => designMatchesSearch(design, needle, poolNameOf(design)));
+  }, [statusFilter, activeDesigns, archivedDesigns, needle, poolNameOf]);
+
+  const { visibleReportDesigns, visibleAttachedReports, visibleLegacyReports } = useMemo(() => {
+    if (statusFilter !== "report") {
+      return {
+        visibleReportDesigns: [] as DesignLibraryEntryView[],
+        visibleAttachedReports: [] as AttachedReportSummary[],
+        visibleLegacyReports: [] as DesignLibraryEntryView[],
+      };
+    }
+    return {
+      visibleReportDesigns: needle ? reportDesigns.filter(design => designMatchesSearch(design, needle, poolNameOf(design))) : reportDesigns,
+      visibleAttachedReports: needle ? projectReports.filter(report => reportMatchesSearch(report, needle)) : projectReports,
+      visibleLegacyReports: needle ? projectLegacyReports.filter(design => designMatchesSearch(design, needle, poolNameOf(design))) : projectLegacyReports,
+    };
+  }, [statusFilter, reportDesigns, projectReports, projectLegacyReports, needle, poolNameOf]);
+
   const reportEmpty = statusFilter === "report" && visibleReportDesigns.length === 0 && visibleAttachedReports.length === 0 && visibleLegacyReports.length === 0;
   const primaryStatuses: Array<{ value: DesignGalleryStatus; label: string; tone?: Tone }> = [
     { value: "all", label: t("filters.all"), tone: "accent" },
@@ -518,62 +568,70 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
     { value: "archived", label: t("designGallery.statusArchived"), icon: "Archive", tone: "neutral" },
     { value: "report", label: t("designGallery.statusReport"), icon: "FileText", tone: "accent" },
   ];
-  const sharingOf = (design: DesignLibraryEntryView) => serving.some(record => record.designSlug === design.slug && (record.designKey ? record.designKey === design.key : true));
-  const clearAll = () => { onClearFilters(); setStatusFilter("all"); };
-  const openAttachedReport = (report: AttachedReportSummary) => {
+  const sharingOf = useCallback(
+    (design: DesignLibraryEntryView) => servingByKeySlug.has(`${design.key}/${design.slug}`) || servingBySlug.has(design.slug),
+    [servingByKeySlug, servingBySlug],
+  );
+  const clearAll = useCallback(() => { onClearFilters(); setStatusFilter("all"); }, [onClearFilters]);
+  const openAttachedReport = useCallback((report: AttachedReportSummary) => {
     const owner = allDesigns.find(design => design.key === report.designKey && design.slug === report.designSlug)
       ?? legacyReports.find(design => design.key === report.designKey && design.slug === report.designSlug);
     if (onOpenReport) onOpenReport(report, owner);
     else if (owner) onOpen(owner);
-  };
+  }, [allDesigns, legacyReports, onOpenReport, onOpen]);
 
   const isNarrowPhone = width > 0 && width < BOARD_TWO_COL_MIN_WIDTH;
   const kanbanActive = layout === "board" && (width === 0 || width >= BOARD_TWO_COL_MIN_WIDTH) && statusFilter === "all" && visibleDesigns.length > 0;
   const kanbanTwoCol = kanbanActive && width > 0 && width < BOARD_FOUR_COL_MIN_WIDTH;
   const horizontalList = !kanbanActive && width >= HORIZONTAL_LIST_MIN_WIDTH;
-  const kanbanColumns: Array<{
+  const kanbanColumns = useMemo<Array<{
     id: DesignBoardColumnId;
     label: string;
     tone: "neutral" | "warning" | "accent" | "success";
     items: DesignLibraryEntryView[];
-  }> = [
-    {
-      id: "drafting",
-      label: t("designGallery.columnDrafting"),
-      tone: "neutral",
-      items: visibleDesigns.filter(design => {
-        const state = designLifecycleOf(design);
-        return state === "drafting" || state === "revising";
-      }),
-    },
-    {
-      id: "in_review",
-      label: t("designGallery.columnInReview"),
-      tone: "warning",
-      items: visibleDesigns.filter(design => designLifecycleOf(design) === "in_review"),
-    },
-    {
-      id: "approved",
-      label: t("designGallery.columnApproved"),
-      tone: "accent",
-      items: visibleDesigns.filter(design => {
-        const state = designLifecycleOf(design);
-        return state === "approved" || state === "implementing";
-      }),
-    },
-    {
-      id: "delivered",
-      label: t("designGallery.columnDelivered"),
-      tone: "success",
-      items: visibleDesigns.filter(design => designLifecycleOf(design) === "delivered"),
-    },
-  ];
+  }>>(() => {
+    const drafting: DesignLibraryEntryView[] = [];
+    const inReview: DesignLibraryEntryView[] = [];
+    const approved: DesignLibraryEntryView[] = [];
+    const delivered: DesignLibraryEntryView[] = [];
+    for (const design of visibleDesigns) {
+      const state = designLifecycleOf(design);
+      if (state === "in_review") inReview.push(design);
+      else if (state === "approved" || state === "implementing") approved.push(design);
+      else if (state === "delivered") delivered.push(design);
+      else drafting.push(design);
+    }
+    return [
+      { id: "drafting", label: t("designGallery.columnDrafting"), tone: "neutral", items: drafting },
+      { id: "in_review", label: t("designGallery.columnInReview"), tone: "warning", items: inReview },
+      { id: "approved", label: t("designGallery.columnApproved"), tone: "accent", items: approved },
+      { id: "delivered", label: t("designGallery.columnDelivered"), tone: "success", items: delivered },
+    ];
+  }, [visibleDesigns]);
   const tightKanban = kanbanActive && !kanbanTwoCol && width > 0 && width < 1200;
-  const renderCard = (design: DesignLibraryEntryView, options: { dense?: boolean; horizontal?: boolean } = {}) =>
+  const renderCard = useCallback((design: DesignLibraryEntryView, options: { dense?: boolean; horizontal?: boolean } = {}) =>
     <GalleryCard key={`${design.key}/${design.slug}`} theme={theme} design={design} poolName={poolNameOf(design)}
       sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`}
       dense={options.dense} tight={Boolean(options.dense && tightKanban)} horizontal={options.horizontal} compact={isNarrowPhone}
-      onOpen={onOpen} onMore={onMore} onShare={onShare} onStatus={onStatus} />;
+      onOpen={onOpen} onMore={onMore} onShare={onShare} onStatus={onStatus} />,
+    [theme, poolNameOf, sharingOf, sharingKey, tightKanban, isNarrowPhone, onOpen, onMore, onShare, onStatus],
+  );
+  const renderListItem = useCallback(({ item }: { item: DesignLibraryEntryView }) =>
+    renderCard(item, { horizontal: horizontalList }), [renderCard, horizontalList]);
+  const renderKanbanItem = useCallback(({ item }: { item: DesignLibraryEntryView }) =>
+    renderCard(item, { dense: true }), [renderCard]);
+  const listContentContainerStyle = useMemo(() => ({
+    paddingHorizontal: space.md,
+    paddingTop: space.md,
+    paddingBottom: space.xxl,
+    gap: 10,
+    flexGrow: 1,
+  }), []);
+  const laneContentContainerStyle = useMemo(() => ({
+    gap: 10,
+    paddingBottom: space.xl,
+    flexGrow: 1,
+  }), []);
 
   const renderStatusTab = (item: { value: DesignGalleryStatus; label: string; tone?: Tone; icon?: string }) => {
     const selected = statusFilter === item.value;
@@ -634,12 +692,10 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
       : withAlpha(toneMark, dark ? 0.24 : 0.18);
     const countBg = neutral ? colors.surface2 : toneColor(theme, col.tone, "soft");
     const dashedColor = neutral ? colors.border : withAlpha(toneMark, dark ? 0.34 : 0.28);
-    const laneBody = col.items.length > 0
-      ? col.items.map(design => renderCard(design, { dense: true }))
-      : <View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", gap: 6, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: dashedColor, padding: space.md }}>
-        <Icon name={col.id === "approved" ? "CheckCircle2" : col.id === "in_review" ? "Sparkles" : "Palette"} size={iconSize.lg} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.columnEmpty")}</Text>
-      </View>;
+    const emptyLane = <View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", gap: 6, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: dashedColor, padding: space.md }}>
+      <Icon name={col.id === "approved" ? "CheckCircle2" : col.id === "in_review" ? "Sparkles" : "Palette"} size={iconSize.lg} color={colors.foregroundMuted} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.columnEmpty")}</Text>
+    </View>;
     return <View key={col.id} testID={`design-column-${col.id}`} style={{
       flex: 1,
       minWidth: 0,
@@ -662,12 +718,23 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
         {col.id === "drafting" ? <IconButton theme={theme} icon="Plus" size="sm" label={t("designGallery.createDesign")} onPress={onCreate} /> : null}
       </View>
       {innerScroll ? (
-        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-          contentContainerStyle={{ gap: 10, paddingBottom: space.xl, flexGrow: 1 }}>
-          {laneBody}
-        </ScrollView>
+        <VirtualFlatList
+          data={col.items}
+          keyExtractor={designKeyExtractor}
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          style={{ flex: 1, minHeight: 0 }}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          contentContainerStyle={laneContentContainerStyle}
+          ListEmptyComponent={emptyLane}
+          renderItem={renderKanbanItem}
+        />
       ) : (
-        <View style={{ gap: 10 }}>{laneBody}</View>
+        <View style={{ gap: 10 }}>
+          {col.items.length > 0 ? col.items.map(design => renderCard(design, { dense: true })) : emptyLane}
+        </View>
       )}
     </View>;
   };
@@ -738,17 +805,19 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
         : <View testID="design-gallery-board" style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.md }}>
           {kanbanColumns.map(col => renderKanbanLane(col, true))}
         </View>
-      : <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xxl, flexGrow: 1 }}>
-      {allDesigns.length === 0 && legacyReports.length === 0
-        ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Palette" tone="accent" title={t("designGallery.emptyTitle")}
-            message={t("designGallery.emptyMessage")} action={{ label: t("designGallery.emptyCreate"), icon: "Plus", onPress: onCreate }} /></View>
-        : reportEmpty
-          ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="FileText" tone="accent"
-              title={needle ? t("designGallery.noMatches", { query: searchText.trim() }) : t("designGallery.reportEmptyTitle")}
-              message={needle ? t("designGallery.noMatchesHint") : t("designGallery.reportEmptyMessage")}
-              action={{ label: t("designGallery.clearFilters"), onPress: clearAll }} /></View>
-          : statusFilter === "report"
-            ? <View testID="design-gallery-reports" style={{ width: "100%", gap: 10 }}>
+      : allDesigns.length === 0 && legacyReports.length === 0
+        ? <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xxl, flexGrow: 1 }}>
+            <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Palette" tone="accent" title={t("designGallery.emptyTitle")}
+              message={t("designGallery.emptyMessage")} action={{ label: t("designGallery.emptyCreate"), icon: "Plus", onPress: onCreate }} /></View>
+          </ScrollView>
+        : statusFilter === "report"
+          ? <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xxl, flexGrow: 1 }}>
+            {reportEmpty
+              ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="FileText" tone="accent"
+                  title={needle ? t("designGallery.noMatches", { query: searchText.trim() }) : t("designGallery.reportEmptyTitle")}
+                  message={needle ? t("designGallery.noMatchesHint") : t("designGallery.reportEmptyMessage")}
+                  action={{ label: t("designGallery.clearFilters"), onPress: clearAll }} /></View>
+              : <View testID="design-gallery-reports" style={{ width: "100%", gap: 10 }}>
               {visibleAttachedReports.map(report => {
                 const kind = reportKindMeta(report.kind);
                 const reportTime = relativeTime(report.updatedAt ?? report.createdAt ?? "");
@@ -787,14 +856,24 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
               })}
               {visibleReportDesigns.map(design => renderCard(design, { horizontal: horizontalList }))}
               {visibleLegacyReports.map(design => renderCard(design, { horizontal: horizontalList }))}
-            </View>
-            : visibleDesigns.length === 0
-              ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Search" tone="violet"
+            </View>}
+          </ScrollView>
+          : visibleDesigns.length === 0
+            ? <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xxl, flexGrow: 1 }}>
+                <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Search" tone="violet"
                   title={needle ? t("designGallery.noMatches", { query: searchText.trim() }) : t("designGallery.noFilterMatches")}
                   message={t("designGallery.noMatchesHint")} action={{ label: t("designGallery.clearFilters"), onPress: clearAll }} /></View>
-              : <View style={{ width: "100%", gap: 10 }}>
-                {visibleDesigns.map(design => renderCard(design, { horizontal: horizontalList }))}
-              </View>}
-    </ScrollView>}
+              </ScrollView>
+            : <VirtualFlatList
+                data={visibleDesigns}
+                keyExtractor={designKeyExtractor}
+                initialNumToRender={12}
+                maxToRenderPerBatch={12}
+                windowSize={5}
+                style={{ flex: 1, minHeight: 0 }}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={listContentContainerStyle}
+                renderItem={renderListItem}
+              />}
   </View>;
 }

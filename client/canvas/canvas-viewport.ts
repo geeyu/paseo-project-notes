@@ -33,6 +33,8 @@ export interface CanvasViewportDeps {
   positionPopover(): void;
   onViewChange?(): void;
   onAfterLayout(): void;
+  onBoardDragMove?(boardId: string): void;
+  onViewportShow?(): void;
   recordArtboardMove(
     boardId: string,
     before: { x: number; y: number } | null,
@@ -94,7 +96,13 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   let sentZoom = 0;
   let zoomQueued = false;
   let viewAnimRaf = 0;
+  let viewApplyRaf = 0;
   let layoutQueued = false;
+  let lastLabelZoom = -1;
+  let labelsDirty = true;
+  let lastZoomPct = "";
+  let cachedRect: { left: number; top: number; width: number; height: number } | null = null;
+  let wasHidden = false;
 
   /**
    * A pan in progress, in client coordinates. `pointer` is null for a middle-button drag that
@@ -102,8 +110,23 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
    */
   let drag: { x: number; y: number; view: View; pointer: number | null } | null = null;
 
+  function refreshViewportRect(): { left: number; top: number; width: number; height: number } {
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      cachedRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      return cachedRect;
+    }
+    if (cachedRect) return cachedRect;
+    return { left: rect.left, top: rect.top, width: viewport.clientWidth, height: viewport.clientHeight };
+  }
+
+  function getCachedViewportRect(): { left: number; top: number; width: number; height: number } {
+    return cachedRect ?? refreshViewportRect();
+  }
+
   function viewportSize(): { width: number; height: number } {
-    return { width: viewport.clientWidth, height: viewport.clientHeight };
+    const rect = getCachedViewportRect();
+    return { width: rect.width, height: rect.height };
   }
 
   function toScreen(boardId: string, rect: { x: number; y: number; width: number; height: number }) {
@@ -129,20 +152,41 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   }
 
   function applyView(): void {
+    viewApplyRaf = 0;
     if (!zoomQueued && sentZoom !== view.zoom) {
       zoomQueued = true;
       win.requestAnimationFrame(sendZoom);
     }
-    world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
-    zoomLabel.textContent = `${Math.round(view.zoom * 100)}%`;
+    world.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})`;
+    const nextPct = `${Math.round(view.zoom * 100)}%`;
+    if (nextPct !== lastZoomPct) {
+      lastZoomPct = nextPct;
+      zoomLabel.textContent = nextPct;
+    }
     // Counter-scaled titles overlap into unreadable rows when zoomed far out (e.g. a 40-artboard design at 5%).
-    const showLabels = view.zoom >= 0.22;
-    for (const board of boards.values()) {
-      board.label.style.transform = `scale(${showLabels ? 1 / view.zoom : 1})`;
-      board.label.style.opacity = showLabels ? "1" : "0";
+    // Skip re-applying label transforms during pure panning when zoom has not changed.
+    if (labelsDirty || lastLabelZoom !== view.zoom) {
+      const prevShow = lastLabelZoom >= 0.22;
+      const showLabels = view.zoom >= 0.22;
+      const force = labelsDirty;
+      labelsDirty = false;
+      lastLabelZoom = view.zoom;
+      if (force || showLabels || prevShow) {
+        const labelTransform = `scale(${showLabels ? 1 / view.zoom : 1})`;
+        const labelOpacity = showLabels ? "1" : "0";
+        for (const board of boards.values()) {
+          board.label.style.transform = labelTransform;
+          board.label.style.opacity = labelOpacity;
+        }
+      }
     }
     deps.positionPopover();
     deps.onViewChange?.();
+  }
+
+  function scheduleViewApply(): void {
+    if (viewApplyRaf) return;
+    viewApplyRaf = win.requestAnimationFrame(applyView);
   }
 
   function cancelViewAnim(): void {
@@ -152,7 +196,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     }
   }
 
-  function setView(next: View, byUser: boolean): void {
+  function setView(next: View, byUser: boolean, deferFrame = false): void {
     cancelViewAnim();
     view = next;
     if (byUser) {
@@ -161,7 +205,8 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       readableButton.classList.remove("dc-on");
       overviewButton.classList.remove("dc-on");
     }
-    applyView();
+    if (deferFrame) scheduleViewApply();
+    else applyView();
   }
 
   function animateView(target: View, durationMs = 380): void {
@@ -253,9 +298,9 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   function wheel(deltaX: number, deltaY: number, zoom: boolean, px: number, py: number): void {
     if (zoom) {
       const step = Math.max(-60, Math.min(60, deltaY));
-      setView(zoomAt(view, view.zoom * Math.exp(-step * 0.01), px, py), true);
+      setView(zoomAt(view, view.zoom * Math.exp(-step * 0.01), px, py), true, true);
     } else {
-      setView({ ...view, x: view.x - deltaX, y: view.y - deltaY }, true);
+      setView({ ...view, x: view.x - deltaX, y: view.y - deltaY }, true, true);
     }
   }
 
@@ -331,6 +376,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       if (board.frame) board.frame.style.height = `${rect.height}px`;
       if (board.picture) board.picture.style.height = `${rect.height}px`;
     }
+    labelsDirty = true;
     if (pendingFocusBoardId && boards.get(pendingFocusBoardId)?.placed) {
       const targetId = pendingFocusBoardId;
       pendingFocusBoardId = null;
@@ -374,32 +420,60 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       board.view.x !== undefined && board.view.y !== undefined ? { x: board.view.x, y: board.view.y } : null;
     const from = { x: event.clientX, y: event.clientY };
     let moved = false;
+    let dragDx = 0;
+    let dragDy = 0;
+    let dragRaf = 0;
     board.label.setPointerCapture(event.pointerId);
     world.classList.add("dc-panning");
+
+    const flushBoardDrag = () => {
+      dragRaf = 0;
+      if (!board.placed) return;
+      const rx = Math.round(dragDx);
+      const ry = Math.round(dragDy);
+      board.placed = { ...board.placed, x: start.x + rx, y: start.y + ry };
+      // Composite-only GPU transform during drag (zero left/top layout reflow).
+      board.wrap.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+      deps.positionPopover();
+      if (deps.onBoardDragMove) deps.onBoardDragMove(board.view.id);
+      else deps.onAfterLayout();
+    };
+
     const move = (next: PointerEvent) => {
       const dx = (next.clientX - from.x) / view.zoom;
       const dy = (next.clientY - from.y) / view.zoom;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 3 / view.zoom) return;
       moved = true;
-      if (!board.placed) return;
-      board.placed = { ...board.placed, x: Math.round(start.x + dx), y: Math.round(start.y + dy) };
-      board.wrap.style.left = `${board.placed.x}px`;
-      board.wrap.style.top = `${board.placed.y}px`;
-      deps.positionPopover();
-      deps.onAfterLayout();
+      dragDx = dx;
+      dragDy = dy;
+      if (!dragRaf) dragRaf = win.requestAnimationFrame(flushBoardDrag);
     };
     const up = () => {
       board.label.removeEventListener("pointermove", move);
       board.label.removeEventListener("pointerup", up);
       board.label.removeEventListener("pointercancel", up);
+      if (dragRaf) {
+        win.cancelAnimationFrame(dragRaf);
+        dragRaf = 0;
+      }
       if (!spaceHeld) world.classList.remove("dc-panning");
       if (!moved) {
         focusBoard(board.view.id);
         return;
       }
       const slug = deps.getSlug();
-      if (!board.placed || !slug) return;
-      const after = { x: board.placed.x, y: board.placed.y };
+      if (!board.placed) return;
+      const finalX = start.x + Math.round(dragDx);
+      const finalY = start.y + Math.round(dragDy);
+      board.placed = { ...board.placed, x: finalX, y: finalY };
+      board.wrap.style.transform = "";
+      board.wrap.style.left = `${finalX}px`;
+      board.wrap.style.top = `${finalY}px`;
+      if (!slug) {
+        deps.onAfterLayout();
+        return;
+      }
+      const after = { x: finalX, y: finalY };
       userMoved = true;
       setBoardPosition(board, after);
       api.moveArtboard(slug, board.view.id, after).then(
@@ -425,7 +499,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   }
 
   function dragTo(x: number, y: number): void {
-    if (drag) setView({ ...drag.view, x: drag.view.x + x - drag.x, y: drag.view.y + y - drag.y }, true);
+    if (drag) setView({ ...drag.view, x: drag.view.x + x - drag.x, y: drag.view.y + y - drag.y }, true, true);
   }
 
   function stopDrag(): void {
@@ -439,7 +513,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     if (drag) return;
     const screen = toScreen(board.view.id, { x, y, width: 0, height: 0 });
     if (!screen) return;
-    const rect = viewport.getBoundingClientRect();
+    const rect = getCachedViewportRect();
     startDrag(rect.left + screen.x, rect.top + screen.y, null);
   }
 
@@ -455,7 +529,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
 
   const onWheel = (event: WheelEvent) => {
     event.preventDefault();
-    const rect = viewport.getBoundingClientRect();
+    const rect = getCachedViewportRect();
     wheel(
       event.deltaX,
       event.deltaY,
@@ -470,6 +544,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     if (!(onBackground || spaceHeld || event.button === 1)) return;
     if (event.button !== 0 && event.button !== 1) return;
     if (deps.hasOpenPopover() && onBackground && !spaceHeld) deps.closePopover();
+    refreshViewportRect();
     startDrag(event.clientX, event.clientY, event.pointerId);
     viewport.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -498,6 +573,10 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     stopDrag();
   };
 
+  const onWinResize = () => {
+    refreshViewportRect();
+  };
+
   viewport.addEventListener("wheel", onWheel, { passive: false });
   viewport.addEventListener("pointerdown", onPointerDown);
   viewport.addEventListener("pointermove", onPointerMove);
@@ -505,12 +584,29 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
   viewport.addEventListener("pointercancel", endDrag);
   win.addEventListener("pointermove", followPan);
   win.addEventListener("pointerup", endPan);
+  win.addEventListener("resize", onWinResize, { passive: true });
 
   const resizeObserver = new win.ResizeObserver(() => {
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      wasHidden = true;
+      return;
+    }
+    const prevW = cachedRect?.width ?? 0;
+    const prevH = cachedRect?.height ?? 0;
+    cachedRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    if (wasHidden) {
+      wasHidden = false;
+      deps.onViewportShow?.();
+    }
     if (!userMoved) fit();
-    else deps.positionPopover();
+    else if (prevW !== rect.width || prevH !== rect.height) {
+      deps.positionPopover();
+      deps.onViewChange?.();
+    }
   });
   resizeObserver.observe(viewport);
+  refreshViewportRect();
 
   return {
     getView: () => view,
@@ -518,7 +614,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     toScreen,
     contentBounds,
     applyView,
-    setView,
+    setView: (next, byUser) => setView(next, byUser, false),
     animateView,
     cancelViewAnim,
     fit,
@@ -545,9 +641,14 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       pendingFocusBoardId = null;
       userMoved = false;
       readableReturn = null;
+      labelsDirty = true;
     },
     destroy() {
       cancelViewAnim();
+      if (viewApplyRaf) {
+        win.cancelAnimationFrame(viewApplyRaf);
+        viewApplyRaf = 0;
+      }
       resizeObserver.disconnect();
       viewport.removeEventListener("wheel", onWheel);
       viewport.removeEventListener("pointerdown", onPointerDown);
@@ -556,6 +657,7 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
       viewport.removeEventListener("pointercancel", endDrag);
       win.removeEventListener("pointermove", followPan);
       win.removeEventListener("pointerup", endPan);
+      win.removeEventListener("resize", onWinResize);
     },
   };
 }

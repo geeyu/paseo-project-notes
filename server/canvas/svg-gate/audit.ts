@@ -93,10 +93,33 @@ function rectContainsTextCenter(rect: ParsedRect, text: ParsedTextLine): boolean
   return pointInBox({ x: cx, y: cy }, rect.box, 2) || pointInBox(text.anchorPoint, rect.box, 2);
 }
 
+function computeConnectorBox(conn: ParsedConnector): AABB {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (const seg of conn.segments) {
+    if (seg.p0.x < x1) x1 = seg.p0.x;
+    if (seg.p0.y < y1) y1 = seg.p0.y;
+    if (seg.p0.x > x2) x2 = seg.p0.x;
+    if (seg.p0.y > y2) y2 = seg.p0.y;
+    if (seg.p1.x < x1) x1 = seg.p1.x;
+    if (seg.p1.y < y1) y1 = seg.p1.y;
+    if (seg.p1.x > x2) x2 = seg.p1.x;
+    if (seg.p1.y > y2) y2 = seg.p1.y;
+  }
+  return { x1, y1, x2, y2 };
+}
+
+function aabbDisjoint(a: AABB, b: AABB): boolean {
+  return a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2;
+}
+
 function classifyRects(
   rects: ParsedRect[],
   texts: readonly ParsedTextLine[],
   connectors: readonly ParsedConnector[],
+  connectorBoxes: readonly AABB[],
   viewBox: ViewBox | null,
 ): void {
   // Compute fallback canvas dimensions from all primitives if viewBox is missing.
@@ -170,11 +193,16 @@ function classifyRects(
     if (contained.length === 0) continue;
 
     // Check if painted after a connector passing through it (classic edge-label pill).
-    const coversConnector = connectors.some(
-      (c) =>
-        r.paintOrder > c.paintOrder &&
-        connectorHitsBoxExcludingEndpoints(c, r.box, 4, 2),
-    );
+    let coversConnector = false;
+    for (let ci = 0; ci < connectors.length; ci += 1) {
+      const c = connectors[ci]!;
+      if (r.paintOrder <= c.paintOrder) continue;
+      if (aabbDisjoint(connectorBoxes[ci]!, r.box)) continue;
+      if (connectorHitsBoxExcludingEndpoints(c, r.box, 4, 2)) {
+        coversConnector = true;
+        break;
+      }
+    }
     // Check if contained inside another larger non-backdrop card/group.
     const insideLarger = structural.some((outer) => outer.role === "NodeCard" && rectContainsRect(outer, r));
     // Check if no connector terminates cleanly at this rect without crossing through.
@@ -248,10 +276,21 @@ function assignTextOwners(texts: ParsedTextLine[], rects: readonly ParsedRect[])
   }
 }
 
-function labelForCard(card: ParsedRect, texts: readonly ParsedTextLine[]): string {
-  const cardTexts = texts.filter((t) => t.ownerNodeCardId === card.id);
-  if (cardTexts.length > 0) return truncateText(cardTexts[0]!.text, 36);
-  return `rect(${Math.round(card.box.x1)},${Math.round(card.box.y1)} ${Math.round(card.w)}x${Math.round(card.h)})`;
+function buildCardLabelMap(texts: readonly ParsedTextLine[]): Map<number, string> {
+  const byId = new Map<number, string>();
+  for (const t of texts) {
+    if (t.ownerNodeCardId !== null && !byId.has(t.ownerNodeCardId)) {
+      byId.set(t.ownerNodeCardId, truncateText(t.text, 36));
+    }
+  }
+  return byId;
+}
+
+function formatCardLabel(card: ParsedRect, cardLabelById: ReadonlyMap<number, string>): string {
+  return (
+    cardLabelById.get(card.id)
+    ?? `rect(${Math.round(card.box.x1)},${Math.round(card.box.y1)} ${Math.round(card.w)}x${Math.round(card.h)})`
+  );
 }
 
 function truncateText(text: string, maxLen = 32): string {
@@ -524,11 +563,14 @@ function auditSingleSvg(
     return true;
   });
 
-  classifyRects(rects, texts, activeConnectors, viewBox);
+  const activeConnectorBoxes = activeConnectors.map(computeConnectorBox);
+
+  classifyRects(rects, texts, activeConnectors, activeConnectorBoxes, viewBox);
   assignTextOwners(texts, rects);
 
   const rectById = new Map(rects.map((r) => [r.id, r]));
   const nodeCards = rects.filter((r) => r.role === "NodeCard");
+  const cardLabelById = buildCardLabelMap(texts);
 
   // Rule 2: svg-tiny-text (<10px warn, <8px error)
   for (const t of texts) {
@@ -573,10 +615,13 @@ function auditSingleSvg(
     }
   }
 
-  // Rule 4: svg-connector-crosses-text
+  // Rule 4: svg-connector-crosses-text (AABB pre-filter before Liang-Barsky)
   const reportedConnText = new Set<string>();
-  for (const conn of activeConnectors) {
+  for (let ci = 0; ci < activeConnectors.length; ci += 1) {
+    const conn = activeConnectors[ci]!;
+    const connBox = activeConnectorBoxes[ci]!;
     for (const t of texts) {
+      if (aabbDisjoint(connBox, t.box)) continue;
       const pairKey = `${conn.id}:${t.textElementId}`;
       if (reportedConnText.has(pairKey)) continue;
 
@@ -610,8 +655,11 @@ function auditSingleSvg(
   }
 
   // Rule 5: svg-connector-crosses-box (warn; non-endpoint NodeCard inset 6px, chord >=12px, skip within 14px of endpoints)
-  for (const conn of activeConnectors) {
+  for (let ci = 0; ci < activeConnectors.length; ci += 1) {
+    const conn = activeConnectors[ci]!;
+    const connBox = activeConnectorBoxes[ci]!;
     for (const card of nodeCards) {
+      if (aabbDisjoint(connBox, card.box)) continue;
       // Exclude start/end cards (and internal divider lines whose start & end are both inside the card).
       if (pointInBox(conn.startPoint, card.box, 14) || pointInBox(conn.endPoint, card.box, 14)) continue;
       const inset: AABB = {
@@ -621,9 +669,10 @@ function auditSingleSvg(
         y2: card.box.y2 - 6,
       };
       if (inset.x1 >= inset.x2 || inset.y1 >= inset.y2) continue;
+      if (aabbDisjoint(connBox, inset)) continue;
       const chord = connectorBoxChordExcludingEndpoints(conn, inset, 14);
       if (chord >= 12) {
-        const cardName = labelForCard(card, texts);
+        const cardName = formatCardLabel(card, cardLabelById);
         push(
           "svg-connector-crosses-box",
           "warn",
@@ -682,7 +731,7 @@ function auditSingleSvg(
     for (const card of nodeCards) {
       const { ow, oh } = boxOverlap(t.box, card.box);
       if (ow >= 4 && oh >= 4) {
-        const cardName = labelForCard(card, texts);
+        const cardName = formatCardLabel(card, cardLabelById);
         push(
           "svg-label-overlap",
           "error",

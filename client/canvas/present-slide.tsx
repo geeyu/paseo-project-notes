@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createElement, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
 import {
@@ -56,7 +56,7 @@ export interface SlideFrameProps {
   onKey(key: string, meta?: boolean): void;
 }
 
-export function SlideFrame({
+export const SlideFrame = memo(function SlideFrame({
   theme,
   artboard,
   mounted,
@@ -391,4 +391,4 @@ export function SlideFrame({
           }),
     ),
   );
-}
+});

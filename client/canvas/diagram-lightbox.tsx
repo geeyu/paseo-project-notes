@@ -59,15 +59,77 @@ export function DiagramLightbox({
   const defaultH = artboard?.height && artboard.height > 0 ? artboard.height : boardW <= 520 ? 844 : 820;
 
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [measuredH, setMeasuredH] = useState(defaultH);
   const [stageSize, setStageSize] = useState({ width: 1200, height: 760 });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageRectRef = useRef<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 1200,
+    height: 760,
+  });
+  const transformRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 1 });
+  const rafRef = useRef(0);
+  const syncZoomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number; pointerId: number } | null>(null);
   const initializedForRef = useRef<string | null>(null);
+
+  const flushTransformDom = useCallback(() => {
+    rafRef.current = 0;
+    const node = transformRef.current;
+    if (!node) return;
+    const cur = viewRef.current;
+    node.style.transform = `translate3d(${cur.x}px, ${cur.y}px, 0) scale(${cur.zoom})`;
+  }, []);
+
+  const scheduleTransformDom = useCallback(() => {
+    if (rafRef.current) return;
+    if (typeof requestAnimationFrame === "function") {
+      rafRef.current = requestAnimationFrame(flushTransformDom);
+    } else {
+      flushTransformDom();
+    }
+  }, [flushTransformDom]);
+
+  const scheduleZoomStateSync = useCallback(() => {
+    if (syncZoomTimerRef.current) clearTimeout(syncZoomTimerRef.current);
+    syncZoomTimerRef.current = setTimeout(() => {
+      syncZoomTimerRef.current = null;
+      const next = viewRef.current.zoom;
+      setZoom((prev) => (Math.abs(prev - next) < 0.001 ? prev : next));
+    }, 100);
+  }, []);
+
+  const applyViewImmediate = useCallback(
+    (nextZoom: number, nextX: number, nextY: number) => {
+      viewRef.current = { x: nextX, y: nextY, zoom: nextZoom };
+      if (syncZoomTimerRef.current) {
+        clearTimeout(syncZoomTimerRef.current);
+        syncZoomTimerRef.current = null;
+      }
+      flushTransformDom();
+      setZoom(nextZoom);
+    },
+    [flushTransformDom],
+  );
+
+  useEffect(
+    () => () => {
+      if (rafRef.current && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      if (syncZoomTimerRef.current) {
+        clearTimeout(syncZoomTimerRef.current);
+        syncZoomTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const srcDoc = useMemo(
     () => (artboard?.html ? buildSrcdoc(artboard.html) : null),
@@ -86,31 +148,35 @@ export function DiagramLightbox({
 
   const resetView = useCallback(() => {
     const nextZoom = computeFitZoom(boardW, measuredH, stageSize.width, stageSize.height);
-    setZoom(nextZoom);
-    setPan({ x: 0, y: 0 });
-  }, [boardW, computeFitZoom, measuredH, stageSize.height, stageSize.width]);
+    applyViewImmediate(nextZoom, 0, 0);
+  }, [applyViewImmediate, boardW, computeFitZoom, measuredH, stageSize.height, stageSize.width]);
 
   // Reset height & view whenever switching slide.
   useEffect(() => {
     setMeasuredH(defaultH);
-    setPan({ x: 0, y: 0 });
+    viewRef.current = { x: 0, y: 0, zoom: viewRef.current.zoom };
+    flushTransformDom();
     initializedForRef.current = null;
-  }, [artboard?.id, defaultH]);
+  }, [artboard?.id, defaultH, flushTransformDom]);
 
   useEffect(() => {
     if (!artboard) return;
     if (initializedForRef.current === artboard.id) return;
     initializedForRef.current = artboard.id;
-    setZoom(computeFitZoom(boardW, measuredH, stageSize.width, stageSize.height));
-    setPan({ x: 0, y: 0 });
-  }, [artboard, boardW, computeFitZoom, measuredH, stageSize.height, stageSize.width]);
+    applyViewImmediate(computeFitZoom(boardW, measuredH, stageSize.width, stageSize.height), 0, 0);
+  }, [applyViewImmediate, artboard, boardW, computeFitZoom, measuredH, stageSize.height, stageSize.width]);
 
-  const stepZoom = useCallback((dir: 1 | -1) => {
-    setZoom((current) => {
-      if (dir > 0) return ZOOM_STEPS.find((s) => s > current + 0.01) ?? MAX_ZOOM;
-      return [...ZOOM_STEPS].reverse().find((s) => s < current - 0.01) ?? MIN_ZOOM;
-    });
-  }, []);
+  const stepZoom = useCallback(
+    (dir: 1 | -1) => {
+      const current = viewRef.current.zoom;
+      const next =
+        dir > 0
+          ? (ZOOM_STEPS.find((s) => s > current + 0.01) ?? MAX_ZOOM)
+          : ([...ZOOM_STEPS].reverse().find((s) => s < current - 0.01) ?? MIN_ZOOM);
+      applyViewImmediate(next, viewRef.current.x, viewRef.current.y);
+    },
+    [applyViewImmediate],
+  );
 
   const canPrev = activeIndex > 0;
   const canNext = activeIndex < slides.length - 1;
@@ -143,7 +209,12 @@ export function DiagramLightbox({
     const update = () => {
       const rect = node.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setStageSize({ width: Math.floor(rect.width), height: Math.floor(rect.height) });
+        stageRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        setStageSize((prev) => {
+          const w = Math.floor(rect.width);
+          const h = Math.floor(rect.height);
+          return prev.width === w && prev.height === h ? prev : { width: w, height: h };
+        });
       }
     };
     update();
@@ -178,32 +249,33 @@ export function DiagramLightbox({
     return () => window.removeEventListener("message", onMessage);
   }, [srcDoc, syncRuntime]);
 
-  // Wheel zoom around cursor inside lightbox stage.
+  // Wheel zoom around cursor inside lightbox stage (rAF direct DOM transform + debounced React sync).
   useEffect(() => {
     if (Platform.OS !== "web") return;
     const node = stageRef.current;
     if (!node) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      const rect = node.getBoundingClientRect();
+      const rect = stageRectRef.current;
       const cx = event.clientX - (rect.left + rect.width / 2);
       const cy = event.clientY - (rect.top + rect.height / 2);
       const step = Math.max(-80, Math.min(80, event.deltaY));
       const factor = Math.exp(-step * 0.0032);
-      setZoom((prevZoom) => {
-        const nextZoom = clampZoom(prevZoom * factor);
-        if (Math.abs(nextZoom - prevZoom) < 0.0005) return prevZoom;
-        const ratio = nextZoom / prevZoom;
-        setPan((prevPan) => ({
-          x: cx - (cx - prevPan.x) * ratio,
-          y: cy - (cy - prevPan.y) * ratio,
-        }));
-        return nextZoom;
-      });
+      const cur = viewRef.current;
+      const nextZoom = clampZoom(cur.zoom * factor);
+      if (Math.abs(nextZoom - cur.zoom) < 0.0005) return;
+      const ratio = nextZoom / cur.zoom;
+      viewRef.current = {
+        zoom: nextZoom,
+        x: cx - (cx - cur.x) * ratio,
+        y: cy - (cy - cur.y) * ratio,
+      };
+      scheduleTransformDom();
+      scheduleZoomStateSync();
     };
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => node.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [scheduleTransformDom, scheduleZoomStateSync]);
 
   // Keyboard shortcuts: Esc closes (respecting higher-priority overlays), +/- zooms, 0 resets, ←/→ pages.
   useEffect(() => {
@@ -394,8 +466,8 @@ export function DiagramLightbox({
               dragRef.current = {
                 startX: event.clientX,
                 startY: event.clientY,
-                panX: pan.x,
-                panY: pan.y,
+                panX: viewRef.current.x,
+                panY: viewRef.current.y,
                 pointerId: event.pointerId,
               };
               setDragging(true);
@@ -403,22 +475,26 @@ export function DiagramLightbox({
             onPointerMove: (event: PointerEvent) => {
               const cur = dragRef.current;
               if (!cur || cur.pointerId !== event.pointerId) return;
-              setPan({
+              viewRef.current = {
+                ...viewRef.current,
                 x: cur.panX + (event.clientX - cur.startX),
                 y: cur.panY + (event.clientY - cur.startY),
-              });
+              };
+              scheduleTransformDom();
             },
             onPointerUp: (event: PointerEvent) => {
               if (dragRef.current?.pointerId !== event.pointerId) return;
               dragRef.current = null;
+              flushTransformDom();
               setDragging(false);
             },
             onPointerCancel: () => {
               dragRef.current = null;
+              flushTransformDom();
               setDragging(false);
             },
             onDoubleClick: () => {
-              if (Math.abs(zoom - 1) < 0.08) setZoom(2);
+              if (Math.abs(viewRef.current.zoom - 1) < 0.08) applyViewImmediate(2, viewRef.current.x, viewRef.current.y);
               else resetView();
             },
             style: {
@@ -439,9 +515,10 @@ export function DiagramLightbox({
           createElement(
             "div",
             {
+              ref: transformRef,
               style: {
                 position: "relative",
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                transform: `translate3d(${viewRef.current.x}px, ${viewRef.current.y}px, 0) scale(${viewRef.current.zoom})`,
                 transformOrigin: "center center",
                 borderRadius: "8px",
                 overflow: "hidden",

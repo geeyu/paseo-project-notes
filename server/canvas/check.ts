@@ -55,7 +55,7 @@ export function summarizeFindingsByCategory(findings: readonly Finding[]): Recor
 
 /** A page's HTML or an external stylesheet it links. */
 export type CheckSource =
-  | { file: string; html: string; css?: undefined; reflow?: boolean }
+  | { file: string; html: string; css?: undefined; reflow?: boolean; parsedDoc?: DefaultTreeAdapterTypes.Document }
   | { file: string; css: string; html?: undefined; reflow?: boolean };
 
 type HtmlNode = DefaultTreeAdapterTypes.Node;
@@ -689,7 +689,7 @@ function analyzeSource(source: CheckSource): AnalyzedSource {
       elements: [],
     };
   }
-  const doc = parse(source.html, { sourceCodeLocationInfo: true });
+  const doc = source.parsedDoc ?? parse(source.html, { sourceCodeLocationInfo: true });
   const elements: HtmlElement[] = [];
   const cssBlocks: CssBlock[] = [];
   walkElements(doc, (element) => {

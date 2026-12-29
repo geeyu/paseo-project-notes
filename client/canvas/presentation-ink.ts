@@ -146,6 +146,8 @@ export function createPresentationInk(
   viewport.append(canvas);
 
   const ctx = canvas.getContext("2d");
+  const cacheCanvas = doc.createElement("canvas");
+  const cacheCtx = cacheCanvas.getContext("2d");
   let tool: PresentationInkTool = "off";
   let color: string = INK_PALETTE[0];
   let strokes: InkStroke[] = [];
@@ -156,13 +158,30 @@ export function createPresentationInk(
   let width = 0;
   let height = 0;
   let dpr = 1;
+  let canvasRect = { left: 0, top: 0, width: 0, height: 0 };
 
   const notify = () => {
     options.onChange?.({ tool, color, strokeCount: strokes.length });
   };
 
+  function refreshCanvasRect(): void {
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      canvasRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+  }
+
+  function rebuildCache(): void {
+    if (!cacheCtx) return;
+    cacheCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cacheCtx.clearRect(0, 0, width, height);
+    for (const s of strokes) drawStroke(cacheCtx, s, true);
+  }
+
   function resize(): void {
     const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    canvasRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
     const nextW = Math.max(1, Math.round(rect.width));
     const nextH = Math.max(1, Math.round(rect.height));
     const nextDpr = Math.min(2, win?.devicePixelRatio || 1);
@@ -170,8 +189,13 @@ export function createPresentationInk(
     width = nextW;
     height = nextH;
     dpr = nextDpr;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+    const pixelW = Math.round(width * dpr);
+    const pixelH = Math.round(height * dpr);
+    canvas.width = pixelW;
+    canvas.height = pixelH;
+    cacheCanvas.width = pixelW;
+    cacheCanvas.height = pixelH;
+    rebuildCache();
     draw();
   }
 
@@ -187,11 +211,18 @@ export function createPresentationInk(
   }
 
   function draw(): void {
+    rafId = 0;
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    for (const s of strokes) drawStroke(ctx, s, true);
+    if (strokes.length > 0) {
+      if (cacheCtx && cacheCanvas.width > 0 && cacheCanvas.height > 0) {
+        ctx.drawImage(cacheCanvas, 0, 0, width, height);
+      } else {
+        for (const s of strokes) drawStroke(ctx, s, true);
+      }
+    }
     if (activeStroke) drawStroke(ctx, activeStroke, false);
 
     const now = performance.now();
@@ -247,14 +278,19 @@ export function createPresentationInk(
   }
 
   function scheduleLoop(): void {
-    if (!rafId && win) rafId = win.requestAnimationFrame(draw);
+    if (rafId) return;
+    if (win && typeof win.requestAnimationFrame === "function") {
+      rafId = win.requestAnimationFrame(draw);
+    } else {
+      draw();
+    }
   }
 
   function pointOf(ev: PointerEvent): InkStrokePoint {
-    const rect = canvas.getBoundingClientRect();
+    if (canvasRect.width <= 0 || canvasRect.height <= 0) refreshCanvasRect();
     return {
-      x: ev.clientX - rect.left,
-      y: ev.clientY - rect.top,
+      x: ev.clientX - canvasRect.left,
+      y: ev.clientY - canvasRect.top,
       pressure: ev.pressure > 0 ? ev.pressure : 0.5,
     };
   }
@@ -263,6 +299,7 @@ export function createPresentationInk(
     if (tool === "off" || ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    refreshCanvasRect();
     const pt = pointOf(ev);
     if (tool === "laser") {
       laserCursor = { x: pt.x, y: pt.y, down: true };
@@ -278,7 +315,7 @@ export function createPresentationInk(
       points: [pt],
       realPressure: ev.pointerType === "pen" && ev.pressure > 0 && ev.pressure !== 0.5,
     };
-    draw();
+    scheduleLoop();
   }
 
   function onPointerMove(ev: PointerEvent): void {
@@ -297,7 +334,7 @@ export function createPresentationInk(
     const last = activeStroke.points[activeStroke.points.length - 1];
     if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 1.5) {
       activeStroke.points.push(pt);
-      draw();
+      scheduleLoop();
     }
   }
 
@@ -309,10 +346,15 @@ export function createPresentationInk(
     }
     if (!activeStroke) return;
     try { canvas.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
-    activeStroke.outline = buildInkOutline(activeStroke, true);
-    strokes.push(activeStroke);
+    const finished = activeStroke;
+    finished.outline = buildInkOutline(finished, true);
+    strokes.push(finished);
     activeStroke = null;
-    draw();
+    if (cacheCtx) {
+      cacheCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawStroke(cacheCtx, finished, true);
+    }
+    scheduleLoop();
     notify();
   }
 
@@ -352,6 +394,7 @@ export function createPresentationInk(
     undo() {
       if (strokes.length === 0) return;
       strokes = strokes.slice(0, -1);
+      rebuildCache();
       draw();
       notify();
     },
@@ -360,6 +403,7 @@ export function createPresentationInk(
       strokes = [];
       activeStroke = null;
       laserTrail = [];
+      rebuildCache();
       draw();
       notify();
     },
@@ -372,6 +416,8 @@ export function createPresentationInk(
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("pointerleave", onPointerLeave);
+      cacheCanvas.width = 0;
+      cacheCanvas.height = 0;
       canvas.remove();
     },
   };

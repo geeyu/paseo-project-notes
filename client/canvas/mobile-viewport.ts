@@ -111,7 +111,7 @@ export function useMobileCanvasViewport({
     return fitFor(artboard);
   }
 
-  function postCommand(artboard: ArtboardView, command: RuntimeCommand): void {
+  function postCommand(artboard: ArtboardView, command: RuntimeCommand | { type: "grayscale"; enabled: boolean }): void {
     frames.current.get(artboard.id)?.postMessage({ mark: PROTOCOL_MARK, ...command });
   }
 
@@ -151,6 +151,7 @@ export function useMobileCanvasViewport({
       pendingCenter.current.delete(artboard.id);
       sendScale(artboard, stored ?? defaultScaleFor(artboard), center);
       postCommand(artboard, { type: "annotate", on: annotate });
+      postCommand(artboard, { type: "grayscale", enabled: grayscale });
       postCommand(artboard, { type: "motion", speed: motionSlow ? 0.25 : 1, reduced: motionReduced });
       if (Object.keys(sharedDemoState.current).length > 0) {
         postCommand(artboard, { type: "dc-state-sync", state: sharedDemoState.current });
@@ -244,15 +245,15 @@ export function useMobileCanvasViewport({
     for (const artboard of artboards) postCommand(artboard, { type: "motion", speed: motionSlow ? 0.25 : 1, reduced: motionReduced });
   }, [motionSlow, motionReduced, artboards]);
 
+  useEffect(() => {
+    for (const artboard of artboards) postCommand(artboard, { type: "grayscale", enabled: grayscale });
+  }, [grayscale, artboards]);
+
   function documentFor(artboard: ArtboardView): string {
-    const key = `${activeSlug ?? ""}:${viewingVersion ?? "live"}:${artboard.id}:${artboard.version}:${grayscale ? "gray" : "color"}`;
+    const key = `${activeSlug ?? ""}:${viewingVersion ?? "live"}:${artboard.id}:${artboard.version}`;
     const cached = documents.current.get(key);
     if (cached !== undefined) return cached;
-    let html = artboard.html === null ? "" : previewHtml(artboard.html);
-    if (grayscale && html) {
-      const grayStyle = "<style data-dc-grayscale=\"1\">html{filter:grayscale(100%)!important;}</style>";
-      html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${grayStyle}</head>`) : `${grayStyle}${html}`;
-    }
+    const html = artboard.html === null ? "" : previewHtml(artboard.html);
     if (documents.current.size > 96) documents.current.clear();
     documents.current.set(key, html);
     return html;

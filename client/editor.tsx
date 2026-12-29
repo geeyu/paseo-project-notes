@@ -6,11 +6,10 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
-import { INBOX_PROJECT_ID, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
+import { INBOX_PROJECT_ID, readTaskContextRpc, uploadMediaPathRpc, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, resolvePoolDisplayName } from "../shared/display-labels";
 import { Banner, Button, Chip, IconButton, Segmented, Spacer, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
-import { uploadMediaPathRpc } from "../shared/board";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
@@ -79,17 +78,39 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const [agentOpen, setAgentOpen] = useState(false);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
   const loadLaunchOptions = useRpc(launchOptionsRpc);
+  const loadTaskContext = useRpc(readTaskContextRpc);
   const probe = useRpc(promptEnvironmentRpc);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
   const [repoOpen, setRepoOpen] = useState(false);
   const [designFirst, setDesignFirst] = useState(false);
   const [pasting, setPasting] = useState(false);
+  const creating = editor.original === null;
+  const needsBodyHydration = Boolean(!creating && editor.original?.bodyTruncated === true);
+  const taskContextQuery = useQuery({
+    queryKey: queryKeys.taskContext(hostId || "default", editor.original?.id ?? "__draft__"),
+    queryFn: () => loadTaskContext({ itemId: editor.original!.id, projectId: editor.projectId }),
+    enabled: needsBodyHydration,
+    retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const hydratedTask = taskContextQuery.data?.task;
+  const hasHydratedBody = Boolean(
+    hydratedTask && editor.original && hydratedTask.id === editor.original.id && hydratedTask.revision >= editor.original.revision,
+  );
+  const [bodyHydrated, setBodyHydrated] = useState<boolean>(() => !needsBodyHydration || hasHydratedBody);
+  const hydratedKeyRef = useRef<string | null>(
+    hasHydratedBody && editor.original ? `${editor.original.id}:${editor.original.revision}` : null,
+  );
   // The form owns what is being typed. A keystroke rerenders only this sheet, never the board behind it; that keeps
   // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
-  const [fields, setFields] = useState<NoteFields>(editor.fields);
+  const [fields, setFields] = useState<NoteFields>(() =>
+    needsBodyHydration && hasHydratedBody && hydratedTask
+      ? { ...editor.fields, body: hydratedTask.body }
+      : editor.fields,
+  );
   const update = (patch: Partial<NoteFields>) => setFields(previous => ({ ...previous, ...patch }));
-  const creating = editor.original === null;
   const agentOptions = useQuery({
     queryKey: queryKeys.launchOptions(hostId || "default", currentLanguage(), "editor"),
     queryFn: () => loadLaunchOptions({}),
@@ -115,9 +136,27 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     const id = editor.original?.id ?? "new", revision = editor.original?.revision ?? 0;
     if (id === viewed.current.id && revision === viewed.current.revision) return;
     viewed.current = { id, revision };
-    setFields(editor.fields);
+    const nextNeedsHydration = Boolean(editor.original?.bodyTruncated === true);
+    const nextHasHydrated = Boolean(
+      hydratedTask && editor.original && hydratedTask.id === editor.original.id && hydratedTask.revision >= editor.original.revision,
+    );
+    setBodyHydrated(!nextNeedsHydration || nextHasHydrated);
+    hydratedKeyRef.current = nextHasHydrated && editor.original ? `${editor.original.id}:${editor.original.revision}` : null;
+    setFields(nextNeedsHydration && nextHasHydrated && hydratedTask ? { ...editor.fields, body: hydratedTask.body } : editor.fields);
     setExplicitUnassigned(false);
-  }, [editor.original?.id, editor.original?.revision, editor.fields]);
+  }, [editor.original?.id, editor.original?.revision, editor.original?.bodyTruncated, editor.fields, hydratedTask]);
+  // Hydrate truncated summary bodies before allowing edits/saves so a 240-char preview can never overwrite a full body.
+  useEffect(() => {
+    if (!needsBodyHydration || !hasHydratedBody || !hydratedTask || !editor.original) return;
+    const key = `${editor.original.id}:${editor.original.revision}`;
+    if (hydratedKeyRef.current === key) return;
+    hydratedKeyRef.current = key;
+    setBodyHydrated(true);
+    setFields(previous => ({ ...previous, body: hydratedTask.body }));
+  }, [needsBodyHydration, hasHydratedBody, hydratedTask, editor.original]);
+  const hydratingBody = needsBodyHydration && !bodyHydrated && taskContextQuery.isPending;
+  const hydrationFailed = needsBodyHydration && !bodyHydrated && !taskContextQuery.isPending;
+  const bodyLocked = hydratingBody || hydrationFailed;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   /** Insert text where the caret was; a value past the end (a shrinking body) falls back to appending. */
@@ -237,7 +276,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
       <IconButton theme={theme} icon="Trash2" size="sm" compact={compact} label={t("editor.imageRemove")} onPress={() => { if (!busy) removeImage(ref); }} />
     </View>)}
   </View> : null;
-  const canSave = !busy && !enhancing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
+  const canSave = !busy && !enhancing && !changedElsewhere && !bodyLocked && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const startLabel = customStartLabel ?? t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
   const resolvedSubmitLabel = submitLabel ?? t(creating ? "editor.create" : "editor.save");
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact={compact} busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
@@ -245,15 +284,16 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
   const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" compact={compact} onPress={() => onCopyDraft(latest.current.fields)} /> : null;
   const cancel = <Button theme={theme} label={t("editor.cancel")} compact={compact} disabled={busy} onPress={onCancel} />;
-  const banners = changedElsewhere || error ? <View style={{ gap: space.sm }}>
+  const banners = changedElsewhere || error || hydrationFailed ? <View style={{ gap: space.sm }}>
+    {hydrationFailed ? <Banner theme={theme} tone="warning" message={errorMessage(taskContextQuery.error, t("board.readFailed"))} action={{ label: t("board.retry"), onPress: () => void taskContextQuery.refetch() }} /> : null}
     {changedElsewhere ? <Banner theme={theme} tone="warning" message={t("editor.changedElsewhere")} action={{ label: t("editor.loadLatest"), onPress: onLoadLatest }} /> : null}
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
-  const bodyField = <FormField theme={theme} compact={compact} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 96 : 140} maxHeight={compact ? 300 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+  const bodyField = <FormField theme={theme} compact={compact} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy && !bodyLocked} multiline grow={!compact} minHeight={compact ? 96 : 140} maxHeight={compact ? 300 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     below={imageStrip}
-    footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
-    corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" compact={compact} label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
+    footer={hydratingBody ? { text: t("launchUi.loading") } : pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
+    corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" compact={compact} label={t("editor.attach")} disabled={busy || pasting || bodyLocked} onPress={() => void attach()} /> : undefined} />;
   const rowMinHeight = compact ? control.compactLg : control.md;
   const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");

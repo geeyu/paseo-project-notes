@@ -195,6 +195,7 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
   const { el, button } = dom;
 
   let popover: { state: Popover; node: HTMLDivElement } | null = null;
+  let cachedSize: { width: number; height: number } | null = null;
   /** Unsent text of new comments, by artboard and element, so switching targets keeps the draft. */
   const commentDrafts = new Map<string, string>();
   let carryDraft: string | null = null;
@@ -218,10 +219,21 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
     return t("selectedArea");
   }
 
+  function measureBox(): { width: number; height: number } {
+    if (!popover) return { width: 320, height: 180 };
+    const size = {
+      width: popover.node.offsetWidth || 320,
+      height: popover.node.offsetHeight || 180,
+    };
+    cachedSize = size;
+    return size;
+  }
+
   function close(clearSelection = true): void {
     if (!popover) return;
     popover.node.remove();
     popover = null;
+    cachedSize = null;
     if (clearSelection) deps.broadcast({ type: "clear-selection" });
     deps.sendPins();
   }
@@ -231,11 +243,10 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
     const screen = deps.toScreen(popover.state.boardId, popover.state.viewport);
     if (!screen) return;
     const viewportRect = deps.viewportSize();
-    const boxWidth = popover.node.offsetWidth || 320;
-    const boxHeight = popover.node.offsetHeight || 180;
+    const boxSize = cachedSize ?? measureBox();
     const pos = computeFloatingPopoverPosition({
       anchor: screen,
-      popoverSize: { width: boxWidth, height: boxHeight },
+      popoverSize: boxSize,
       viewport: viewportRect,
       margin: 8,
       gap: 8,
@@ -446,11 +457,13 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
         node.append(row);
       }
     }
+    measureBox();
     position();
   }
 
   function open(state: Popover): void {
     popover?.node.remove();
+    cachedSize = null;
     popover = { state, node: el("div", "dc-popover") };
     popover.node.dataset.testid = "design-canvas-popover";
     popover.node.addEventListener("pointerdown", (event) => event.stopPropagation());

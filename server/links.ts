@@ -8,6 +8,7 @@ import {
   EMPTY_LINKS,
   isValidLinkEndpoints,
   linkEdgeId,
+  linkEdgeSchema,
   linksFileSchema,
   type LinkEdge,
   type LinkEntityType,
@@ -29,6 +30,7 @@ import {
   writeStateDocument,
 } from "./unified-db";
 
+const MAX_LINK_EDGES = 20_000;
 const cachedLinks = new LRUCache<string, { key: string; file: LinksFile; index: LinkIndex }>({ max: 32 });
 
 /** Generates a stable decoupled design folder key (`dsn-<8hex>`), independent of tasks or workspaces. */
@@ -77,6 +79,8 @@ export class LinkStore {
   private readonly env?: Record<string, string | undefined>;
   private readonly namespace: string;
   private readonly queue = new PQueue({ concurrency: 1 });
+  /** Set once `state_document_meta` exists and legacy `links.json` was observed absent, skipping hot-path stat(). */
+  private legacyMigratedAbsent = false;
 
   constructor(options: { file?: string; env?: Record<string, string | undefined> } = {}) {
     this.env = options.env;
@@ -100,14 +104,23 @@ export class LinkStore {
   }
 
   private async importExternalJsonIfNeeded(quarantineCorrupt: boolean): Promise<void> {
+    if (this.legacyMigratedAbsent) return;
     const legacyInfo = await this.statLegacyFile();
-    if (!legacyInfo) return;
+    if (!legacyInfo) {
+      if (existsSync(unifiedDbPath(this.rootDir, this.env))) {
+        const db = openUnifiedDb(this.rootDir, this.env);
+        if (getStateDocumentMeta(db, this.namespace)) {
+          this.legacyMigratedAbsent = true;
+        }
+      }
+      return;
+    }
 
     const db = openUnifiedDb(this.rootDir, this.env);
     const existingVersion = readStateDocumentVersion(db, this.namespace);
     if (!existingVersion) {
       try {
-        await migrateJsonDocumentIfNeeded(
+        const migrated = await migrateJsonDocumentIfNeeded(
           db,
           this.namespace,
           this.file,
@@ -115,6 +128,9 @@ export class LinkStore {
           { backupLegacy: true },
         );
         cachedLinks.delete(this.cacheKeyPrefix());
+        if (migrated.migrated && migrated.backupPath) {
+          this.legacyMigratedAbsent = true;
+        }
         return;
       } catch (error) {
         if (isEnoent(error)) return;
@@ -152,23 +168,30 @@ export class LinkStore {
 
   private async loadCached(): Promise<{ file: LinksFile; index: LinkIndex }> {
     const cacheId = this.cacheKeyPrefix();
-    const dbExists = existsSync(unifiedDbPath(this.rootDir, this.env));
-    const legacyInfo = await this.statLegacyFile();
+    if (!this.legacyMigratedAbsent) {
+      const dbExists = existsSync(unifiedDbPath(this.rootDir, this.env));
+      const legacyInfo = await this.statLegacyFile();
 
-    if (!dbExists && !legacyInfo) {
-      const cached = cachedLinks.get(cacheId);
-      if (cached?.key === "missing") return cached;
-      const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
-      cachedLinks.set(cacheId, entry);
-      return entry;
-    }
+      if (!dbExists && !legacyInfo) {
+        const cached = cachedLinks.get(cacheId);
+        if (cached?.key === "missing") return cached;
+        const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+        cachedLinks.set(cacheId, entry);
+        return entry;
+      }
 
-    if (legacyInfo) {
-      await this.importExternalJsonIfNeeded(false);
-    }
+      if (legacyInfo) {
+        await this.importExternalJsonIfNeeded(false);
+      } else if (dbExists) {
+        const db = openUnifiedDb(this.rootDir, this.env);
+        if (getStateDocumentMeta(db, this.namespace)) {
+          this.legacyMigratedAbsent = true;
+        }
+      }
 
-    if (!existsSync(unifiedDbPath(this.rootDir, this.env))) {
-      return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      if (!existsSync(unifiedDbPath(this.rootDir, this.env))) {
+        return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      }
     }
 
     const db = openUnifiedDb(this.rootDir, this.env);
@@ -207,12 +230,20 @@ export class LinkStore {
 
   private readFromDbLocked(): LinksFile {
     const db = openUnifiedDb(this.rootDir, this.env);
+    const ver = readStateDocumentVersion(db, this.namespace);
+    if (!ver) return { ...EMPTY_LINKS, edges: [] };
+    const cacheId = this.cacheKeyPrefix();
+    const cached = cachedLinks.get(cacheId);
+    if (cached?.key === `v${ver.version}:${ver.updatedAt}`) {
+      return { ...cached.file, edges: cached.file.edges.slice() };
+    }
     const doc = readStateDocument<unknown>(db, this.namespace);
-    if (!doc) return structuredClone(EMPTY_LINKS);
+    if (!doc) return { ...EMPTY_LINKS, edges: [] };
     try {
-      return linksFileSchema.parse(doc.payload);
+      const parsed = linksFileSchema.parse(doc.payload);
+      return { ...parsed, edges: parsed.edges.slice() };
     } catch {
-      return structuredClone(EMPTY_LINKS);
+      return { ...EMPTY_LINKS, edges: [] };
     }
   }
 
@@ -225,14 +256,20 @@ export class LinkStore {
         const nowIso = new Date().toISOString();
         const { changed, result } = fn(current, nowIso);
         if (changed) {
+          if (current.edges.length > MAX_LINK_EDGES) {
+            throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
+          }
           current.revision += 1;
           current.updatedAt = nowIso;
-          const validated = linksFileSchema.parse(current);
-          const written = writeStateDocument(db, this.namespace, validated, { updatedAt: nowIso });
+          const written = writeStateDocument(db, this.namespace, current, { updatedAt: nowIso });
+          if (!this.legacyMigratedAbsent && !getStateDocumentMeta(db, this.namespace)) {
+            setStateDocumentMeta(db, this.namespace, null, null, nowIso);
+            this.legacyMigratedAbsent = true;
+          }
           cachedLinks.set(this.cacheKeyPrefix(), {
             key: `v${written.version}:${written.updatedAt}`,
-            file: validated,
-            index: buildLinkIndex(validated),
+            file: current,
+            index: buildLinkIndex(current),
           });
         }
         return result;
@@ -241,8 +278,19 @@ export class LinkStore {
   }
 
   async list(filter: LinkFilter = {}): Promise<LinkEdge[]> {
-    const file = await this.read();
-    return file.edges.filter(edge => matchesFilter(edge, filter));
+    const { file, index } = await this.loadCached();
+    const candidates = filter.fromId
+      ? (index.edgesByFromId.get(filter.fromId) ?? [])
+      : filter.toId
+        ? (index.edgesByToId.get(filter.toId) ?? [])
+        : filter.relation
+          ? (index.edgesByRelation.get(filter.relation) ?? [])
+          : file.edges;
+    const matched: LinkEdge[] = [];
+    for (const edge of candidates) {
+      if (matchesFilter(edge, filter)) matched.push({ ...edge });
+    }
+    return matched;
   }
 
   /** Idempotently creates or updates an edge. `design_project` and `space_project` keep at most one project per entity. */
@@ -269,18 +317,18 @@ export class LinkStore {
         const nextRole = input.role ?? existing.role;
         const nextAgent = input.agentId ?? existing.agentId;
         if (nextRole !== existing.role || nextAgent !== existing.agentId) {
-          const updated: LinkEdge = {
+          const updated = linkEdgeSchema.parse({
             ...existing,
             ...(nextRole ? { role: nextRole } : {}),
             ...(nextAgent ? { agentId: nextAgent } : {}),
             updatedAt: nowIso,
-          };
+          });
           file.edges[index] = updated;
-          return { changed: true, result: { edge: updated, created: false } };
+          return { changed: true, result: { edge: { ...updated }, created: false } };
         }
-        return { changed, result: { edge: existing, created: false } };
+        return { changed, result: { edge: { ...existing }, created: false } };
       }
-      const edge: LinkEdge = {
+      const edge = linkEdgeSchema.parse({
         id,
         relation: input.relation,
         fromType: input.fromType,
@@ -291,9 +339,9 @@ export class LinkStore {
         ...(input.agentId ? { agentId: input.agentId } : {}),
         createdAt: nowIso,
         updatedAt: nowIso,
-      };
+      });
       file.edges.push(edge);
-      return { changed: true, result: { edge, created: true } };
+      return { changed: true, result: { edge: { ...edge }, created: true } };
     });
   }
 
@@ -365,17 +413,19 @@ export class LinkStore {
           nextEdges.push(existing);
         } else {
           changed = true;
-          nextEdges.push({
-            id: linkEdgeId("design_task", designId, taskId),
-            relation: "design_task",
-            fromType: "design",
-            fromId: designId,
-            toType: "task",
-            toId: taskId,
-            role,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          });
+          nextEdges.push(
+            linkEdgeSchema.parse({
+              id: linkEdgeId("design_task", designId, taskId),
+              relation: "design_task",
+              fromType: "design",
+              fromId: designId,
+              toType: "task",
+              toId: taskId,
+              role,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            }),
+          );
         }
       }
       file.edges = [...kept, ...nextEdges];
@@ -409,17 +459,19 @@ export class LinkStore {
         const id = linkEdgeId(relation, fromId, toId);
         if (file.edges.some(edge => edge.id === id)) return;
         changed = true;
-        file.edges.push({
-          id,
-          relation,
-          fromType,
-          fromId,
-          toType,
-          toId,
-          ...(edgeRole ? { role: edgeRole } : {}),
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        });
+        file.edges.push(
+          linkEdgeSchema.parse({
+            id,
+            relation,
+            fromType,
+            fromId,
+            toType,
+            toId,
+            ...(edgeRole ? { role: edgeRole } : {}),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }),
+        );
       };
 
       ensure("space_task", "space", workspaceId, "task", taskId);
@@ -545,6 +597,9 @@ export interface LinkIndex {
   spacesByTask: Map<string, string[]>;
   originsByTarget: Map<string, string[]>;
   targetsByIdea: Map<string, Array<{ type: "task" | "design"; id: string }>>;
+  edgesByRelation: Map<LinkRelation, LinkEdge[]>;
+  edgesByFromId: Map<string, LinkEdge[]>;
+  edgesByToId: Map<string, LinkEdge[]>;
 }
 
 export type LinkSnapshotIndex = LinkIndex;
@@ -553,6 +608,15 @@ function pushUnique<T>(map: Map<string, T[]>, key: string, value: T, same: (a: T
   let list = map.get(key);
   if (!list) { list = []; map.set(key, list); }
   if (!list.some(item => same(item, value))) list.push(value);
+}
+
+function pushEdge<K>(map: Map<K, LinkEdge[]>, key: K, edge: LinkEdge): void {
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(edge);
 }
 
 export function buildLinkIndex(file: LinksFile): LinkIndex {
@@ -569,8 +633,14 @@ export function buildLinkIndex(file: LinksFile): LinkIndex {
     spacesByTask: new Map(),
     originsByTarget: new Map(),
     targetsByIdea: new Map(),
+    edgesByRelation: new Map(),
+    edgesByFromId: new Map(),
+    edgesByToId: new Map(),
   };
   for (const edge of file.edges) {
+    pushEdge(index.edgesByRelation, edge.relation, edge);
+    pushEdge(index.edgesByFromId, edge.fromId, edge);
+    pushEdge(index.edgesByToId, edge.toId, edge);
     if (edge.relation === "design_task") {
       const role = edge.role ?? "primary";
       pushUnique(index.designsByTask, edge.toId, { designId: edge.fromId, role }, (a, b) => a.designId === b.designId);

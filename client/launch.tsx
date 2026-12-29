@@ -15,8 +15,21 @@ import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 
 function newLaunchId() { return `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`; }
 
+type LaunchDialogProps = PluginSurfaceProps & {
+  item: BoardItem;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  repoIds?: readonly string[];
+  defaultRepoId?: string | null;
+};
+
 /** Minimal picker: the task, one execution Agent (or Paseo default), optional design-first and repository. */
-export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void; repoIds?: readonly string[]; defaultRepoId?: string | null }) {
+export function LaunchDialog(props: LaunchDialogProps) {
+  if (!props.open) return null;
+  return <LaunchDialogContent {...props} />;
+}
+
+function LaunchDialogContent({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId }: LaunchDialogProps) {
   const { colors } = theme;
   const hostId = host?.id ?? "default";
   const lang = currentLanguage();

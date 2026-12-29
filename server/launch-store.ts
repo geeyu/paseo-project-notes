@@ -192,9 +192,20 @@ export class LaunchStore {
     return this.diskSync.syncDiskToSqlite(options);
   }
 
-  async scanRecords(): Promise<LaunchRecord[]> {
+  async scanRecords(options?: { limit?: number }): Promise<LaunchRecord[]> {
     await this.syncDiskToSqlite({ mode: "scan" });
-    return this.repo.queryRecordsSql("SELECT * FROM launch_records ORDER BY updated_at DESC, launch_id ASC");
+    return this.repo.listAll(options);
+  }
+
+  async listAll(options?: { limit?: number }): Promise<LaunchRecord[]> {
+    return this.scanRecords(options);
+  }
+
+  /** Batch-loads distinct task IDs linked to `workspaceIds` via a single SQLite `WHERE workspace_id IN (...)` query. */
+  async taskIdsByWorkspaces(workspaceIds: readonly string[]): Promise<Map<string, string[]>> {
+    if (workspaceIds.length === 0) return new Map();
+    await this.syncDiskToSqlite({ mode: "indexed" });
+    return this.repo.taskIdsByWorkspaces(workspaceIds);
   }
 
   async listByItemId(itemId: string): Promise<LaunchRecord[]> {

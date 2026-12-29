@@ -6,7 +6,7 @@ import { t } from "../../shared/text";
 import { computeDemoteParent, computePromoteParent } from "../../shared/tree";
 import type { CallRpc } from "../canvas/types";
 import { nextTaskStatus, type Status } from "../primitives/task-status";
-import { invalidateProjectNotesQueries, queryKeys } from "./keys";
+import { invalidateProjectNotesQueries, markOwnMutationRequestId, queryKeys } from "./keys";
 
 export interface TaskMutationTarget {
   id: string;
@@ -111,9 +111,12 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
     return runForItem(
       item.id,
       async () => {
+        const reqId = nextRequestId(prefix);
+        markOwnMutationRequestId(depsRef.current.hostId, reqId);
         const res = await depsRef.current.callRpc(writeBoardRpc, {
           projectId: item.projectId,
-          requestId: nextRequestId(prefix),
+          requestId: reqId,
+          compactResponse: true,
           operation: {
             type: "update",
             id: item.id,
@@ -121,7 +124,7 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
             fields,
           },
         });
-        return res.board.items.find(candidate => candidate.id === item.id) ?? null;
+        return res.item ?? res.board.items.find(candidate => candidate.id === item.id) ?? null;
       },
       extraInvalidateIds ? { invalidateItemIds: extraInvalidateIds } : undefined,
     );
@@ -188,9 +191,12 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
     const res = await runForItem(
       item.id,
       async () => {
+        const reqId = nextRequestId("delete");
+        markOwnMutationRequestId(depsRef.current.hostId, reqId);
         await depsRef.current.callRpc(writeBoardRpc, {
           projectId: item.projectId,
-          requestId: nextRequestId("delete"),
+          requestId: reqId,
+          compactResponse: true,
           operation: {
             type: "delete",
             id: item.id,
@@ -224,9 +230,12 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
     return runForItem(
       parent.id,
       async () => {
+        const reqId = nextRequestId("subtask");
+        markOwnMutationRequestId(depsRef.current.hostId, reqId);
         const res = await depsRef.current.callRpc(writeBoardRpc, {
           projectId: parent.projectId,
-          requestId: nextRequestId("subtask"),
+          requestId: reqId,
+          compactResponse: true,
           operation: {
             type: "create",
             fields: {

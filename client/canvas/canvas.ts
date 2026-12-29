@@ -30,6 +30,7 @@ import { icon } from "./icons";
 import { DEFAULT_PAGE_HEIGHT, MAX_PAGE_HEIGHT } from "./layout";
 import { createPresentationInk } from "./presentation-ink";
 import type { BuildSrcdoc } from "./runtime";
+import { updateEdgesForBoard } from "./spatial-flow";
 import { applyTheme, CANVAS_CSS } from "./styles";
 import { describeError } from "./types";
 
@@ -60,8 +61,9 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   const { host, t, api } = options;
   const buildFrameSrcdoc: BuildSrcdoc = options.buildSrcdoc ?? ((html) => injectHead(html, ""));
   const doc = host.ownerDocument;
-  const win = doc.defaultView;
-  if (!win) throw new Error("The canvas needs a window");
+  const maybeWin = doc.defaultView;
+  if (!maybeWin) throw new Error("The canvas needs a window");
+  const win: Window & typeof globalThis = maybeWin;
   const dom = createCanvasDom(doc);
   let darkTheme = isDarkColor(options.theme.surface0);
   const { el } = dom;
@@ -128,6 +130,173 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   let syncRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingSyncDesign: DesignView | null = null;
 
+  // ---- Viewport-first lazy board hydration -------------------------------------------------
+  const MAX_IDLE_HYDRATE_CONCURRENCY = 3;
+  const hydratedBoards = new Set<string>();
+  const loadingBoards = new Map<string, ReturnType<typeof setTimeout>>();
+  const boardPlaceholders = new Map<string, HTMLDivElement>();
+  let idleHydrateHandle: { kind: "idle" | "timeout"; id: number } | null = null;
+  let hydrateDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelIdleHydration(): void {
+    if (!idleHydrateHandle) return;
+    if (idleHydrateHandle.kind === "idle" && typeof win.cancelIdleCallback === "function") {
+      win.cancelIdleCallback(idleHydrateHandle.id);
+    } else {
+      win.clearTimeout(idleHydrateHandle.id);
+    }
+    idleHydrateHandle = null;
+  }
+
+  function clearLoadingBoard(id: string): void {
+    const timer = loadingBoards.get(id);
+    if (timer) clearTimeout(timer);
+    loadingBoards.delete(id);
+  }
+
+  function removePlaceholder(id: string): void {
+    const ph = boardPlaceholders.get(id);
+    if (ph) {
+      ph.remove();
+      boardPlaceholders.delete(id);
+    }
+  }
+
+  function ensurePlaceholder(board: Board): void {
+    let ph = boardPlaceholders.get(board.view.id);
+    if (!ph) {
+      ph = el("div", "dc-board-placeholder");
+      ph.dataset.boardPlaceholder = board.view.id;
+      Object.assign(ph.style, {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "var(--dc-surface, rgba(148, 163, 184, 0.12))",
+        border: "1px solid var(--dc-border, rgba(148, 163, 184, 0.28))",
+        borderRadius: "2px",
+        color: "var(--dc-muted, #64748b)",
+        fontSize: "13px",
+        userSelect: "none",
+      });
+      ph.textContent = board.view.title;
+      boardPlaceholders.set(board.view.id, ph);
+      board.wrap.append(ph);
+    }
+    ph.style.width = `${board.view.width}px`;
+    ph.style.height = `${board.height}px`;
+  }
+
+  function hydrateBoard(board: Board): void {
+    const id = board.view.id;
+    if (hydratedBoards.has(id)) return;
+    hydratedBoards.add(id);
+    removePlaceholder(id);
+    loadFrame(board);
+    if (board.frame) {
+      clearLoadingBoard(id);
+      // Fallback release after 4s so an errored/slow iframe never stalls the idle hydration queue.
+      const timeout = setTimeout(() => {
+        loadingBoards.delete(id);
+        scheduleIdleHydration();
+      }, 4000);
+      loadingBoards.set(id, timeout);
+    }
+  }
+
+  function scheduleIdleHydration(): void {
+    if (destroyed || idleHydrateHandle) return;
+    let hasUnloaded = false;
+    for (const id of boards.keys()) {
+      if (!hydratedBoards.has(id)) {
+        hasUnloaded = true;
+        break;
+      }
+    }
+    if (!hasUnloaded) return;
+    const runBatch = () => {
+      idleHydrateHandle = null;
+      if (destroyed) return;
+      const available = MAX_IDLE_HYDRATE_CONCURRENCY - loadingBoards.size;
+      if (available <= 0) return;
+      const view = viewportCtrl.getView();
+      const { width: vpW, height: vpH } = viewportCtrl.viewportSize();
+      const cx = vpW > 0 && view.zoom > 0 ? (vpW / 2 - view.x) / view.zoom : 0;
+      const cy = vpH > 0 && view.zoom > 0 ? (vpH / 2 - view.y) / view.zoom : 0;
+      const pending: Array<{ board: Board; dist: number }> = [];
+      for (const [id, board] of boards) {
+        if (hydratedBoards.has(id)) continue;
+        const p = board.placed;
+        const dist = p ? Math.hypot(p.x + p.width / 2 - cx, p.y + p.height / 2 - cy) : Infinity;
+        pending.push({ board, dist });
+      }
+      pending.sort((a, b) => a.dist - b.dist);
+      for (const item of pending.slice(0, available)) {
+        hydrateBoard(item.board);
+      }
+      if (pending.length > available) scheduleIdleHydration();
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(runBatch, { timeout: 300 });
+      idleHydrateHandle = { kind: "idle", id };
+    } else {
+      const id = win.setTimeout(runBatch, 120);
+      idleHydrateHandle = { kind: "timeout", id };
+    }
+  }
+
+  function hydrateVisibleBoards(priorityBoardId?: string): void {
+    if (destroyed) return;
+    if (priorityBoardId) {
+      const priority = boards.get(priorityBoardId);
+      if (priority) hydrateBoard(priority);
+    }
+    if (boards.size <= 4) {
+      for (const board of boards.values()) hydrateBoard(board);
+      return;
+    }
+    const { width: vpW, height: vpH } = viewportCtrl.viewportSize();
+    if (vpW <= 0 || vpH <= 0) {
+      let immediate = 0;
+      for (const board of boards.values()) {
+        if (immediate < 4) {
+          hydrateBoard(board);
+          immediate += 1;
+        }
+      }
+      scheduleIdleHydration();
+      return;
+    }
+    const view = viewportCtrl.getView();
+    const z = Math.max(0.05, view.zoom);
+    const padX = vpW / z;
+    const padY = vpH / z;
+    const left = -view.x / z - padX;
+    const top = -view.y / z - padY;
+    const right = (vpW - view.x) / z + padX;
+    const bottom = (vpH - view.y) / z + padY;
+
+    for (const [id, board] of boards) {
+      if (hydratedBoards.has(id)) continue;
+      const placed = board.placed;
+      if (!placed) continue;
+      const intersects =
+        placed.x + placed.width >= left &&
+        placed.x <= right &&
+        placed.y + placed.height >= top &&
+        placed.y <= bottom;
+      if (intersects) hydrateBoard(board);
+    }
+    scheduleIdleHydration();
+  }
+
+  function scheduleVisibleHydration(): void {
+    if (hydrateDebounceTimer) clearTimeout(hydrateDebounceTimer);
+    hydrateDebounceTimer = setTimeout(() => {
+      hydrateDebounceTimer = null;
+      hydrateVisibleBoards();
+    }, 80);
+  }
+
   // ---- Core helpers ------------------------------------------------------------------------
 
   function toast(message: string): void {
@@ -175,11 +344,38 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     hasOpenPopover: () => popoverCtrl.isOpen(),
     closePopover: () => popoverCtrl.close(),
     positionPopover: () => popoverCtrl.position(),
-    onViewChange() { minimapCtrl?.render(); },
+    onViewChange() {
+      minimapCtrl?.renderViewport();
+      scheduleVisibleHydration();
+    },
     onAfterLayout() {
+      for (const [id, board] of boards) {
+        const ph = boardPlaceholders.get(id);
+        if (ph && board.placed) {
+          ph.style.width = `${board.placed.width}px`;
+          ph.style.height = `${board.placed.height}px`;
+        }
+      }
       storyCtrl.renderEdges();
       if (storyCtrl.isActive()) storyCtrl.renderBar();
-      minimapCtrl?.render();
+      minimapCtrl?.renderBoards();
+      minimapCtrl?.renderViewport();
+      hydrateVisibleBoards();
+    },
+    onBoardDragMove(boardId) {
+      const connections = design?.manifest?.connections ?? [];
+      if (connections.length > 0) {
+        const rects = new Map<string, { x: number; y: number; width: number; height: number }>();
+        for (const [id, b] of boards) if (b.placed) rects.set(id, b.placed);
+        if (!updateEdgesForBoard(edgesSvg, rects, connections, boardId)) {
+          storyCtrl.renderEdges();
+        }
+      }
+      minimapCtrl?.renderBoards();
+      minimapCtrl?.renderViewport();
+    },
+    onViewportShow() {
+      hydrateVisibleBoards();
     },
     recordArtboardMove: (boardId, before, after) => history.recordArtboardMove(boardId, before, after),
     toast,
@@ -356,7 +552,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     };
     label.addEventListener("pointerdown", (event) => viewportCtrl.startBoardDrag(board, event));
     boardLabel(board);
-    loadFrame(board);
+    ensurePlaceholder(board);
     return board;
   }
 
@@ -364,7 +560,14 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     let structureChanged = false;
     const wanted = new Set(next.artboards.map((artboard) => artboard.id));
     for (const [id, board] of boards) {
-      if (!wanted.has(id)) { board.wrap.remove(); boards.delete(id); structureChanged = true; }
+      if (!wanted.has(id)) {
+        clearLoadingBoard(id);
+        hydratedBoards.delete(id);
+        removePlaceholder(id);
+        board.wrap.remove();
+        boards.delete(id);
+        structureChanged = true;
+      }
     }
     for (const artboard of next.artboards) {
       const existing = boards.get(artboard.id);
@@ -377,15 +580,33 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
       if (metaChanged) { refreshCompare(existing); boardLabel(existing); }
       if (resized && existing.frame) existing.frame.style.width = `${artboard.width}px`;
       if (resized && existing.picture) existing.picture.style.width = `${artboard.width}px`;
+      const ph = boardPlaceholders.get(artboard.id);
+      if (ph && resized) ph.style.width = `${artboard.width}px`;
       if (artboard.height) existing.height = artboard.height;
-      if (reload) loadFrame(existing);
+      if (reload) {
+        clearLoadingBoard(artboard.id);
+        hydratedBoards.delete(artboard.id);
+        if (existing.frame) {
+          existing.frame.remove();
+          existing.frame = null;
+          existing.ready = false;
+        }
+        ensurePlaceholder(existing);
+      }
       if (resized || reload) structureChanged = true;
     }
     if (structureChanged) viewportCtrl.queueLayout();
+    hydrateVisibleBoards();
     return structureChanged;
   }
 
   function clearBoards(): void {
+    cancelIdleHydration();
+    if (hydrateDebounceTimer) { clearTimeout(hydrateDebounceTimer); hydrateDebounceTimer = null; }
+    for (const id of [...loadingBoards.keys()]) clearLoadingBoard(id);
+    hydratedBoards.clear();
+    for (const ph of boardPlaceholders.values()) ph.remove();
+    boardPlaceholders.clear();
     for (const board of boards.values()) {
       board.frame?.remove(); board.frame = null;
       board.picture?.remove(); board.picture = null;
@@ -431,6 +652,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     if (!comment) return;
     const board = boards.get(comment.anchor.artboardId);
     if (!board?.placed) return;
+    hydrateVisibleBoards(board.view.id);
     viewportCtrl.centerRect(board.view.id, comment.anchor.rect);
     popoverCtrl.open({ kind: "existing", id, boardId: board.view.id, viewport: comment.anchor.rect, editing });
   }
@@ -554,6 +776,10 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     getGuides: () => guides, setGuides, getGrayscale: () => grayscale, setGrayscale,
     getInteractHeld: () => interactHeld, setInteractHeld,
     post, broadcast, linkTitles, sendTweaks, sendPins, toast, onEscape: options.onEscape,
+    onBoardReady(board) {
+      clearLoadingBoard(board.view.id);
+      scheduleIdleHydration();
+    },
   });
 
   setMode("comment");
@@ -578,7 +804,10 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     setAgentStatus(next) { agentStatus = next; renderStatus(); },
     select(next) { void selectDesign(next); },
     expectNew() { /* No-op: DesktopWorkspace owns design list updates. */ },
-    focusBoard(artboardId) { viewportCtrl.focusBoard(artboardId); },
+    focusBoard(artboardId) {
+      hydrateVisibleBoards(artboardId);
+      viewportCtrl.focusBoard(artboardId);
+    },
     revealComment(commentId) { revealComment(commentId); },
     syncComments(next) { comments = [...next]; refreshComments(); },
     syncDesign(next) {

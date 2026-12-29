@@ -1,7 +1,208 @@
+import { Lexer, type Token, type Tokens } from "marked";
 import { buildSrcdocBootScript } from "../canvas/boot-script";
 import { PROTOCOL_MARK } from "../canvas/runtime-constants";
 import { isRawInternalId, sanitizeDisplayTitle, shortEntityTag } from "../display-labels";
+import { escapeHtml } from "../html-utils";
 import type { ExportSnapshot, ReportArtboard, ReportDesign, ReportStage } from "../report";
+
+const MAX_MD_BLOCK_DEPTH = 16;
+
+function sanitizeShareMarkdownUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^<|>$/g, "").trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+  if (trimmed.startsWith("#") || trimmed.startsWith("/") || trimmed.startsWith("./") || trimmed.startsWith("../")) {
+    if (trimmed.startsWith("//")) return null;
+    return trimmed;
+  }
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase();
+    if (scheme === "http" || scheme === "https" || scheme === "mailto") return trimmed;
+    return null;
+  }
+  return trimmed;
+}
+
+function renderPrerenderInlineTokens(tokens: readonly Token[] | undefined, fallback = ""): string {
+  if (!tokens?.length) return escapeHtml(fallback);
+  let out = "";
+  for (const token of tokens) {
+    switch (token.type) {
+      case "strong": {
+        const strong = token as Tokens.Strong;
+        out += `<strong>${renderPrerenderInlineTokens(strong.tokens, strong.text)}</strong>`;
+        break;
+      }
+      case "em": {
+        const em = token as Tokens.Em;
+        out += `<em>${renderPrerenderInlineTokens(em.tokens, em.text)}</em>`;
+        break;
+      }
+      case "del": {
+        const del = token as Tokens.Del;
+        out += `<del>${renderPrerenderInlineTokens(del.tokens, del.text)}</del>`;
+        break;
+      }
+      case "codespan": {
+        const code = token as Tokens.Codespan;
+        out += `<code>${escapeHtml(code.text)}</code>`;
+        break;
+      }
+      case "link": {
+        const link = token as Tokens.Link;
+        const safeUrl = sanitizeShareMarkdownUrl(link.href ?? "");
+        const inner = renderPrerenderInlineTokens(link.tokens, link.text || "");
+        if (!safeUrl) {
+          out += inner;
+          break;
+        }
+        const attrs = /^https?:/i.test(safeUrl) ? ' target="_blank" rel="noopener noreferrer"' : "";
+        out += `<a href="${escapeHtml(safeUrl)}"${attrs}>${inner}</a>`;
+        break;
+      }
+      case "image": {
+        const img = token as Tokens.Image;
+        out += escapeHtml(img.text || "");
+        break;
+      }
+      case "br":
+        out += "<br>";
+        break;
+      case "escape":
+        out += escapeHtml((token as Tokens.Escape).text);
+        break;
+      case "html":
+        out += escapeHtml(token.raw);
+        break;
+      case "text": {
+        const text = token as Tokens.Text;
+        if (text.tokens?.length) out += renderPrerenderInlineTokens(text.tokens, text.text);
+        else out += escapeHtml(text.text);
+        break;
+      }
+      default: {
+        const raw = "text" in token && typeof token.text === "string" ? token.text : token.raw;
+        out += escapeHtml(raw);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function renderPrerenderListItem(item: Tokens.ListItem, depth: number): string {
+  const checkbox = item.task ? `<input type="checkbox" disabled${item.checked ? " checked" : ""}> ` : "";
+  const parts: string[] = [];
+  for (const child of item.tokens) {
+    if (child.type === "checkbox" || child.type === "space") continue;
+    if (child.type === "text") {
+      const text = child as Tokens.Text;
+      parts.push(renderPrerenderInlineTokens(text.tokens, text.text));
+    } else if (child.type === "paragraph" && !item.loose) {
+      const para = child as Tokens.Paragraph;
+      parts.push(renderPrerenderInlineTokens(para.tokens, para.text));
+    } else {
+      const rendered = renderPrerenderBlockToken(child, depth + 1);
+      if (rendered) parts.push(rendered);
+    }
+  }
+  return `<li>${checkbox}${parts.join("")}</li>`;
+}
+
+function renderPrerenderBlockToken(token: Token, depth: number): string {
+  switch (token.type) {
+    case "space":
+      return "";
+    case "heading": {
+      const heading = token as Tokens.Heading;
+      const level = Math.min(6, Math.max(1, heading.depth));
+      return `<h${level}>${renderPrerenderInlineTokens(heading.tokens, heading.text)}</h${level}>`;
+    }
+    case "paragraph": {
+      const para = token as Tokens.Paragraph;
+      return `<p>${renderPrerenderInlineTokens(para.tokens, para.text)}</p>`;
+    }
+    case "hr":
+      return "<hr>";
+    case "code": {
+      const code = token as Tokens.Code;
+      const lang = (code.lang ?? "").trim().split(/\s+/)[0] ?? "";
+      const langClass = /^[a-zA-Z0-9_+-]+$/.test(lang) ? ` class="language-${escapeHtml(lang)}"` : "";
+      return `<pre><code${langClass}>${escapeHtml(code.text)}</code></pre>`;
+    }
+    case "blockquote": {
+      const quote = token as Tokens.Blockquote;
+      if (depth >= MAX_MD_BLOCK_DEPTH) {
+        const flat = quote.text.trim();
+        return `<p>${renderPrerenderInlineTokens(Lexer.lexInline(flat, { gfm: true, breaks: true }), flat)}</p>`;
+      }
+      return `<blockquote>${renderPrerenderBlockTokens(quote.tokens, depth + 1)}</blockquote>`;
+    }
+    case "table": {
+      const table = token as Tokens.Table;
+      const ths = table.header.map((cell, c) => {
+        const align = table.align[c] ?? cell.align;
+        const style = align ? ` style="text-align:${align}"` : "";
+        return `<th${style}>${renderPrerenderInlineTokens(cell.tokens, cell.text)}</th>`;
+      });
+      const rows = table.rows.map((row) => {
+        const tds = row.map((cell, c) => {
+          const align = table.align[c] ?? cell.align;
+          const style = align ? ` style="text-align:${align}"` : "";
+          return `<td${style}>${renderPrerenderInlineTokens(cell.tokens, cell.text)}</td>`;
+        });
+        return `<tr>${tds.join("")}</tr>`;
+      });
+      return `<table><thead><tr>${ths.join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+    }
+    case "list": {
+      const list = token as Tokens.List;
+      if (depth >= MAX_MD_BLOCK_DEPTH) {
+        const plain = list.items
+          .map((item) => {
+            const text = item.text.trim();
+            return `<li>${renderPrerenderInlineTokens(Lexer.lexInline(text, { gfm: true, breaks: true }), text)}</li>`;
+          })
+          .join("");
+        return list.ordered ? `<ol>${plain}</ol>` : `<ul>${plain}</ul>`;
+      }
+      const items = list.items.map((item) => renderPrerenderListItem(item, depth)).join("");
+      if (list.ordered) {
+        const startAttr = typeof list.start === "number" && list.start !== 1 ? ` start="${list.start}"` : "";
+        return `<ol${startAttr}>${items}</ol>`;
+      }
+      return `<ul>${items}</ul>`;
+    }
+    case "html": {
+      const trimmed = token.raw.trim();
+      return trimmed ? `<p>${escapeHtml(trimmed)}</p>` : "";
+    }
+    case "text": {
+      const text = token as Tokens.Text;
+      const body = renderPrerenderInlineTokens(text.tokens, text.text);
+      return body ? `<p>${body}</p>` : "";
+    }
+    default:
+      return "";
+  }
+}
+
+function renderPrerenderBlockTokens(tokens: readonly Token[], depth: number): string {
+  const html: string[] = [];
+  for (const token of tokens) {
+    const rendered = renderPrerenderBlockToken(token, depth);
+    if (rendered) html.push(rendered);
+  }
+  return html.join("\n");
+}
+
+/** Server-side XSS-safe Markdown pre-renderer (uses production `marked` Lexer so client share bundles omit `marked`). */
+export function prerenderShareMarkdown(source: string): string {
+  const clean = String(source ?? "").replace(/\u0000/g, "");
+  if (!clean.trim()) return "";
+  const tokens = Lexer.lex(clean, { gfm: true, breaks: true });
+  return renderPrerenderBlockTokens(tokens, 0);
+}
 
 export type ShareHtmlLang = "zh-CN" | "en";
 
@@ -646,6 +847,7 @@ export function buildSharePayload(snapshot: ExportSnapshot, design: ReportDesign
       kind: report.kind,
       format: report.format,
       content: report.content,
+      ...(report.format === "markdown" ? { contentHtml: prerenderShareMarkdown(report.content) } : {}),
     })),
   };
 

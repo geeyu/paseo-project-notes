@@ -15,10 +15,14 @@ import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
 
+/** Cold-start dedup window: initial directory snapshot and quick-store load reuse the startup probe. */
+const COLD_START_PROBE_DEDUP_MS = 2_000;
+
 /** The prompt library's non-empty signal, shared by every agent and read once per client until it changes. */
 interface PromptProbe {
   count: number;
   state: "idle" | "loading" | "ready";
+  lastProbeAt: number;
   listeners: Set<() => void>;
 }
 const promptProbes = new WeakMap<object, PromptProbe>();
@@ -121,13 +125,18 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";
   const probeKey = client as unknown as object;
   let cachedProbe = promptProbes.get(probeKey);
-  if (!cachedProbe) { cachedProbe = { count: 0, state: "idle", listeners: new Set() }; promptProbes.set(probeKey, cachedProbe); }
+  if (!cachedProbe) { cachedProbe = { count: 0, state: "idle", lastProbeAt: 0, listeners: new Set() }; promptProbes.set(probeKey, cachedProbe); }
   const probe = cachedProbe;
   let probeSequence = 0;
+  let sawInitialDirectorySnapshot = directory.ready();
+  let sawInitialStoreReady = store.ready();
+  const isFreshColdStartProbe = () =>
+    probe.state === "loading" || (probe.state === "ready" && Date.now() - probe.lastProbeAt < COLD_START_PROBE_DEDUP_MS);
   // Probe the library once (shared across agents); a reconnect or settings change re-reads it.
   const probePrompts = (force = false) => {
     if (stopped || probe.state === "loading" || (probe.state === "ready" && !force)) return;
     probe.state = "loading";
+    probe.lastProbeAt = Date.now();
     const sequence = ++probeSequence;
     const language = currentLanguage();
     client.rpc(composerSearchRpc, { query: "", promptsOnly: true }).then(result => {
@@ -136,6 +145,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       writePromptCache(language, result, activeHostId);
       probe.count = items.length;
       probe.state = "ready";
+      probe.lastProbeAt = Date.now();
       for (const listener of [...probe.listeners]) listener();
     }, () => {
       if (sequence !== probeSequence) return;
@@ -194,7 +204,11 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   }
   const stopDirectory = directory.subscribe(changed => {
     if (changed === null) {
-      probePrompts(true);
+      const isInitialSnapshot = !sawInitialDirectorySnapshot;
+      sawInitialDirectorySnapshot = true;
+      if (!isInitialSnapshot || !isFreshColdStartProbe()) {
+        probePrompts(true);
+      }
       const live = new Set<string>();
       for (const agent of directory.list()) { live.add(agent.id); put(agent); }
       for (const id of [...places.keys()]) if (!live.has(id)) remove(id);
@@ -205,7 +219,14 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   });
   if (directory.ready()) for (const agent of directory.list()) put(agent);
   const showEntries = () => { if (store.ready()) { reconcileLibrary(); quick.setEntries(store.entries()); loadCapabilities(); } };
-  const stopStore = store.subscribe(() => { showEntries(); probePrompts(true); });
+  const stopStore = store.subscribe(() => {
+    const isInitialLoad = !sawInitialStoreReady && store.ready();
+    if (store.ready()) sawInitialStoreReady = true;
+    showEntries();
+    if (!isInitialLoad || !isFreshColdStartProbe()) {
+      probePrompts(true);
+    }
+  });
   showEntries();
   probePrompts();
   const stopText = onTextChange(() => {

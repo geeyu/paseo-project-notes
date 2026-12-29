@@ -344,18 +344,20 @@ describe("desktop three-column design workspace", () => {
     // Opening a comment jumps to its artboard stage.
     await press(renderer, "定位到画板（批注 #1）");
     expect(allText(renderer)).not.toContain("设计目标与范围");
-    // Resolve, then delete, both hit the canvas RPCs.
-    await press(renderer, "标为已解决");
-    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.update_comment"));
-    expect(host.calls.find(call => call.name === "project-notes.canvas.update_comment")!.input).toMatchObject({ id: "c-aaaa", status: "resolved" });
-    await press(renderer, "删除");
-    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.delete_comment"));
-    // Bottom footer sends the pending comments to the agent and marks them sent.
+    // Bottom footer sends the pending comments to the agent and marks them sent first (before deleting).
     await waitFor(() => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送 1 条待处理批注给 AI")[0]?.props.disabled === false);
     await press(renderer, "发送 1 条待处理批注给 AI");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.mark_comments_sent"));
     expect(host.sends[0]).toContain("按钮太小");
     expect(host.calls.find(call => call.name === "project-notes.canvas.mark_comments_sent")!.input).toMatchObject({ ids: ["c-aaaa"] });
+    // Resolve, then delete, both hit the canvas RPCs without triggering a full get_design storm that resurrects deleted comments.
+    const getDesignCountBefore = host.calls.filter(call => call.name === "project-notes.canvas.get_design").length;
+    await press(renderer, "标为已解决");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.update_comment"));
+    expect(host.calls.find(call => call.name === "project-notes.canvas.update_comment")!.input).toMatchObject({ id: "c-aaaa", status: "resolved" });
+    await press(renderer, "删除");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.delete_comment"));
+    expect(host.calls.filter(call => call.name === "project-notes.canvas.get_design").length).toBe(getDesignCountBefore);
     await act(async () => renderer.unmount());
   });
 
@@ -746,28 +748,29 @@ describe("desktop three-column design workspace", () => {
     expect(destroys).toBe(0);
     expect(lastPollMs).toBe(0);
 
-    // Switching to presentation mode destroys the 2D whiteboard immediately (no dual iframe sets).
+    // Switching to presentation mode keeps the 2D whiteboard mounted (hidden via display:none) for 0ms instant switching.
     await press(renderer, "演讲");
-    expect(destroys).toBe(1);
+    expect(destroys).toBe(0);
 
-    // Returning to whiteboard remounts cleanly.
+    // Returning to whiteboard reuses the warm instance without remounting iframes.
     await press(renderer, "白板");
-    expect(mounts).toBe(2);
-    expect(destroys).toBe(1);
+    expect(mounts).toBe(1);
+    expect(destroys).toBe(0);
 
-    // Opening a historical release destroys the live whiteboard.
+    // Opening a historical release keeps the warm whiteboard mounted until unmount/slug switch.
     await press(renderer, "版本切换");
     await press(renderer, "查看历史正式版 v1.0");
-    expect(destroys).toBe(2);
+    expect(destroys).toBe(0);
 
-    // Returning to working version restores the whiteboard.
+    // Returning to working version reuses the whiteboard without remounting.
     await press(renderer, "返回工作版");
-    expect(mounts).toBe(3);
+    expect(mounts).toBe(1);
 
-    // Switching to a report destroys it again.
+    // Switching to a report keeps it warm; unmounting destroys it cleanly once.
     await press(renderer, "实现还原验收报告");
-    expect(destroys).toBe(3);
+    expect(destroys).toBe(0);
     await act(async () => renderer.unmount());
+    expect(destroys).toBe(1);
   });
 });
 

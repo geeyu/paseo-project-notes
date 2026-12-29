@@ -29,10 +29,52 @@ interface CachedJsonFile {
 }
 
 /** Bounded LRU cache for parsed metadata JSON keyed by path and stat identity; never grows unbounded. */
-const jsonCache = new LRUCache<string, CachedJsonFile>({ max: 500 });
+const jsonCache = new LRUCache<string, CachedJsonFile>({ max: 4000 });
+
+/** Bounded LRU cache for first-level key directory names under a designs root, validated by root stat identity + nlink. */
+const rootKeysCache = new LRUCache<string, { key: string; keys: Set<string> }>({ max: 64 });
 
 export function clearJsonCache(file: string): void {
   jsonCache.delete(path.resolve(file));
+}
+
+/**
+ * Returns the cached set of first-level key directory names under `root`, invalidated automatically
+ * whenever the directory's inode/size/mtimeNs/ctimeNs/nlink changes.
+ */
+export async function listCachedDesignRootKeysForRoot(root: string): Promise<ReadonlySet<string>> {
+  const resolved = path.resolve(root);
+  let info: BigIntStats;
+  try {
+    info = await stat(resolved, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") rootKeysCache.delete(resolved);
+    return new Set<string>();
+  }
+  if (!info.isDirectory()) {
+    rootKeysCache.delete(resolved);
+    return new Set<string>();
+  }
+  const key = `${statKey(info)}:${info.nlink}`;
+  const cached = rootKeysCache.get(resolved);
+  if (cached?.key === key) return cached.keys;
+  const entries = await readdir(resolved, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const keys = new Set<string>();
+  for (const entry of entries) {
+    if (entry.isDirectory() && !entry.name.startsWith(".")) keys.add(entry.name);
+  }
+  rootKeysCache.set(resolved, { key, keys });
+  return keys;
+}
+
+/** Cached first-level key directory names under the default `designs/` library root for `env`. */
+export function listCachedDesignRootKeys(
+  env: Record<string, string | undefined> = process.env,
+): Promise<ReadonlySet<string>> {
+  return listCachedDesignRootKeysForRoot(designLibraryRoot(env));
 }
 
 export async function readJsonCached(file: string): Promise<{ value: unknown; mtimeMs: number; mtimeNs: bigint } | null> {

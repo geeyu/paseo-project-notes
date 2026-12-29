@@ -149,13 +149,16 @@ afterEach(async () => { await act(async () => renderer?.unmount()); vi.useRealTi
 describe("NotesSurface polling", () => {
   it("loads once, then polls with its revision and keeps the board on unchanged replies", async () => {
     const root = await mount();
-    expect(dashboardCalls().map(call => call.input)).toEqual([{}]);
+    expect(dashboardCalls().map(call => call.input)).toEqual([{ projection: "summary", includeTrash: false }]);
     expect(texts(root)).toContain("上线检查");
     // The library tree loads alongside the board; let its one-time commit land before counting re-renders.
     await advance(100);
     const committed = commits;
     await advance(8_000);
-    expect(dashboardCalls().map(call => call.input)).toEqual([{}, { revision: "rev-1" }]);
+    expect(dashboardCalls().map(call => call.input)).toEqual([
+      { projection: "summary", includeTrash: false },
+      { revision: "rev-1", projection: "summary", includeTrash: false },
+    ]);
     expect(texts(root)).toContain("上线检查");
     // An unchanged poll keeps the same data object: React commits nothing.
     expect(commits - committed).toBeLessThanOrEqual(1);
@@ -164,7 +167,7 @@ describe("NotesSurface polling", () => {
     await advance(8_000);
     expect(texts(root)).toContain("命令行改过");
     expect(commits).toBeGreaterThan(committed);
-    expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1" });
+    expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1", projection: "summary", includeTrash: false });
   });
 
   it("does not poll the Space panel every 10s under per-task until the panel is opened", async () => {
@@ -575,9 +578,9 @@ describe("NotesSurface actions", () => {
     await act(async () => doneTab.props.onPress());
     await advance(0);
     await advance(8_000);
-    expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1", refreshProjectIds: ["prj_git"] });
+    expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1", refreshProjectIds: ["prj_git"], projection: "summary", includeTrash: false });
     await advance(8_000);
-    expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-3" });
+    expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-3", projection: "summary", includeTrash: false });
   });
 
   it("stops saving an edit that another device overtook until 载入最新 loads the newer version", async () => {

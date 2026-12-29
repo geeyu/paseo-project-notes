@@ -1,14 +1,105 @@
+import * as paseoClient from "@getpaseo/plugin/client";
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { DesignWorkflowFile } from "../../shared/canvas/design";
-import { getDesign, getDesignVersion, type DesignView } from "../../shared/canvas/rpc";
+import { getDesign, getDesignVersion, watchDesign, type DesignView } from "../../shared/canvas/rpc";
 import { queryKeys } from "../queries/keys";
 import { useForeground } from "../use-foreground";
 import type { CallRpc } from "./types";
 
 const DEFAULT_POLL_INTERVAL_MS = 4000;
+const FALLBACK_POLL_INTERVAL_MS = 10_000;
+const MAX_BACKOFF_POLL_MS = 60_000;
+const SUBSCRIPTION_CONNECT_GRACE_MS = 8000;
 const CANVAS_GC_TIME_MS = 3 * 60 * 1000;
 const VERSION_STALE_TIME_MS = 5 * 60 * 1000;
+
+function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | undefined {
+  try {
+    return paseoClient[name];
+  } catch {
+    return undefined;
+  }
+}
+
+const exportedUseSubscription = safeClientExport("useSubscription");
+const rawUseDesignSubscription = typeof exportedUseSubscription === "function"
+  ? exportedUseSubscription
+  : null;
+
+interface WatchDesignHookParams {
+  active: boolean;
+  workspaceId: string;
+  slug: string | null;
+  onVersion(version: string): void;
+}
+
+interface WatchDesignHookState {
+  supported: boolean;
+  live: boolean;
+}
+
+const INERT_WATCH_INPUT = { workspaceId: "" } as const;
+
+function useWatchDesignBound(params: WatchDesignHookParams): WatchDesignHookState {
+  const { active, workspaceId, slug, onVersion } = params;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const onVersionRef = useRef(onVersion);
+  onVersionRef.current = onVersion;
+  const [degraded, setDegraded] = useState(false);
+
+  const subInput = useMemo(
+    () => (active && workspaceId && slug ? { workspaceId, slug } : INERT_WATCH_INPUT),
+    [active, workspaceId, slug],
+  );
+
+  const handleEvent = useCallback((event: { type: "changed"; version: string } | { type: "error"; message: string }) => {
+    if (!activeRef.current) return;
+    if (event.type === "changed") {
+      setDegraded(false);
+      onVersionRef.current(event.version);
+    } else if (event.type === "error") {
+      setDegraded(true);
+    }
+  }, []);
+
+  const subState = rawUseDesignSubscription!(watchDesign, subInput, handleEvent) as
+    | { status?: "connecting" | "live" | "closed" | "error" }
+    | undefined;
+  const status = subState?.status;
+
+  useEffect(() => {
+    if (!active || !workspaceId || !slug) {
+      setDegraded(false);
+      return;
+    }
+    if (status === "live") {
+      setDegraded(false);
+      return;
+    }
+    if (status === "error" || status === "closed") {
+      setDegraded(true);
+      return;
+    }
+    // Connecting: allow a brief grace period before falling back to 10s polling.
+    const timer = setTimeout(() => {
+      setDegraded(true);
+    }, SUBSCRIPTION_CONNECT_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [active, workspaceId, slug, status]);
+
+  return {
+    supported: true,
+    live: active && !degraded && status !== "error" && status !== "closed",
+  };
+}
+
+function useWatchDesignNoop(_params: WatchDesignHookParams): WatchDesignHookState {
+  return { supported: false, live: false };
+}
+
+const useWatchDesign = rawUseDesignSubscription ? useWatchDesignBound : useWatchDesignNoop;
 
 /** Normalizes optional host ids so every canvas query key and invalidation stays scoped to a single host. */
 export function resolveCanvasHostId(hostId?: string | null): string {
@@ -206,7 +297,8 @@ export function useDesignSession({
   const foreground = useForeground();
   const liveEnabled = Boolean(enabled && includeLive && activeSlug);
   const versionEnabled = Boolean(enabled && activeSlug && activeVersion);
-  const pollEnabled = Boolean(liveEnabled && poll && foreground);
+  // Pause background version polling / subscriptions when viewing a historical baseline snapshot.
+  const syncEnabled = Boolean(liveEnabled && poll && foreground && !activeVersion);
 
   const onRemoteUpdateRef = useRef(onRemoteUpdate);
   onRemoteUpdateRef.current = onRemoteUpdate;
@@ -226,6 +318,30 @@ export function useDesignSession({
     queryClient,
   );
 
+  const [pushedVersion, setPushedVersion] = useState<{ token: string; version: string } | null>(null);
+  const [pollFailures, setPollFailures] = useState(0);
+  const watchState = useWatchDesign({
+    active: syncEnabled,
+    workspaceId,
+    slug: activeSlug,
+    onVersion: useCallback(
+      (nextVersion: string) => {
+        setPushedVersion({ token: `${resolvedHostId}:${workspaceId}:${activeSlugRef.current ?? ""}`, version: nextVersion });
+      },
+      [resolvedHostId, workspaceId],
+    ),
+  });
+
+  // Disable polling completely while a live `watchDesign` push subscription is healthy.
+  const pollEnabled = syncEnabled && !watchState.live;
+  const basePollMs = watchState.supported ? Math.max(pollIntervalMs, FALLBACK_POLL_INTERVAL_MS) : pollIntervalMs;
+  const effectivePollMs = Math.min(MAX_BACKOFF_POLL_MS, basePollMs * Math.pow(2, Math.min(pollFailures, 3)));
+
+  useEffect(() => {
+    setPollFailures(0);
+    setPushedVersion(null);
+  }, [resolvedHostId, workspaceId, activeSlug, watchState.live]);
+
   // Defer the first background version poll by one interval so mounting does not fire
   // a redundant `getDesignVersion` concurrently with the initial `getDesign` at t=0.
   const hasLiveData = Boolean(liveQuery.data);
@@ -235,20 +351,29 @@ export function useDesignSession({
     if (!useTanStack || !pollEnabled || !hasLiveData) return;
     const timer = setTimeout(() => {
       setPollArmed(true);
-    }, pollIntervalMs);
+    }, effectivePollMs);
     return () => clearTimeout(timer);
-  }, [useTanStack, pollEnabled, hasLiveData, resolvedHostId, workspaceId, activeSlug, pollIntervalMs]);
+  }, [useTanStack, pollEnabled, hasLiveData, resolvedHostId, workspaceId, activeSlug, effectivePollMs]);
 
   const pollQueryActive = useTanStack && pollEnabled && hasLiveData && pollArmed;
 
   const pollQuery = useQuery<{ version: string }>(
     {
       queryKey: pollKey,
-      queryFn: () => callRpc(getDesignVersion, { workspaceId, slug: activeSlug! }),
+      queryFn: async () => {
+        try {
+          const result = await callRpc(getDesignVersion, { workspaceId, slug: activeSlug! });
+          setPollFailures((prev) => (prev === 0 ? prev : 0));
+          return result;
+        } catch (err) {
+          setPollFailures((prev) => Math.min(prev + 1, 3));
+          throw err;
+        }
+      },
       enabled: pollQueryActive,
       retry: false,
       refetchOnMount: false,
-      refetchInterval: pollQueryActive ? pollIntervalMs : false,
+      refetchInterval: pollQueryActive ? effectivePollMs : false,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: false,
     },
@@ -273,10 +398,16 @@ export function useDesignSession({
   const versionRefetchRef = useRef(versionQuery.refetch);
   versionRefetchRef.current = versionQuery.refetch;
 
+  const currentScopeToken = `${resolvedHostId}:${workspaceId}:${activeSlug ?? ""}`;
+  const remoteSignalVersion =
+    pushedVersion && pushedVersion.token === currentScopeToken
+      ? pushedVersion.version
+      : pollQuery.data?.version;
+
   const appliedVersionRef = useRef<string | null>(null);
   useEffect(() => {
     if (!useTanStack || !liveEnabled || !activeSlug) return;
-    const remote = pollQuery.data?.version;
+    const remote = remoteSignalVersion;
     if (!remote) return;
     const token = `${resolvedHostId}:${workspaceId}:${activeSlug}:${remote}`;
     if (liveQuery.data?.version === remote) {
@@ -300,7 +431,7 @@ export function useDesignSession({
     resolvedHostId,
     workspaceId,
     activeSlug,
-    pollQuery.data?.version,
+    remoteSignalVersion,
     pollQuery.dataUpdatedAt,
     liveQuery.data,
     liveQuery.isPending,
@@ -395,39 +526,66 @@ export function useDesignSession({
     void fetchFallbackVersion(activeSlug, activeVersion);
   }, [useTanStack, versionEnabled, activeSlug, activeVersion, fetchFallbackVersion]);
 
+  // Standalone push refresh when `watchDesign` fires outside a QueryClientProvider.
+  useEffect(() => {
+    if (useTanStack || !liveEnabled || !activeSlug) return;
+    if (!pushedVersion || pushedVersion.token !== currentScopeToken) return;
+    const existing = fallbackLiveRef.current;
+    if (!existing || existing.slug !== activeSlug || existing.view.version === pushedVersion.version) return;
+    void fetchFallbackLive(activeSlug, { force: true }).then((next) => {
+      if (next) onRemoteUpdateRef.current?.(next);
+    });
+  }, [useTanStack, liveEnabled, activeSlug, pushedVersion, currentScopeToken, fetchFallbackLive]);
+
   useEffect(() => {
     if (useTanStack || !pollEnabled || !activeSlug) return;
     let cancelled = false;
     let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let failures = 0;
     const polledSlug = activeSlug;
-    const timer = setInterval(() => {
-      if (cancelled || inFlight || activeSlugRef.current !== polledSlug) return;
-      const existing = fallbackLiveRef.current;
-      if (!existing || existing.slug !== polledSlug) return;
-      inFlight = true;
-      void (async () => {
-        try {
-          const versionRes = await callRpc(getDesignVersion, { workspaceId, slug: polledSlug });
-          if (cancelled || activeSlugRef.current !== polledSlug) return;
-          const remoteVersion = versionRes?.version;
-          if (!remoteVersion || remoteVersion === fallbackLiveRef.current?.view.version) return;
-          const token = ++fallbackLiveReqRef.current;
-          const next = await callRpc(getDesign, { workspaceId, slug: polledSlug });
-          if (cancelled || token !== fallbackLiveReqRef.current || activeSlugRef.current !== polledSlug) return;
-          setFallbackLive({ slug: polledSlug, view: next });
-          onRemoteUpdateRef.current?.(next);
-        } catch {
-          // Silent background poll: transient errors never disrupt reading.
-        } finally {
-          inFlight = false;
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delay = Math.min(MAX_BACKOFF_POLL_MS, basePollMs * Math.pow(2, Math.min(failures, 3)));
+      timer = setTimeout(() => {
+        if (cancelled || inFlight || activeSlugRef.current !== polledSlug) {
+          scheduleNext();
+          return;
         }
-      })();
-    }, pollIntervalMs);
+        const existing = fallbackLiveRef.current;
+        if (!existing || existing.slug !== polledSlug) {
+          scheduleNext();
+          return;
+        }
+        inFlight = true;
+        void (async () => {
+          try {
+            const versionRes = await callRpc(getDesignVersion, { workspaceId, slug: polledSlug });
+            failures = 0;
+            if (cancelled || activeSlugRef.current !== polledSlug) return;
+            const remoteVersion = versionRes?.version;
+            if (!remoteVersion || remoteVersion === fallbackLiveRef.current?.view.version) return;
+            const token = ++fallbackLiveReqRef.current;
+            const next = await callRpc(getDesign, { workspaceId, slug: polledSlug });
+            if (cancelled || token !== fallbackLiveReqRef.current || activeSlugRef.current !== polledSlug) return;
+            setFallbackLive({ slug: polledSlug, view: next });
+            onRemoteUpdateRef.current?.(next);
+          } catch {
+            failures = Math.min(failures + 1, 3);
+            // Silent background poll: transient errors back off without disrupting reading.
+          } finally {
+            inFlight = false;
+            scheduleNext();
+          }
+        })();
+      }, delay);
+    };
+    scheduleNext();
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [useTanStack, pollEnabled, activeSlug, callRpc, workspaceId, pollIntervalMs]);
+  }, [useTanStack, pollEnabled, activeSlug, callRpc, workspaceId, basePollMs]);
 
   // --- Shared imperative helpers ---
   const liveView = useTanStack

@@ -6,7 +6,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
 import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
-import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
+import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { basename, type FileReference } from "../shared/files";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
@@ -35,6 +35,7 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 const AvoidView = KeyboardAvoidingView ?? View;
 const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
 const DETAIL_STATUS_TONES = { inbox: "warning", todo: "neutral", doing: "info", done: "success" } as const;
+const DETAIL_SUBTASKS_INITIAL_LIMIT = 20;
 
 /** A note's launches from the shared directory and records; the detail and the phone footer read the same phase. */
 export function detailLaunchInfo(launches: LaunchLinks | undefined, itemId: string): { entries: LaunchEntry[]; primary: LaunchEntry | null; phase: LaunchPhase | null; launchId: string | null; agentId: string | null } {
@@ -252,6 +253,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [designError, setDesignError] = useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const [showAllSubtasks, setShowAllSubtasks] = useState(false);
   useEffect(() => { setRepairRevision(null); setActionError(null); }, [item.id, item.revision]);
   useEffect(() => {
     setSelectedProfileId(null);
@@ -261,9 +263,35 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     setNewDesignOpen(false);
     setNewDesignBrief("");
     setDesignError(null);
+    setShowAllSubtasks(false);
     onProfileChange?.(null);
   }, [item.id]);
-  const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
+  const loadHistory = useRpc(readHistoryRpc), loadTaskContext = useRpc(readTaskContextRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
+  const needsContextHydration = item.bodyTruncated === true || (item.hasBody !== undefined && item.snapshot === undefined && item.kind === "task");
+  const taskContextQuery = useQuery({
+    queryKey: queryKeys.taskContext(hostId, item.id),
+    queryFn: async () => {
+      try {
+        return await loadTaskContext({ itemId: item.id, projectId: item.projectId });
+      } catch {
+        return null;
+      }
+    },
+    enabled: needsContextHydration,
+    retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const hydratedTask = taskContextQuery.data?.task;
+  const displayItem = useMemo<BoardItem>(() => {
+    if (!hydratedTask || hydratedTask.id !== item.id || hydratedTask.revision < item.revision) return item;
+    return {
+      ...item,
+      body: hydratedTask.body,
+      bodyTruncated: false,
+      ...(hydratedTask.snapshot !== undefined ? { snapshot: hydratedTask.snapshot } : {}),
+    };
+  }, [item, hydratedTask]);
   const toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: queryKeys.workflows(hostId, currentLanguage()),
@@ -457,9 +485,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
 
   const actionPress: Partial<Record<DetailActionId, () => void>> = {
     restore: () => actions.restore(item),
-    copy: () => actions.copy(item),
+    copy: () => actions.copy(displayItem),
     start: () => actions.start(item),
-    edit: () => actions.edit(item),
+    edit: () => actions.edit(displayItem),
     session: openSession,
     designMain: onOpenDesign ? () => onOpenDesign() : undefined,
     wake: () => onStart ? onStart(selectedProfileId ?? undefined) : actions.start(item),
@@ -486,9 +514,12 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   }
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
-  const hasBody = Boolean(item.body?.trim());
-  const hasSnapshotContent = hasTaskSnapshotContent(item.snapshot, item.autoSummary);
+  const hasBody = Boolean(displayItem.body?.trim());
+  const hasSnapshotContent = hasTaskSnapshotContent(displayItem.snapshot, displayItem.autoSummary);
   const hasRichContent = hasSnapshotContent || designs.length > 0 || subNodes.length > 0;
+  const visibleSubNodes = showAllSubtasks || subNodes.length <= DETAIL_SUBTASKS_INITIAL_LIMIT
+    ? subNodes
+    : subNodes.slice(0, DETAIL_SUBTASKS_INITIAL_LIMIT);
   const metaPillHeight = compact ? control.compactSm : 26;
   const currentStatusTone = DETAIL_STATUS_TONES[currentStatus];
 
@@ -709,8 +740,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     </View> : null}
     {hasSnapshotContent ? <View testID="detail-snapshot">
       <TaskSnapshotCard
-        snapshot={item.snapshot ?? null}
-        autoSummary={item.autoSummary}
+        snapshot={displayItem.snapshot ?? null}
+        autoSummary={displayItem.autoSummary}
         designTitles={designTitles}
         theme={theme}
         compact={compact}
@@ -742,9 +773,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       />
     </View> : null}
     {hasBody || !hasRichContent ? <View style={{ gap: space.sm }}>
-      {hasBody ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />
+      {hasBody ? <NoteBody theme={theme} body={readableBody(displayItem.body)} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
-      {hasBody ? <NoteFiles theme={theme} body={item.body} hostId={hostId} projectId={item.repoId ?? item.projectId} /> : null}
+      {hasBody ? <NoteFiles theme={theme} body={displayItem.body} hostId={hostId} projectId={item.repoId ?? item.projectId} /> : null}
     </View> : null}
     {!trashed && isWorkNode && (allItems !== undefined || triggerCreateSubtask) ? <View testID="detail-subtasks" style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
@@ -756,7 +787,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <View style={{ width: `${Math.max(0, Math.min(100, subRollup.progressPct))}%`, height: "100%", borderRadius: radius.full, backgroundColor: subRollup.progressPct >= 100 ? toneColor(theme, "success", "mark") : toneColor(theme, "info", "mark") }} />
       </View> : null}
       {subNodes.length > 0 ? <View style={{ gap: 4 }}>
-        {subNodes.map(node => {
+        {visibleSubNodes.map(node => {
           const child = node.item;
           const childDone = child.status === "done";
           const indent = Math.min(node.depth, compact ? 3 : 6) * (compact ? 10 : 14);
@@ -791,6 +822,18 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             </View> : <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />}
           </View>;
         })}
+        {!showAllSubtasks && subNodes.length > DETAIL_SUBTASKS_INITIAL_LIMIT ? (
+          <Button
+            testID="detail-subtasks-expand-all"
+            theme={theme}
+            size="sm"
+            compact={compact}
+            variant="ghost"
+            icon="ChevronDown"
+            label={t("detailUi.expandAllSubtasks", { count: subNodes.length })}
+            onPress={() => setShowAllSubtasks(true)}
+          />
+        ) : null}
       </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("detail.noSubtasks")}</Text>}
       {triggerCreateSubtask ? <Pressable testID="detail-add-subtask-footer" accessibilityRole="button" accessibilityLabel={t("detail.addSubtask")} disabled={busy}
         hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}

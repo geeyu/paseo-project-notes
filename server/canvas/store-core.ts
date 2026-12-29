@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
 import {
   artboardKind,
@@ -15,7 +16,7 @@ import {
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { atomicWriteFile } from "../atomic-io";
 import { designGuide } from "./guide";
-import { inlineHtml } from "./inline";
+import { inlineHtml, type InlineAssetMemo } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
 
@@ -165,6 +166,36 @@ function imageMimeFromBytes(bytes: Buffer): string {
   return "image/webp";
 }
 
+const ARTBOARD_RENDER_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+type CachedArtboardRender =
+  | {
+      kind: "html";
+      html: string;
+      source: string;
+      depFiles: string[];
+      version: string;
+      bytes: number;
+    }
+  | {
+      kind: "image";
+      image: string;
+      source: string;
+      statKey: string;
+      version: string;
+      bytes: number;
+    };
+
+/** Byte-bounded LRU cache for rendered artboards (inlined HTML & base64 image data URIs), validated by dependency stat keys. */
+const artboardRenderCache = new LRUCache<string, CachedArtboardRender>({
+  maxSize: ARTBOARD_RENDER_CACHE_MAX_BYTES,
+  sizeCalculation: (entry) => entry.bytes,
+});
+
+export interface RenderArtboardOptions {
+  assetMemo?: InlineAssetMemo;
+}
+
 /** One artboard as the canvas shows it: the inlined page, or the image file as a data URI. */
 export async function renderArtboard(
   root: string,
@@ -172,11 +203,16 @@ export async function renderArtboard(
   artboard: Artboard,
   designKey?: string,
   env?: Record<string, string | undefined>,
+  options?: RenderArtboardOptions,
 ): Promise<ArtboardView> {
-  return renderArtboardFromDir(designDir(root, slug, designKey, env), artboard);
+  return renderArtboardFromDir(designDir(root, slug, designKey, env), artboard, options);
 }
 
-export async function renderArtboardFromDir(dir: string, artboard: Artboard): Promise<ArtboardView> {
+export async function renderArtboardFromDir(
+  dir: string,
+  artboard: Artboard,
+  options?: RenderArtboardOptions,
+): Promise<ArtboardView> {
   if (artboardKind(artboard) === "image") {
     try {
       const file = await resolveInside(dir, dir, artboard.file);
@@ -194,15 +230,42 @@ export async function renderArtboardFromDir(dir: string, artboard: Artboard): Pr
           source: "too-large",
         };
       }
+      const fileStatKey = `${file}:${info.size}:${info.mtimeMs}`;
+      const cacheKey = `img:${file}`;
+      const cached = artboardRenderCache.get(cacheKey);
+      if (cached?.kind === "image" && cached.statKey === fileStatKey) {
+        return {
+          ...artboard,
+          html: null,
+          image: cached.image,
+          error: null,
+          version: cached.version,
+          source: cached.source,
+        };
+      }
       const bytes = await readFile(file);
+      const image = `data:${imageMimeFromBytes(bytes)};base64,${bytes.toString("base64")}`;
+      const version = hash([fileStatKey]);
+      const source = createHash("sha1").update(bytes).digest("hex").slice(0, 16);
+      const entryBytes = Math.max(1, Buffer.byteLength(image, "utf8"));
+      if (entryBytes <= ARTBOARD_RENDER_CACHE_MAX_BYTES / 2) {
+        artboardRenderCache.set(cacheKey, {
+          kind: "image",
+          image,
+          source,
+          statKey: fileStatKey,
+          version,
+          bytes: entryBytes,
+        });
+      }
       return {
         ...artboard,
         html: null,
-        image: `data:${imageMimeFromBytes(bytes)};base64,${bytes.toString("base64")}`,
+        image,
         error: null,
         // The file's own age and size, so a replaced reference reloads the canvas.
-        version: hash([`${file}:${info.size}:${info.mtimeMs}`]),
-        source: createHash("sha1").update(bytes).digest("hex").slice(0, 16),
+        version,
+        source,
       };
     } catch (error) {
       const message = isMissing(error) ? `${artboard.file} is missing` : describe(error);
@@ -211,11 +274,44 @@ export async function renderArtboardFromDir(dir: string, artboard: Artboard): Pr
   }
   try {
     const file = await resolveInside(dir, dir, artboard.file);
-    const source = await readFile(file, "utf8");
-    const { html, files } = await inlineHtml(source, file, dir);
+    const cacheKey = `html:${path.resolve(dir)}\0${file}`;
     const statLimit = pLimit(16);
+    const cached = artboardRenderCache.get(cacheKey);
+    if (cached?.kind === "html") {
+      const currentKeys = await Promise.all([file, ...cached.depFiles].map((target) => statLimit(() => statKey(target))));
+      if (hash(currentKeys) === cached.version) {
+        return {
+          ...artboard,
+          html: cached.html,
+          image: null,
+          error: null,
+          version: cached.version,
+          source: cached.source,
+        };
+      }
+    }
+    const source = await readFile(file, "utf8");
+    const { html, files } = await inlineHtml(
+      source,
+      file,
+      dir,
+      options?.assetMemo ? { assetMemo: options.assetMemo } : undefined,
+    );
     const keys = await Promise.all([file, ...files].map((target) => statLimit(() => statKey(target))));
-    return { ...artboard, html, image: null, error: null, version: hash(keys), source: contentHash(source) };
+    const version = hash(keys);
+    const sourceHash = contentHash(source);
+    const entryBytes = Math.max(1, Buffer.byteLength(html, "utf8"));
+    if (entryBytes <= ARTBOARD_RENDER_CACHE_MAX_BYTES / 2) {
+      artboardRenderCache.set(cacheKey, {
+        kind: "html",
+        html,
+        source: sourceHash,
+        depFiles: files,
+        version,
+        bytes: entryBytes,
+      });
+    }
+    return { ...artboard, html, image: null, error: null, version, source: sourceHash };
   } catch (error) {
     const message = isMissing(error) ? `${artboard.file} is missing` : describe(error);
     return { ...artboard, html: null, image: null, error: message, version: "missing", source: "missing" };

@@ -4,6 +4,7 @@ import pLimit from "p-limit";
 import type { AdminErrorCode } from "../../../shared/admin-contract";
 import {
   effectiveDesignArchetype,
+  type AttachedReportMeta,
   type DesignArchetype,
   type DesignKind,
   type DesignLifecycleState,
@@ -19,14 +20,17 @@ import {
   designLibraryRoot,
   listDesigns,
   readDesignMeta,
-  readDesignState,
   REPORT_LIBRARY_KEY,
-  type DesignLibraryEntry,
   type DesignMeta,
 } from "../../design-library";
+import {
+  listDesignsWithMetaForKeysInRoot,
+  listDesignsWithMetaForRoot,
+  readDesignManifestCached,
+  type DesignLibraryBundle,
+} from "../../design-library/meta";
 import { buildLinkIndex, type LinkSnapshotIndex, type LinkStore } from "../../links";
 import type { PromptStore } from "../../prompt-store";
-import { readDesignManifest } from "../../report";
 import type { SpaceStore } from "../../space-store";
 import type { WorkspaceStateBus } from "../../state-bus";
 import type { BoardStore, NoteItem } from "../../store";
@@ -80,7 +84,13 @@ export interface AdminRuntime {
   readonly spaces: SpaceStore;
   readonly prompts: PromptStore;
   readonly stateBus?: WorkspaceStateBus;
-  readonly launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
+  readonly launches?: {
+    taskIdsForWorkspace(wsId: string): Promise<string[]>;
+    taskIdsByWorkspaces?(wsIds: readonly string[]): Promise<Map<string, string[]>>;
+    records?(options?: { itemId?: string; workspaceId?: string }): Promise<{
+      records: ReadonlyArray<{ workspaceId?: string | null; itemId?: string | null }>;
+    }>;
+  };
   readonly designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
   readonly onTaskDone?: (itemId: string) => Promise<void>;
   readonly onTaskTransition?: (event: TaskTransitionEvent) => void;
@@ -250,7 +260,17 @@ export function assertWritableActor(ctx: AdminContext, domain = "project state")
 export interface ListEnrichedDesignsPrefetched {
   items?: readonly BoardItem[];
   taxonomy?: Taxonomy;
-  linkIndex?: LinkSnapshotIndex;
+  linkIndex?: LinkSnapshotIndex | null;
+  /** Optional key filter (`listDesignsWithMetaForKeysInRoot`) to avoid scanning unrelated library folders. */
+  keys?: readonly string[];
+}
+
+const EMPTY_LINK_INDEX = buildLinkIndex({ version: 1 as const, revision: 0, edges: [], updatedAt: "" });
+const enrichedDesignReports = new WeakMap<EnrichedDesignRecord, AttachedReportMeta[]>();
+
+/** Returns attached reports already read during `listEnrichedDesigns`, avoiding redundant `readDesignState` I/O. */
+export function getEnrichedDesignReports(record: EnrichedDesignRecord): AttachedReportMeta[] | undefined {
+  return enrichedDesignReports.get(record);
 }
 
 export async function listEnrichedDesigns(
@@ -258,15 +278,19 @@ export async function listEnrichedDesigns(
   prefetched?: ListEnrichedDesignsPrefetched,
 ): Promise<EnrichedDesignRecord[]> {
   const root = designsRoot(runtime);
-  const [entries, tax, meta, linkIndex, items] = await Promise.all([
-    listDesigns({ root }).catch(() => [] as DesignLibraryEntry[]),
+  const [bundles, tax, meta, linkIndex, items] = await Promise.all([
+    prefetched?.keys !== undefined
+      ? (prefetched.keys.length > 0
+          ? listDesignsWithMetaForKeysInRoot(root, prefetched.keys).catch(() => [] as DesignLibraryBundle[])
+          : Promise.resolve([] as DesignLibraryBundle[]))
+      : listDesignsWithMetaForRoot(root).catch(() => [] as DesignLibraryBundle[]),
     prefetched?.taxonomy
       ? Promise.resolve(prefetched.taxonomy)
       : runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
     readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({})),
     prefetched?.linkIndex
       ? Promise.resolve(prefetched.linkIndex)
-      : runtime.links.read().then(buildLinkIndex, () => buildLinkIndex({ version: 1 as const, revision: 0, edges: [], updatedAt: "" })),
+      : runtime.links.snapshotIndex().catch(() => EMPTY_LINK_INDEX),
     prefetched?.items
       ? Promise.resolve(prefetched.items)
       : allItems(runtime),
@@ -275,14 +299,12 @@ export async function listEnrichedDesigns(
   const itemById = new Map(items.map(item => [item.id, item]));
 
   const limit = pLimit(10);
-  const resolved = await Promise.all(entries.map(entry => limit(async (): Promise<EnrichedDesignRecord | null> => {
+  const resolved = await Promise.all(bundles.map(bundle => limit(async (): Promise<EnrichedDesignRecord | null> => {
+    const { entry, state } = bundle;
     if (entry.key === REPORT_LIBRARY_KEY) return null;
     const dir = path.join(root, entry.key, entry.slug);
     const ref = designRef(entry.key, entry.slug);
-    const [manifest, state] = await Promise.all([
-      readDesignManifest(dir).catch(() => null),
-      readDesignState(dir).catch(() => null),
-    ]);
+    const manifest = bundle.manifest ?? await readDesignManifestCached(dir).catch(() => null);
     if (manifest?.kind === "report") return null;
 
     const entryMeta = meta[ref];
@@ -307,7 +329,7 @@ export async function listEnrichedDesigns(
       artboards: manifest.artboards.map(a => ({ id: a.id, title: a.title, file: a.file, width: a.width ?? 1440 })),
     } : null);
 
-    return {
+    const record: EnrichedDesignRecord = {
       designId: ref,
       key: entry.key,
       slug: entry.slug,
@@ -320,16 +342,18 @@ export async function listEnrichedDesigns(
       projectName: resolvePoolDisplayName(projectId, { lookup: poolNames, fallback: null }),
       taskIds,
       workspaceIds: linkedSpaces,
-      lifecycleState: state?.workflow.state ?? "drafting",
-      activeBaseline: state?.workflow.activeBaseline ?? null,
-      workingVersion: state?.workflow.workingVersion ?? "v1.0",
-      openDecisions: state ? state.workflow.decisions.filter(d => d.status === "open").length : 0,
-      openComments: state?.openComments ?? 0,
-      reportCount: state?.reports.length ?? 0,
+      lifecycleState: state.workflow.state,
+      activeBaseline: state.workflow.activeBaseline ?? null,
+      workingVersion: state.workflow.workingVersion ?? "v1.0",
+      openDecisions: state.workflow.decisions.filter(d => d.status === "open").length,
+      openComments: state.openComments,
+      reportCount: state.reports.length,
       artboardCount: manifest?.artboards.length ?? 0,
       archived: Boolean(entryMeta?.archived),
       updatedAt: entry.updatedAt,
     };
+    enrichedDesignReports.set(record, state.reports);
+    return record;
   })));
   return resolved.filter((record): record is EnrichedDesignRecord => record !== null);
 }

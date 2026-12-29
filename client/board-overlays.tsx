@@ -89,7 +89,7 @@ export function BoardOverlays({
   const {
     hostId, view, isSpacesView, sheet, setSheet, sheetItem, editor, editorParentLabel, editorRepos,
     editorChangedElsewhere, latestEditorItem, mutation, operationError, setOperationError, pendingKey,
-    allItems, activeItems, trashedItems, pools, repos, stats, filters, workCounts, promptCount, allPrompts,
+    allItems, activeItems, trashedItems, trashCount, pools, repos, stats, filters, workCounts, promptCount, allPrompts,
     projectOf, poolLabel, reposFor, defaultRepoFor, filing, actions, launches, designs, rawDesigns,
     designLibrary, designFocus, detailSpace, detailOnOpenSpace, openAgent, selectedIds, setSelectedIds,
     menuOpen, setMenuOpen, manageOpen, setManageOpen, archiveTab, setArchiveTab, exportOpen, setExportOpen,
@@ -202,10 +202,10 @@ export function BoardOverlays({
 
   const archiveMenus: MenuAction[] = compact ? [
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => isWorkItem(item) && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
-    { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
+    { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashCount ? t("board.recoverableCount", { count: trashCount }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
   ] : [];
   const desktopTrashMenu: MenuAction[] = !compact ? [
-    { key: "trash", section: t("board.sectionTools"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
+    { key: "trash", section: t("board.sectionTools"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashCount ? t("board.recoverableCount", { count: trashCount }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
   ] : [];
   const selectMenus: MenuAction[] = compact && view !== "designs" && !isSpacesView ? [
     { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
@@ -350,36 +350,52 @@ export function BoardOverlays({
 
       <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
       <ActionMenu theme={theme} title={t("board.sectionViewType")} open={viewMenuOpen} onClose={() => setViewMenuOpen(false)} actions={viewActions} />
-      <DesignCanvasOverlayHost theme={theme} hostId={hostId} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
-      <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu?.design ?? null} initialStep={designCardMenu?.step ?? "menu"} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
-        onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={onOpenDesignExport} />
-      <NewDesignDialog
-        theme={theme}
-        hostId={hostId}
-        open={designCreateOpen}
-        compact={compact}
-        defaultPoolId={designCreatePrefill?.defaultPoolId !== undefined ? designCreatePrefill.defaultPoolId : filters.poolId}
-        initialBrief={designCreatePrefill?.initialBrief}
-        {...(designCreatePrefill?.defaultNoteId ? ({ defaultNoteId: designCreatePrefill.defaultNoteId } as Record<string, unknown>) : {})}
-        pools={pools}
-        tasks={activeTasks}
-        openAgent={openAgent}
-        onClose={onCloseDesignCreate}
-      />
-      <ExportPanel theme={theme} hostId={hostId} compact={compact} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
-      <ArchivePanel theme={theme} hostId={hostId} compact={compact} open={archiveTab !== null} onClose={() => setArchiveTab(null)} initialTab={archiveTab ?? "done"}
-        items={allItems} pools={pools} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
-        onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => { setArchiveTab(null); openDetail(item); }} onEmptyTrash={() => void actionEmptyTrash()} />
-      <TaxonomyManager theme={theme} compact={compact} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
-        error={operationError} onDismiss={() => setOperationError(null)} />
+      {designFocus !== null ? (
+        <DesignCanvasOverlayHost theme={theme} hostId={hostId} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
+      ) : null}
+      {designCardMenu !== null ? (
+        <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu.design} initialStep={designCardMenu.step} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
+          onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={onOpenDesignExport} />
+      ) : null}
+      {designCreateOpen ? (
+        <NewDesignDialog
+          theme={theme}
+          hostId={hostId}
+          open={true}
+          compact={compact}
+          defaultPoolId={designCreatePrefill?.defaultPoolId !== undefined ? designCreatePrefill.defaultPoolId : filters.poolId}
+          initialBrief={designCreatePrefill?.initialBrief}
+          {...(designCreatePrefill?.defaultNoteId ? ({ defaultNoteId: designCreatePrefill.defaultNoteId } as Record<string, unknown>) : {})}
+          pools={pools}
+          tasks={activeTasks}
+          openAgent={openAgent}
+          onClose={onCloseDesignCreate}
+        />
+      ) : null}
+      {exportOpen ? (
+        <ExportPanel theme={theme} hostId={hostId} compact={compact} open={true} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
+      ) : null}
+      {archiveTab !== null ? (
+        <ArchivePanel theme={theme} hostId={hostId} compact={compact} open={true} onClose={() => setArchiveTab(null)} initialTab={archiveTab}
+          items={allItems} pools={pools} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
+          onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => { setArchiveTab(null); openDetail(item); }} onEmptyTrash={() => void actionEmptyTrash()} />
+      ) : null}
+      {manageOpen ? (
+        <TaxonomyManager theme={theme} compact={compact} open={true} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
+          error={operationError} onDismiss={() => setOperationError(null)} />
+      ) : null}
       <OnboardingGuide theme={theme} hostId={hostId} compact={compact} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onVisibleChange={setOnboardingVisible} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} onStartSpace={() => void instantStartSpace()} repos={repos} />
-      {hasServices ? <QuickManager theme={theme} hostId={hostId} compact={compact} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} prompts={allPrompts.length ? allPrompts : undefined} find={quickNote} busy={quickBusy} error={quickError}
-        onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
-        onEditPrompt={() => { setQuickOpen(false); setQuickError(null); openPromptsScreen(); }}
-        onEdit={(_, item) => { setQuickOpen(false); setQuickError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: null }); }} /> : null}
-      {launchItem ? <LaunchDialog key={`${hostId}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
-        repoIds={reposFor(effectiveItemPoolId(launchItem)).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(effectiveItemPoolId(launchItem))}
-        item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
+      {hasServices && quickOpen ? (
+        <QuickManager theme={theme} hostId={hostId} compact={compact} open={true} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} prompts={allPrompts.length ? allPrompts : undefined} find={quickNote} busy={quickBusy} error={quickError}
+          onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
+          onEditPrompt={() => { setQuickOpen(false); setQuickError(null); openPromptsScreen(); }}
+          onEdit={(_, item) => { setQuickOpen(false); setQuickError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: null }); }} />
+      ) : null}
+      {launchItem && launchOpen ? (
+        <LaunchDialog key={`${hostId}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
+          repoIds={reposFor(effectiveItemPoolId(launchItem)).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(effectiveItemPoolId(launchItem))}
+          item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={true} onOpenChange={closeLaunch} />
+      ) : null}
 
       <ActionMenu theme={theme} title={t("detail.more")} open={detailMenuOpen && sheetItem !== null} onClose={() => setDetailMenuOpen(false)} actions={sheetItem ? [
         { key: "copy", label: t("detail.copyContent"), icon: "Copy", onPress: () => actions.copy(sheetItem) },
@@ -428,8 +444,12 @@ export function BoardOverlays({
         </Modal.Content>
       </Modal>
 
-      <WorkspaceBinder theme={theme} hostId={hostId} compact={compact} item={bindItem} open={bindItem !== null} onOpenChange={open => { if (!open) setBindItem(null); }} />
-      <MoveDialog theme={theme} open={moving !== null && (pools.length > 0 || moving.some(item => effectiveItemPoolId(item) !== null))} count={moving?.length ?? 0} pools={pools} onClose={() => setMoving(null)} onMove={poolId => void moveSelected(poolId)} />
+      {bindItem !== null ? (
+        <WorkspaceBinder theme={theme} hostId={hostId} compact={compact} item={bindItem} open={true} onOpenChange={open => { if (!open) setBindItem(null); }} />
+      ) : null}
+      {moving !== null && (pools.length > 0 || moving.some(item => effectiveItemPoolId(item) !== null)) ? (
+        <MoveDialog theme={theme} open={true} count={moving.length} pools={pools} onClose={() => setMoving(null)} onMove={poolId => void moveSelected(poolId)} />
+      ) : null}
 
       {reparentMenuTarget ? (
         <ReparentPicker

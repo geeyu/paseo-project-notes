@@ -47,7 +47,7 @@ export function clearCachedChunkTexts(): void {
   texts.clear();
 }
 
-/** Fetches a possibly multi-part client chunk over RPC and caches only the latest hash per chunk name. */
+/** Fetches a possibly multi-part client chunk over RPC in 1 RTT when `manifest.parts` is known, with graceful hot-reload fallback. */
 export async function fetchChunkText(
   callRpc: ChunkRpcCaller,
   rpc: ChunkRpc,
@@ -62,24 +62,101 @@ export async function fetchChunkText(
   if (isCachedChunkText(cached) && cached.hash === manifest.hash) {
     return { code: cached.code, hash: manifest.hash };
   }
-  const first = await callRpc(rpc, { name: manifest.name, hash: manifest.hash, part: 0 });
+
+  const hintedParts =
+    typeof manifest.parts === "number" && Number.isInteger(manifest.parts) && manifest.parts > 1
+      ? manifest.parts
+      : 1;
+
+  interface ChunkReply {
+    name: string;
+    hash: string;
+    api: number;
+    part: number;
+    parts: number;
+    code: string;
+  }
+
+  let first: ChunkReply;
+  type SpeculativeOutcome =
+    | { ok: true; part: number; reply: ChunkReply }
+    | { ok: false; part: number; error: unknown };
+  let speculative: SpeculativeOutcome[] = [];
+
+  if (hintedParts > 1) {
+    // 1-RTT parallel fetch: fire part 0 and parts 1..hintedParts-1 concurrently.
+    const part0Promise = callRpc(rpc, { name: manifest.name, hash: manifest.hash, part: 0 }) as Promise<ChunkReply>;
+    const restPromises = Array.from({ length: hintedParts - 1 }, (_, index) => {
+      const part = index + 1;
+      return (callRpc(rpc, { name: manifest.name, hash: manifest.hash, part }) as Promise<ChunkReply>).then(
+        reply => ({ ok: true as const, part, reply }),
+        error => ({ ok: false as const, part, error }),
+      );
+    });
+    const [firstReply, restOutcomes] = await Promise.all([part0Promise, Promise.all(restPromises)]);
+    first = firstReply;
+    speculative = restOutcomes;
+  } else {
+    first = await (callRpc(rpc, { name: manifest.name, hash: manifest.hash, part: 0 }) as Promise<ChunkReply>);
+  }
+
   if (first.api !== manifest.api) throw mismatch();
   if (first.name !== manifest.name || first.part !== 0 || first.parts < 1) throw new Error(t("kitLazy.invalidPart"));
+
   let code = first.code;
   if (first.parts > 1) {
-    const rest = await Promise.all(
-      Array.from({ length: first.parts - 1 }, (_, index) => {
-        const part = index + 1;
-        return callRpc(rpc, { name: first.name, hash: first.hash, part }).then(reply => {
-          if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) {
-            throw new Error(t("kitLazy.updated"));
-          }
-          return reply.code;
-        });
-      }),
-    );
-    code += rest.join("");
+    const serverUpdated = first.hash !== manifest.hash || first.parts !== hintedParts;
+    const partCodes = new Array<string | undefined>(first.parts);
+    partCodes[0] = first.code;
+
+    for (const outcome of speculative) {
+      if (outcome.part >= first.parts) continue;
+      if (outcome.ok) {
+        const reply = outcome.reply;
+        if (
+          reply.api === first.api
+          && reply.hash === first.hash
+          && reply.name === first.name
+          && reply.part === outcome.part
+          && reply.parts === first.parts
+        ) {
+          partCodes[outcome.part] = reply.code;
+        } else if (!serverUpdated) {
+          throw new Error(t("kitLazy.updated"));
+        }
+      } else if (!serverUpdated) {
+        throw outcome.error;
+      }
+    }
+
+    const missingParts: number[] = [];
+    for (let part = 1; part < first.parts; part += 1) {
+      if (partCodes[part] === undefined) missingParts.push(part);
+    }
+
+    if (missingParts.length > 0) {
+      const fetchedMissing = await Promise.all(
+        missingParts.map(part =>
+          callRpc(rpc, { name: first.name, hash: first.hash, part }).then(reply => {
+            if (
+              reply.api !== first.api
+              || reply.hash !== first.hash
+              || reply.name !== first.name
+              || reply.part !== part
+              || reply.parts !== first.parts
+            ) {
+              throw new Error(t("kitLazy.updated"));
+            }
+            return { part, code: reply.code };
+          }),
+        ),
+      );
+      for (const entry of fetchedMissing) partCodes[entry.part] = entry.code;
+    }
+
+    code = partCodes.join("");
   }
+
   texts.set(manifest.name, { hash: first.hash, code });
   return { code, hash: first.hash };
 }

@@ -158,6 +158,7 @@ export interface CanvasInteractionsDeps {
   linkTitles(): LinkTitle[];
   sendTweaks(board?: Board): void;
   sendPins(): void;
+  onBoardReady?(board: Board): void;
   toast(message: string): void;
   onEscape?(): void;
 }
@@ -291,6 +292,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         deps.sendTweaks(board);
         deps.sendPins();
         viewportCtrl.resizeBoard(board, message.height);
+        deps.onBoardReady?.(board);
         break;
       case "size":
         viewportCtrl.resizeBoard(board, message.height);

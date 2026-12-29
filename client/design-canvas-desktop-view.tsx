@@ -210,10 +210,16 @@ function DesignCanvasDesktopBody({
 
   const canvasLang = currentLanguage();
   const [canvasActive, setCanvasActive] = useState(false);
+  const currentCanvasKey = `${resolvedHostId}:${entry.key}:${entry.slug}:${compact ? "1" : "0"}`;
+  const [mountedCanvasKey, setMountedCanvasKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (canvasActive) setMountedCanvasKey(currentCanvasKey);
+  }, [canvasActive, currentCanvasKey]);
+  const keepCanvasMounted = mountedCanvasKey === currentCanvasKey;
   const [canvasChunkState, setCanvasChunkState] = useState<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>({ state: "idle" });
   const [canvasAttempt, setCanvasAttempt] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== "web" || compact || !canvasActive) {
+    if (Platform.OS !== "web" || compact || !keepCanvasMounted) {
       setCanvasChunkState({ state: "idle" });
       return;
     }
@@ -251,9 +257,9 @@ function DesignCanvasDesktopBody({
       handle?.destroy();
       handleRef.current = null;
     };
-    // Remount only when the design, language, active stage, or layout mode actually changes; never on transient callback identity churn.
+    // Keep the whiteboard alive across view-mode switches; destroy only on design/lang/layout change or modal close.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, resolvedHostId, entry.key, entry.slug, canvasLang, canvasAttempt, compact, canvasActive]);
+  }, [api, resolvedHostId, entry.key, entry.slug, canvasLang, canvasAttempt, compact, keepCanvasMounted]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, theme.fontSize); }, [theme]);
   // The review stream queues a send while the agent is working.

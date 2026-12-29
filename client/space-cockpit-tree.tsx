@@ -170,8 +170,8 @@ export function SpaceDetailView({
   const taskById = useMemo(() => new Map(treeItems.map(item => [item.id, item])), [treeItems]);
   const noteItems = useMemo<NoteItem[]>(() => (entry?.linkedTasks ?? []).map(inboxTaskToNoteItem), [entry?.linkedTasks]);
 
-  // Single O(N) pass: build WorkTree, flatten visible nodes, and precompute previous-sibling & promote-parent maps.
-  const { roots, flatNodes, prevSiblingById, promoteParentById } = useMemo(() => {
+  // Two-stage memoization: rebuild WorkTree and sibling/parent maps only when tasks change; collapse toggles only re-flatten.
+  const { roots, prevSiblingById, promoteParentById } = useMemo(() => {
     const built = buildWorkTree(treeItems);
     const prevSibling = new Map<string, string | null>();
     const promoteParent = new Map<string, string | null>();
@@ -184,8 +184,10 @@ export function SpaceDetailView({
       }
     };
     walk(built, null, null);
-    return { roots: built, flatNodes: flattenWorkTree(built, collapsedIds), prevSiblingById: prevSibling, promoteParentById: promoteParent };
-  }, [treeItems, collapsedIds]);
+    return { roots: built, prevSiblingById: prevSibling, promoteParentById: promoteParent };
+  }, [treeItems]);
+
+  const flatNodes = useMemo(() => flattenWorkTree(roots, collapsedIds), [roots, collapsedIds]);
 
   const toggleCollapse = (id: string) => setCollapsedIds(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 

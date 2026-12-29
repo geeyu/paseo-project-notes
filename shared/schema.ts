@@ -119,11 +119,14 @@ export const itemSchema = fieldsSchema.extend({
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
   historyCount: z.number().int().nonnegative().optional(),
+  bodyTruncated: z.boolean().optional(),
+  hasBody: z.boolean().optional(),
 });
 export const snapshotSchema = z.object({
   projectId: z.string(),
   revision: z.number().int().nonnegative(),
   items: z.array(itemSchema),
+  trashCount: z.number().int().nonnegative().optional(),
 });
 export const projectSchema = z.object({
   id: z.string(),
@@ -164,6 +167,7 @@ export const dashboardUpdateSchema = z.union([
 export const writeBoardInputSchema = z.object({
   projectId: z.string().min(1).max(512),
   requestId: z.string().min(8).max(160),
+  compactResponse: z.boolean().optional(),
   operation: z.discriminatedUnion("type", [
     z.object({
       type: z.literal("create"), fields: fieldsSchema,

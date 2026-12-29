@@ -2,9 +2,17 @@ import { t } from "../shared/text";
 import { createHash } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { getInboxDescription, INBOX_PROJECT_ID, type BoardProject, type DashboardUpdate, type UnavailableBoard } from "../shared/board";
+import {
+  getInboxDescription,
+  INBOX_PROJECT_ID,
+  type BoardItem,
+  type BoardProject,
+  type BoardSnapshot,
+  type DashboardUpdate,
+  type UnavailableBoard,
+} from "../shared/board";
 import { isRawInternalId } from "../shared/display-labels";
-import type { BoardEntry, BoardStore } from "./store";
+import type { BoardEntry, BoardOverviewHeader, BoardStore, SkippedBoard } from "./store";
 import { withTimeout } from "./timeout";
 
 export { withTimeout };
@@ -12,8 +20,32 @@ export { withTimeout };
 type Paseo = PluginHandlerContext["paseo"];
 export type PaseoProject = Awaited<ReturnType<Paseo["projects"]["list"]>>["projects"][number];
 const PROJECTS_KEY = "\u0000projects";
+const VIEW_KEY = "\u0000view";
 const UNAVAILABLE_KEY = "\u0000unavailable:";
+const SUMMARY_BODY_LIMIT = 240;
+const DEFAULT_HISTORY_LIMIT = 512;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+function truncateSummaryBody(body: string, max = SUMMARY_BODY_LIMIT): string {
+  if (body.length <= max) return body;
+  const lastCode = body.charCodeAt(max - 1);
+  // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
+  const end = lastCode >= 0xd800 && lastCode <= 0xdbff ? max - 1 : max;
+  return body.slice(0, end);
+}
+
+function projectItemSummary(item: BoardItem): BoardItem {
+  const hasBody = item.body.length > 0;
+  const bodyTruncated = item.body.length > SUMMARY_BODY_LIMIT;
+  const body = bodyTruncated ? truncateSummaryBody(item.body, SUMMARY_BODY_LIMIT) : item.body;
+  const { snapshot: _snapshot, ...rest } = item;
+  return {
+    ...rest,
+    body,
+    hasBody,
+    ...(bodyTruncated ? { bodyTruncated: true } : {}),
+  };
+}
 
 /**
  * Paseo project list shared by every RPC. `project.update` events invalidate it immediately;
@@ -90,52 +122,123 @@ export interface DashboardServiceOptions {
   excludePrompts?: boolean;
 }
 
+export interface DashboardReadOptions {
+  projection?: "full" | "summary";
+  includeTrash?: boolean;
+}
+
 /**
- * Dashboard reads with content revisions. A caller that sends its last revision gets
- * `{ unchanged: true }` or only what changed since then; unknown revisions get everything.
- * Boards the size limits leave out are listed in `unavailable` (part of the revision), never a failed overview.
- * Preserves full WorkNode `parentId` hierarchies and `inbox` status transparently from `BoardStore`.
+ * Dashboard reads with two-phase header revisions:
+ * - Phase 1 reads only SQLite board headers (`revision`, `token`, `approx_bytes`) with zero `item_json` parsing
+ *   and returns `{ unchanged: true, revision }` immediately when nothing changed.
+ * - Phase 2 loads only changed boards on delta reads (or all eligible boards on full reads) and optionally projects
+ *   them into lightweight `"summary"` / `includeTrash: false` snapshots.
  */
 export class DashboardService {
   /** Recent revisions → per-board tokens, so a delta can be computed against any of them. */
   private readonly history: LRUCache<string, Map<string, string>>;
-  /** Cached prompt-filtered board snapshots + tokens keyed by projectId and raw board token. */
-  private readonly filteredEntries = new LRUCache<string, { rawToken: string; entry: BoardEntry }>({ max: 256 });
+  /** Cached projected board snapshots keyed by `(projectId, projection, includeTrash)` + raw board token. */
+  private readonly projectedBoards = new LRUCache<string, { rawToken: string; snapshot: BoardSnapshot }>({ max: 512 });
   private readonly excludePrompts: boolean;
   constructor(
     private readonly store: BoardStore,
     private readonly projects: ProjectDirectory,
-    historyLimitOrOptions: number | DashboardServiceOptions = 64,
+    historyLimitOrOptions: number | DashboardServiceOptions = DEFAULT_HISTORY_LIMIT,
   ) {
     const historyLimit = Math.max(
       1,
       typeof historyLimitOrOptions === "number"
         ? historyLimitOrOptions
-        : (historyLimitOrOptions.historyLimit ?? 64),
+        : (historyLimitOrOptions.historyLimit ?? DEFAULT_HISTORY_LIMIT),
     );
     this.excludePrompts = typeof historyLimitOrOptions === "number"
       ? false
       : Boolean(historyLimitOrOptions.excludePrompts);
     this.history = new LRUCache<string, Map<string, string>>({ max: historyLimit });
   }
-  async read(paseo: Paseo, known?: string, refreshProjectIds: readonly string[] = []): Promise<DashboardUpdate> {
-    const [listed, { entries: rawEntries, unavailable: skipped }] = await Promise.all([this.projects.list(paseo), this.store.readEntries()]);
-    const entries = this.excludePrompts
-      ? rawEntries.map(entry => {
-          const projectId = entry.snapshot.projectId;
-          const cached = this.filteredEntries.get(projectId);
-          if (cached && cached.rawToken === entry.token) return cached.entry;
-          const items = entry.snapshot.items.filter(item => item.kind !== "prompt");
-          const filtered: BoardEntry = items.length === entry.snapshot.items.length
-            ? entry
-            : (() => {
-                const snapshot = { ...entry.snapshot, items };
-                return { snapshot, token: hash(JSON.stringify(snapshot)).slice(0, 16) };
-              })();
-          this.filteredEntries.set(projectId, { rawToken: entry.token, entry: filtered });
-          return filtered;
-        })
-      : rawEntries;
+
+  private projectEntry(
+    entry: BoardEntry,
+    projection: "full" | "summary",
+    includeTrash: boolean,
+  ): BoardSnapshot {
+    if (!this.excludePrompts && projection === "full" && includeTrash) {
+      return entry.snapshot;
+    }
+    const cacheKey = `${entry.snapshot.projectId}\0${projection}\0${includeTrash ? "1" : "0"}`;
+    const cached = this.projectedBoards.get(cacheKey);
+    if (cached && cached.rawToken === entry.token) {
+      return cached.snapshot;
+    }
+    let items = this.excludePrompts
+      ? entry.snapshot.items.filter(item => item.kind !== "prompt")
+      : entry.snapshot.items;
+    let trashCount: number | undefined;
+    if (!includeTrash) {
+      let trashed = 0;
+      const active: BoardItem[] = [];
+      for (const item of items) {
+        if (item.deletedAt !== null) trashed += 1;
+        else active.push(item);
+      }
+      trashCount = trashed;
+      items = active;
+    }
+    if (projection === "summary") {
+      items = items.map(projectItemSummary);
+    }
+    const snapshot: BoardSnapshot = {
+      projectId: entry.snapshot.projectId,
+      revision: entry.snapshot.revision,
+      items,
+      ...(trashCount !== undefined ? { trashCount } : {}),
+    };
+    this.projectedBoards.set(cacheKey, { rawToken: entry.token, snapshot });
+    return snapshot;
+  }
+
+  private async readHeaderPhase(
+    paseo: Paseo,
+    projection: "full" | "summary",
+    includeTrash: boolean,
+  ): Promise<{
+    projects: BoardProject[];
+    retiredProjectIds: string[];
+    eligible: BoardOverviewHeader[];
+    unavailable: UnavailableBoard[];
+    tokens: Map<string, string>;
+    revision: string;
+    fallbackEntries: BoardEntry[] | null;
+  }> {
+    let listed: PaseoProject[];
+    let eligible: BoardOverviewHeader[];
+    let skipped: SkippedBoard[];
+    let fallbackEntries: BoardEntry[] | null = null;
+
+    if (typeof this.store.readBoardOverviewHeaders === "function") {
+      const [pList, headerOverview] = await Promise.all([
+        this.projects.list(paseo),
+        this.store.readBoardOverviewHeaders(),
+      ]);
+      listed = pList;
+      eligible = headerOverview.eligible;
+      skipped = headerOverview.unavailable;
+    } else {
+      const [pList, entriesOverview] = await Promise.all([
+        this.projects.list(paseo),
+        this.store.readEntries(),
+      ]);
+      listed = pList;
+      fallbackEntries = entriesOverview.entries;
+      eligible = entriesOverview.entries.map(e => ({
+        projectId: e.snapshot.projectId,
+        revision: e.snapshot.revision,
+        token: e.token,
+        approxBytes: 0,
+      }));
+      skipped = entriesOverview.unavailable;
+    }
+
     const projects = boardProjects(listed);
     const knownIds = new Set(projects.map(p => p.id));
     const retiredProjectIds: string[] = [];
@@ -146,27 +249,106 @@ export class DashboardService {
       retiredProjectIds.push(projectId);
       knownIds.add(projectId);
     };
-    for (const { snapshot } of entries) keep(snapshot.projectId);
+    for (const header of eligible) keep(header.projectId);
     // Boards left out by the size limits: name them from the project list when this process has not read them.
-    const byFile = skipped.length ? new Map(projects.map(p => [this.store.boardFile(p.id), p.id])) : new Map<string, string>();
-    const unavailable: UnavailableBoard[] = skipped.map(board => ({ projectId: board.projectId ?? byFile.get(board.file) ?? null, bytes: board.bytes, reason: board.reason }));
+    const byFile = skipped.length
+      ? new Map(projects.map(p => [this.store.boardFile(p.id), p.id]))
+      : new Map<string, string>();
+    const unavailable: UnavailableBoard[] = skipped.map(board => ({
+      projectId: board.projectId ?? byFile.get(board.file) ?? null,
+      bytes: board.bytes,
+      reason: board.reason,
+    }));
     for (const board of unavailable) if (board.projectId) keep(board.projectId);
-    const tokens = new Map([
-      [PROJECTS_KEY, hash(JSON.stringify(projects)).slice(0, 16)], ...entries.map(e => [e.snapshot.projectId, e.token] as const),
-      ...skipped.map((board, index) => [`${UNAVAILABLE_KEY}${board.file}`, `${board.reason}:${unavailable[index]!.projectId ?? ""}`] as const),
+
+    const tokens = new Map<string, string>([
+      [PROJECTS_KEY, hash(JSON.stringify(projects)).slice(0, 16)],
+      [VIEW_KEY, `${projection}:${includeTrash ? "1" : "0"}`],
+      ...eligible.map(h => [h.projectId, h.token] as const),
+      ...skipped.map(
+        (board, index) => [`${UNAVAILABLE_KEY}${board.file}`, `${board.reason}:${unavailable[index]!.projectId ?? ""}`] as const,
+      ),
     ]);
     const revision = hash([...tokens].map(([key, token]) => `${key}\u0000${token}`).join("\n")).slice(0, 24);
     this.history.set(revision, tokens);
+    return { projects, retiredProjectIds, eligible, unavailable, tokens, revision, fallbackEntries };
+  }
+
+  /** Computes the current dashboard revision using Phase 1 board headers only (zero `item_json` parsing). */
+  async currentRevision(paseo: Paseo, options?: DashboardReadOptions): Promise<string> {
+    const projection = options?.projection ?? "full";
+    const includeTrash = options?.includeTrash ?? true;
+    const phase = await this.readHeaderPhase(paseo, projection, includeTrash);
+    return phase.revision;
+  }
+
+  async read(
+    paseo: Paseo,
+    known?: string,
+    refreshProjectIds: readonly string[] = [],
+    options?: DashboardReadOptions,
+  ): Promise<DashboardUpdate> {
+    const projection = options?.projection ?? "full";
+    const includeTrash = options?.includeTrash ?? true;
+    const {
+      projects,
+      retiredProjectIds,
+      eligible,
+      unavailable,
+      tokens,
+      revision,
+      fallbackEntries,
+    } = await this.readHeaderPhase(paseo, projection, includeTrash);
+
     const refresh = new Set(refreshProjectIds);
     if (known === revision && !refresh.size) return { unchanged: true, revision };
-    const base = known ? this.history.get(known) : undefined;
-    if (!base) return { mode: "full", revision, projects, boards: entries.map(e => e.snapshot), unavailable, ...(retiredProjectIds.length ? { retiredProjectIds } : {}) };
+
+    const rawBase = known ? this.history.get(known) : undefined;
+    // Never serve a delta across mismatched projection/includeTrash modes.
+    const base = rawBase && rawBase.get(VIEW_KEY) === tokens.get(VIEW_KEY) ? rawBase : undefined;
+
+    if (!base) {
+      const entries = fallbackEntries
+        ?? (typeof this.store.readBoardEntries === "function"
+          ? await this.store.readBoardEntries(eligible.map(h => h.projectId))
+          : (await this.store.readEntries()).entries);
+      return {
+        mode: "full",
+        revision,
+        projects,
+        boards: entries.map(entry => this.projectEntry(entry, projection, includeTrash)),
+        unavailable,
+        ...(retiredProjectIds.length ? { retiredProjectIds } : {}),
+      };
+    }
+
+    const changedIds = eligible
+      .filter(h => refresh.has(h.projectId) || base.get(h.projectId) !== h.token)
+      .map(h => h.projectId);
+    let changedEntries: BoardEntry[];
+    if (changedIds.length === 0) {
+      changedEntries = [];
+    } else if (fallbackEntries) {
+      const changedSet = new Set(changedIds);
+      changedEntries = fallbackEntries.filter(entry => changedSet.has(entry.snapshot.projectId));
+    } else if (typeof this.store.readBoardEntries === "function") {
+      changedEntries = await this.store.readBoardEntries(changedIds);
+    } else {
+      const changedSet = new Set(changedIds);
+      changedEntries = (await this.store.readEntries()).entries.filter(entry => changedSet.has(entry.snapshot.projectId));
+    }
+
     return {
-      mode: "delta", baseRevision: known,
-      removedProjectIds: [...new Set([...base.keys(), ...refresh])].filter(key => !key.startsWith("\u0000") && !tokens.has(key)),
-      revision, ...(base.get(PROJECTS_KEY) === tokens.get(PROJECTS_KEY) ? {} : { projects }),
+      mode: "delta",
+      baseRevision: known,
+      removedProjectIds: [...new Set([...base.keys(), ...refresh])].filter(
+        key => !key.startsWith("\u0000") && !tokens.has(key),
+      ),
+      revision,
+      ...(base.get(PROJECTS_KEY) === tokens.get(PROJECTS_KEY) ? {} : { projects }),
       ...(retiredProjectIds.length ? { retiredProjectIds } : {}),
-      boards: entries.filter(e => refresh.has(e.snapshot.projectId) || base.get(e.snapshot.projectId) !== e.token).map(e => e.snapshot), unavailable,
+      boards: changedEntries.map(entry => this.projectEntry(entry, projection, includeTrash)),
+      unavailable,
     };
   }
 }

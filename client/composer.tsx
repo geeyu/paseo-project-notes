@@ -3,7 +3,7 @@ import { t } from "../shared/text";
 import { usePaseo, useRpc, type PluginButtonContentProps, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { INBOX_PROJECT_ID } from "../shared/board";
 import { composerCapabilitiesRpc, composerSearchRpc, interpolateTemplate, noteContext, templateVariables, type ComposerNote } from "../shared/composer";
@@ -11,8 +11,8 @@ import { isOnItsWay, onItsWay, SEND_NOUN_LIMIT, type DeferredView } from "../sha
 import { promptsReadRpc, promptsWriteRpc, type PromptFields, type PromptItem, type PromptsFile } from "../shared/prompts";
 import { QUICK_LIMIT, quickEntries, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import { quickNoteRpc } from "../shared/quick-settings";
-import { Badge, Banner, Button, Chip, EmptyState, IconButton, SearchField, Spacer, TextField, cardElevation, errorMessage, fontSize, hairline, hoverable, hue, iconSize, radius, space, toneColor } from "./kit";
-import { filterCachedPrompts, readPromptCache, writePromptCache } from "./composer-cache";
+import { Badge, Banner, Button, Chip, EmptyState, IconButton, SearchField, Spacer, TextField, VirtualFlatList, cardElevation, errorMessage, fontSize, hairline, hoverable, hue, iconSize, radius, space, toneColor } from "./kit";
+import { readPromptCache, writePromptCache } from "./composer-cache";
 import { checkPromptSend, promptSource, serverCheck, type SendCheck } from "./composer-send";
 import { DeferredList, useDeferredQueue } from "./deferred";
 import { onItsWayLabel, notePromptKey, promptRecord, rememberUnanswered, requestId, settleRequest, unansweredId } from "./deferred-state";
@@ -100,6 +100,36 @@ type PromptLibraryPayload = {
   unavailable: number;
 };
 
+interface CachedPromptMeta {
+  variableCount: number;
+  plainText: string;
+  text: string;
+  identity: string;
+  ready: boolean;
+}
+
+const promptMetaCache = new WeakMap<ComposerNote, { lang: string; meta: CachedPromptMeta }>();
+
+function getPromptMeta(item: ComposerNote, lang: string): CachedPromptMeta {
+  const cached = promptMetaCache.get(item);
+  if (cached && cached.lang === lang) return cached.meta;
+  const source = item.body || item.title;
+  const variableCount = templateVariables(source).length;
+  const plain = variableCount === 0 ? interpolateTemplate(source, {}) : { text: "", missing: ["_"], tooLong: false };
+  const ready = variableCount === 0 && !plain.missing.length && !plain.tooLong;
+  const meta: CachedPromptMeta = {
+    variableCount,
+    plainText: plain.text,
+    text: ready ? noteContext(item, plain.text) : "",
+    identity: ready ? notePromptKey(item, plain.text) : "",
+    ready,
+  };
+  promptMetaCache.set(item, { lang, meta });
+  return meta;
+}
+
+const promptKeyExtractor = (item: ComposerNote) => `${item.projectId}:${item.id}`;
+
 export function PromptPicker({
   theme,
   host,
@@ -170,7 +200,7 @@ export function PromptPicker({
   const language = currentLanguage();
   const cachedAll = readPromptCache(host.id, language);
   const warmPayload = useMemo<PromptLibraryPayload | undefined>(() => {
-    if (searchQuery !== "" || !cachedAll) return undefined;
+    if (!cachedAll) return undefined;
     return {
       source: "legacy",
       items: cachedAll.items,
@@ -178,10 +208,11 @@ export function PromptPicker({
       truncated: cachedAll.truncated,
       unavailable: cachedAll.unavailable,
     };
-  }, [searchQuery, cachedAll]);
+  }, [cachedAll]);
 
+  // Fetch the full prompt list once per (host, language); typing filters locally without repeating `readPrompts` RPCs.
   const library = useQuery<PromptLibraryPayload>({
-    queryKey: ["notes-composer", host.id, language, searchQuery],
+    queryKey: ["notes-composer", host.id, language],
     queryFn: async () => {
       // Primary path: read directly from the decoupled global PromptStore.
       try {
@@ -192,42 +223,53 @@ export function PromptPicker({
         writePromptCache(language, { items: allNotes, truncated: false, unavailable: 0 }, host.id);
         quickStore?.adoptPrompts?.(file.prompts);
         onPromptCountChange?.(active.length);
-        const needle = searchQuery.trim().toLocaleLowerCase();
-        const filtered = needle
-          ? allNotes.filter(item => `${item.title}\n${item.body}\n${(item.tags ?? []).join(" ")}`.toLocaleLowerCase().includes(needle))
-          : allNotes;
-        return { source: "store", items: filtered, promptsById, truncated: false, unavailable: 0 };
+        return { source: "store", items: allNotes, promptsById, truncated: false, unavailable: 0 };
       } catch (storeErr) {
         // Fallback path for older servers or unit tests that only mock `composerSearchRpc`.
         if (typeof legacySearch === "function") {
-          const result = await legacySearch({ query: searchQuery, promptsOnly: true });
-          if (searchQuery === "") writePromptCache(language, result, host.id);
+          const result = await legacySearch({ query: "", promptsOnly: true });
+          writePromptCache(language, result, host.id);
           return { source: "legacy", items: result.items, promptsById: new Map(), truncated: result.truncated, unavailable: result.unavailable };
         }
         throw storeErr;
       }
     },
     ...(warmPayload ? { initialData: warmPayload, initialDataUpdatedAt: 0 } : {}),
-    placeholderData: previous => {
-      if (searchQuery !== "" && cachedAll) {
-        const filtered = filterCachedPrompts(cachedAll, searchQuery);
-        if (filtered) {
-          return {
-            source: previous?.source ?? "legacy",
-            items: filtered.items,
-            promptsById: previous?.promptsById ?? new Map(),
-            truncated: filtered.truncated,
-            unavailable: filtered.unavailable,
-          };
-        }
-      }
-      return previous;
+    staleTime: 30_000,
+    gcTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  // Only invoke server-side search when a legacy server returned a truncated snapshot and the user typed a query.
+  const needsTruncatedServerSearch = library.data?.source === "legacy" && library.data.truncated && searchQuery.trim().length > 0 && typeof legacySearch === "function";
+  const serverSearch = useQuery<PromptLibraryPayload>({
+    queryKey: ["notes-composer", host.id, language, "search", searchQuery],
+    enabled: needsTruncatedServerSearch,
+    queryFn: async () => {
+      const result = await legacySearch({ query: searchQuery, promptsOnly: true });
+      return { source: "legacy", items: result.items, promptsById: new Map(), truncated: result.truncated, unavailable: result.unavailable };
     },
     staleTime: 30_000,
     gcTime: 10 * 60_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
+
+  const activeItems = useMemo(() => {
+    if (needsTruncatedServerSearch) return serverSearch.data?.items ?? [];
+    const base = library.data?.items ?? [];
+    const needle = searchQuery.trim().toLocaleLowerCase();
+    if (!needle) return base;
+    return base.filter(item =>
+      `${item.title}\n${item.body}\n${(item.tags ?? []).join(" ")}\n${item.projectName}`.toLocaleLowerCase().includes(needle),
+    );
+  }, [needsTruncatedServerSearch, serverSearch.data?.items, library.data?.items, searchQuery]);
+
+  const activePayload = needsTruncatedServerSearch ? (serverSearch.data ?? library.data) : library.data;
+  const activePending = needsTruncatedServerSearch ? serverSearch.isPending && !serverSearch.data : library.isPending && !library.data;
+  const activeError = needsTruncatedServerSearch && serverSearch.isError ? serverSearch.error : library.isError ? library.error : null;
+  const refetchActive = needsTruncatedServerSearch ? () => void serverSearch.refetch() : () => void library.refetch();
 
   // One-tap prompt list state for toggling quick pills directly inside PromptScreen.
   const quickQuery = useQuery({
@@ -429,17 +471,34 @@ export function PromptPicker({
     note: selected, text, plainText: rendered.text, key, ready, delivered, waitingView: waiting ? waitingView : null, preview: true,
   } : null;
 
-  const rowTarget = (item: ComposerNote): DeliveryTarget => {
-    const plain = interpolateTemplate(item.body || item.title, {});
-    const identityValue = notePromptKey(item, plain.text);
-    const readyValue = !plain.missing.length && !plain.tooLong;
-    const targetKey = readyValue && agentId ? identityValue : null;
+  const waitingByKey = useMemo(() => {
+    const map = new Map<string, DeferredView>();
+    if (!agentId) return map;
+    for (const view of deferred.all) {
+      if (view.agentId !== agentId || !view.key || !isOnItsWay(view)) continue;
+      if (!map.has(view.key)) map.set(view.key, view);
+    }
+    return map;
+  }, [deferred.all, agentId]);
+
+  const rowMetaAndTarget = useCallback((item: ComposerNote): { variableCount: number; quick: DeliveryTarget | null } => {
+    const meta = getPromptMeta(item, language);
+    if (meta.variableCount > 0) return { variableCount: meta.variableCount, quick: null };
+    const targetKey = meta.ready && agentId ? meta.identity : null;
     return {
-      note: item, text: noteContext(item, plain.text), plainText: plain.text, key: targetKey, ready: readyValue,
-      delivered: targetKey ? deliveredKeys.has(`${agentId}:${targetKey}`) : false,
-      waitingView: targetKey ? onItsWay(deferred.all, agentId!, targetKey) : null, preview: false,
+      variableCount: 0,
+      quick: {
+        note: item,
+        text: meta.text,
+        plainText: meta.plainText,
+        key: targetKey,
+        ready: meta.ready,
+        delivered: targetKey ? deliveredKeys.has(`${agentId}:${targetKey}`) : false,
+        waitingView: targetKey ? (waitingByKey.get(targetKey) ?? null) : null,
+        preview: false,
+      },
     };
-  };
+  }, [agentId, deliveredKeys, language, waitingByKey]);
 
   /** `check`: a confirmation the user said yes to, sent again with its text, id and consent. */
   const send = async (target: DeliveryTarget, check?: SendCheck) => {
@@ -528,6 +587,71 @@ export function PromptPicker({
   };
 
   const compact = layout.compact;
+  const scrollStyle = useMemo(() => ({
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
+    ...(desktopPopover ? { maxHeight: desktopPopover.scrollMaxHeight } : {}),
+  }), [desktopPopover]);
+  const listContentStyle = useMemo(() => ({ gap: space.md, paddingBottom: space.xs }), []);
+
+  const renderPromptItem = useCallback(({ item }: { item: ComposerNote }) => {
+    const { variableCount, quick } = rowMetaAndTarget(item);
+    const quickWaiting = quick?.waitingView ?? null;
+    const promptRecordItem = library.data?.promptsById.get(item.id) ?? null;
+    const isQuickOn = quickItemIds.has(item.id);
+    return <View style={[{ borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.md, backgroundColor: theme.colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
+      <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("composer.choosePrompt", { title: item.title })} onPress={() => choose(item)} style={state => {
+          const { pressed, hovered } = hoverable(state);
+          return { flex: 1, minWidth: 0, padding: space.md, gap: space.xs, backgroundColor: pressed || hovered ? toneColor(theme, "violet", "soft") : "transparent" };
+        }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+            {item.pinned ? <Icon name="Pin" size={iconSize.sm} color={hue(theme, "amber")} /> : null}
+            <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+          </View>
+          {item.body ? <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{item.body}</Text> : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+            <Text style={{ color: hue(theme, "violet", "text"), fontSize: fontSize.meta }}>
+              {variableCount ? t("composer.projectVariables", { project: item.projectName, count: variableCount }) : item.projectName}
+            </Text>
+            {isQuickOn ? <Badge theme={theme} label={t("composer.quickToggleOn")} icon="Zap" tone="violet" /> : null}
+            {(item.tags ?? []).slice(0, 4).map(tag => <Badge key={tag} theme={theme} label={`#${tag}`} tone="neutral" />)}
+          </View>
+        </Pressable>
+        {quick ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
+          <Button theme={theme} label={t("composer.copyShort")} accessibilityLabel={t("composer.copy")} icon="Copy" size="sm" compact={compact} disabled={busy} onPress={() => void copyValue(quick.plainText)} />
+          {agentId ? quickWaiting
+            ? <Button theme={theme} label={waitingLabel(quickWaiting.state)} accessibilityLabel={waitingLabel(quickWaiting.state)} icon={quickWaiting.state === "sending" ? "Send" : "Hourglass"} tone="warning" size="sm" compact={compact} disabled onPress={() => undefined} />
+            : <Button theme={theme} label={t("composer.sendAgentShort")} accessibilityLabel={t("composer.sendAgent")} icon="Send" tone="info" size="sm" compact={compact} disabled={!quick.ready || quick.delivered || busy} busy={busy && busyKey === quick.key} onPress={() => void send(quick)} /> : null}
+        </View> : null}
+      </View>
+      {storeEditable && promptRecordItem ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
+        <Chip theme={theme} icon="Pin" compact={compact} label={t(promptRecordItem.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")} selected={promptRecordItem.pinned} tone={promptRecordItem.pinned ? "warning" : undefined} onPress={() => void togglePinPrompt(promptRecordItem)} />
+        <Chip theme={theme} icon="Zap" compact={compact} label={t(isQuickOn ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={isQuickOn} tone={isQuickOn ? "violet" : undefined} onPress={() => void toggleQuickPrompt(promptRecordItem)} />
+        <Spacer />
+        <IconButton theme={theme} icon="Pencil" size="sm" compact={compact} label={t("composer.editPrompt")} disabled={mutatingPrompt} onPress={() => openEditPromptEditor(promptRecordItem)} />
+        <IconButton theme={theme} icon="Trash2" size="sm" compact={compact} tone="danger" label={t("composer.deletePrompt")} disabled={mutatingPrompt} onPress={() => setConfirmDelete(promptRecordItem)} />
+      </View> : null}
+    </View>;
+  }, [agentId, busy, busyKey, compact, library.data?.promptsById, mutatingPrompt, quickItemIds, rowMetaAndTarget, storeEditable, theme]);
+
+  const statusBanners = <>
+    {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
+    {delivered ? <Banner theme={theme} tone="success" message={t("composer.sentNotice")} /> : null}
+    {waiting && waitingView?.state === "held" ? <Banner theme={theme} tone="orange" icon="CircleHelp" message={t("composer.heldNotice")} /> : null}
+    {uncertain && !error ? <Banner theme={theme} tone="warning" message={t("composer.uncertain")} /> : null}
+    <DeferredList theme={theme} queue={deferred} />
+    {confirmDelete ? <View testID="prompt-delete-confirm" style={{ padding: space.md, gap: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "danger", "line"), backgroundColor: toneColor(theme, "danger", "soft") }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
+        {t("composer.confirmDeletePrompt", { title: confirmDelete.title })}
+      </Text>
+      <View style={{ flexDirection: "row", gap: space.sm }}>
+        <Button theme={theme} label={t("composer.cancelEdit")} size="sm" compact={compact} disabled={mutatingPrompt} onPress={() => setConfirmDelete(null)} />
+        <Button theme={theme} label={t("composer.deletePrompt")} icon="Trash2" size="sm" compact={compact} tone="danger" busy={mutatingPrompt} onPress={() => void executeDeletePrompt(confirmDelete)} />
+      </View>
+    </View> : null}
+  </>;
 
   return <View testID="prompt-picker" style={{
     width: desktopPopover ? desktopPopover.width : "100%",
@@ -569,133 +693,100 @@ export function PromptPicker({
       )}
     </View>
 
-    <ScrollView key={`${draftEditor ? "edit" : selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
-      style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, ...(desktopPopover ? { maxHeight: desktopPopover.scrollMaxHeight } : {}) }}
-      contentContainerStyle={{ gap: space.md, paddingBottom: space.xs }}>
-      {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
-      {delivered ? <Banner theme={theme} tone="success" message={t("composer.sentNotice")} /> : null}
-      {waiting && waitingView?.state === "held" ? <Banner theme={theme} tone="orange" icon="CircleHelp" message={t("composer.heldNotice")} /> : null}
-      {uncertain && !error ? <Banner theme={theme} tone="warning" message={t("composer.uncertain")} /> : null}
-      <DeferredList theme={theme} queue={deferred} />
-
-      {confirmDelete ? <View testID="prompt-delete-confirm" style={{ padding: space.md, gap: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "danger", "line"), backgroundColor: toneColor(theme, "danger", "soft") }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-          {t("composer.confirmDeletePrompt", { title: confirmDelete.title })}
-        </Text>
-        <View style={{ flexDirection: "row", gap: space.sm }}>
-          <Button theme={theme} label={t("composer.cancelEdit")} size="sm" compact={compact} disabled={mutatingPrompt} onPress={() => setConfirmDelete(null)} />
-          <Button theme={theme} label={t("composer.deletePrompt")} icon="Trash2" size="sm" compact={compact} tone="danger" busy={mutatingPrompt} onPress={() => void executeDeletePrompt(confirmDelete)} />
+    {!draftEditor && !selected ? (
+      <>
+        <View style={{ flexShrink: 0, gap: space.sm }}>
+          {statusBanners}
+          <SearchField theme={theme} value={query} onChangeText={value => setQuery(value.slice(0, 300))} placeholder={t("composer.searchPlaceholder")} accessibilityLabel={t("composer.searchLabel")} grow={false} />
+          {activePending ? <ActivityIndicator color={hue(theme, "blue")} /> : null}
+          {activeError ? <Banner theme={theme} tone="danger" message={formatComposerError(activeError)} action={{ label: t("composer.retry"), onPress: refetchActive }} /> : null}
+          {!!activePayload?.unavailable && <Banner theme={theme} tone="warning" message={t("composer.unavailableBoards", { count: activePayload.unavailable })} />}
         </View>
-      </View> : null}
-
-      {draftEditor ? (
-        <View testID="prompt-editor-form" style={{ gap: space.md }}>
-          <TextField
-            theme={theme}
-            label={t("composer.promptTitleLabel")}
-            value={draftEditor.title}
-            onChangeText={title => setDraftEditor(prev => prev ? { ...prev, title } : prev)}
-            maxLength={160}
-            editable={!mutatingPrompt}
-            placeholder={t("composer.promptTitleLabel")}
-            minHeight={compact ? 42 : 36}
-          />
-          <TextField
-            theme={theme}
-            label={t("composer.promptBodyLabel")}
-            value={draftEditor.body}
-            onChangeText={body => setDraftEditor(prev => prev ? { ...prev, body } : prev)}
-            maxLength={32000}
-            multiline
-            minHeight={150}
-            editable={!mutatingPrompt}
-            placeholder={t("composer.promptBodyLabel")}
-          />
-          <TextField
-            theme={theme}
-            label={t("composer.promptTagsLabel")}
-            value={draftEditor.tagsText}
-            onChangeText={tagsText => setDraftEditor(prev => prev ? { ...prev, tagsText } : prev)}
-            editable={!mutatingPrompt}
-            placeholder={t("composer.promptTagsPlaceholder")}
-            minHeight={compact ? 42 : 36}
-          />
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Chip
+        <VirtualFlatList
+          key="list:browse"
+          testID="prompt-picker-scroll"
+          data={activeItems}
+          keyExtractor={promptKeyExtractor}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={5}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          style={scrollStyle}
+          contentContainerStyle={listContentStyle}
+          ListEmptyComponent={!activePending && activePayload ? (
+            <EmptyState theme={theme} tone="violet" icon="Terminal" title={t("composer.emptyTitle")} message={t("composer.emptyMessage")}
+              action={storeEditable ? { label: t("composer.newPrompt"), icon: "Plus", onPress: openNewPromptEditor } : undefined} />
+          ) : null}
+          renderItem={renderPromptItem}
+        />
+        {activePayload?.truncated ? <Text style={{ flexShrink: 0, color: theme.colors.foregroundMuted }}>{t("composer.truncated")}</Text> : null}
+      </>
+    ) : (
+      <ScrollView key={`${draftEditor ? "edit" : selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        style={scrollStyle}
+        contentContainerStyle={listContentStyle}>
+        {statusBanners}
+        {draftEditor ? (
+          <View testID="prompt-editor-form" style={{ gap: space.md }}>
+            <TextField
               theme={theme}
-              icon="Pin"
-              compact={compact}
-              label={t(draftEditor.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")}
-              selected={draftEditor.pinned}
-              tone={draftEditor.pinned ? "warning" : undefined}
-              onPress={() => setDraftEditor(prev => prev ? { ...prev, pinned: !prev.pinned } : prev)}
+              label={t("composer.promptTitleLabel")}
+              value={draftEditor.title}
+              onChangeText={title => setDraftEditor(prev => prev ? { ...prev, title } : prev)}
+              maxLength={160}
+              editable={!mutatingPrompt}
+              placeholder={t("composer.promptTitleLabel")}
+              minHeight={compact ? 42 : 36}
             />
-          </View>
-        </View>
-      ) : !selected ? <>
-        <SearchField theme={theme} value={query} onChangeText={value => setQuery(value.slice(0, 300))} placeholder={t("composer.searchPlaceholder")} accessibilityLabel={t("composer.searchLabel")} grow={false} />
-        {library.isPending && !library.data ? <ActivityIndicator color={hue(theme, "blue")} /> : null}
-        {library.isError ? <Banner theme={theme} tone="danger" message={formatComposerError(library.error)} action={{ label: t("composer.retry"), onPress: () => void library.refetch() }} /> : null}
-        {!!library.data?.unavailable && <Banner theme={theme} tone="warning" message={t("composer.unavailableBoards", { count: library.data.unavailable })} />}
-        {library.data?.items.map(item => {
-          const variableCount = templateVariables(item.body || item.title).length;
-          const quick = variableCount === 0 ? rowTarget(item) : null;
-          const quickWaiting = quick?.waitingView ?? null;
-          const promptRecordItem = library.data?.promptsById.get(item.id) ?? null;
-          const isQuickOn = quickItemIds.has(item.id);
-          return <View key={`${item.projectId}:${item.id}`} style={[{ borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.md, backgroundColor: theme.colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
-            <View style={{ flexDirection: "row", alignItems: "stretch" }}>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("composer.choosePrompt", { title: item.title })} onPress={() => choose(item)} style={state => {
-                const { pressed, hovered } = hoverable(state);
-                return { flex: 1, minWidth: 0, padding: space.md, gap: space.xs, backgroundColor: pressed || hovered ? toneColor(theme, "violet", "soft") : "transparent" };
-              }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                  {item.pinned ? <Icon name="Pin" size={iconSize.sm} color={hue(theme, "amber")} /> : null}
-                  <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
-                </View>
-                {item.body ? <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{item.body}</Text> : null}
-                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-                  <Text style={{ color: hue(theme, "violet", "text"), fontSize: fontSize.meta }}>
-                    {variableCount ? t("composer.projectVariables", { project: item.projectName, count: variableCount }) : item.projectName}
-                  </Text>
-                  {isQuickOn ? <Badge theme={theme} label={t("composer.quickToggleOn")} icon="Zap" tone="violet" /> : null}
-                  {(item.tags ?? []).slice(0, 4).map(tag => <Badge key={tag} theme={theme} label={`#${tag}`} tone="neutral" />)}
-                </View>
-              </Pressable>
-              {quick ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
-                <Button theme={theme} label={t("composer.copyShort")} accessibilityLabel={t("composer.copy")} icon="Copy" size="sm" compact={compact} disabled={busy} onPress={() => void copyValue(quick.plainText)} />
-                {agentId ? quickWaiting
-                  ? <Button theme={theme} label={waitingLabel(quickWaiting.state)} accessibilityLabel={waitingLabel(quickWaiting.state)} icon={quickWaiting.state === "sending" ? "Send" : "Hourglass"} tone="warning" size="sm" compact={compact} disabled onPress={() => undefined} />
-                  : <Button theme={theme} label={t("composer.sendAgentShort")} accessibilityLabel={t("composer.sendAgent")} icon="Send" tone="info" size="sm" compact={compact} disabled={!quick.ready || quick.delivered || busy} busy={busy && busyKey === quick.key} onPress={() => void send(rowTarget(item))} /> : null}
-              </View> : null}
+            <TextField
+              theme={theme}
+              label={t("composer.promptBodyLabel")}
+              value={draftEditor.body}
+              onChangeText={body => setDraftEditor(prev => prev ? { ...prev, body } : prev)}
+              maxLength={32000}
+              multiline
+              minHeight={150}
+              editable={!mutatingPrompt}
+              placeholder={t("composer.promptBodyLabel")}
+            />
+            <TextField
+              theme={theme}
+              label={t("composer.promptTagsLabel")}
+              value={draftEditor.tagsText}
+              onChangeText={tagsText => setDraftEditor(prev => prev ? { ...prev, tagsText } : prev)}
+              editable={!mutatingPrompt}
+              placeholder={t("composer.promptTagsPlaceholder")}
+              minHeight={compact ? 42 : 36}
+            />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <Chip
+                theme={theme}
+                icon="Pin"
+                compact={compact}
+                label={t(draftEditor.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")}
+                selected={draftEditor.pinned}
+                tone={draftEditor.pinned ? "warning" : undefined}
+                onPress={() => setDraftEditor(prev => prev ? { ...prev, pinned: !prev.pinned } : prev)}
+              />
             </View>
-            {storeEditable && promptRecordItem ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
-              <Chip theme={theme} icon="Pin" compact={compact} label={t(promptRecordItem.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")} selected={promptRecordItem.pinned} tone={promptRecordItem.pinned ? "warning" : undefined} onPress={() => void togglePinPrompt(promptRecordItem)} />
-              <Chip theme={theme} icon="Zap" compact={compact} label={t(isQuickOn ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={isQuickOn} tone={isQuickOn ? "violet" : undefined} onPress={() => void toggleQuickPrompt(promptRecordItem)} />
-              <Spacer />
-              <IconButton theme={theme} icon="Pencil" size="sm" compact={compact} label={t("composer.editPrompt")} disabled={mutatingPrompt} onPress={() => openEditPromptEditor(promptRecordItem)} />
-              <IconButton theme={theme} icon="Trash2" size="sm" compact={compact} tone="danger" label={t("composer.deletePrompt")} disabled={mutatingPrompt} onPress={() => setConfirmDelete(promptRecordItem)} />
-            </View> : null}
-          </View>;
-        })}
-        {library.data?.items.length === 0 ? <EmptyState theme={theme} tone="violet" icon="Terminal" title={t("composer.emptyTitle")} message={t("composer.emptyMessage")}
-          action={storeEditable ? { label: t("composer.newPrompt"), icon: "Plus", onPress: openNewPromptEditor } : undefined} /> : null}
-        {library.data?.truncated ? <Text style={{ color: theme.colors.foregroundMuted }}>{t("composer.truncated")}</Text> : null}
-      </> : <>
-        {storeEditable && selectedPromptRecord ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-          <Chip theme={theme} icon="Zap" compact={compact} label={t(quickItemIds.has(selectedPromptRecord.id) ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={quickItemIds.has(selectedPromptRecord.id)} tone={quickItemIds.has(selectedPromptRecord.id) ? "violet" : undefined} onPress={() => void toggleQuickPrompt(selectedPromptRecord)} />
-          {selectedPromptRecord.tags.map(tag => <Badge key={tag} theme={theme} label={`#${tag}`} tone="neutral" />)}
-        </View> : null}
-        {confirmation && !waiting ? <Banner theme={theme} tone="warning" message={confirmation.plan.confirm ?? t("composer.confirmSend")} /> : null}
-        {confirmation?.offer && !waiting ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("composer.offerDescription", { label: confirmation.offer.label, note: confirmation.offer.note })}</Text> : null}
-        {insertChoice !== null ? <Banner theme={theme} tone="warning" message={t("composer.draftChoice")} /> : null}
-        {!confirmation && variables.map(name => <TextField key={name} theme={theme} label={t("composer.variable", { name })} value={values[name] ?? ""} editable={!busy} maxLength={32000} onChangeText={value => { setValues(current => ({ ...current, [name]: value })); setConfirmation(null); setDelivered(false); setQueuedId(null); }} placeholder={t("composer.variablePlaceholder", { name })} />)}
-        <View style={{ padding: space.md, borderRadius: radius.md, backgroundColor: toneColor(theme, "violet", "soft"), gap: space.sm }}>
-          <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{rendered.text}</Text>
-        </View>
-        {rendered.tooLong ? <Banner theme={theme} tone="danger" message={t("composer.tooLong")} /> : null}
-      </>}
-    </ScrollView>
+          </View>
+        ) : <>
+          {storeEditable && selectedPromptRecord ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+            <Chip theme={theme} icon="Zap" compact={compact} label={t(quickItemIds.has(selectedPromptRecord.id) ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={quickItemIds.has(selectedPromptRecord.id)} tone={quickItemIds.has(selectedPromptRecord.id) ? "violet" : undefined} onPress={() => void toggleQuickPrompt(selectedPromptRecord)} />
+            {selectedPromptRecord.tags.map(tag => <Badge key={tag} theme={theme} label={`#${tag}`} tone="neutral" />)}
+          </View> : null}
+          {confirmation && !waiting ? <Banner theme={theme} tone="warning" message={confirmation.plan.confirm ?? t("composer.confirmSend")} /> : null}
+          {confirmation?.offer && !waiting ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("composer.offerDescription", { label: confirmation.offer.label, note: confirmation.offer.note })}</Text> : null}
+          {insertChoice !== null ? <Banner theme={theme} tone="warning" message={t("composer.draftChoice")} /> : null}
+          {!confirmation && variables.map(name => <TextField key={name} theme={theme} label={t("composer.variable", { name })} value={values[name] ?? ""} editable={!busy} maxLength={32000} onChangeText={value => { setValues(current => ({ ...current, [name]: value })); setConfirmation(null); setDelivered(false); setQueuedId(null); }} placeholder={t("composer.variablePlaceholder", { name })} />)}
+          <View style={{ padding: space.md, borderRadius: radius.md, backgroundColor: toneColor(theme, "violet", "soft"), gap: space.sm }}>
+            <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{rendered.text}</Text>
+          </View>
+          {rendered.tooLong ? <Banner theme={theme} tone="danger" message={t("composer.tooLong")} /> : null}
+        </>}
+      </ScrollView>
+    )}
 
     {draftEditor ? <View style={{ flexDirection: "row", flexShrink: 0, alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border }}>
       <Button theme={theme} grow compact={compact} label={t("composer.cancelEdit")} disabled={mutatingPrompt} onPress={() => { setDraftEditor(null); setError(null); }} />

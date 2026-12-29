@@ -17,13 +17,36 @@ export const projectsRpc = defineRpc({
 });
 export const readDashboardRpc = defineRpc({
   name: "project-notes.dashboard",
-  input: z.object({ revision: z.string().max(128).optional(), refreshProjectIds: z.array(z.string().min(1).max(512)).max(4000).optional() }),
+  input: z.object({
+    revision: z.string().max(128).optional(),
+    refreshProjectIds: z.array(z.string().min(1).max(512)).max(4000).optional(),
+    projection: z.enum(["full", "summary"]).optional(),
+    includeTrash: z.boolean().optional(),
+  }),
   output: dashboardUpdateSchema,
 });
 export const writeBoardRpc = defineRpc({
   name: "project-notes.write",
   input: writeBoardInputSchema,
-  output: z.object({ board: snapshotSchema, itemId: z.string(), replayed: z.boolean() }),
+  output: z.object({
+    board: snapshotSchema,
+    itemId: z.string(),
+    replayed: z.boolean(),
+    compact: z.boolean().optional(),
+    item: itemSchema.nullable().optional(),
+    deletedItemId: z.string().optional(),
+    boardRevision: z.number().int().nonnegative().optional(),
+    dashboardRevision: z.string().optional(),
+  }),
+});
+export const searchItemsRpc = defineRpc({
+  name: "project-notes.search",
+  input: z.object({
+    query: z.string().min(1).max(200),
+    projectId: z.string().max(512).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }),
+  output: z.object({ ids: z.array(z.string()) }),
 });
 
 /** Focused single-task context read (~5 KB) for Side Peek and ChatFooter without fetching the full multi-board dashboard. */

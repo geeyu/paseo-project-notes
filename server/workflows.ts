@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -9,6 +9,7 @@ import {
   expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
   WorkflowError, type SkillMode, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
 } from "../shared/workflows";
+import { statKey } from "./atomic-io";
 import { pluginDataRoot } from "./store";
 
 /** The single source of generic defaults shipped with the plugin; never holds private skills or prompts. */
@@ -34,6 +35,8 @@ const JSON_EXT = ".json";
 
 /** Reads and writes `plugin-data/paseo-project-notes/workflows.json`; the merged view falls back to the shipped defaults. */
 export class WorkflowStore {
+  private cache: { key: string; value: { revision: number; config: WorkflowConfig; defaults: WorkflowConfig } } | null = null;
+
   constructor(private readonly root = pluginDataRoot()) {}
 
   get file() { return join(this.root, "workflows" + JSON_EXT); }
@@ -52,8 +55,16 @@ export class WorkflowStore {
   }
 
   async read(): Promise<{ revision: number; config: WorkflowConfig; defaults: WorkflowConfig }> {
-    const { patch, revision } = await this.load();
-    return { revision, config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch), defaults: DEFAULT_WORKFLOW_CONFIG };
+    const info = await stat(this.file, { bigint: true }).catch(error => {
+      if (missingKey(error)) return null;
+      throw error;
+    });
+    const key = info ? statKey(info) : "missing";
+    if (this.cache?.key === key) return this.cache.value;
+    const { patch, revision } = info ? await this.load() : { patch: {}, revision: 0 };
+    const value = { revision, config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch), defaults: DEFAULT_WORKFLOW_CONFIG };
+    this.cache = { key, value };
+    return value;
   }
 
   /** Static validation plus skill-file existence and (when given) Paseo Agent 配置 existence. */

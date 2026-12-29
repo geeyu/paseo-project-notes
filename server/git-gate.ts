@@ -3,6 +3,8 @@ import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { LRUCache } from "lru-cache";
+import pLimit from "p-limit";
 import type { LaunchRecord } from "../shared/launch";
 import { isInternalOrManagedPath } from "./auto-project";
 import { fetchDaemonWorkspace } from "./daemon-rpc";
@@ -14,6 +16,76 @@ const execFileAsync = promisify(execFile);
 export const GIT_GATE_TIMEOUT_MS = 8_000;
 const GIT_MAX_BUFFER_BYTES = 1024 * 1024;
 const PASEO_LOOKUP_TIMEOUT_MS = 2_500;
+const GIT_GATE_CACHE_TTL_MS = 5_000;
+const gitGateExecLimit = pLimit(6);
+
+interface GitGateCacheEntry {
+  result: GitWorkspaceCheckResult;
+  expiresAt: number;
+  watchPaths: string[];
+  fingerprint: string;
+}
+
+const gitGateCache = new LRUCache<string, GitGateCacheEntry>({ max: 256 });
+const gitGateInFlight = new Map<string, Promise<GitWorkspaceCheckResult>>();
+
+export function clearGitGateCache(): void {
+  gitGateCache.clear();
+  gitGateInFlight.clear();
+}
+
+async function computeWatchPathsFingerprint(paths: readonly string[]): Promise<string> {
+  const parts = await Promise.all(
+    paths.map(async target => {
+      try {
+        const info = await stat(target, { bigint: true });
+        return `${target}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.nlink}`;
+      } catch {
+        return `${target}:-`;
+      }
+    }),
+  );
+  return parts.join("|");
+}
+
+function buildGitWatchPaths(
+  resolvedCwd: string,
+  resolvedGitDir: string | null,
+  resolvedGitCommonDir: string | null,
+  branch: string | null,
+  compareRef: string | null,
+): string[] {
+  const paths = new Set<string>([resolvedCwd]);
+  if (!resolvedGitDir) {
+    paths.add(path.join(resolvedCwd, ".git"));
+    return [...paths];
+  }
+  const common = resolvedGitCommonDir ?? resolvedGitDir;
+  paths.add(resolvedGitDir);
+  paths.add(path.join(resolvedGitDir, "HEAD"));
+  paths.add(path.join(resolvedGitDir, "index"));
+  paths.add(path.join(common, "packed-refs"));
+  paths.add(path.join(common, "refs", "stash"));
+  paths.add(path.join(common, "refs", "heads"));
+  paths.add(path.join(common, "refs", "heads", "main"));
+  paths.add(path.join(common, "refs", "heads", "master"));
+  paths.add(path.join(common, "refs", "remotes", "origin"));
+  paths.add(path.join(common, "refs", "remotes", "origin", "HEAD"));
+  paths.add(path.join(common, "refs", "remotes", "origin", "main"));
+  paths.add(path.join(common, "refs", "remotes", "origin", "master"));
+  if (branch && branch !== "HEAD") {
+    paths.add(path.join(common, "refs", "heads", branch));
+    paths.add(path.join(common, "refs", "remotes", "origin", branch));
+  }
+  if (compareRef && !compareRef.includes("..")) {
+    if (compareRef.includes("/")) {
+      paths.add(path.join(common, "refs", "remotes", compareRef));
+    } else {
+      paths.add(path.join(common, "refs", "heads", compareRef));
+    }
+  }
+  return [...paths];
+}
 
 function isStrictParentDir(parentDir: string, childDir: string): boolean {
   const rel = path.relative(parentDir, childDir);
@@ -198,16 +270,18 @@ async function runGit(cwd: string, args: readonly string[], timeoutMs: number): 
     (err as { code?: string }).code = "ETIMEDOUT";
     throw err;
   }
-  const { stdout } = await execFileAsync(
-    "git",
-    ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args],
-    {
-      cwd,
-      timeout: remainingMs,
-      maxBuffer: GIT_MAX_BUFFER_BYTES,
-      env: gitEnv(),
-      encoding: "utf8",
-    },
+  const { stdout } = await gitGateExecLimit(() =>
+    execFileAsync(
+      "git",
+      ["-c", "core.quotepath=false", "-c", "color.ui=false", ...args],
+      {
+        cwd,
+        timeout: remainingMs,
+        maxBuffer: GIT_MAX_BUFFER_BYTES,
+        env: gitEnv(),
+        encoding: "utf8",
+      },
+    ),
   );
   return stdout;
 }
@@ -278,31 +352,105 @@ export async function checkGitWorkspaceClean(
 
   const resolvedTrimmed = path.resolve(trimmed);
   const totalTimeout = options.timeoutMs ?? GIT_GATE_TIMEOUT_MS;
+  const useCache = !options.bypassCache && totalTimeout > 0;
 
+  if (useCache) {
+    const cached = gitGateCache.get(resolvedTrimmed);
+    if (cached && Date.now() < cached.expiresAt) {
+      const currentFp = await computeWatchPathsFingerprint(cached.watchPaths);
+      if (currentFp === cached.fingerprint) {
+        if (!cached.result.isGitRepo) {
+          return cached.result;
+        }
+        // Always verify working-tree dirtiness with one fast `git status` so nested in-place file edits
+        // (which do not update root or `.git/index` mtime) are never masked by the 5s cache, while still
+        // skipping all 5-9 expensive ref/branch/unpushed/stash probes when the status & git refs match.
+        try {
+          const statusOut = await runGit(trimmed, ["status", "--porcelain=v1", "-unormal"], Math.min(totalTimeout, 1_500));
+          const liveDirty: string[] = [];
+          const liveUntracked: string[] = [];
+          for (const line of splitNonEmptyLines(statusOut)) {
+            if (line.startsWith("?? ")) liveUntracked.push(line.slice(3).trim());
+            else if (line.length >= 4) liveDirty.push(line.slice(3).trim());
+          }
+          const sameFiles =
+            liveDirty.length === cached.result.dirtyFiles.length &&
+            liveUntracked.length === cached.result.untrackedFiles.length &&
+            liveDirty.every((f, idx) => f === cached.result.dirtyFiles[idx]) &&
+            liveUntracked.every((f, idx) => f === cached.result.untrackedFiles[idx]);
+          if (sameFiles) {
+            return cached.result;
+          }
+        } catch {
+          /* fall through to full probe on error */
+        }
+      }
+      gitGateCache.delete(resolvedTrimmed);
+    }
+    const existing = gitGateInFlight.get(resolvedTrimmed);
+    if (existing) return existing;
+  }
+
+  const probe = (async (): Promise<GitWorkspaceCheckResult> => {
+    const { result, gitDir, gitCommonDir } = await probeGitWorkspaceCleanUncached(trimmed, resolvedTrimmed, totalTimeout);
+    if (useCache && !result.timedOut && !result.error) {
+      const watchPaths = buildGitWatchPaths(resolvedTrimmed, gitDir, gitCommonDir, result.branch, result.compareRef);
+      const fingerprint = await computeWatchPathsFingerprint(watchPaths);
+      gitGateCache.set(resolvedTrimmed, {
+        result,
+        expiresAt: Date.now() + GIT_GATE_CACHE_TTL_MS,
+        watchPaths,
+        fingerprint,
+      });
+    }
+    return result;
+  })();
+
+  if (!useCache) return probe;
+
+  gitGateInFlight.set(resolvedTrimmed, probe);
+  try {
+    return await probe;
+  } finally {
+    if (gitGateInFlight.get(resolvedTrimmed) === probe) {
+      gitGateInFlight.delete(resolvedTrimmed);
+    }
+  }
+}
+
+async function probeGitWorkspaceCleanUncached(
+  trimmed: string,
+  resolvedTrimmed: string,
+  totalTimeout: number,
+): Promise<{ result: GitWorkspaceCheckResult; gitDir: string | null; gitCommonDir: string | null }> {
   try {
     const info = await stat(trimmed);
-    if (!info.isDirectory()) return emptyNonGitResult(trimmed);
+    if (!info.isDirectory()) return { result: emptyNonGitResult(trimmed), gitDir: null, gitCommonDir: null };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") {
-      return emptyNonGitResult(trimmed);
+      return { result: emptyNonGitResult(trimmed), gitDir: null, gitCommonDir: null };
     }
     const detail = errorMessage(error);
     return {
-      isGitRepo: true,
-      isLinkedWorktree: false,
-      clean: false,
-      timedOut: false,
-      cwd: trimmed,
-      branch: null,
-      dirtyFiles: [],
-      untrackedFiles: [],
-      unpushedCommits: [],
-      compareRef: null,
-      stashCount: 0,
-      stashes: [],
-      reasons: [`Unable to inspect workspace directory: ${detail}`],
-      error: detail,
+      gitDir: null,
+      gitCommonDir: null,
+      result: {
+        isGitRepo: true,
+        isLinkedWorktree: false,
+        clean: false,
+        timedOut: false,
+        cwd: trimmed,
+        branch: null,
+        dirtyFiles: [],
+        untrackedFiles: [],
+        unpushedCommits: [],
+        compareRef: null,
+        stashCount: 0,
+        stashes: [],
+        reasons: [`Unable to inspect workspace directory: ${detail}`],
+        error: detail,
+      },
     };
   }
 
@@ -313,6 +461,8 @@ export async function checkGitWorkspaceClean(
   let insideWorkTree = false;
   let isLinkedWorktree = false;
   let topLevel = "";
+  let resolvedGitDir: string | null = null;
+  let resolvedGitCommonDir: string | null = null;
   try {
     const out = await runGit(
       trimmed,
@@ -324,40 +474,43 @@ export async function checkGitWorkspaceClean(
     const gitDir = lines[1]?.trim() ?? "";
     const gitCommonDir = lines[2]?.trim() ?? "";
     topLevel = lines[3]?.trim() ?? "";
-    if (
-      insideWorkTree
-      && gitDir
-      && gitCommonDir
-      && gitCommonDir !== "--git-common-dir"
-    ) {
-      isLinkedWorktree = path.resolve(trimmed, gitDir) !== path.resolve(trimmed, gitCommonDir);
+    if (insideWorkTree && gitDir) {
+      resolvedGitDir = path.resolve(trimmed, gitDir);
+      resolvedGitCommonDir = gitCommonDir && gitCommonDir !== "--git-common-dir"
+        ? path.resolve(trimmed, gitCommonDir)
+        : resolvedGitDir;
+      isLinkedWorktree = resolvedGitDir !== resolvedGitCommonDir;
     }
   } catch (error) {
     if (isNotGitRepoError(error)) {
-      return emptyNonGitResult(trimmed);
+      return { result: emptyNonGitResult(trimmed), gitDir: null, gitCommonDir: null };
     }
     const detail = errorMessage(error);
     const timedOut = isTimeoutError(error);
     return {
-      isGitRepo: true,
-      isLinkedWorktree: false,
-      clean: false,
-      timedOut,
-      cwd: trimmed,
-      branch: null,
-      dirtyFiles: [],
-      untrackedFiles: [],
-      unpushedCommits: [],
-      compareRef: null,
-      stashCount: 0,
-      stashes: [],
-      reasons: [timedOut ? `Git safety probe timed out after ${totalTimeout}ms` : `Git repository check failed: ${detail}`],
-      error: detail,
+      gitDir: null,
+      gitCommonDir: null,
+      result: {
+        isGitRepo: true,
+        isLinkedWorktree: false,
+        clean: false,
+        timedOut,
+        cwd: trimmed,
+        branch: null,
+        dirtyFiles: [],
+        untrackedFiles: [],
+        unpushedCommits: [],
+        compareRef: null,
+        stashCount: 0,
+        stashes: [],
+        reasons: [timedOut ? `Git safety probe timed out after ${totalTimeout}ms` : `Git repository check failed: ${detail}`],
+        error: detail,
+      },
     };
   }
 
   if (!insideWorkTree) {
-    return emptyNonGitResult(trimmed);
+    return { result: emptyNonGitResult(trimmed), gitDir: null, gitCommonDir: null };
   }
 
   // P0-8: Prevent `$HOME/.git` or parent dotfile repositories from poisoning managed/internal workspaces.
@@ -372,7 +525,7 @@ export async function checkGitWorkspaceClean(
         isStrictParentDir(resolvedTop, resolvedTrimmed)
         || isStrictParentDir(resolvedTop, canonicalTrimmed);
       if (topIsHome || (isInternalOrManagedPath(trimmed) && topIsStrictParent)) {
-        return emptyNonGitResult(trimmed);
+        return { result: emptyNonGitResult(trimmed), gitDir: null, gitCommonDir: null };
       }
     }
   }
@@ -534,20 +687,24 @@ export async function checkGitWorkspaceClean(
     const detail = errorMessage(error);
     const timedOut = isTimeoutError(error);
     return {
-      isGitRepo: true,
-      isLinkedWorktree,
-      clean: false,
-      timedOut,
-      cwd: trimmed,
-      branch,
-      dirtyFiles,
-      untrackedFiles,
-      unpushedCommits,
-      compareRef,
-      stashCount,
-      stashes,
-      reasons: [timedOut ? `Git safety probe timed out after ${totalTimeout}ms` : `Git safety check failed: ${detail}`],
-      error: detail,
+      gitDir: resolvedGitDir,
+      gitCommonDir: resolvedGitCommonDir,
+      result: {
+        isGitRepo: true,
+        isLinkedWorktree,
+        clean: false,
+        timedOut,
+        cwd: trimmed,
+        branch,
+        dirtyFiles,
+        untrackedFiles,
+        unpushedCommits,
+        compareRef,
+        stashCount,
+        stashes,
+        reasons: [timedOut ? `Git safety probe timed out after ${totalTimeout}ms` : `Git safety check failed: ${detail}`],
+        error: detail,
+      },
     };
   }
 
@@ -571,20 +728,24 @@ export async function checkGitWorkspaceClean(
   }
 
   return {
-    isGitRepo: true,
-    isLinkedWorktree,
-    clean: reasons.length === 0,
-    timedOut: false,
-    cwd: trimmed,
-    branch,
-    dirtyFiles,
-    untrackedFiles,
-    unpushedCommits,
-    compareRef,
-    stashCount,
-    stashes,
-    reasons,
-    error: null,
+    gitDir: resolvedGitDir,
+    gitCommonDir: resolvedGitCommonDir,
+    result: {
+      isGitRepo: true,
+      isLinkedWorktree,
+      clean: reasons.length === 0,
+      timedOut: false,
+      cwd: trimmed,
+      branch,
+      dirtyFiles,
+      untrackedFiles,
+      unpushedCommits,
+      compareRef,
+      stashCount,
+      stashes,
+      reasons,
+      error: null,
+    },
   };
 }
 

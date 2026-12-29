@@ -530,7 +530,8 @@
     "uncertainHint": "重试会复用已创建的页面，不会新开一个；放弃则关闭这条记录",
     "openSpace": "进入会话",
     "design": "设计",
-    "designMultiple": "设计 · {{count}} 份"
+    "designMultiple": "设计 · {{count}} 份",
+    "expandAllHistory": "展开全部 {{count}} 条"
   },
   "launchUi": {
     "requestFailed": "请求未完成，请重试。",
@@ -1305,7 +1306,8 @@
     "reviewDesign": "审阅并确认设计",
     "viewRevision": "查看并确认修订",
     "syncDev": "同步变更给开发",
-    "developFromDesign": "按设计进入开发"
+    "developFromDesign": "按设计进入开发",
+    "expandAllSubtasks": "展开全部 {{count}} 项"
   },
   "spacePanelUi": {
     "roleDesign": "设计",

@@ -159,11 +159,7 @@ function entryNotes(entry: QuickEntry, resolved: PromptItem | BoardItem | null |
   return notes;
 }
 
-/**
- * The list in pill order: move up or down, take off. Reads the decoupled `PromptStore` via `promptsReadRpc`
- * first (matching migrated entries by preserved UUID) and falls back to `find` for board-sourced callers.
- */
-export function QuickManager({ theme, hostId = "default", compact = false, open, onClose, entries, find, prompts: providedPrompts, busy, error, onMove, onRemove, onEdit, onEditPrompt }: {
+type QuickManagerProps = {
   theme: PluginTheme; hostId?: string; compact?: boolean; open: boolean; onClose: () => void; entries: readonly QuickEntry[];
   /** Legacy board copy lookup: undefined when board is not loaded, null when missing. */
   find?: (entry: QuickEntry) => BoardItem | null | undefined;
@@ -174,7 +170,18 @@ export function QuickManager({ theme, hostId = "default", compact = false, open,
   onEdit?: (entry: QuickEntry, item: BoardItem) => void;
   /** Opens the underlying PromptStore item in the decoupled prompt library editor. */
   onEditPrompt?: (prompt: PromptItem) => void;
-}) {
+};
+
+/**
+ * The list in pill order: move up or down, take off. Reads the decoupled `PromptStore` via `promptsReadRpc`
+ * first (matching migrated entries by preserved UUID) and falls back to `find` for board-sourced callers.
+ */
+export function QuickManager(props: QuickManagerProps) {
+  if (!props.open) return null;
+  return <QuickManagerContent {...props} />;
+}
+
+function QuickManagerContent({ theme, hostId = "default", compact = false, open, onClose, entries, find, prompts: providedPrompts, busy, error, onMove, onRemove, onEdit, onEditPrompt }: QuickManagerProps) {
   const { colors } = theme, shown = entries.filter(entry => !entry.hidden);
   const resolvedHostId = hostId || "default";
   const [notice, setNotice] = useState<string | null>(null);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { useSurfaceVisible } from "./kit";
 import { useForeground } from "./use-foreground";
 
 /**
@@ -43,8 +44,8 @@ export function useReducedMotion(): boolean {
 }
 /** Whether looping motion may run right now; `static` means draw the resting frame only. */
 function useLoopState(active: boolean): "run" | "paused" | "static" {
-  const foreground = useForeground(), reduce = useReducedMotion();
-  return !active || reduce ? "static" : foreground ? "run" : "paused";
+  const foreground = useForeground(), visible = useSurfaceVisible(), reduce = useReducedMotion();
+  return !active || reduce ? "static" : foreground && visible ? "run" : "paused";
 }
 function useNativeLoop(state: "run" | "paused" | "static", duration: number, easing = Easing.linear): Animated.Value {
   const value = useRef(new Animated.Value(0)).current;

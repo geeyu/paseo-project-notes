@@ -3,6 +3,7 @@ import { chmod, mkdir, open, stat } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import {
   BOARD_FILE_LIMIT_BYTES,
@@ -20,7 +21,7 @@ import {
   syncLegacyBoardFiles,
   type LegacyMigrationContext,
 } from "./store/migration";
-import { applyBoardOperation } from "./store/operations";
+import { applyBoardOperation, type ApplyBoardOperationResult } from "./store/operations";
 import {
   BoardTooLarge,
   DB_FILENAME,
@@ -37,6 +38,7 @@ import {
   parseItem,
   paseoHome,
   pluginDataRoot,
+  rebuildFts,
   type BoardEntries,
   type BoardEntry,
   type BoardWriteOptions,
@@ -49,6 +51,7 @@ import { querySearchItems, querySearchScope } from "./store/search";
 import {
   UNIFIED_BUSY_TIMEOUT_MS,
   acquireUnifiedDb,
+  applySqlitePerfPragmas,
   enqueueUnifiedDbWrite,
   isInUnifiedTx,
   releaseUnifiedDb,
@@ -69,7 +72,66 @@ export {
   type StoreOptions,
 };
 
+export interface BoardHeader {
+  revision: number;
+  token: string;
+  approxBytes: number;
+}
+
+export interface BoardOverviewHeader extends BoardHeader {
+  projectId: string;
+}
+
+interface CachedBoardEntry extends BoardEntry {
+  approxBytes: number;
+}
+
 const BUSY_TIMEOUT_MS = UNIFIED_BUSY_TIMEOUT_MS;
+const OPEN_DB_STAT_THROTTLE_MS = 1500;
+const BOARD_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const BOARD_CACHE_MAX_ENTRIES = 2048;
+
+function asciiPrefixUpperBound(prefix: string): string | null {
+  if (!prefix) return null;
+  for (let i = 0; i < prefix.length; i += 1) {
+    const code = prefix.charCodeAt(i);
+    if (code < 0x20 || code >= 0x7f) return null;
+  }
+  const last = prefix.charCodeAt(prefix.length - 1);
+  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
+}
+
+function patchCachedBoardItems(
+  previousItems: readonly BoardItem[],
+  result: ApplyBoardOperationResult,
+): BoardItem[] {
+  let nextItems = previousItems.slice();
+  if (result.opType === "create") {
+    if (result.mutatedItem) nextItems.unshift(result.mutatedItem);
+    return nextItems;
+  }
+  if (result.opType === "purge") {
+    const idx = nextItems.findIndex(item => item.id === result.itemId);
+    if (idx >= 0) nextItems.splice(idx, 1);
+  } else if (result.opType === "emptyTrash") {
+    if (result.purgedIds.length > 0) {
+      const purgedSet = new Set(result.purgedIds);
+      nextItems = nextItems.filter(item => !purgedSet.has(item.id));
+    }
+  } else if (result.mutatedItem) {
+    const idx = nextItems.findIndex(item => item.id === result.itemId);
+    if (idx >= 0) nextItems[idx] = result.mutatedItem;
+    else nextItems.unshift(result.mutatedItem);
+  }
+  if (result.reparentedItems.length > 0) {
+    const reparentedById = new Map(result.reparentedItems.map(item => [item.id, item]));
+    for (let i = 0; i < nextItems.length; i += 1) {
+      const replacement = reparentedById.get(nextItems[i]!.id);
+      if (replacement) nextItems[i] = replacement;
+    }
+  }
+  return nextItems;
+}
 
 /**
  * ACID board storage backed by Node 22 `node:sqlite` (WAL mode) with zero-downtime automatic migration
@@ -77,12 +139,17 @@ const BUSY_TIMEOUT_MS = UNIFIED_BUSY_TIMEOUT_MS;
  */
 export class BoardStore {
   private queues = new Map<string, Promise<unknown>>();
-  /** Parsed board snapshots cached by `projectId` + content `token`. */
-  private cache = new Map<string, BoardEntry>();
+  /** Byte-bounded LRU cache of parsed board snapshots keyed by `projectId` + content `token`. */
+  private cache = new LRUCache<string, CachedBoardEntry>({
+    max: BOARD_CACHE_MAX_ENTRIES,
+    maxSize: BOARD_CACHE_MAX_BYTES,
+    sizeCalculation: entry => Math.max(1024, entry.approxBytes),
+  });
   /** Known project IDs by legacy board file name so skipped legacy files can still be named. */
   private names = new Map<string, string>();
   private db: DatabaseSync | null = null;
   private dbIno: bigint | null = null;
+  private lastStatCheckAt = 0;
   private legacyMigrated = false;
   private readonly options: Required<StoreOptions>;
 
@@ -150,6 +217,7 @@ export class BoardStore {
     const current = this.db;
     this.db = null;
     this.dbIno = null;
+    this.lastStatCheckAt = 0;
     this.legacyMigrated = false;
     if (current) {
       releaseUnifiedDb(current);
@@ -191,12 +259,19 @@ export class BoardStore {
 
   private async openDb(create: boolean, messages: StoreErrorMessages = SINGLE): Promise<DatabaseSync | null> {
     const target = this.dbPath;
+    if (this.db) {
+      const now = Date.now();
+      if (now >= this.lastStatCheckAt && now - this.lastStatCheckAt < OPEN_DB_STAT_THROTTLE_MS) {
+        return this.db;
+      }
+    }
     const info = await stat(target, { bigint: true }).catch(e => (missing(e) ? null : Promise.reject(e)));
     if (this.db) {
       if (!info || info.ino !== this.dbIno) {
         this.close();
         this.cache.clear();
       } else {
+        this.lastStatCheckAt = Date.now();
         return this.db;
       }
     }
@@ -218,21 +293,23 @@ export class BoardStore {
           db!.exec("PRAGMA journal_mode = WAL;");
           db!.exec("PRAGMA synchronous = NORMAL;");
           db!.exec("PRAGMA foreign_keys = ON;");
+          if (!entry.perfPragmasApplied) {
+            applySqlitePerfPragmas(db!);
+            entry.perfPragmasApplied = true;
+          }
           db!.exec(SCHEMA_SQL);
           const versionRow = db!.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
-          if ((versionRow?.user_version ?? 0) < 2) {
+          const prevVersion = versionRow?.user_version ?? 0;
+          if (prevVersion < 3) {
             withUnifiedTx(db!, () => {
-              db!.exec("DELETE FROM items_fts");
-              const existing = db!
-                .prepare("SELECT project_id, item_id, item_json FROM items WHERE deleted_at IS NULL")
-                .all() as Array<{ project_id: string; item_id: string; item_json: string }>;
-              const insertFts = db!.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)");
-              for (const row of existing) {
-                const parsed = JSON.parse(row.item_json) as { title?: string; body?: string };
-                insertFts.run(row.project_id, row.item_id, parsed.title ?? "", parsed.body ?? "");
-              }
-              db!.exec("PRAGMA user_version = 2");
+              db!.exec("DROP INDEX IF EXISTS idx_items_deleted;");
+              db!.exec(
+                "CREATE INDEX IF NOT EXISTS idx_items_deleted_only ON items(deleted_at) WHERE deleted_at IS NOT NULL;",
+              );
+              rebuildFts(db!);
+              db!.exec("PRAGMA user_version = 3");
             });
+            db!.exec("ANALYZE;");
           }
           entry.boardSchemaReady = true;
         }
@@ -247,6 +324,7 @@ export class BoardStore {
       entry.ino = after.ino;
       this.db = db;
       this.dbIno = after.ino;
+      this.lastStatCheckAt = Date.now();
       return db;
     } catch (error) {
       if (db) releaseUnifiedDb(db);
@@ -274,7 +352,7 @@ export class BoardStore {
 
   private loadBoardEntry(
     db: DatabaseSync,
-    row: { project_id: string; revision: number; token: string },
+    row: { project_id: string; revision: number; token: string; approx_bytes?: number },
   ): BoardEntry {
     const hit = this.cache.get(row.project_id);
     if (hit && hit.token === row.token) return hit;
@@ -282,7 +360,12 @@ export class BoardStore {
       .prepare("SELECT item_json FROM items WHERE project_id = ? ORDER BY position ASC")
       .all(row.project_id) as Array<{ item_json: string }>;
     const items = rows.map(r => parseItem(r.item_json));
-    const entry: BoardEntry = { snapshot: { projectId: row.project_id, revision: row.revision, items }, token: row.token };
+    const approxBytes = Math.max(1024, row.approx_bytes ?? items.length * 512);
+    const entry: CachedBoardEntry = {
+      snapshot: { projectId: row.project_id, revision: row.revision, items },
+      token: row.token,
+      approxBytes,
+    };
     this.cache.set(row.project_id, entry);
     this.names.set(this.boardFile(row.project_id), row.project_id);
     return entry;
@@ -319,12 +402,9 @@ export class BoardStore {
     }, db);
   }
 
-  /** Directly looks up one item across all boards via the `items(item_id)` index without scanning every board. */
+  /** Directly looks up one item across all boards via the `items(item_id)` index using WAL snapshot isolation. */
   async getItem(itemId: string): Promise<{ projectId: string; item: BoardItem } | null> {
     if (!itemId || typeof itemId !== "string") return null;
-    if (this.queues.size > 0) {
-      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
-    }
     const query = async (): Promise<{ projectId: string; item: BoardItem } | null> => {
       const db = await this.openDb(false, SINGLE);
       if (!db) return null;
@@ -345,7 +425,7 @@ export class BoardStore {
 
   /**
    * Batch-fetches items by ID across all boards in a single parameterized SQLite query (`WHERE item_id IN (...)`)
-   * without scanning every board.
+   * without blocking on unrelated board write queues.
    */
   async getItemsByIds(
     ids: Iterable<string>,
@@ -353,9 +433,6 @@ export class BoardStore {
   ): Promise<Map<string, { item: BoardItem; projectId: string }>> {
     const uniqueIds = [...new Set(Array.from(ids).map(id => (typeof id === "string" ? id.trim() : "")).filter(Boolean))];
     if (uniqueIds.length === 0) return new Map();
-    if (this.queues.size > 0) {
-      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
-    }
     let db = await this.openDb(false, SINGLE);
     if (!this.legacyMigrated) {
       const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
@@ -383,7 +460,8 @@ export class BoardStore {
   }
 
   /**
-   * Resolves items by UUID prefix (minimum 8 hex characters, strictly `[0-9a-f-]`) using an indexed SQLite LIKE query.
+   * Resolves items by UUID prefix (minimum 8 hex characters, strictly `[0-9a-f-]`) using an indexed
+   * `idx_items_item_id` range scan (`item_id >= ? AND item_id < ?`).
    */
   async findItemsByPrefix(
     prefix: string,
@@ -398,9 +476,6 @@ export class BoardStore {
       typeof opts?.limit === "number" && Number.isFinite(opts.limit)
         ? Math.max(1, Math.min(100, Math.floor(opts.limit)))
         : 10;
-    if (this.queues.size > 0) {
-      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
-    }
     let db = await this.openDb(false, SINGLE);
     if (!this.legacyMigrated) {
       const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
@@ -409,10 +484,19 @@ export class BoardStore {
     }
     if (!db) return [];
     const deletedClause = opts?.includeDeleted ? "" : " AND deleted_at IS NULL";
+    const upperBound = asciiPrefixUpperBound(clean);
     return this.runBusyRetry(() => {
-      const rows = db!
-        .prepare(`SELECT project_id, item_json FROM items WHERE lower(item_id) LIKE ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`)
-        .all(`${clean}%`, limit) as Array<{ project_id: string; item_json: string }>;
+      const rows = upperBound !== null
+        ? (db!
+            .prepare(
+              `SELECT project_id, item_json FROM items WHERE item_id >= ? AND item_id < ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`,
+            )
+            .all(clean, upperBound, limit) as Array<{ project_id: string; item_json: string }>)
+        : (db!
+            .prepare(
+              `SELECT project_id, item_json FROM items WHERE lower(item_id) LIKE ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`,
+            )
+            .all(`${clean}%`, limit) as Array<{ project_id: string; item_json: string }>);
       return rows.map(row => ({ item: parseItem(row.item_json), projectId: row.project_id }));
     }, db);
   }
@@ -439,9 +523,6 @@ export class BoardStore {
     const rootId = typeof itemId === "string" ? itemId.trim() : "";
     const limit = Number.isFinite(maxNodes) ? Math.max(0, Math.floor(maxNodes)) : 500;
     if (!rootId || limit === 0) return [];
-    if (this.queues.size > 0) {
-      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
-    }
     let db = await this.openDb(false, SINGLE);
     if (!this.legacyMigrated) {
       const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
@@ -479,6 +560,124 @@ export class BoardStore {
         frontier = nextFrontier;
       }
       return descendants;
+    }, db);
+  }
+
+  /**
+   * Reads board headers (`revision`, `token`, `approxBytes`) across all boards in one SQL query with zero `item_json` parsing.
+   */
+  async readBoardHeaders(): Promise<Map<string, BoardHeader>> {
+    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
+    if (synced.rootMissing) return new Map();
+    const db = await this.openDb(false, OVERVIEW);
+    if (!db) {
+      this.cache.clear();
+      return new Map();
+    }
+    const rows = await this.runBusyRetry(
+      () =>
+        db
+          .prepare("SELECT project_id, revision, token, approx_bytes FROM boards ORDER BY approx_bytes ASC, project_id ASC")
+          .all() as Array<{ project_id: string; revision: number; token: string; approx_bytes: number }>,
+      db,
+    );
+    const out = new Map<string, BoardHeader>();
+    for (const row of rows) {
+      out.set(row.project_id, {
+        revision: row.revision,
+        token: row.token,
+        approxBytes: row.approx_bytes,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Header-only overview query applying `maxFileBytes` / `maxTotalBytes` budgeting with zero `item_json` parsing.
+   * Used by `DashboardService` Phase 1 to answer `unchanged: true` in <0.2ms and fetch only changed boards in Phase 2.
+   */
+  async readBoardOverviewHeaders(): Promise<{
+    eligible: BoardOverviewHeader[];
+    unavailable: SkippedBoard[];
+  }> {
+    const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
+    if (synced.rootMissing) return { eligible: [], unavailable: [] };
+    const unavailable: SkippedBoard[] = [...synced.unavailable];
+    const db = await this.openDb(false, OVERVIEW);
+    if (!db) {
+      this.cache.clear();
+      return { eligible: [], unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)) };
+    }
+    const pendingWrites = [...this.queues.values()];
+    if (pendingWrites.length > 0) {
+      await Promise.all(pendingWrites.map(p => p.catch(() => {})));
+    }
+    const rows = await this.runBusyRetry(
+      () =>
+        db
+          .prepare("SELECT project_id, revision, token, approx_bytes FROM boards ORDER BY approx_bytes ASC, project_id ASC")
+          .all() as Array<{ project_id: string; revision: number; token: string; approx_bytes: number }>,
+      db,
+    );
+    const presentIds = new Set(rows.map(r => r.project_id));
+    for (const id of [...this.cache.keys()]) {
+      if (!presentIds.has(id)) this.cache.delete(id);
+    }
+    const eligible: BoardOverviewHeader[] = [];
+    let total = 0;
+    for (const row of rows) {
+      const file = this.boardFile(row.project_id);
+      if (row.approx_bytes > this.options.maxFileBytes) {
+        unavailable.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "file" });
+      } else if (total + row.approx_bytes > this.options.maxTotalBytes) {
+        unavailable.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "total" });
+      } else {
+        total += row.approx_bytes;
+        eligible.push({
+          projectId: row.project_id,
+          revision: row.revision,
+          token: row.token,
+          approxBytes: row.approx_bytes,
+        });
+      }
+    }
+    return {
+      eligible: eligible.sort((a, b) => a.projectId.localeCompare(b.projectId)),
+      unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)),
+    };
+  }
+
+  /**
+   * Loads only the requested project boards in a single outer `runBusyRetry`, reusing LRU-cached snapshots when tokens match.
+   */
+  async readBoardEntries(projectIds: readonly string[]): Promise<BoardEntry[]> {
+    const unique = [...new Set(projectIds.filter(Boolean))];
+    if (unique.length === 0) return [];
+    const pending: Promise<unknown>[] = [];
+    for (const projectId of unique) {
+      const q = this.queues.get(projectId);
+      if (q) pending.push(q.catch(() => {}));
+    }
+    if (pending.length > 0) await Promise.all(pending);
+    const db = await this.openDb(false, OVERVIEW);
+    if (!db) return [];
+    return this.runBusyRetry(() => {
+      const entries: BoardEntry[] = [];
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+        const chunk = unique.slice(i, i + CHUNK_SIZE);
+        const placeholders = chunk.map(() => "?").join(", ");
+        const rows = db
+          .prepare(
+            `SELECT project_id, revision, token, approx_bytes FROM boards WHERE project_id IN (${placeholders})`,
+          )
+          .all(...chunk) as Array<{ project_id: string; revision: number; token: string; approx_bytes: number }>;
+        for (const row of rows) {
+          if (row.approx_bytes > this.options.maxFileBytes) continue;
+          entries.push(this.loadBoardEntry(db, row));
+        }
+      }
+      return entries.sort((a, b) => a.snapshot.projectId.localeCompare(b.snapshot.projectId));
     }, db);
   }
 
@@ -522,43 +721,37 @@ export class BoardStore {
       return { entries: [], unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)) };
     }
 
-    const rows = await this.runBusyRetry(
-      () =>
-        db
-          .prepare("SELECT project_id, revision, token, approx_bytes FROM boards ORDER BY approx_bytes ASC, project_id ASC")
-          .all() as Array<{ project_id: string; revision: number; token: string; approx_bytes: number }>,
-      db,
-    );
-    const presentIds = new Set(rows.map(r => r.project_id));
-    for (const id of this.cache.keys()) if (!presentIds.has(id)) this.cache.delete(id);
-
-    const entries: BoardEntry[] = [];
-    let total = 0;
-    for (const row of rows) {
-      const file = this.boardFile(row.project_id);
-      if (row.approx_bytes > this.options.maxFileBytes) {
-        unavailable.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "file" });
-      } else if (total + row.approx_bytes > this.options.maxTotalBytes) {
-        unavailable.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "total" });
-      } else {
-        total += row.approx_bytes;
-        if (this.queues.has(row.project_id)) {
-          await this.queues.get(row.project_id)?.catch(() => {});
-          const freshEntry = await this.runBusyRetry(() => {
-            const fresh = db
-              .prepare("SELECT project_id, revision, token, approx_bytes FROM boards WHERE project_id = ?")
-              .get(row.project_id) as
-              | { project_id: string; revision: number; token: string; approx_bytes: number }
-              | undefined;
-            return fresh ? this.loadBoardEntry(db, fresh) : null;
-          }, db);
-          if (freshEntry) entries.push(freshEntry);
-        } else {
-          entries.push(await this.runBusyRetry(() => this.loadBoardEntry(db, row), db));
-        }
-      }
+    const pendingWrites = [...this.queues.values()];
+    if (pendingWrites.length > 0) {
+      await Promise.all(pendingWrites.map(p => p.catch(() => {})));
     }
 
+    const { entries, dbUnavailable } = await this.runBusyRetry(() => {
+      const rows = db
+        .prepare("SELECT project_id, revision, token, approx_bytes FROM boards ORDER BY approx_bytes ASC, project_id ASC")
+        .all() as Array<{ project_id: string; revision: number; token: string; approx_bytes: number }>;
+      const presentIds = new Set(rows.map(r => r.project_id));
+      for (const id of [...this.cache.keys()]) {
+        if (!presentIds.has(id)) this.cache.delete(id);
+      }
+      const loaded: BoardEntry[] = [];
+      const skipped: SkippedBoard[] = [];
+      let total = 0;
+      for (const row of rows) {
+        const file = this.boardFile(row.project_id);
+        if (row.approx_bytes > this.options.maxFileBytes) {
+          skipped.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "file" });
+        } else if (total + row.approx_bytes > this.options.maxTotalBytes) {
+          skipped.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "total" });
+        } else {
+          total += row.approx_bytes;
+          loaded.push(this.loadBoardEntry(db, row));
+        }
+      }
+      return { entries: loaded, dbUnavailable: skipped };
+    }, db);
+
+    unavailable.push(...dbUnavailable);
     return {
       entries: entries.sort((a, b) => a.snapshot.projectId.localeCompare(b.snapshot.projectId)),
       unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)),
@@ -568,7 +761,7 @@ export class BoardStore {
   async write(
     raw: WriteBoardInput,
     options?: BoardWriteOptions,
-  ): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
+  ): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean; item?: BoardItem | null }> {
     const input = writeBoardInputSchema.parse(raw);
     const next = enqueueUnifiedDbWrite(this.dbPath, () => this.apply(input, options));
     this.queues.set(input.projectId, next);
@@ -582,7 +775,7 @@ export class BoardStore {
   private async apply(
     input: WriteBoardInput,
     options?: BoardWriteOptions,
-  ): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
+  ): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean; item?: BoardItem | null }> {
     await ensureLegacyProjectImported(this.migrationContext(), input.projectId, SINGLE);
     const db = (await this.openDb(true, SINGLE))!;
     const hash = createHash("sha256").update(JSON.stringify(input.operation)).digest("hex");
@@ -605,9 +798,68 @@ export class BoardStore {
     for (const otherProjectId of result.touchedOtherProjects) {
       this.cache.delete(otherProjectId);
     }
-    this.cache.set(input.projectId, { snapshot: result.board, token: result.token });
     this.names.set(this.boardFile(input.projectId), input.projectId);
-    return { board: result.board, itemId: result.itemId, replayed: result.replayed };
+
+    const cached = this.cache.get(input.projectId);
+    let fullSnapshot: BoardSnapshot | null = null;
+    if (result.replayed) {
+      if (cached && cached.token === result.token) {
+        fullSnapshot = cached.snapshot;
+      }
+    } else if (result.previousToken === null) {
+      const items = result.mutatedItem ? [result.mutatedItem] : [];
+      fullSnapshot = { projectId: input.projectId, revision: result.revision, items };
+      this.cache.set(input.projectId, {
+        snapshot: fullSnapshot,
+        token: result.token,
+        approxBytes: Math.max(1024, result.approxBytes),
+      });
+    } else if (cached && cached.token === result.previousToken) {
+      const nextItems = patchCachedBoardItems(cached.snapshot.items, result);
+      fullSnapshot = { projectId: input.projectId, revision: result.revision, items: nextItems };
+      this.cache.set(input.projectId, {
+        snapshot: fullSnapshot,
+        token: result.token,
+        approxBytes: Math.max(1024, result.approxBytes),
+      });
+    } else {
+      this.cache.delete(input.projectId);
+    }
+
+    if (options?.compact) {
+      const compactBoard: BoardSnapshot = {
+        projectId: input.projectId,
+        revision: result.revision,
+        items: result.mutatedItem ? [result.mutatedItem] : [],
+      };
+      return {
+        board: compactBoard,
+        itemId: result.itemId,
+        replayed: result.replayed,
+        item: result.mutatedItem,
+      };
+    }
+
+    if (!fullSnapshot) {
+      const loaded = await this.runBusyRetry(
+        () =>
+          this.loadBoardEntry(db, {
+            project_id: input.projectId,
+            revision: result.revision,
+            token: result.token,
+            approx_bytes: result.approxBytes,
+          }),
+        db,
+      );
+      fullSnapshot = loaded.snapshot;
+    }
+
+    return {
+      board: fullSnapshot,
+      itemId: result.itemId,
+      replayed: result.replayed,
+      item: result.mutatedItem,
+    };
   }
 
   /**
@@ -625,10 +877,6 @@ export class BoardStore {
     const synced = await syncLegacyBoardFiles(this.migrationContext(), OVERVIEW);
     if (synced.rootMissing) return { eligibleProjectIds: [], unavailableCount: 0, hasNonInboxCandidates: false };
     const unavailableCount = synced.unavailable.length;
-
-    if (this.queues.size > 0) {
-      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
-    }
 
     const db = await this.openDb(false, OVERVIEW);
     if (!db) return { eligibleProjectIds: [], unavailableCount, hasNonInboxCandidates: false };

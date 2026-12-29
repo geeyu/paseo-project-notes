@@ -300,6 +300,7 @@ export class TaskLifecycle {
       : new Set<string>();
     const preserveWorkspaces = new Set<string>();
     const mutatedWorkspaces = new Set<string>();
+    const archivedLaunchIds = new Set<string>();
     for (const record of taskRecords) {
       if (!isLifecycleManagedLaunch(record)) continue;
       if (archiving) {
@@ -320,11 +321,13 @@ export class TaskLifecycle {
         if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
           await this.archivePage(record, paseo);
           await this.launches.markArchived(record.launchId, true);
+          archivedLaunchIds.add(record.launchId);
           if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
         } else {
           const archivedOk = await this.archive(record, paseo, allRecords);
           if (archivedOk) {
             await this.launches.markArchived(record.launchId, true);
+            archivedLaunchIds.add(record.launchId);
             if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
           }
         }
@@ -352,7 +355,11 @@ export class TaskLifecycle {
         ? taskEntries.filter(entry => !preserveWorkspaces.has(entry.workspaceId))
         : taskEntries;
       if (filteredEntries.length > 0) {
-        await this.reconcileSpace(itemId, paseo, true, undefined, config, filteredEntries, allRecords, linkIndex, loadedItems);
+        const archivedAtIso = new Date().toISOString();
+        const updatedRecords = archivedLaunchIds.size > 0
+          ? allRecords.map(record => (archivedLaunchIds.has(record.launchId) ? { ...record, archivedAt: archivedAtIso } : record))
+          : allRecords;
+        await this.reconcileSpace(itemId, paseo, true, undefined, config, filteredEntries, updatedRecords, linkIndex, loadedItems);
       }
     }
   }
@@ -402,12 +409,14 @@ export class TaskLifecycle {
     const linkIndex = linkIndexIn !== undefined
       ? linkIndexIn
       : (this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null);
+    const hasIndexedItemLookup =
+      typeof this.deps.boards?.getItemsByIds === "function" || typeof this.deps.boards?.getItem === "function";
     for (const entry of activeEntries) {
       await enqueueWorkspaceOp(entry.workspaceId || entry.key, async () => {
         // Re-read the latest Space entry inside the per-workspace lock so a concurrent reopen or project switch cannot interleave with archive.
         const latestEntry = (await this.deps.spaces!.read()).entries[entry.key];
         if (!latestEntry || latestEntry.state !== "active" || latestEntry.workspaceId !== entry.workspaceId) return;
-        const latestRecords = (await this.launches.records().catch(() => ({ records: allRecords }))).records;
+        const latestRecords = allRecords;
         const latestLinkIndex = this.deps.links
           ? await this.deps.links.snapshotIndex().catch(() => linkIndex)
           : linkIndex;
@@ -415,7 +424,7 @@ export class TaskLifecycle {
           ...latestRecords.filter(record => record.workspaceId === latestEntry.workspaceId && record.itemId).map(record => record.itemId!),
           ...(latestLinkIndex?.tasksBySpace.get(latestEntry.workspaceId) ?? []),
         ]);
-        if (!boardsIn && linked.size > 0) {
+        if (!boardsIn && linked.size > 0 && hasIndexedItemLookup) {
           const refreshedLinked = await this.loadItemsByIds(linked);
           const hasActiveLinked = [...linked].some(id => {
             const item = refreshedLinked.get(id) ?? loadedItems.get(id);
@@ -423,20 +432,24 @@ export class TaskLifecycle {
           });
           if (hasActiveLinked) return;
         }
-        let boards: readonly BoardSnapshot[];
+        const needsPoolOrRepoScan =
+          config.space.mode === "per-pool"
+          || (config.space.mode === "per-repo" && Boolean(latestEntry.projectId));
         if (boardsIn) {
-          boards = boardsIn;
-        } else {
+          const active = countActiveTasksForSpace(latestEntry, boardsIn, config.space.mode, linked);
+          if (active > 0) return;
+        } else if (needsPoolOrRepoScan || !hasIndexedItemLookup) {
           if (!this.deps.boards?.readAll) return; // Fail-closed: cannot verify zero active tasks without board snapshot.
+          let boards: readonly BoardSnapshot[];
           try {
             boards = await this.deps.boards.readAll();
           } catch {
             // Fail-closed: never archive a potentially live Space when reading boards fails.
             return;
           }
+          const active = countActiveTasksForSpace(latestEntry, boards, config.space.mode, linked);
+          if (active > 0) return;
         }
-        const active = countActiveTasksForSpace(latestEntry, boards, config.space.mode, linked);
-        if (active > 0) return;
         // Never auto-archive a shared Space while an externally orchestrated (`dispatch-*` or labeled
         // `paseo.managed-by=paseo-bot` / `paseo.wake.owner=trigger-bus`) run is still unarchived inside it.
         const unarchivedWorkspaceRecords = latestRecords.filter(

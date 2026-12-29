@@ -6,6 +6,8 @@ import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { clearCachedChunkTexts } from "./client/chunk-runtime";
 import { resetPromptCache } from "./client/composer-cache";
 import { getClientChunk } from "./shared/ui-chunk";
+import { COCKPIT_CHUNK } from "./shared/generated/cockpit-chunk-manifest";
+import { DIALOGS_CHUNK } from "./shared/generated/dialogs-chunk-manifest";
 import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
@@ -14,15 +16,14 @@ import { contributeNativeHooks } from "./client/paseo-native-hooks";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
-import { ChatNoteFooter, disposeDialogQueryClient } from "./client/chat-footer";
-import { ProjectTreeSidebarView } from "./client/sidebar-view";
+import { ChatNoteFooterBase, disposeDialogQueryClient, type ChatFooterDialogs } from "./client/chat-footer-base";
 import {
   closeDesignDialog,
   hasSpaceDialogHost,
   openDesignDialog as openBootDesignDialog,
   openLatestDesignDialog as openBootLatestDesignDialog,
   openTaskDialog as openBootTaskDialog,
-} from "./client/design-popover";
+} from "./client/design-popover-bus";
 import { disposeDesignCanvasViewSlots } from "./client/design-canvas-view";
 import { disposeCanvasChunkCache } from "./client/canvas/load-canvas-chunk";
 import { createQuickStore } from "./client/quick-store";
@@ -83,6 +84,8 @@ function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSid
 export default function contribute(client: PluginClientContext) {
   const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
+  const lazyCockpit = lazySurfaces(client, { rpc: getClientChunk, manifest: COCKPIT_CHUNK, label: () => t("boot.name"), text: i18n });
+  const lazyDialogs = lazySurfaces(client, { rpc: getClientChunk, manifest: DIALOGS_CHUNK, label: () => t("boot.name"), text: i18n, fallback: () => null });
   const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });
   const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
     text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
@@ -143,7 +146,13 @@ export default function contribute(client: PluginClientContext) {
       onPromptCountChange,
     });
   });
-  const NotesWorkspacePanel = withServices(lazy("project-notes"));
+  const NotesWorkspacePanel = withServices(lazyCockpit("project-notes"));
+  const ProjectTreeSidebar = lazyCockpit("project-tree");
+  const footerDialogs: ChatFooterDialogs = {
+    DesignDialog: lazyDialogs("DesignDialog"),
+    TaskDialog: lazyDialogs("TaskDialog"),
+    BindPicker: lazyDialogs("BindPicker"),
+  };
 
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
@@ -166,13 +175,13 @@ export default function contribute(client: PluginClientContext) {
       id: "project-tree",
       title: t("boot.sidebarTreeTitle"),
       description: t("boot.sidebarTreeDescription"),
-      Component: props => <ProjectTreeSidebarView {...props} client={client} directory={services.directory} services={services} />,
+      Component: props => <ProjectTreeSidebar {...props} client={client} directory={services.directory} services={services} />,
     })));
   }
 
   own(client.addChatFooterItem({
     id: "note",
-    Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} services={services} />,
+    Component: props => <ChatNoteFooterBase {...props} client={client} directory={services.directory} services={services} dialogs={footerDialogs} />,
   }));
 
   // Right-split Current Space panel.
@@ -216,6 +225,8 @@ export default function contribute(client: PluginClientContext) {
       stopNativeHooks,
       ...removers.reverse(),
       () => (lazy as { dispose?: () => void }).dispose?.(),
+      () => (lazyCockpit as { dispose?: () => void }).dispose?.(),
+      () => (lazyDialogs as { dispose?: () => void }).dispose?.(),
       () => (lazyPrompt as { dispose?: () => void }).dispose?.(),
       () => quickChunk.dispose?.(),
       () => closeDesignDialog?.(),

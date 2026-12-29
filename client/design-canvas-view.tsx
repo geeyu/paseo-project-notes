@@ -60,18 +60,48 @@ interface DesignChunkSlot {
   textHash: string | null;
 }
 
-const slots: Record<DesignChunkVariant, DesignChunkSlot> = {
-  desktop: { loaded: null, pending: null, textHash: null },
-  mobile: { loaded: null, pending: null, textHash: null },
-};
+interface DesignCanvasSlotsRegistry {
+  version: number;
+  generation: number;
+  slots: Record<DesignChunkVariant, DesignChunkSlot>;
+  prefetch?: (compact: boolean | undefined, callRpc: CallRpc) => void;
+}
 
-let slotGeneration = 0;
+// Shared globally across resident stub, ui-chunk, and dialogs-chunk so opening a design from
+// ChatFooter and then from NotesSurface (or vice versa) never re-evaluates the 260-390 KB chunk twice.
+const SLOTS_KEY = "__paseoDesignCanvasSlotsV1";
+const SLOTS_VERSION = 1;
+
+function getSlotsRegistry(): DesignCanvasSlotsRegistry {
+  const host = globalThis as unknown as Record<string, DesignCanvasSlotsRegistry | undefined>;
+  const existing = host[SLOTS_KEY];
+  if (existing && existing.version === SLOTS_VERSION && existing.slots?.desktop && existing.slots?.mobile) {
+    return existing;
+  }
+  const created: DesignCanvasSlotsRegistry = {
+    version: SLOTS_VERSION,
+    generation: 0,
+    slots: {
+      desktop: { loaded: null, pending: null, textHash: null },
+      mobile: { loaded: null, pending: null, textHash: null },
+    },
+  };
+  host[SLOTS_KEY] = created;
+  return created;
+}
+
+function getLoadedView(variant: DesignChunkVariant): DesignViewComponent | null {
+  const slot = getSlotsRegistry().slots[variant];
+  const manifest = manifestFor(variant);
+  return slot.loaded && slot.textHash === manifest.hash ? slot.loaded : null;
+}
 
 /** Clears cached desktop/mobile design-view chunk components and pending promises (called on plugin unload). */
 export function disposeDesignCanvasViewSlots(): void {
-  slotGeneration += 1;
+  const registry = getSlotsRegistry();
+  registry.generation += 1;
   for (const variant of ["desktop", "mobile"] as const) {
-    const slot = slots[variant];
+    const slot = registry.slots[variant];
     if (slot.textHash) deleteCachedChunkText(slot.textHash);
     slot.loaded = null;
     slot.pending = null;
@@ -84,24 +114,25 @@ function mismatch(manifest: ClientChunkManifest): Error {
 }
 
 function loadDesignView(variant: DesignChunkVariant, callRpc: CallRpc): Promise<DesignViewComponent> {
-  const slot = slots[variant];
-  if (slot.loaded) return Promise.resolve(slot.loaded);
-  if (slot.pending) return slot.pending;
+  const registry = getSlotsRegistry();
+  const slot = registry.slots[variant];
   const manifest = manifestFor(variant);
+  if (slot.loaded && slot.textHash === manifest.hash) return Promise.resolve(slot.loaded);
+  if (slot.pending) return slot.pending;
   const fail = () => mismatch(manifest);
-  const generation = slotGeneration;
+  const generation = registry.generation;
   slot.pending = fetchChunkText(callRpc, getClientChunk, manifest, fail)
     .then((fetched) => {
-      if (generation === slotGeneration) slot.textHash = fetched.hash;
+      if (generation === registry.generation) slot.textHash = fetched.hash;
       const chunk = evalChunkFactory(fetched.code, manifest, fail, (name) => `Design chunk dependency unavailable: ${name}`);
       const surfaces = chunk.createSurfaces(undefined, { text: currentTextSource() }) as { DesignCanvasView?: unknown } | null | undefined;
       if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw fail();
       const loadedView = surfaces.DesignCanvasView as DesignViewComponent;
-      if (generation === slotGeneration) slot.loaded = loadedView;
+      if (generation === registry.generation) slot.loaded = loadedView;
       return loadedView;
     })
     .catch((error) => {
-      if (generation === slotGeneration) {
+      if (generation === registry.generation) {
         if (slot.textHash) deleteCachedChunkText(slot.textHash);
         slot.textHash = null;
         slot.pending = null;
@@ -111,18 +142,33 @@ function loadDesignView(variant: DesignChunkVariant, callRpc: CallRpc): Promise<
   return slot.pending;
 }
 
+/** Warms the desktop or mobile design-canvas chunk in parallel with dialog metadata fetching. */
+export function prefetchDesignCanvasView(compact: boolean | undefined, callRpc: CallRpc): void {
+  const variant = designChunkVariant(compact);
+  const registry = getSlotsRegistry();
+  const slot = registry.slots[variant];
+  const manifest = manifestFor(variant);
+  if ((slot.loaded && slot.textHash === manifest.hash) || slot.pending) return;
+  void loadDesignView(variant, callRpc).catch(() => undefined);
+}
+
+/** Registers the shared prefetch hook on the global slot registry so DesignDialog can warm the canvas chunk. */
+export function registerDesignCanvasPrefetch(): void {
+  getSlotsRegistry().prefetch = prefetchDesignCanvasView;
+}
+
 function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc }) {
   const { chunkRpc, ...viewProps } = props;
   const variant = designChunkVariant(props.compact);
   const manifest = manifestFor(variant);
   const [state, setState] = useState<{ variant: DesignChunkVariant; Component?: DesignViewComponent; error?: string }>(() => ({
     variant,
-    Component: slots[variant].loaded ?? undefined,
+    Component: getLoadedView(variant) ?? undefined,
   }));
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const cached = slots[variant].loaded;
+    const cached = getLoadedView(variant);
     if (cached) {
       setState(prev => (prev.variant === variant && prev.Component === cached ? prev : { variant, Component: cached }));
       return;
@@ -136,7 +182,7 @@ function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc
     return () => { live = false; };
   }, [attempt, chunkRpc, variant]);
 
-  const activeComponent = state.variant === variant ? state.Component : slots[variant].loaded ?? undefined;
+  const activeComponent = state.variant === variant ? state.Component : getLoadedView(variant) ?? undefined;
   if (activeComponent) return createElement(activeComponent, viewProps);
   const activeError = state.variant === variant ? state.error : undefined;
   const colors = props.theme.colors;

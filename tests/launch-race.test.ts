@@ -20,21 +20,16 @@ vi.mock("node:fs/promises", async importOriginal => {
       if (String(args[0]) === io.file) io.observed?.();
       return result;
     },
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const handle = await actual.open(...args);
-      if (String(args[0]) === io.root) {
-        const sync = handle.sync.bind(handle);
-        handle.sync = async () => {
-          const record = JSON.parse(await actual.readFile(io.file, "utf8"));
-          // The real rename has completed, but the final directory fsync is still pending.
-          if (!io.blocked && record.stage === io.stage) {
-            io.blocked = true; io.entered?.(); await io.release;
-            if (io.failSync) throw new Error("模拟目录同步失败");
-          }
-          await sync();
-        };
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      await actual.rename(...args);
+      if (String(args[1]) === io.file) {
+        const record = JSON.parse(await actual.readFile(io.file, "utf8"));
+        // The real rename has completed on disk, while the journal commit is still in flight.
+        if (!io.blocked && record.stage === io.stage) {
+          io.blocked = true; io.entered?.(); await io.release;
+          if (io.failSync) throw new Error("模拟目录同步失败");
+        }
       }
-      return handle;
     },
   };
 });

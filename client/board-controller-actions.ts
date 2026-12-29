@@ -65,7 +65,7 @@ export interface UseBoardControllerActionsInput {
   starting: { current: Set<string> };
   t: Translate;
   toast: ToastLike;
-  perform: (projectId: string, operation: WriteBoardInput["operation"], key?: string | null) => Promise<{ board: BoardSnapshot; itemId?: string } | null>;
+  perform: (projectId: string, operation: WriteBoardInput["operation"], key?: string | null) => Promise<{ board: BoardSnapshot; itemId?: string; item?: BoardItem | null } | null>;
   copy: (value: string) => Promise<void>;
   paseo: unknown;
   orchestrate: OrchestrateFn;
@@ -416,10 +416,10 @@ export function useBoardControllerActions(input: UseBoardControllerActionsInput)
     switchView("spaces");
   };
 
-  const openInboxSpace = (entry: SpaceInboxEntry) => {
+  const openInboxSpace = useCallback((entry: SpaceInboxEntry) => {
     if (entry.agentId && openAgent) { openAgent(entry.agentId); return; }
     openWorkspace(entry.workspaceId);
-  };
+  }, [openAgent, openWorkspace]);
 
   const instantStartSpace = async () => {
     if (startingSpace) return;
@@ -488,7 +488,7 @@ export function useBoardControllerActions(input: UseBoardControllerActionsInput)
       : { status: "doing" };
     const result = await perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: patch }, itemKey(item));
     if (!result || !mounted.current) return;
-    const updated = result.board.items.find(entry => entry.id === item.id) ?? { ...item, ...patch };
+    const updated = result.item ?? result.board.items.find(entry => entry.id === item.id) ?? { ...item, ...patch };
     void startNote(updated);
   };
 

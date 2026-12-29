@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import path from "node:path";
-import { promisify } from "node:util";
 import { designRef, parseDesignRef } from "../../shared/links";
 import type { BoardItem } from "../../shared/schema";
 import { AGENT_META_KEYS, WORKSPACE_META_KEYS } from "../../shared/space-checklist-schema";
@@ -35,31 +33,37 @@ import {
   type TurnExcerpt,
   type WorkspaceProbe,
 } from "./types";
-import { detectFirstTurnBaselineAhead, probeGitVerificationSignals } from "./verification";
+import {
+  detectFirstTurnBaselineAhead,
+  parseGitStatusPorcelainV2,
+  probeGitVerificationSignals,
+  runGitLimited,
+  type PrecomputedGitStatusEntry,
+} from "./verification";
 
-const execFileAsync = promisify(execFile);
+/** Attaches parsed status entries to `GitProbe` objects produced by `defaultProbeGit` so `probeGitVerificationSignals` skips redundant `git status`. */
+const gitStatusEntriesByProbe = new WeakMap<GitProbe, PrecomputedGitStatusEntry[]>();
 
-/** Runs lightweight git status + HEAD probes (plus recent commits when working tree is clean); returns null outside a git repo. */
+/** Runs a single consolidated `git status --porcelain=v2 --branch -unormal` probe (plus recent commits when clean); returns null outside a git repo. */
 export async function defaultProbeGit(cwd: string): Promise<GitProbe | null> {
   if (!cwd || cwd.startsWith("pn:")) return null;
   try {
-    const opts = { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 512 * 1024 };
-    const [headRes, branchRes, statusRes] = await Promise.all([
-      execFileAsync("git", ["rev-parse", "--short=12", "HEAD"], opts).catch(() => null),
-      execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], opts).catch(() => null),
-      execFileAsync("git", ["status", "--porcelain"], opts).catch(() => null),
-    ]);
-    if (!headRes && !statusRes) return null;
-    const headCommit = headRes?.stdout?.trim() || null;
-    const branch = branchRes?.stdout?.trim() || null;
-    const lines = (statusRes?.stdout ?? "").split("\n").map(l => l.trimEnd()).filter(Boolean);
-    const changedPaths = lines
-      .map(line => line.slice(3).trim())
-      .filter(Boolean)
-      .slice(0, 30);
+    const opts = {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 512 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+    };
+    const statusRes = await runGitLimited(
+      ["-c", "core.quotepath=false", "-c", "color.ui=false", "status", "--porcelain=v2", "--branch", "-unormal"],
+      opts,
+    ).catch(() => null);
+    if (!statusRes) return null;
+    const parsed = parseGitStatusPorcelainV2(statusRes.stdout ?? "");
+    const changedPaths = parsed.entries.map(entry => entry.path).filter(Boolean).slice(0, 30);
     let recentCommits: string[] | undefined;
-    if (lines.length === 0) {
-      const logRes = await execFileAsync("git", ["log", "-n", "3", "--stat", "--oneline"], opts).catch(() => null);
+    if (parsed.entries.length === 0) {
+      const logRes = await runGitLimited(["log", "-n", "3", "--stat", "--oneline"], opts).catch(() => null);
       const logLines = (logRes?.stdout ?? "")
         .split("\n")
         .map(line => line.trim())
@@ -67,14 +71,16 @@ export async function defaultProbeGit(cwd: string): Promise<GitProbe | null> {
         .slice(0, 24);
       if (logLines.length > 0) recentCommits = logLines;
     }
-    return {
-      branch,
-      headCommit,
-      changedFiles: lines.length,
+    const probe: GitProbe = {
+      branch: parsed.branch,
+      headCommit: parsed.headCommit,
+      changedFiles: parsed.entries.length,
       changedPaths,
       ...(recentCommits ? { recentCommits } : {}),
       repoName: path.basename(cwd) || null,
     };
+    gitStatusEntriesByProbe.set(probe, parsed.entries);
+    return probe;
   } catch {
     return null;
   }
@@ -424,7 +430,7 @@ export class EvidenceCollector {
       const earliestTaskCreatedAt = linkedTasks.length > 0
         ? [...linkedTasks].map(t => t.createdAt).sort()[0] ?? null
         : null;
-      const firstTurn = await detectFirstTurnBaselineAhead(cwd, earliestTaskCreatedAt).catch(() => ({ ahead: false, baseRef: null }));
+      const firstTurn = await detectFirstTurnBaselineAhead(cwd, earliestTaskCreatedAt, git.branch).catch(() => ({ ahead: false, baseRef: null }));
       if (firstTurn.ahead) {
         commitChanged = true;
         effectivePrevHead = firstTurn.baseRef;
@@ -494,8 +500,13 @@ export class EvidenceCollector {
     }
     if (lastExecFailed) lastToolCallFailed = true;
 
+    const precomputedStatus = git ? gitStatusEntriesByProbe.get(git) : undefined;
     const gitSignals = cwd
-      ? await probeGitVerificationSignals(cwd, { commitChanged, prevHead: effectivePrevHead }).catch(() => ({ deletedTestFiles: [], addedTestSkips: [] }))
+      ? await probeGitVerificationSignals(cwd, {
+          commitChanged,
+          prevHead: effectivePrevHead,
+          ...(precomputedStatus !== undefined ? { precomputedStatus } : {}),
+        }).catch(() => ({ deletedTestFiles: [], addedTestSkips: [] }))
       : { deletedTestFiles: [], addedTestSkips: [] };
     const rawExpects = agentLabels?.[LABEL_EXPECTS_CODE_CHANGE];
     const expectsCodeChangeLabel = rawExpects === "true" ? true : rawExpects === "false" ? false : null;

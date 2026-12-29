@@ -2,21 +2,24 @@ import path from "node:path";
 import pLimit from "p-limit";
 import { t } from "../shared/text";
 import { effectiveDesignArchetype, type DesignArchetype } from "../shared/canvas/design";
-import { designRef } from "../shared/links";
+import { designRef, parseDesignRef } from "../shared/links";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
 import type { BoardSnapshot } from "../shared/schema";
 import type { LaunchRecord } from "../shared/launch";
 import {
   designLibraryRoot,
   listDesigns,
+  listDesignsForKeys,
   needsDevSyncFor,
   readDesignFolders,
   readDesignMeta,
   REPORT_LIBRARY_KEY,
+  type DesignLibraryEntry,
   type DesignStateSnapshot,
 } from "./design-library";
 import { readDesignManifestCached, readDesignStateWithComments } from "./design-library/meta";
-import { resolveTaskDevAgentIds } from "./dev-agents";
+import { listCachedDesignRootKeysForRoot } from "./design-library/paths";
+import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "./dev-agents";
 import { LinkStore } from "./links";
 
 export interface DesignLibraryViewDeps {
@@ -34,8 +37,21 @@ export interface DesignLibraryViewDeps {
   extraAgentIdForWorkspace?: (workspaceId: string) => string | null | undefined;
 }
 
+export interface DesignLibraryViewOptions {
+  /** When false, omits full comment arrays (`comments: []`) while keeping accurate `commentCount` and `openCommentCount`. */
+  includeComments?: boolean;
+  /** Optional task/item id pushdown filter: scans and builds only matching designs. */
+  itemId?: string;
+  /** When true (and `workspaceDesignKey` or `workspaceId` is present), scans and builds only Space-matching designs. */
+  onlyWorkspace?: boolean;
+  /** Optional Paseo workspace id paired with `onlyWorkspace: true` for link-backed Space pushdown. */
+  workspaceId?: string;
+}
+
+export type DesignLibraryListEntry = DesignLibraryEntryView & { openCommentCount?: number };
+
 export interface DesignLibraryView {
-  designs: DesignLibraryEntryView[];
+  designs: DesignLibraryListEntry[];
   folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }>;
   attachedReports: AttachedReportSummary[];
   workspaceDesignKey?: string | null;
@@ -46,18 +62,78 @@ export async function buildDesignLibraryView(
   deps: DesignLibraryViewDeps,
   filter?: "all" | "designs" | "reports",
   workspaceDesignKey?: string | null,
+  options?: DesignLibraryViewOptions,
 ): Promise<DesignLibraryView> {
+  const includeComments = options?.includeComments !== false;
+  const targetItemId = options?.itemId?.trim() || undefined;
+  const targetWorkspaceId = options?.workspaceId?.trim() || undefined;
+  const onlyWorkspace = options?.onlyWorkspace === true && (Boolean(workspaceDesignKey) || Boolean(targetWorkspaceId));
+  const pushdownActive = Boolean(targetItemId) || onlyWorkspace;
+
   const metaLimit = pLimit(4);
   const linkStore = deps.links ?? new LinkStore();
-  const [entries, boards, folderMeta, designMetas, pools, linkIndex, launchRecords] = await Promise.all([
-    metaLimit(() => listDesigns()),
+  const root = designLibraryRoot();
+
+  const [boards, folderMeta, designMetas, pools, linkIndex, launchRecords, existingRootKeys] = await Promise.all([
     metaLimit(() => deps.readBoards().catch(() => [])),
     metaLimit(() => readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))),
     metaLimit(() => readDesignMeta().catch(() => ({} as Record<string, { poolId?: string | null; noteId?: string | null; archived?: boolean; updatedAt?: string }>))),
     metaLimit(() => (deps.readPools ? deps.readPools().catch(() => []) : Promise.resolve([]))),
     metaLimit(() => linkStore.snapshotIndex().catch(() => null)),
     metaLimit(() => deps.readLaunchRecords().then(result => result.records).catch(() => [])),
+    metaLimit(() => (pushdownActive ? listCachedDesignRootKeysForRoot(root).catch(() => null) : Promise.resolve(null))),
   ]);
+
+  let entries: DesignLibraryEntry[];
+  if (pushdownActive) {
+    const candidateKeys = new Set<string>();
+    const candidateTaskIds = new Set<string>();
+    if (targetItemId) {
+      candidateTaskIds.add(targetItemId);
+      candidateKeys.add(targetItemId);
+    }
+    if (onlyWorkspace) {
+      if (workspaceDesignKey) candidateKeys.add(workspaceDesignKey);
+      if (targetWorkspaceId) {
+        for (const ref of linkIndex?.designsBySpace.get(targetWorkspaceId) ?? []) {
+          const parsed = parseDesignRef(ref);
+          if (parsed) candidateKeys.add(parsed.key);
+        }
+        for (const tid of linkIndex?.tasksBySpace.get(targetWorkspaceId) ?? []) {
+          candidateTaskIds.add(tid);
+        }
+        for (const rec of launchRecords) {
+          if (rec.workspaceId === targetWorkspaceId && rec.itemId && !rec.archivedAt) {
+            candidateTaskIds.add(rec.itemId);
+          }
+        }
+      }
+    }
+    for (const tid of candidateTaskIds) {
+      candidateKeys.add(`note-${tid}`);
+      for (const linked of linkIndex?.designsByTask.get(tid) ?? []) {
+        const parsed = parseDesignRef(linked.designId);
+        if (parsed) candidateKeys.add(parsed.key);
+      }
+    }
+    if (candidateTaskIds.size > 0) {
+      for (const [metaKey, metaEntry] of Object.entries(designMetas)) {
+        if (metaEntry.noteId && candidateTaskIds.has(metaEntry.noteId)) {
+          const key = metaKey.split("/")[0];
+          if (key) candidateKeys.add(key);
+        }
+      }
+    }
+    const keysToScan = existingRootKeys
+      ? [...candidateKeys].filter(key => existingRootKeys.has(key))
+      : [...candidateKeys];
+    entries = keysToScan.length > 0
+      ? await listDesignsForKeys(keysToScan, { root }).catch(() => [])
+      : [];
+  } else {
+    entries = await listDesigns({ root }).catch(() => []);
+  }
+
   const poolNames = new Map(pools.map(pool => [pool.id, pool.name]));
   const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
     const meta = folderMeta[folderKey];
@@ -112,8 +188,9 @@ export async function buildDesignLibraryView(
     if (fromExtra && (!activeAgentIds || activeAgentIds.has(fromExtra))) return fromExtra;
     return null;
   };
-  for (const itemId of new Set(launchRecords.flatMap(record => record.itemId ? [record.itemId] : []))) {
-    const ids = resolveTaskDevAgentIds(launchRecords, itemId, activeAgentIds);
+  const launchRecordsByItem = indexLaunchRecordsByItem(launchRecords);
+  for (const itemId of launchRecordsByItem.keys()) {
+    const ids = resolveTaskDevAgentIdsIndexed(launchRecordsByItem, itemId, activeAgentIds);
     if (ids.length) implAgentsByNote.set(itemId, new Set(ids));
   }
   const notes = new Map<string, BoardSnapshot["items"][number]>();
@@ -123,7 +200,6 @@ export async function buildDesignLibraryView(
       if (!previous || (previous.deletedAt !== null && item.deletedAt === null)) notes.set(item.id, item);
     }
   }
-  const root = designLibraryRoot();
   const viewForNote = (
     noteId: string | undefined,
     taskIds: readonly string[],
@@ -184,8 +260,38 @@ export async function buildDesignLibraryView(
       });
     }
   };
+
+  // Pre-filter entries BEFORE disk reads when pushdown (`itemId` / `onlyWorkspace`) or `filter === "designs"` is active.
+  const prefilteredEntries = entries.filter(entry => {
+    if (filter === "designs" && entry.key === REPORT_LIBRARY_KEY) return false;
+    if (!pushdownActive) return true;
+    const ref = designRef(entry.key, entry.slug);
+    const entryMeta = designMetas[ref];
+    const folderNoteId = /^note-(.+)$/.exec(entry.key)?.[1];
+    const linkedTasks = linkIndex?.tasksByDesign.get(ref) ?? [];
+    const linkedSpaces = linkIndex?.spacesByDesign.get(ref) ?? [];
+    const primaryLinkTask = linkedTasks.find(t => t.role === "primary")?.taskId ?? linkedTasks[0]?.taskId;
+    const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
+    const noteId = primaryLinkTask ?? fallbackNoteId;
+    const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(noteId ? [noteId] : [])])];
+    const mergedSpaces = [...new Set([...linkedSpaces, ...(noteId ? [...(workspaceIdsByNote.get(noteId) ?? [])] : [])])];
+    const matchesTask = Boolean(targetItemId) && (
+      noteId === targetItemId
+      || taskIds.includes(targetItemId!)
+      || entry.key === targetItemId
+      || entry.key === `note-${targetItemId}`
+    );
+    const matchesSpace = onlyWorkspace && (
+      (Boolean(workspaceDesignKey) && entry.key === workspaceDesignKey)
+      || (Boolean(targetWorkspaceId) && mergedSpaces.includes(targetWorkspaceId!))
+    );
+    if (targetItemId && onlyWorkspace) return matchesTask || matchesSpace;
+    if (targetItemId) return matchesTask;
+    return matchesSpace;
+  });
+
   const entryLimit = pLimit(10);
-  const allDesigns = await Promise.all(entries.map(entry => entryLimit(async () => {
+  const allDesigns = await Promise.all(prefilteredEntries.map(entry => entryLimit(async () => {
     const designDir = path.join(root, entry.key, entry.slug);
     let description: string | undefined;
     let summary: string | undefined;
@@ -257,6 +363,7 @@ export async function buildDesignLibraryView(
       ? t("designLibrary.reportsFolder")
       : note?.title?.trim() || folderMeta[entry.key]?.title || entry.title;
     const comments = state?.comments ?? [];
+    const openCommentCount = state?.openComments ?? 0;
     return {
       key: entry.key,
       slug: entry.slug,
@@ -280,8 +387,9 @@ export async function buildDesignLibraryView(
       ...(coverArtboard ? { coverArtboard } : {}),
       artboardCount: artboardRefs.length,
       ...stateFields(state, noteId),
-      ...(comments.length ? { comments } : {}),
+      ...(includeComments ? (comments.length ? { comments } : {}) : { comments: [] }),
       commentCount: comments.length,
+      openCommentCount,
     };
   }))).then(list => list.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)));
   const designs = filter === "designs"

@@ -137,8 +137,11 @@ describe("chat footer", () => {
     expect(text(tree)).not.toContain("绑定：");
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); });
-    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
+    // Opening on the default "new" tab defers full dashboard loading until switching to "existing".
+    expect(rpc).not.toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), expect.anything());
     await press(tree, "绑定已有任务");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), { projection: "summary", includeTrash: false });
     await press(tree, "绑定：登录页崩溃");
     expect(bind).toHaveBeenCalled();
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-workspace" }), { itemId: note.itemId, sourceProjectId: "prj_x", workspaceId: "wks_1", agentId: "agent-1" });
@@ -218,6 +221,7 @@ describe("chat footer", () => {
       await press(tree, "绑定任务");
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       await press(tree, "绑定已有任务");
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       expect(text(tree)).toContain("刚新建的任务");
       await press(tree, "从对话新建");
       await act(async () => {

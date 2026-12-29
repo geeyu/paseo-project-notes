@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import pLimit from "p-limit";
 import type { StateEvidence } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
 import type { ReconcileActionItem, ReconcileReport } from "../../shared/reconcile";
@@ -12,6 +13,7 @@ import {
   readDesignMeta,
   readDesignState,
   type DesignMeta,
+  type DesignStateSnapshot,
 } from "../design-library";
 import type { EvidenceCollector } from "./evidence";
 import {
@@ -396,10 +398,28 @@ export class DeterministicRules {
     const activeDesigns = entries.filter(e => e.key !== "reports" && !meta[designRef(e.key, e.slug)]?.archived);
     const touchedWorkspaces = new Set<string>();
 
+    // Bounded concurrent pre-scan of all active designs (state + verification proof), cached for Rule 4 reuse.
+    const scanLimit = pLimit(8);
+    const designStateCache = new Map<string, { state: DesignStateSnapshot | null; proof: { passed: boolean; summary?: string } }>();
+    await Promise.all(
+      activeDesigns.map(entry =>
+        scanLimit(async () => {
+          const ref = designRef(entry.key, entry.slug);
+          const dir = path.join(root, entry.key, entry.slug);
+          const state = await readDesignState(dir).catch(() => null);
+          const proof = state
+            ? await this.guard.hasPassedVerifyEvidence(state.reports, dir)
+            : { passed: false };
+          designStateCache.set(ref, { state, proof });
+        }),
+      ),
+    );
+
     for (const entry of activeDesigns) {
       const ref = designRef(entry.key, entry.slug);
       const dir = path.join(root, entry.key, entry.slug);
-      const state = await readDesignState(dir).catch(() => null);
+      const cached = designStateCache.get(ref);
+      const state = cached?.state ?? null;
       if (!state) continue;
       const wf = state.workflow;
       if (wf.userLockedState) continue;
@@ -412,7 +432,7 @@ export class DeterministicRules {
       const openDecisions = wf.decisions.filter(d => d.status === "open");
       const autoConvergeableOpen = openDecisions.filter(d => d.actor !== "user");
       const openCount = openDecisions.length;
-      const verifyProof = await this.guard.hasPassedVerifyEvidence(state.reports, dir);
+      const verifyProof = cached?.proof ?? { passed: false };
       const allLinkedTasksDone = linkedTasks.length > 0 && linkedTasks.every(t => t.status === "done");
       const anyLinkedTaskDoing = linkedTasks.some(t => t.status === "doing");
       const latestDoneTask = linkedTasks
@@ -458,6 +478,7 @@ export class DeterministicRules {
             this.env(),
           ).catch(() => null);
           if (!res?.changed) continue;
+          designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
           settledCount = res.settledDecisionIds.length;
           for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
         }
@@ -506,7 +527,8 @@ export class DeterministicRules {
             this.env(),
           ).catch(() => null);
           appliedOk = Boolean(res?.changed);
-          if (appliedOk) {
+          if (appliedOk && res) {
+            designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
             for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
           }
         }
@@ -543,6 +565,7 @@ export class DeterministicRules {
             this.env(),
           ).catch(() => null);
           if (!res?.changed) continue;
+          designStateCache.set(ref, { state: { ...state, workflow: res.workflow }, proof: verifyProof });
           for (const wsId of linkIndex.spacesByDesign.get(ref) ?? []) touchedWorkspaces.add(wsId);
         }
         actions.push({
@@ -567,12 +590,20 @@ export class DeterministicRules {
       let allDelivered = true;
       let verifiedDelivery = false;
       for (const link of designLinks) {
-        const parsed = parseDesignRef(link.designId);
-        if (!parsed) { allDelivered = false; break; }
-        const dir = path.join(root, parsed.key, parsed.slug);
-        const state = await readDesignState(dir).catch(() => null);
+        let entryState = designStateCache.get(link.designId);
+        if (!entryState) {
+          const parsed = parseDesignRef(link.designId);
+          if (!parsed) { allDelivered = false; break; }
+          const dir = path.join(root, parsed.key, parsed.slug);
+          const state = await readDesignState(dir).catch(() => null);
+          const proof = state
+            ? await this.guard.hasPassedVerifyEvidence(state.reports, dir)
+            : { passed: false };
+          entryState = { state, proof };
+          designStateCache.set(link.designId, entryState);
+        }
+        const { state, proof } = entryState;
         if (!state) { allDelivered = false; break; }
-        const proof = await this.guard.hasPassedVerifyEvidence(state.reports, dir);
         const isDeliveredNow = state.workflow.state === "delivered"
           || (dryRun && proof.passed && !state.workflow.userLockedState && state.workflow.state !== "revising");
         if (!isDeliveredNow) { allDelivered = false; break; }

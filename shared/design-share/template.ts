@@ -75,10 +75,10 @@ function renderDeckHtml(design: ReportDesign, groups: StageGroup[], L: ShareLabe
 </header>`
     : "";
   if (!total) return `${hero}<div class="empty-state" data-i18n="emptyOverview">${L.emptyOverview}</div>`;
-  const frameLoading = total <= 12 ? "" : ' loading="lazy"';
   const cards = ordered.map(({ artboard, stageTitle }, index) => {
     const src = artboardSrc(artboard, design);
     const asImage = isImageArtboard(artboard, src);
+    const frameLoading = index >= 2 ? ' loading="lazy"' : "";
     const num = `${String(index + 1).padStart(2, "0")}/${String(total).padStart(2, "0")}`;
     const displayTitle = stripLeadingNumber(artboard.title);
     const mediaHtml = asImage

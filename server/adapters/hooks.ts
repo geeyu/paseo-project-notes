@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import type { PluginArchiveWarning, PluginServerContext } from "@getpaseo/plugin/server";
 import { ENABLED_LABEL } from "../../shared/canvas/prompts";
 import { resolvePoolDisplayName } from "../../shared/display-labels";
@@ -138,6 +139,10 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
     }
   };
 
+  /** Bounded tracker of agents known to have active `NEEDS_YOU` metadata (permission or error), avoiding 2-4 redundant Host RPCs on every normal turn. */
+  const agentNeedsAttention = new LRUCache<string, true>({ max: 512 });
+  stopHooks.push(() => { agentNeedsAttention.clear(); });
+
   const clearAgentAttention = async (
     agent: HookAgentIdentityInput & { id: string; workspaceId?: string | null },
     paseo: Paseo,
@@ -145,14 +150,25 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   ) => {
     const ident = resolveAgentIdentity(agent);
     if (ident.isSubagentLike || ident.isBotControl) return;
+    const hadPendingFast = pendingPermissionRequestsByAgent.has(agent.id);
+    const hadAttentionFast = agentNeedsAttention.has(agent.id);
+    const hasMetaNeedsYou = Boolean(agent.metadata?.[AGENT_META_KEYS.NEEDS_YOU]);
+    if (!hadPendingFast && !hadAttentionFast && !hasMetaNeedsYou) {
+      if (agent.workspaceId && options?.dropFromWorkspace) {
+        untrackAgent(agent.workspaceId, agent.id);
+      }
+      return;
+    }
     const run = async () => {
       const hadPending = pendingPermissionRequestsByAgent.delete(agent.id);
+      const hadAttention = agentNeedsAttention.delete(agent.id);
       if (agent.workspaceId) {
         const wsAgents = pendingPermissionAgentsByWorkspace.get(agent.workspaceId);
         wsAgents?.delete(agent.id);
         if (wsAgents && wsAgents.size === 0) pendingPermissionAgentsByWorkspace.delete(agent.workspaceId);
         if (options?.dropFromWorkspace) untrackAgent(agent.workspaceId, agent.id);
       }
+      if (!hadPending && !hadAttention && !hasMetaNeedsYou) return;
       await hostGateway.setAgentMetadata(paseo, agent.id, { [AGENT_META_KEYS.NEEDS_YOU]: null });
       if (agent.workspaceId) {
         const remainingWsCount = countWorkspacePendingPermissions(agent.workspaceId);
@@ -165,7 +181,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
           remainingWsCount === 0,
         );
       }
-      if (hadPending || agent.workspaceId) {
+      if (hadPending || hadAttention || agent.workspaceId) {
         stateBus.emit(agent.workspaceId ? [agent.workspaceId, "*"] : "*", "attention");
       }
     };
@@ -470,6 +486,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
         const isPluginInternal = Boolean(cwd && isPluginInternalPath(cwd));
         const isUserManaged = Boolean(cwd && isUserManagedWorkspacePath(cwd));
         if (isPluginInternal) return;
+        hostGateway.invalidateWorkspacesCache(paseo);
         trackWorkspace(ws.id);
         workspaceTitles.remember(ws.id, ws.title, ws.name);
         if (explicitPoolId || ws.projectId || (cwd && !isUserManaged)) {
@@ -500,6 +517,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
         const hookAgent = agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null; title?: string | null };
         const ident = resolveAgentIdentity(hookAgent);
         if (isUnloading() || ident.isSubagentLike || ident.isBotControl || !hookAgent.workspaceId) return;
+        hostGateway.invalidateAgentsCache(paseo);
         trackWorkspace(hookAgent.workspaceId, hookAgent.id);
         if (hookAgent.title) workspaceTitles.remember(hookAgent.workspaceId, hookAgent.title);
         await flushPendingProjectAction({
@@ -629,6 +647,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
 
   try {
     stopHooks.push(registerHook("agent.close.after", async ({ agent }, { paseo }) => {
+      hostGateway.invalidateAgentsCache(paseo);
       lifecycle.clearDeferredForAgent(agent.id);
       await clearAgentAttention(agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null }, paseo);
     }));
@@ -636,6 +655,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
 
   try {
     stopHooks.push(registerHook("agent.archive.after", async ({ agent }, { paseo }) => {
+      hostGateway.invalidateAgentsCache(paseo);
       lifecycle.clearDeferredForAgent(agent.id);
       await clearAgentAttention(agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null }, paseo, { dropFromWorkspace: true });
       clearAgentIdentity(agent.id);
@@ -668,6 +688,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
           wsAgents.add(agent.id);
         }
         const at = new Date().toISOString();
+        agentNeedsAttention.set(agent.id, true);
         await hostGateway.setAgentMetadata(paseo, agent.id, {
           [AGENT_META_KEYS.NEEDS_YOU]: { count: reqSet.size, reason: "permission", at },
         });
@@ -726,8 +747,10 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
         };
         if (remainingAgentCount === 0) {
           clearLocalAgentTracking();
+          agentNeedsAttention.delete(agent.id);
           await hostGateway.setAgentMetadata(paseo, agent.id, { [AGENT_META_KEYS.NEEDS_YOU]: null });
         } else {
+          agentNeedsAttention.set(agent.id, true);
           await hostGateway.setAgentMetadata(paseo, agent.id, {
             [AGENT_META_KEYS.NEEDS_YOU]: { count: remainingAgentCount, reason: "permission", at },
           });
@@ -748,6 +771,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
           }).catch(() => ({ count: 0, needsYou: false }));
           if (sawAgentZeroLivePerms && remainingAgentCount > 0) {
             clearLocalAgentTracking();
+            agentNeedsAttention.delete(agent.id);
             await hostGateway.setAgentMetadata(paseo, agent.id, { [AGENT_META_KEYS.NEEDS_YOU]: null });
             const remainingWsCount = countWorkspacePendingPermissions(agent.workspaceId);
             const refreshed = await recomputeWorkspaceNeedsYou(paseo, agent.workspaceId, {
@@ -785,6 +809,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
       if (outcome.kind === "failed") {
         lifecycle.clearDeferredForAgent(agent.id);
         const at = new Date().toISOString();
+        agentNeedsAttention.set(agent.id, true);
         await enqueueWorkspaceOp(agent.workspaceId, async () => {
           await hostGateway.setAgentMetadata(paseo, agent.id, { [AGENT_META_KEYS.NEEDS_YOU]: { count: 1, reason: "error", at } });
           await reconcileWorkspaceAttention(paseo, agent.workspaceId!, "error", at, 1);
@@ -803,6 +828,8 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
 
   try {
     stopHooks.push(registerHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
+      hostGateway.invalidateWorkspacesCache(paseo);
+      hostGateway.invalidateAgentsCache(paseo);
       clearWorkspacePendingPermissions(workspace.id);
       untrackWorkspace(workspace.id);
       invalidateDaemonWorkspaceCache(workspace.id);

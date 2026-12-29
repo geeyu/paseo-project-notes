@@ -1,6 +1,6 @@
-import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { atomicWriteFile } from "./atomic-io";
+import { atomicWriteFile, statKey } from "./atomic-io";
 import { withFileLock } from "./file-lock";
 import { contentKey, messageIdKey, type Consent } from "../shared/send-plan";
 
@@ -304,6 +304,7 @@ export function normalizeStore(value: unknown): DeferredStore {
 export class DeferredLedger {
   private chain: Promise<unknown> = Promise.resolve();
   private pruning: Promise<void> | null = null;
+  private cached: { key: string; store: DeferredStore } | null = null;
   hasMessages: boolean | null = null;
 
   constructor(
@@ -317,21 +318,45 @@ export class DeferredLedger {
     return this.readInternal(false);
   }
 
+  private cloneStore(store: DeferredStore): DeferredStore {
+    if (store.messages.length === 0 && store.receipts.length === 0 && store.sends.length === 0) {
+      return empty();
+    }
+    return structuredClone(store);
+  }
+
   private async readInternal(quarantineCorrupt: boolean, owned?: () => Promise<void>): Promise<DeferredStore> {
     await (this.pruning ??= this.prune());
+    let fileKey: string | null = null;
+    try {
+      const info = await stat(this.file, { bigint: true });
+      fileKey = statKey(info);
+      if (this.cached && this.cached.key === fileKey) {
+        this.hasMessages = this.cached.store.messages.length > 0;
+        return this.cloneStore(this.cached.store);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.cached = null;
+      this.hasMessages = false;
+      return empty();
+    }
     let text: string;
     try {
       text = await readFile(this.file, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.cached = null;
       this.hasMessages = false;
       return empty();
     }
     try {
       const store = normalizeStore(JSON.parse(text));
       this.hasMessages = store.messages.length > 0;
-      return store;
+      if (fileKey) this.cached = { key: fileKey, store };
+      return this.cloneStore(store);
     } catch (error) {
+      this.cached = null;
       // Never perform a destructive rename on the lock-free read path; quarantine only while holding the write lock.
       if (quarantineCorrupt) {
         await owned?.();
@@ -358,6 +383,8 @@ export class DeferredLedger {
         const text = `${JSON.stringify(store)}\n`;
         if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw new Error(this.tooManyMessage());
         await atomicWriteFile(this.file, text, { mode: 0o600, dirMode: 0o700, beforeRename: owned });
+        const writtenInfo = await stat(this.file, { bigint: true }).catch(() => null);
+        this.cached = writtenInfo ? { key: statKey(writtenInfo), store: this.cloneStore(store) } : null;
         this.hasMessages = store.messages.length > 0;
         return result;
       });

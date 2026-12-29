@@ -6,11 +6,11 @@ import type {
 import type * as paseoUi from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
 import { onTextChange } from "../../shared/i18n";
-import { watchWorkspaceStateSub } from "../../shared/reconcile";
-import { WORKSPACE_META_KEYS, spaceInboxRpc } from "../../shared/space-checklist";
+import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceTotalsRpc } from "../../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
 import { useI18n } from "../i18n-client";
+import { subscribeWorkspaceStateShared, type ImperativeSubscribe } from "../queries/keys";
 import {
   readNeedsYouMeta,
   readTaskStats,
@@ -31,10 +31,12 @@ export function registerHeaderHubButton(
 ): () => void {
   const { directory } = services;
   const headerHandles = new Map<string, PluginButtonRegistration>();
+  const lastRenderedByWs = new Map<string, string>();
   let remoteNeedsCount = 0;
   let remoteOnlyDecisions = false;
   let remoteActiveCount = 0;
   let stoppedHeaders = false;
+  let pendingRefreshWhileHidden = false;
 
   const currentDirNeedsCount = (): number => {
     const agents = directory.ready() ? directory.list() : [];
@@ -73,12 +75,15 @@ export function registerHeaderHubButton(
     }
     const nextLabel = computeHubLabel();
     const nextTitle = t("boot.headerHubTitle");
+    const nextSignature = `${nextTitle}\0${nextLabel}`;
 
     for (const workspaceId of activeWorkspaces) {
       const existing = headerHandles.get(workspaceId);
       if (existing) {
+        if (lastRenderedByWs.get(workspaceId) === nextSignature) continue;
         try {
           existing.update({ title: nextTitle, label: nextLabel });
+          lastRenderedByWs.set(workspaceId, nextSignature);
         } catch {
           // Host removed or rejected button update; ignore.
         }
@@ -98,6 +103,7 @@ export function registerHeaderHubButton(
             },
           });
           headerHandles.set(workspaceId, handle);
+          lastRenderedByWs.set(workspaceId, nextSignature);
         } catch (error) {
           console.error("[paseo-project-notes] header button skipped:", error);
         }
@@ -107,47 +113,82 @@ export function registerHeaderHubButton(
       if (!activeWorkspaces.has(workspaceId)) {
         handle.remove();
         headerHandles.delete(workspaceId);
+        lastRenderedByWs.delete(workspaceId);
       }
     }
+  };
+
+  const refreshRemoteCounts = () => {
+    if (stoppedHeaders) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      pendingRefreshWhileHidden = true;
+      return;
+    }
+    pendingRefreshWhileHidden = false;
+    void client.rpc(spaceTotalsRpc, {}).then(
+      totals => {
+        if (stoppedHeaders) return;
+        remoteNeedsCount = totals.needsYouCount;
+        remoteOnlyDecisions = totals.onlyDecisions;
+        remoteActiveCount = totals.activeTasks;
+        syncHeaderButtons();
+      },
+      () => {
+        if (stoppedHeaders) return;
+        void client.rpc(spaceInboxRpc, { includeBody: false }).then(
+          snapshot => {
+            if (stoppedHeaders) return;
+            remoteNeedsCount = snapshot.totals.needsYouCount;
+            remoteOnlyDecisions = snapshot.needsYou.length > 0 && snapshot.needsYou.every(item => item.kind === "decision" || item.kind === "design_review");
+            remoteActiveCount = snapshot.totals.activeTasks || snapshot.totals.doingTasks;
+            syncHeaderButtons();
+          },
+          () => undefined,
+        );
+      },
+    );
   };
 
   const stopDir = directory.subscribe(() => syncHeaderButtons());
   const stopText = onTextChange(() => syncHeaderButtons());
   if (directory.ready()) syncHeaderButtons();
 
-  // Push-driven updates only (never polls on startup): refresh global counts when the server emits state bumps.
+  let stopVisibility: (() => void) | null = null;
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    const onVisibilityChange = () => {
+      if (!stoppedHeaders && document.visibilityState !== "hidden" && pendingRefreshWhileHidden) {
+        refreshRemoteCounts();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    stopVisibility = () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  // Push-driven updates only (never polls on startup): refresh lightweight counts when the server emits state bumps.
   let stopStateSub: (() => void) | null = null;
   if (typeof client.subscribe === "function") {
     try {
       let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-      const handle: unknown = client.subscribe(watchWorkspaceStateSub, { workspaceId: "*" }, () => {
-        if (stoppedHeaders) return;
-        if (refreshTimer) clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(() => {
-          refreshTimer = null;
+      const clientHostId = (client as unknown as { host?: { id?: string } }).host?.id ?? "default";
+      const unsubscribe = subscribeWorkspaceStateShared(
+        client.subscribe as unknown as ImperativeSubscribe,
+        clientHostId,
+        "*",
+        () => {
           if (stoppedHeaders) return;
-          void client.rpc(spaceInboxRpc, {}).then(snapshot => {
-            if (stoppedHeaders) return;
-            remoteNeedsCount = snapshot.totals.needsYouCount;
-            remoteOnlyDecisions = snapshot.needsYou.length > 0 && snapshot.needsYou.every(item => item.kind === "decision" || item.kind === "design_review");
-            remoteActiveCount = snapshot.totals.activeTasks || snapshot.totals.doingTasks;
-            syncHeaderButtons();
-          }, () => undefined);
-        }, 250);
-      });
-      const maybeReady = handle && typeof handle === "object" ? (handle as { ready?: unknown }).ready : undefined;
-      if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
-        (maybeReady as Promise<unknown>).catch(() => undefined);
-      }
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(() => {
+            refreshTimer = null;
+            refreshRemoteCounts();
+          }, 250);
+        },
+      );
       stopStateSub = () => {
         if (refreshTimer) {
           clearTimeout(refreshTimer);
           refreshTimer = null;
         }
-        if (typeof handle === "function") (handle as () => void)();
-        else if (handle && typeof handle === "object" && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function") {
-          (handle as { unsubscribe: () => void }).unsubscribe();
-        }
+        unsubscribe();
       };
     } catch {
       // Subscription API absent or unsupported on older host.
@@ -158,9 +199,11 @@ export function registerHeaderHubButton(
     stoppedHeaders = true;
     stopDir();
     stopText();
+    stopVisibility?.();
     stopStateSub?.();
     for (const handle of headerHandles.values()) handle.remove();
     headerHandles.clear();
+    lastRenderedByWs.clear();
   };
 }
 

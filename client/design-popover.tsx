@@ -1,12 +1,13 @@
 import type { PluginHostProps, PluginOpenScreenInput, PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { isRawInternalId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { designLibraryListRpc } from "../shared/report-rpc";
+import { getClientChunk } from "../shared/ui-chunk";
 import { readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem } from "../shared/board";
 import { basename, fileReferences, type FileReference } from "../shared/files";
 import { ancestorChain } from "../shared/tree";
@@ -14,6 +15,20 @@ import { FilePreviewDialog, NoteFiles } from "./files";
 import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
+import {
+  closeDesignDialog,
+  closeOwnerDialog,
+  hasSpaceDialogHost,
+  openDesignDialog,
+  openLatestDesignDialog,
+  openTaskDialog,
+  registerSpaceDialogHost,
+  useSpaceDialog,
+  type DialogHostRegistration,
+  type DialogRequest,
+  type DialogTarget,
+  type OpenDesignDialogTarget,
+} from "./design-popover-bus";
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, IconButton, Spacer, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
@@ -25,72 +40,17 @@ import { createRpcDispatcher, openTaskAuthorityRef, openTaskCommitDiff, resolveH
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
 
-/** Optional design target hint forwarded when opening a specific design canvas in place. */
-export interface OpenDesignDialogTarget {
-  slug?: string | null;
-  key?: string | null;
-}
-
-/** One big dialog for the current Space: composer pill, chat footer, and cockpit ask this dialog to open a design or a task. */
-type DialogRequest =
-  | { kind: "design"; itemId: string; agentId?: string; slug?: string; designKey?: string; seq: number }
-  | { kind: "task"; itemId: string; agentId?: string; seq: number }
-  | { kind: "latest-design"; workspaceId: string; itemId?: string; agentId?: string; slug?: string; designKey?: string; seq: number };
-type DialogHostRegistration = { agentId: string; workspaceId: string | null };
-type DialogTarget = { kind?: "design" | "task" | "latest-design"; agentId?: string; workspaceId?: string };
-let request: DialogRequest | null = null;
-let seq = 0;
-const listeners = new Map<() => void, DialogHostRegistration>();
-const emit = () => { for (const listener of [...listeners.keys()]) listener(); };
-
-function matchesDialogHost(host: DialogHostRegistration, target: DialogTarget): boolean {
-  if (target.kind === "latest-design") {
-    if (target.agentId) return target.agentId === host.agentId;
-    return !target.workspaceId || !host.workspaceId || target.workspaceId === host.workspaceId;
-  }
-  return !target.agentId || target.agentId === host.agentId;
-}
-
-export function hasSpaceDialogHost(target?: DialogTarget): boolean {
-  if (listeners.size === 0) return false;
-  if (!target) return true;
-  for (const reg of listeners.values()) {
-    if (matchesDialogHost(reg, target)) return true;
-  }
-  return false;
-}
-export function openDesignDialog(itemId: string, agentId?: string, target?: OpenDesignDialogTarget) {
-  const slug = target?.slug?.trim() || undefined;
-  const designKey = target?.key?.trim() || undefined;
-  request = {
-    kind: "design",
-    itemId,
-    ...(agentId ? { agentId } : {}),
-    ...(slug ? { slug } : {}),
-    ...(designKey ? { designKey } : {}),
-    seq: ++seq,
-  };
-  emit();
-}
-/** The header button's one-step path: opens the newest design belonging to this Space or its bound task (never another Space's). */
-export function openLatestDesignDialog(workspaceId: string, agentId?: string, itemId?: string) {
-  request = { kind: "latest-design", workspaceId, ...(itemId ? { itemId } : {}), ...(agentId ? { agentId } : {}), seq: ++seq };
-  emit();
-}
-export function openTaskDialog(itemId: string, agentId?: string) { request = { kind: "task", itemId, ...(agentId ? { agentId } : {}), seq: ++seq }; emit(); }
-export function closeDesignDialog() { request = null; emit(); }
-export function closeOwnerDialog(agentId: string) { if (request?.agentId === agentId) closeDesignDialog(); }
-export function useSpaceDialog(agentId: string, workspaceId?: string | null): DialogRequest | null {
-  const normalizedWorkspaceId = workspaceId ?? null;
-  const subscribe = useCallback((listener: () => void) => {
-    listeners.set(listener, { agentId, workspaceId: normalizedWorkspaceId });
-    return () => { listeners.delete(listener); };
-  }, [agentId, normalizedWorkspaceId]);
-  return useSyncExternalStore(subscribe, () => {
-    if (!request) return null;
-    return matchesDialogHost({ agentId, workspaceId: normalizedWorkspaceId }, request) ? request : null;
-  }, () => null);
-}
+export {
+  closeDesignDialog,
+  closeOwnerDialog,
+  hasSpaceDialogHost,
+  openDesignDialog,
+  openLatestDesignDialog,
+  openTaskDialog,
+  registerSpaceDialogHost,
+  useSpaceDialog,
+};
+export type { DialogHostRegistration, DialogRequest, DialogTarget, OpenDesignDialogTarget };
 
 type DesignPopoverProps = PluginHostProps & {
   itemId?: string;
@@ -123,9 +83,13 @@ export function DesignPopover(props: DesignPopoverProps) {
 
 function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   const load = useRpc(designLibraryListRpc);
+  const loadChunk = useRpc(getClientChunk);
   const callRpc = useMemo<CallRpc>(
-    () => createRpcDispatcher<CallRpc>([[designLibraryListRpc, load]]),
-    [load],
+    () => createRpcDispatcher<CallRpc>([
+      [designLibraryListRpc, load],
+      [getClientChunk, loadChunk],
+    ]),
+    [load, loadChunk],
   );
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
@@ -133,9 +97,22 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
 function DesignPopoverBody({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const hostId = resolveHostId(host);
+  const singleLayer = Platform.OS !== "web" || layout.compact === true;
+  const listInput = useMemo(() => ({
+    filter: "designs" as const,
+    includeComments: false,
+    ...(workspaceId && (mode === "latest" || !itemId) ? { workspaceId, onlyWorkspace: true } : {}),
+    ...(itemId ? { itemId } : {}),
+  }), [mode, workspaceId, itemId]);
+  useEffect(() => {
+    const registry = (globalThis as unknown as {
+      __paseoDesignCanvasSlotsV1?: { prefetch?: (compact: boolean | undefined, rpc: CallRpc) => void };
+    }).__paseoDesignCanvasSlotsV1;
+    registry?.prefetch?.(singleLayer, callRpc);
+  }, [singleLayer, callRpc]);
   const query = useQuery({
-    queryKey: queryKeys.designLibrary(hostId, `${mode}:${mode === "latest" ? (workspaceId ?? "") : (itemId ?? "")}`),
-    queryFn: () => callRpc(designLibraryListRpc, mode === "latest" ? { filter: "designs", ...(workspaceId ? { workspaceId } : {}) } : {}),
+    queryKey: queryKeys.designLibrary(hostId, `${mode}:${workspaceId ?? ""}:${itemId ?? ""}`),
+    queryFn: () => callRpc(designLibraryListRpc, listInput),
     staleTime: 10_000,
     refetchOnWindowFocus: false,
     retry: false,
@@ -178,7 +155,6 @@ function DesignPopoverBody({ theme, host, layout, itemId, slug, designKey, mode 
   const entry = picked ?? matched ?? null;
   const colors = theme.colors;
   const frame = fill ? { flex: 1, minHeight: 0 } : { height: Math.min(layout.compact ? 420 : 520, 560), flexShrink: 0 };
-  const singleLayer = Platform.OS !== "web" || layout.compact === true;
   const closeDialog = onClose ?? close;
 
   // Always render a safe dismissible bar for loading/error/empty/picker views — especially on singleLayer where the outer modal shell is bare.
@@ -369,8 +345,7 @@ function DesignPopoverBody({ theme, host, layout, itemId, slug, designKey, mode 
   );
 }
 
-/** Single-layer full-screen modal on native/compact; large centered canvas modal on desktop web via OverlayModalShell. */
-export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, rpc }: PluginHostProps & {
+export type DesignDialogProps = PluginHostProps & {
   itemId?: string;
   slug?: string;
   designKey?: string;
@@ -379,12 +354,17 @@ export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mod
   currentAgentId?: string | null;
   openAgent?(agentId: string): void;
   openScreen?(input: PluginOpenScreenInput): void;
+  onClose?(): void;
   rpc?: CallRpc;
-}) {
+};
+
+/** Single-layer full-screen modal on native/compact; large centered canvas modal on desktop web via OverlayModalShell. */
+export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, onClose, rpc }: DesignDialogProps) {
   useI18n({ full: true });
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
   const [fullscreen, setFullscreen] = useState(false);
   const toggleFullscreen = () => setFullscreen(value => !value);
+  const handleClose = onClose ?? closeDesignDialog;
   return (
     <OverlayModalShell
       theme={theme}
@@ -394,7 +374,7 @@ export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mod
       compact={singleLayer}
       fullscreen={fullscreen}
       open
-      onClose={closeDesignDialog}
+      onClose={handleClose}
     >
       <DesignPopover
         theme={theme}
@@ -406,13 +386,13 @@ export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mod
         mode={mode}
         workspaceId={workspaceId}
         currentAgentId={currentAgentId}
-        close={closeDesignDialog}
+        close={handleClose}
         openScreen={openScreen}
         openAgent={openAgent}
         fill
         fullscreen={fullscreen}
         onToggleFullscreen={singleLayer ? undefined : toggleFullscreen}
-        onClose={closeDesignDialog}
+        onClose={handleClose}
         rpc={rpc}
       />
     </OverlayModalShell>

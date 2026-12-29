@@ -21,6 +21,7 @@ import {
   Skeleton,
   Spacer,
   StatusDot,
+  VirtualFlatList,
   cardElevation,
   clampedPillLabel,
   control,
@@ -122,6 +123,9 @@ function spacePriorityRank(entry: SpaceInboxEntry): number {
   return 4;
 }
 
+const spaceItemKey = (entry: SpaceInboxEntry) => entry.workspaceId;
+const spaceRowKey = (row: [SpaceInboxEntry, SpaceInboxEntry | null]) => row[0].workspaceId;
+
 const SpaceGlobalCard = memo(function SpaceGlobalCard({
   theme,
   entry,
@@ -147,10 +151,10 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
   const dark = isDarkTheme(theme);
   const [hovered, setHovered] = useState(false);
 
-  const title = spaceDisplayTitle(entry);
+  const title = useMemo(() => spaceDisplayTitle(entry), [entry.title, entry.linkedTasks, entry.archived]);
   const indicatorTone = spaceIndicatorTone(entry);
   const statusText = spaceStatusLabel(entry);
-  const summary = latestSpaceSummary(entry);
+  const summary = useMemo(() => latestSpaceSummary(entry), [entry.linkedTasks, entry.summaryDigest]);
   const isArchived = entry.archived === true;
   const hasAttention = entry.attention === "error" || entry.attention === "permission";
 
@@ -461,6 +465,7 @@ export function SpacesGlobalView({
   const queryClient = useQueryClient();
   const reconcileNow = useRpc(reconcileNowRpc);
   const [showArchived, setShowArchived] = useState(false);
+  const [debouncedSearch, setDebouncedSearch] = useState(search);
   const [reconcilingIds, setReconcilingIds] = useState<ReadonlySet<string>>(() => new Set());
   const reconcilingRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -468,6 +473,15 @@ export function SpacesGlobalView({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  useEffect(() => {
+    if (search === debouncedSearch) return;
+    if (!search.trim()) {
+      setDebouncedSearch(search);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(search), 150);
+    return () => clearTimeout(timer);
+  }, [search, debouncedSearch]);
 
   const allSpaces = spaceInbox?.spaces ?? [];
   const needsYou = spaceInbox?.needsYou ?? [];
@@ -513,7 +527,7 @@ export function SpacesGlobalView({
     return { map, total: base.length };
   }, [allSpaces, activeSpaces, showArchived]);
 
-  const needle = search.trim().toLowerCase();
+  const needle = debouncedSearch.trim().toLowerCase();
   const filteredSpaces = useMemo(() => {
     const base = showArchived ? allSpaces : activeSpaces;
     return base
@@ -650,7 +664,7 @@ export function SpacesGlobalView({
     </>
   );
 
-  const renderCard = (entry: SpaceInboxEntry) => (
+  const renderCard = useCallback((entry: SpaceInboxEntry) => (
     <SpaceGlobalCard
       key={entry.workspaceId}
       theme={theme}
@@ -663,7 +677,21 @@ export function SpacesGlobalView({
       onOpenDesign={onOpenDesign}
       onReconcile={onReconcileCard}
     />
-  );
+  ), [theme, resolvePoolLabel, compact, reconcilingIds, onOpenSpace, onOpenTask, onOpenDesign, onReconcileCard]);
+
+  const renderSingleItem = useCallback(({ item }: { item: SpaceInboxEntry }) => renderCard(item), [renderCard]);
+  const renderTwoColRow = useCallback(({ item: [left, right] }: { item: [SpaceInboxEntry, SpaceInboxEntry | null] }) => (
+    <View style={{ flexDirection: "row", alignItems: "stretch", gap: space.md }}>
+      {renderCard(left)}
+      {right ? renderCard(right) : <View style={{ flex: 1, minWidth: 0 }} />}
+    </View>
+  ), [renderCard]);
+
+  const listContentContainerStyle = useMemo(() => ({
+    padding: space.md,
+    gap: isTwoColumn ? space.md : space.sm,
+    paddingBottom: compact ? 84 : space.xxl,
+  }), [isTwoColumn, compact]);
 
   const compactSummaryParts = [
     t("treeView.nodeCount", { count: activeSpaces.length }),
@@ -806,19 +834,13 @@ export function SpacesGlobalView({
       ) : null}
 
       {/* Spaces responsive list / 2-column grid */}
-      <ScrollView
-        style={{ flex: 1, minHeight: 0 }}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{
-          padding: space.md,
-          gap: isTwoColumn ? space.md : space.sm,
-          paddingBottom: compact ? 84 : space.xxl,
-        }}
-      >
-        {loading && !spaceInbox ? (
+      {loading && !spaceInbox ? (
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={listContentContainerStyle}>
           <Skeleton theme={theme} rows={5} />
-        ) : filteredSpaces.length === 0 ? (
-          needle ? (
+        </ScrollView>
+      ) : filteredSpaces.length === 0 ? (
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={listContentContainerStyle}>
+          {needle ? (
             <EmptyState
               theme={theme}
               icon="Search"
@@ -850,18 +872,33 @@ export function SpacesGlobalView({
               title={t("cockpit.inboxEmpty")}
               action={onStartSpace ? { label: t("cockpit.instantStartSpace"), icon: "TerminalSquare", onPress: onStartSpace } : undefined}
             />
-          )
-        ) : isTwoColumn ? (
-          spaceRows.map(([left, right]) => (
-            <View key={left.workspaceId} style={{ flexDirection: "row", alignItems: "stretch", gap: space.md }}>
-              {renderCard(left)}
-              {right ? renderCard(right) : <View style={{ flex: 1, minWidth: 0 }} />}
-            </View>
-          ))
-        ) : (
-          filteredSpaces.map(renderCard)
-        )}
-      </ScrollView>
+          )}
+        </ScrollView>
+      ) : isTwoColumn ? (
+        <VirtualFlatList
+          data={spaceRows}
+          keyExtractor={spaceRowKey}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          style={{ flex: 1, minHeight: 0 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={listContentContainerStyle}
+          renderItem={renderTwoColRow}
+        />
+      ) : (
+        <VirtualFlatList
+          data={filteredSpaces}
+          keyExtractor={spaceItemKey}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          style={{ flex: 1, minHeight: 0 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={listContentContainerStyle}
+          renderItem={renderSingleItem}
+        />
+      )}
     </View>
   );
 }

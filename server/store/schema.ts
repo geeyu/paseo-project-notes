@@ -80,6 +80,8 @@ export interface BoardWriteOptions {
   deriveUserLocks?: boolean;
   /** Clear `lastAutoTransition: null` whenever an update changes a task's `status` (after receipt replay checks). */
   clearAutoTransitionOnStatus?: boolean;
+  /** When true, return a minimal single-item snapshot in `board` without re-reading the full board on cold cache. */
+  compact?: boolean;
 }
 
 export const BOARD_FILE = /^[a-f0-9]{64}\.json$/;
@@ -172,7 +174,8 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_project_pos ON items(project_id, position);
 CREATE INDEX IF NOT EXISTS idx_items_item_id ON items(item_id);
-CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at);
+DROP INDEX IF EXISTS idx_items_deleted;
+CREATE INDEX IF NOT EXISTS idx_items_deleted_only ON items(deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_items_parent_id ON items(json_extract(item_json, '$.parentId')) WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS item_history (
   project_id TEXT NOT NULL,
@@ -247,13 +250,69 @@ export function ftsQuoteTerm(term: string): string {
   return `"${term.replace(/"/g, '""')}"`;
 }
 
+export function rebuildFts(db: DatabaseSync): void {
+  db.exec("DELETE FROM items_fts");
+  const existing = db
+    .prepare("SELECT rowid, project_id, item_id, item_json FROM items WHERE deleted_at IS NULL")
+    .all() as Array<{ rowid: number | bigint; project_id: string; item_id: string; item_json: string }>;
+  const insertFts = db.prepare(
+    "INSERT INTO items_fts (rowid, project_id, item_id, title, body) VALUES (?, ?, ?, ?, ?)",
+  );
+  for (const row of existing) {
+    const parsed = JSON.parse(row.item_json) as { title?: string; body?: string };
+    insertFts.run(row.rowid, row.project_id, row.item_id, parsed.title ?? "", parsed.body ?? "");
+  }
+}
+
+export function deleteFtsByRowid(
+  db: DatabaseSync,
+  projectId: string,
+  itemId: string,
+  rowid?: number | bigint | null,
+  wasActive = true,
+): void {
+  if (rowid !== undefined && rowid !== null) {
+    const res = db
+      .prepare("DELETE FROM items_fts WHERE rowid = ? AND project_id = ? AND item_id = ?")
+      .run(rowid, projectId, itemId);
+    if (Number(res.changes) > 0 || !wasActive) return;
+  }
+  db.prepare("DELETE FROM items_fts WHERE project_id = ? AND item_id = ?").run(projectId, itemId);
+}
+
 export function syncFtsItem(
   db: DatabaseSync,
   projectId: string,
   item: Pick<BoardItem, "id" | "title" | "body" | "deletedAt">,
+  options?: { rowid?: number | bigint | null; skipDelete?: boolean; wasActive?: boolean },
 ): void {
-  db.prepare("DELETE FROM items_fts WHERE project_id = ? AND item_id = ?").run(projectId, item.id);
+  let rowid = options?.rowid;
+  if (rowid === undefined) {
+    const row = db
+      .prepare("SELECT rowid FROM items WHERE project_id = ? AND item_id = ?")
+      .get(projectId, item.id) as { rowid: number | bigint } | undefined;
+    rowid = row?.rowid ?? null;
+  }
+  if (!options?.skipDelete) {
+    deleteFtsByRowid(db, projectId, item.id, rowid, options?.wasActive ?? true);
+  }
   if (item.deletedAt === null) {
+    if (rowid !== undefined && rowid !== null) {
+      try {
+        db.prepare("INSERT INTO items_fts (rowid, project_id, item_id, title, body) VALUES (?, ?, ?, ?, ?)").run(
+          rowid,
+          projectId,
+          item.id,
+          item.title,
+          item.body,
+        );
+        return;
+      } catch {
+        // Rowid collision from an unaligned legacy-imported FTS row: realign FTS 1:1 with `items.rowid`.
+        rebuildFts(db);
+        return;
+      }
+    }
     db.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)").run(
       projectId,
       item.id,
@@ -283,6 +342,24 @@ export function parseVersion(json: string): NoteVersion {
 
 export function boardToken(projectId: string, revision: number, items: readonly BoardItem[]): string {
   return createHash("sha256").update(JSON.stringify({ projectId, revision, items })).digest("hex").slice(0, 16);
+}
+
+/** O(1) deterministic board token avoiding full-board JSON serialization on every mutation. */
+export function fastBoardToken(
+  projectId: string,
+  revision: number,
+  itemId: string,
+  now: string,
+  opType: string,
+): string {
+  return createHash("sha256")
+    .update(`${projectId}:${revision}:${itemId}:${now}:${opType}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export function baseBoardOverheadBytes(projectId: string): number {
+  return Buffer.byteLength(JSON.stringify({ version: 4, projectId, revision: 0, items: [], receipts: [] }) + "\n");
 }
 
 export function compactBoardBytes(

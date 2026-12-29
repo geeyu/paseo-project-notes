@@ -7,6 +7,7 @@ import {
   spaceInboxRpc,
   spaceResolveProjectActionRpc,
   spaceSetProjectRpc,
+  spaceTotalsRpc,
 } from "../../shared/space-checklist";
 import { t } from "../../shared/text";
 import { migrateSpaceEntitiesToPool, resolveSpaceProjectAction } from "../auto-project";
@@ -116,6 +117,8 @@ export function registerSpaceRpcs(container: PluginContainer): void {
     if (input.workspaceId) trackWorkspace(input.workspaceId);
     return spaceInbox.read(input, paseo);
   });
+
+  handle(spaceTotalsRpc, (_input, { paseo }) => spaceInbox.readTotals(paseo));
 
   handle(spaceDismissNeedsYouRpc, async ({ designRefs, archive }) => {
     const now = new Date().toISOString();

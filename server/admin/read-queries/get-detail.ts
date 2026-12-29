@@ -1,7 +1,7 @@
 import { pmGetInputSchema, type PmGetInput } from "../../../shared/admin-contract";
 import { effectiveDesignArchetype } from "../../../shared/canvas/design";
 import { resolvePoolDisplayName, resolveSpaceDisplayTitle } from "../../../shared/display-labels";
-import { designRef } from "../../../shared/links";
+import { parseDesignRef } from "../../../shared/links";
 import { INBOX_PROJECT_ID, type BoardItem } from "../../../shared/schema";
 import { t } from "../../../shared/text";
 import {
@@ -14,7 +14,6 @@ import { computeDesignDiffForDir } from "../../canvas/baseline-diff";
 import { keyFromDirectory } from "../../canvas/paths";
 import * as canvasStore from "../../canvas/store";
 import {
-  listDesigns,
   listRevisionSnapshots,
   readDesignMeta,
   readDesignState,
@@ -25,7 +24,6 @@ import { getDefaultWorkspaceTitleCache } from "../../workspace-titles";
 import {
   AdminError,
   allItems,
-  designsRoot,
   EMPTY_ROLLUP,
   isInboxIdeaNode,
   listEnrichedDesigns,
@@ -55,13 +53,11 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   }
 
   if (input.entity === "space") {
-    const [file, live, linkIndex, tax, items, enrichedDesigns] = await Promise.all([
+    const [file, live, linkIndex, tax] = await Promise.all([
       runtime.spaces.read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
       runtime.loadWorkspaces().catch(() => []),
       runtime.links.snapshotIndex().catch(() => null),
       runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
-      allItems(runtime),
-      listEnrichedDesigns(runtime).catch(() => [] as EnrichedDesignRecord[]),
     ]);
     const stored = Object.values(file.entries).find(e => e.workspaceId === input.id || e.key === input.id);
     const ws = live.find(w => w.workspaceId === input.id);
@@ -94,15 +90,44 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     }
     const effectiveCwd = (ws?.cwd || null) ?? (isCurrentCtxSpace ? (ctx.cwd ?? null) : null);
     const cwdDesignKey = effectiveCwd ? keyFromDirectory(effectiveCwd) : null;
-    const designIds = new Set(linkIndex?.designsBySpace.get(workspaceId) ?? []);
-    if (cwdDesignKey) {
-      const legacy = await listDesigns({ root: designsRoot(runtime) }).catch(() => []);
-      for (const d of legacy) if (d.key === cwdDesignKey) designIds.add(designRef(d.key, d.slug));
-    }
     const taskIdSet = new Set(unifiedTaskIds);
-    const spaceTasks = items.filter(item => item.deletedAt === null && item.kind === "task" && taskIdSet.has(item.id));
+
+    let spaceTasks: BoardItem[];
+    if (taskIdSet.size === 0) {
+      spaceTasks = [];
+    } else if (typeof runtime.boards.getItemsByIds === "function") {
+      const fetched = await runtime.boards.getItemsByIds(taskIdSet, { includeDeleted: false }).catch(() => new Map());
+      spaceTasks = [...fetched.values()]
+        .map(entry => entry.item)
+        .filter((item: BoardItem) => item.deletedAt === null && item.kind === "task");
+    } else {
+      const fallbackItems = await allItems(runtime);
+      spaceTasks = fallbackItems.filter(item => item.deletedAt === null && item.kind === "task" && taskIdSet.has(item.id));
+    }
+
+    const designIds = new Set(linkIndex?.designsBySpace.get(workspaceId) ?? []);
     for (const task of spaceTasks) {
       for (const d of linkIndex?.designsByTask.get(task.id) ?? []) designIds.add(d.designId);
+    }
+    const candidateDesignKeys = new Set<string>();
+    for (const ref of designIds) {
+      const parsed = parseDesignRef(ref);
+      if (parsed) candidateDesignKeys.add(parsed.key);
+    }
+    if (cwdDesignKey) candidateDesignKeys.add(cwdDesignKey);
+
+    const enrichedDesigns = candidateDesignKeys.size > 0
+      ? await listEnrichedDesigns(runtime, {
+          keys: [...candidateDesignKeys],
+          items: spaceTasks,
+          taxonomy: tax,
+          linkIndex,
+        }).catch(() => [] as EnrichedDesignRecord[])
+      : ([] as EnrichedDesignRecord[]);
+    if (cwdDesignKey) {
+      for (const d of enrichedDesigns) {
+        if (d.key === cwdDesignKey) designIds.add(d.designId);
+      }
     }
     const taskTreeNodes = flattenWorkTree(buildWorkTree(spaceTasks));
     const tasks = taskTreeNodes.map(node => ({
@@ -240,23 +265,37 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   const matchesEntity = input.entity === "task" ? item.kind === "task" : isInboxIdeaNode(item);
   if (!matchesEntity) throw new AdminError("NOT_FOUND", `${input.entity} not found: ${input.id}`);
 
-  const [linkIndex, history, activeTasks] = await Promise.all([
-    runtime.links.snapshotIndex().catch(() => null),
-    include.has("history") ? runtime.boards.readHistory(item.projectId, item.id).catch(() => null) : Promise.resolve(null),
-    input.entity === "task"
-      ? allItems(runtime).then(all => all.filter(candidate => candidate.deletedAt === null && candidate.kind === "task"))
-      : Promise.resolve([] as BoardItem[]),
-  ]);
-
-  const hierarchy = input.entity === "task"
-    ? {
-        ancestors: ancestorChain(activeTasks, item.id).map(a => ({
+  const loadTaskHierarchy = async () => {
+    if (typeof runtime.boards.getDescendants === "function" && typeof runtime.boards.getItem === "function") {
+      const [rawDescendants, ancestors] = await Promise.all([
+        runtime.boards.getDescendants(item.id).catch(() => [] as BoardItem[]),
+        (async () => {
+          if (item.deletedAt !== null) return [] as BoardItem[];
+          const chain: BoardItem[] = [];
+          const visited = new Set<string>([item.id]);
+          let cursor = item.parentId ?? null;
+          while (cursor && !visited.has(cursor) && chain.length < 64) {
+            visited.add(cursor);
+            const hit = await runtime.boards.getItem(cursor).catch(() => null);
+            if (!hit || hit.item.deletedAt !== null || hit.item.kind !== "task") break;
+            chain.unshift(hit.item);
+            cursor = hit.item.parentId ?? null;
+          }
+          return chain;
+        })(),
+      ]);
+      const descendantTasks = rawDescendants.filter(candidate => candidate.deletedAt === null && candidate.kind === "task");
+      const rollup = item.deletedAt === null
+        ? (indexWorkTreeRollups([item, ...descendantTasks]).get(item.id) ?? EMPTY_ROLLUP)
+        : EMPTY_ROLLUP;
+      return {
+        ancestors: ancestors.map(a => ({
           id: a.id,
           parentId: a.parentId ?? null,
           title: a.title,
           status: a.status,
         })),
-        children: activeTasks
+        children: descendantTasks
           .filter(c => c.parentId === item.id)
           .map(c => ({
             id: c.id,
@@ -268,9 +307,38 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
             revision: c.revision,
             ...(c.autoSummary ? { autoSummary: c.autoSummary } : {}),
           })),
-        rollup: indexWorkTreeRollups(activeTasks).get(item.id) ?? EMPTY_ROLLUP,
-      }
-    : undefined;
+        rollup,
+      };
+    }
+    const activeTasks = (await allItems(runtime)).filter(candidate => candidate.deletedAt === null && candidate.kind === "task");
+    return {
+      ancestors: ancestorChain(activeTasks, item.id).map(a => ({
+        id: a.id,
+        parentId: a.parentId ?? null,
+        title: a.title,
+        status: a.status,
+      })),
+      children: activeTasks
+        .filter(c => c.parentId === item.id)
+        .map(c => ({
+          id: c.id,
+          parentId: c.parentId ?? null,
+          title: c.title,
+          status: c.status,
+          workType: c.workType ?? "requirement",
+          priority: c.priority,
+          revision: c.revision,
+          ...(c.autoSummary ? { autoSummary: c.autoSummary } : {}),
+        })),
+      rollup: indexWorkTreeRollups(activeTasks).get(item.id) ?? EMPTY_ROLLUP,
+    };
+  };
+
+  const [linkIndex, history, hierarchy] = await Promise.all([
+    runtime.links.snapshotIndex().catch(() => null),
+    include.has("history") ? runtime.boards.readHistory(item.projectId, item.id).catch(() => null) : Promise.resolve(null),
+    input.entity === "task" ? loadTaskHierarchy() : Promise.resolve(undefined),
+  ]);
 
   return {
     ...item,

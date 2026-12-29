@@ -24,6 +24,18 @@
     "api": 1
   },
   {
+    "name": "cockpit",
+    "entry": "cockpit-chunk.client.tsx",
+    "manifest": "COCKPIT_CHUNK",
+    "api": 1
+  },
+  {
+    "name": "dialogs",
+    "entry": "dialogs-chunk.client.tsx",
+    "manifest": "DIALOGS_CHUNK",
+    "api": 1
+  },
+  {
     "name": "prompt",
     "entry": "prompt-chunk.client.tsx",
     "manifest": "PROMPT_CHUNK",

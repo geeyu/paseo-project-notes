@@ -76,24 +76,17 @@ export function BindPicker({
 
   useEffect(() => {
     if (open) return;
-    setTab("new"); setSearch(""); setError(null); setLoadingDraft(false); setRefiningDraft(false);
+    setTab("new"); setItems(null); setLoadingItems(false); setSearch(""); setError(null); setLoadingDraft(false); setRefiningDraft(false);
     setDraftReady(false); setDraftTitle(""); setDraftBody(""); setPoolId(null); setWorkType("requirement");
     poolsRef.current = []; poolsLoadedRef.current = false;
     dirtyRef.current = { title: false, body: false, pool: false, type: false };
   }, [open]);
 
+  // Load taxonomy pools on modal open without fetching the full dashboard while the user stays on the default "new" tab.
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setLoadingItems(true); setError(null);
-    client.rpc(readDashboardRpc, {}).then(result => {
-      if (!live || result.unchanged) return;
-      setItems(result.boards
-        .flatMap(board => board.items)
-        .filter(item => item.kind === "task" && item.deletedAt === null)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-    }, failure => { if (live) setError(errorMessage(failure)); })
-      .finally(() => { if (live) setLoadingItems(false); });
+    setError(null);
     client.rpc(readTaxonomyRpc, {}).then(value => {
       if (!live) return;
       poolsRef.current = value.pools; poolsLoadedRef.current = true; setPools(value.pools);
@@ -103,6 +96,22 @@ export function BindPicker({
     }, () => undefined);
     return () => { live = false; };
   }, [client, open]);
+
+  // Lazily fetch summary-projected task candidates only when the user actually switches to the "existing" tab.
+  useEffect(() => {
+    if (!open || tab !== "existing" || items !== null) return;
+    let live = true;
+    setLoadingItems(true); setError(null);
+    client.rpc(readDashboardRpc, { projection: "summary", includeTrash: false }).then(result => {
+      if (!live || result.unchanged) return;
+      setItems(result.boards
+        .flatMap(board => board.items)
+        .filter(item => item.kind === "task" && item.deletedAt === null)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+    }, failure => { if (live) setError(errorMessage(failure)); })
+      .finally(() => { if (live) setLoadingItems(false); });
+    return () => { live = false; };
+  }, [client, open, tab, items]);
 
   useEffect(() => {
     if (!open) return;

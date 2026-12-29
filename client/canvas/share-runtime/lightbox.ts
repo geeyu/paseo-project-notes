@@ -98,6 +98,9 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
 
   let view: LightboxViewTransform = { x: 0, y: 0, scale: 1 };
   let baseView: LightboxViewTransform = { x: 0, y: 0, scale: 1 };
+  let transformRaf = 0;
+  let stageRect: { left: number; top: number; width: number; height: number } | null = null;
+  let stageResizeObserver: ResizeObserver | null = null;
 
   let backdrop: HTMLDivElement | null = null;
   let stage: HTMLDivElement | null = null;
@@ -148,17 +151,41 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
     return { width, height: Math.min(24000, Math.max(baseHeight, measured)) };
   }
 
+  function refreshStageRect(): { left: number; top: number; width: number; height: number } {
+    if (stage) {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        stageRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      }
+    }
+    return stageRect ?? { left: 0, top: 0, width: window.innerWidth, height: Math.max(240, window.innerHeight - 56) };
+  }
+
+  function getCachedStageRect(): { left: number; top: number; width: number; height: number } {
+    return stageRect ?? refreshStageRect();
+  }
+
   function applyTransform(): void {
+    transformRaf = 0;
     if (!world) return;
-    world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+    world.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})`;
     if (pctBtn) pctBtn.textContent = `${Math.round(view.scale * 100)}%`;
     actualBtn?.classList.toggle("active", Math.abs(view.scale - 1) < 0.02);
   }
 
+  function scheduleTransform(): void {
+    if (transformRaf) return;
+    if (typeof requestAnimationFrame === "function") {
+      transformRaf = requestAnimationFrame(applyTransform);
+    } else {
+      applyTransform();
+    }
+  }
+
   function computeFitTransform(board: LightboxBoardItem, targetScale?: number): LightboxViewTransform {
-    const rect = stage?.getBoundingClientRect();
-    const vw = Math.max(320, rect?.width || window.innerWidth);
-    const vh = Math.max(240, rect?.height || window.innerHeight - 56);
+    const rect = refreshStageRect();
+    const vw = Math.max(320, rect.width || window.innerWidth);
+    const vh = Math.max(240, rect.height || window.innerHeight - 56);
     const dim = boardDimensions(board);
     const padX = vw < 640 ? 16 : 48;
     const padY = vw < 640 ? 16 : 36;
@@ -413,13 +440,20 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
     backdrop.append(bar, stage);
     document.body.appendChild(backdrop);
 
-    // Wheel zoom around cursor position
+    if (typeof ResizeObserver === "function") {
+      stageResizeObserver = new ResizeObserver(() => {
+        if (openState) refreshStageRect();
+      });
+      stageResizeObserver.observe(stage);
+    }
+
+    // Wheel zoom around cursor position (rAF-batched + cached stage rect, zero sync reflow)
     stage.addEventListener(
       "wheel",
       (ev) => {
         if (!openState) return;
         ev.preventDefault();
-        const rect = stage!.getBoundingClientRect();
+        const rect = getCachedStageRect();
         const ax = ev.clientX - rect.left;
         const ay = ev.clientY - rect.top;
         if (ev.ctrlKey || ev.metaKey || Math.abs(ev.deltaX) < Math.abs(ev.deltaY)) {
@@ -428,7 +462,7 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
         } else {
           view = { ...view, x: view.x - ev.deltaX, y: view.y - ev.deltaY };
         }
-        applyTransform();
+        scheduleTransform();
       },
       { passive: false },
     );
@@ -448,7 +482,7 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
       if (!openState) return;
       if (interactiveMode && ev.target !== stage) return;
       if (ev.pointerType === "mouse" && ev.button !== 0 && ev.button !== 1) return;
-      const rect = stage!.getBoundingClientRect();
+      const rect = refreshStageRect();
       const px = ev.clientX - rect.left;
       const py = ev.clientY - rect.top;
       pointers.set(ev.pointerId, { x: px, y: py });
@@ -477,7 +511,7 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
 
     stage.addEventListener("pointermove", (ev) => {
       if (!openState || !pointers.has(ev.pointerId)) return;
-      const rect = stage!.getBoundingClientRect();
+      const rect = getCachedStageRect();
       const px = ev.clientX - rect.left;
       const py = ev.clientY - rect.top;
       pointers.set(ev.pointerId, { x: px, y: py });
@@ -494,13 +528,13 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
           next.dist,
         );
         pinchState = next;
-        applyTransform();
+        scheduleTransform();
       } else if (singleDrag && singleDrag.pointerId === ev.pointerId) {
         const dx = px - singleDrag.startX;
         const dy = py - singleDrag.startY;
         if (Math.hypot(dx, dy) > 4) singleDrag.moved = true;
         view = { ...view, x: singleDrag.viewX + dx, y: singleDrag.viewY + dy };
-        applyTransform();
+        scheduleTransform();
       }
     });
 
@@ -569,6 +603,7 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
     singleDrag = null;
     if (backdrop) backdrop.hidden = false;
     document.body.classList.add("lightbox-open");
+    refreshStageRect();
     syncInteractMode();
     renderBoard(targetId, true);
     closeBtn?.focus?.();
@@ -577,6 +612,10 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
   function close(): void {
     if (!openState) return;
     openState = false;
+    if (transformRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(transformRaf);
+      transformRaf = 0;
+    }
     pointers.clear();
     pinchState = null;
     singleDrag = null;
@@ -597,7 +636,7 @@ export function createShareLightbox(options: ShareLightboxOptions): ShareLightbo
 
   function zoomBy(factor: number): void {
     if (!stage) return;
-    const rect = stage.getBoundingClientRect();
+    const rect = getCachedStageRect();
     const cx = (rect.width || window.innerWidth) / 2;
     const cy = (rect.height || window.innerHeight - 56) / 2;
     view = zoomAroundPoint(view, factor, cx, cy);

@@ -35,22 +35,20 @@ export function DesignRenameModal({ theme, target, error, busy, onClose, onTitle
   error: string | null; busy: boolean;
   onClose(): void; onTitleChange(title: string): void; onSave(): void;
 }) {
-  return <Modal title={t("designLibrary.renameDesign")} open={target !== null} onOpenChange={value => { if (!value && !busy) onClose(); }}>
+  if (!target) return null;
+  return <Modal title={t("designLibrary.renameDesign")} open onOpenChange={value => { if (!value && !busy) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      {target ? <>
-        {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
-        <TextField theme={theme} label={t("designLibrary.renameDesign")} value={target.title} onChangeText={onTitleChange} placeholder={t("designLibrary.renameDesign")} />
-        <View style={{ flexDirection: "row", gap: space.sm }}>
-          <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy} onPress={onClose} />
-          <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy} disabled={busy} onPress={onSave} />
-        </View>
-      </> : null}
+      {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+      <TextField theme={theme} label={t("designLibrary.renameDesign")} value={target.title} onChangeText={onTitleChange} placeholder={t("designLibrary.renameDesign")} />
+      <View style={{ flexDirection: "row", gap: space.sm }}>
+        <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy} onPress={onClose} />
+        <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy} disabled={busy} onPress={onSave} />
+      </View>
     </Modal.Content>
   </Modal>;
 }
 
-/** One modal for a card's ⋯ menu and its forms; nested native modals are never stacked. */
-export function DesignCardMenu({ theme, hostId = "default", design, initialStep = "menu", pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport }: {
+type DesignCardMenuProps = {
   theme: PluginTheme;
   hostId?: string;
   design: DesignLibraryEntryView | null;
@@ -61,7 +59,15 @@ export function DesignCardMenu({ theme, hostId = "default", design, initialStep 
   onClose(): void;
   onOpenCanvas(design: DesignLibraryEntryView): void;
   onExport(design: DesignLibraryEntryView): void;
-}) {
+};
+
+/** One modal for a card's ⋯ menu and its forms; nested native modals are never stacked. */
+export function DesignCardMenu(props: DesignCardMenuProps) {
+  if (!props.design) return null;
+  return <DesignCardMenuContent {...props} design={props.design} />;
+}
+
+function DesignCardMenuContent({ theme, hostId = "default", design, initialStep = "menu", pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport }: Omit<DesignCardMenuProps, "design"> & { design: DesignLibraryEntryView }) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const toast = useToast();
@@ -69,17 +75,15 @@ export function DesignCardMenu({ theme, hostId = "default", design, initialStep 
   const updateMeta = useRpc(designLibraryUpdateMetaRpc);
   const cleanDesign = useRpc(designLibraryCleanRpc);
   const [step, setStep] = useState<"menu" | "status" | "rename" | "project" | "task" | "delete">(initialStep);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(() => designDisplayTitle(design));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const designId = design ? `${design.key}/${design.slug}` : "";
+  const designId = `${design.key}/${design.slug}`;
   useEffect(() => {
-    if (!design) return;
     setStep(initialStep); setTitle(designDisplayTitle(design)); setBusy(false); setError(null);
   }, [designId, initialStep]);
 
-  if (!design) return null;
-  const sortTasks = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const sortTasks = useMemo(() => [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [tasks]);
   const invalidate = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
     queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
@@ -284,7 +288,7 @@ export function DesignCardMenu({ theme, hostId = "default", design, initialStep 
   </Modal>;
 }
 
-export function NewDesignDialog({ theme, hostId = "default", open, compact, defaultPoolId, initialBrief, pools, tasks, openAgent, onClose }: {
+type NewDesignDialogProps = {
   theme: PluginTheme;
   hostId?: string;
   open: boolean;
@@ -295,7 +299,14 @@ export function NewDesignDialog({ theme, hostId = "default", open, compact, defa
   tasks: readonly BoardItem[];
   openAgent?(agentId: string): void;
   onClose(): void;
-}) {
+};
+
+export function NewDesignDialog(props: NewDesignDialogProps) {
+  if (!props.open) return null;
+  return <NewDesignDialogContent {...props} />;
+}
+
+function NewDesignDialogContent({ theme, hostId = "default", open, compact, defaultPoolId, initialBrief, pools, tasks, openAgent, onClose }: NewDesignDialogProps) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const { width } = useWindowDimensions();
@@ -304,7 +315,7 @@ export function NewDesignDialog({ theme, hostId = "default", open, compact, defa
   const queryClient = useQueryClient();
   const startDesign = useRpc(designLibraryStartDesignRpc);
   const optionsRpc = useRpc(launchOptionsRpc);
-  const [brief, setBrief] = useState("");
+  const [brief, setBrief] = useState(initialBrief ?? "");
   const [archetypeOverride, setArchetypeOverride] = useState<DesignArchetype | "auto">("auto");
   const [focusOverride, setFocusOverride] = useState<DesignIntentFocus | null>(null);
   const [themeOverride, setThemeOverride] = useState<UiTokenTheme | null>(null);
@@ -668,8 +679,7 @@ function resolveDesign(focus: DesignFocusRequest, designs: readonly DesignLibrar
   return null;
 }
 
-/** Full-screen canvas over the board; closing returns straight to the view it was opened from. */
-export function DesignCanvasOverlayHost({ theme, hostId = "default", focus, designs, pending, compact, openAgent, onClose }: {
+type DesignCanvasOverlayHostProps = {
   theme: PluginTheme;
   hostId?: string;
   focus: DesignFocusRequest | null;
@@ -678,7 +688,15 @@ export function DesignCanvasOverlayHost({ theme, hostId = "default", focus, desi
   compact?: boolean;
   openAgent?(agentId: string): void;
   onClose(): void;
-}) {
+};
+
+/** Full-screen canvas over the board; closing returns straight to the view it was opened from. */
+export function DesignCanvasOverlayHost(props: DesignCanvasOverlayHostProps) {
+  if (!props.focus) return null;
+  return <DesignCanvasOverlayHostContent {...props} focus={props.focus} />;
+}
+
+function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, designs, pending, compact, openAgent, onClose }: Omit<DesignCanvasOverlayHostProps, "focus"> & { focus: DesignFocusRequest }) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const toast = useToast();
@@ -689,12 +707,7 @@ export function DesignCanvasOverlayHost({ theme, hostId = "default", focus, desi
   const [fullscreen, setFullscreen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (!focus) setFullscreen(false); }, [focus]);
-  const design = focus ? resolveDesign(focus, designs) : null;
-  useEffect(() => {
-    if (!focus) { setRenameTarget(null); setError(null); }
-  }, [focus]);
-  if (!focus) return null;
+  const design = resolveDesign(focus, designs);
   const narrow = compact ?? (width > 0 && width < 900);
   const desktop = !narrow && Platform?.OS === "web";
   if (!design) {

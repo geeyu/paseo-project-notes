@@ -215,12 +215,13 @@ export async function compressToWebp(
 
   const startWidth = Math.min(sourceWidth, MAX_WIDTH);
   for (let width = startWidth; width >= MIN_WIDTH; width = Math.floor(width / 2)) {
-    for (const quality of QUALITIES) {
+    for (let qi = 0; qi < QUALITIES.length; qi += 1) {
+      const quality = QUALITIES[qi]!;
       const pipeline = sharp(sourceBytes).rotate();
       if (width < sourceWidth) {
         pipeline.resize({ width, withoutEnlargement: true });
       }
-      const { data, info } = await pipeline.webp({ quality, effort: 6 }).toBuffer({ resolveWithObject: true });
+      const { data, info } = await pipeline.webp({ quality, effort: 4 }).toBuffer({ resolveWithObject: true });
       if (data.length === 0) continue;
       if (!best || data.length < best.data.length) {
         best = { data, quality, width: info.width, height: info.height };
@@ -228,6 +229,11 @@ export async function compressToWebp(
       if (data.length <= MAX_REFERENCE_BYTES) {
         await atomicWriteFile(output, data);
         return { file: output, bytes: data.length, quality, width: info.width, height: info.height };
+      }
+      // If even the initial quality pass exceeds 2.5x target budget and another width halving is available,
+      // skip remaining intermediate quality encodes and downscale immediately (3-5x faster).
+      if (qi === 0 && data.length > MAX_REFERENCE_BYTES * 2.5 && Math.floor(width / 2) >= MIN_WIDTH) {
+        break;
       }
     }
   }

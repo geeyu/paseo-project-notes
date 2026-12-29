@@ -11,7 +11,7 @@ import {
 } from "../../shared/space-checklist";
 import { t } from "../../shared/text";
 import { needsDevSyncFor, readDesignState, REPORT_LIBRARY_KEY } from "../design-library";
-import { resolveTaskDevAgentIds } from "../dev-agents";
+import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "../dev-agents";
 import { agentAttentionLabel, collectNeedsYouItems, sortNeedsYouItems } from "./blockers";
 import {
   latestIso,
@@ -23,16 +23,24 @@ import {
   type ProjectSpacesArgs,
 } from "./types";
 
+export const MAX_SPACE_INBOX_TASK_BODY_CHARS = 1_200;
+
 export function buildLinkedTaskEntry(
   item: BoardItem,
   designRefs: readonly string[],
+  options?: { includeBody?: boolean },
 ): SpaceInboxEntry["linkedTasks"][number] {
+  const body = options?.includeBody === false
+    ? ""
+    : item.body.length > MAX_SPACE_INBOX_TASK_BODY_CHARS
+      ? item.body.slice(0, MAX_SPACE_INBOX_TASK_BODY_CHARS)
+      : item.body;
   return {
     projectId: item.projectId,
     itemId: item.id,
     parentId: item.parentId ?? null,
     title: item.title,
-    body: item.body,
+    body,
     status: item.status,
     workType: item.workType ?? "requirement",
     priority: item.priority,
@@ -55,6 +63,7 @@ export async function aggregateDesignsSinglePass(
   args: AggregateDesignsArgs,
 ): Promise<Map<string, AggregatedDesign>> {
   const designsByRef = new Map<string, AggregatedDesign>();
+  const launchByItem = indexLaunchRecordsByItem(args.launchRecords);
   const designLimit = pLimit(10);
   await Promise.all(
     args.entries
@@ -94,7 +103,7 @@ export async function aggregateDesignsSinglePass(
 
           const implAgentIds = new Set<string>();
           for (const taskId of linkedTaskIds) {
-            for (const agentId of resolveTaskDevAgentIds(args.launchRecords, taskId, args.activeAgentIds)) {
+            for (const agentId of resolveTaskDevAgentIdsIndexed(launchByItem, taskId, args.activeAgentIds)) {
               implAgentIds.add(agentId);
             }
           }
@@ -134,7 +143,7 @@ export async function aggregateDesignsSinglePass(
   return designsByRef;
 }
 
-export function projectSpacesAndNeedsYou(args: ProjectSpacesArgs): {
+export function projectSpacesAndNeedsYou(args: ProjectSpacesArgs & { includeBody?: boolean }): {
   allSpaceEntries: SpaceInboxEntry[];
   spaceById: Map<string, SpaceInboxEntry>;
   allNeedsYou: NeedsYouItem[];
@@ -180,7 +189,7 @@ export function projectSpacesAndNeedsYou(args: ProjectSpacesArgs): {
         return bRank - aRank || b.updatedAt.localeCompare(a.updatedAt);
       });
     const linkedTasks: SpaceInboxEntry["linkedTasks"] = linkedTaskItems.map(item =>
-      buildLinkedTaskEntry(item, [...(designRefsByTask.get(item.id) ?? [])].sort()),
+      buildLinkedTaskEntry(item, [...(designRefsByTask.get(item.id) ?? [])].sort(), { includeBody: args.includeBody }),
     );
     const linkedDesigns: SpaceInboxEntry["linkedDesigns"] = (designsByWs.get(wsId) ?? [])
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))

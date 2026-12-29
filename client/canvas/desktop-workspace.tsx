@@ -19,6 +19,7 @@ import {
 import type { DesignLibraryEntryView } from "../../shared/report";
 import { openExternalLink } from "../open-url";
 import type { DesktopCommentFilter, DesktopDrawerTab } from "./desktop-drawer";
+import type { CommandPaletteItem } from "./desktop-command-palette";
 import {
   DesktopWorkspacePanes,
   buildDesktopCommandItems,
@@ -43,6 +44,7 @@ import {
 } from "./use-design-session";
 
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
+const EMPTY_COMMAND_ITEMS: CommandPaletteItem[] = [];
 
 export interface DesktopWorkspaceProps {
   theme: PluginTheme;
@@ -142,7 +144,7 @@ export function DesktopWorkspace({
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const session = useDesignSession({
     hostId: resolvedHostId, workspaceId, slug: entry.slug, callRpc,
-    enabled: Boolean(entry.slug), version: baselineVersion, poll: !isReadOnly,
+    enabled: Boolean(entry.slug), version: baselineVersion, poll: !isReadOnly && !baselineVersion && mode.kind !== "report",
   });
 
   const view = session.view;
@@ -228,13 +230,20 @@ export function DesktopWorkspace({
     if (selectedArtboard && !view.artboards.some(a => a.id === selectedArtboard)) setSelectedArtboard(null);
   }, [view, mode, selectedArtboard]);
 
-  const refreshCaches = useCallback(() => session.invalidate({ includeLibrary: true, includeReports: true }), [session.invalidate]);
+  const refreshCaches = useCallback(
+    (opts?: { includeReports?: boolean }) =>
+      session.invalidate({ includeLibrary: true, includeReports: opts?.includeReports === true }),
+    [session.invalidate],
+  );
   const updateCachedWorkflow = useCallback((slug: string, workflowNext: DesignWorkflowFile) => { session.updateWorkflow(workflowNext, slug); }, [session.updateWorkflow]);
 
-  const runAction = useCallback(async (key: string, work: () => Promise<void>) => {
+  const runAction = useCallback(async (key: string, work: () => Promise<void>, opts?: { skipRefresh?: boolean }) => {
     if (actionBusy) return;
     setActionBusy(key); setActionError(null); setNotice(null); setPublishedUrl(null);
-    try { await work(); await refreshCaches(); }
+    try {
+      await work();
+      if (!opts?.skipRefresh) await refreshCaches();
+    }
     catch (failure) { setActionError(t("actionFailed", { error: describeError(failure) })); }
     finally { setActionBusy(null); }
   }, [actionBusy, refreshCaches, t]);
@@ -393,7 +402,7 @@ export function DesktopWorkspace({
         const result = await callRpc(updateComment, { workspaceId, slug: entry.slug, id, status: action === "resolve" ? "resolved" : "pending" });
         syncCommentCache(list => list.map(c => (c.id === result.comment.id ? result.comment : c)));
       }
-    });
+    }, { skipRefresh: true });
   }, [callRpc, entry.slug, runAction, syncCommentCache, workspaceId]);
 
   const tweakInFlight = useRef(false);
@@ -410,9 +419,8 @@ export function DesktopWorkspace({
           session.setLiveData(prev => prev ? { ...prev, tweakValues: result.values } : prev, entry.slug);
         } catch (failure) { setActionError(t("actionFailed", { error: describeError(failure) })); break; }
       }
-      refreshCaches();
     } finally { tweakInFlight.current = false; }
-  }, [callRpc, entry.slug, refreshCaches, session.setLiveData, t, workspaceId]);
+  }, [callRpc, entry.slug, session.setLiveData, t, workspaceId]);
 
   const saveTweakValues = useCallback((values: TweakValues) => {
     if (!entry.slug) return;
@@ -436,7 +444,7 @@ export function DesktopWorkspace({
       const sentSet = new Set(sentIds);
       syncCommentCache(list => list.map(c => (sentSet.has(c.id) ? { ...c, status: "sent" as const } : c)));
       setNotice(t("sent", { count: sentIds.length }));
-    });
+    }, { skipRefresh: true });
   }, [callRpc, entry.slug, pendingComments, runAction, sendToAgent, syncCommentCache, t, view, workspaceId]);
 
   const askAgentDraft = useCallback(async () => {
@@ -505,16 +513,20 @@ export function DesktopWorkspace({
   const registerStageEscape = useCallback((handler: (() => boolean) | null) => { stageEscapeRef.current = handler; }, []);
 
   const commandItems = useMemo(
-    () => buildDesktopCommandItems({
-      t, view, displayedView, workflow, manifest, totalArtboards, selectedArtboard,
-      availableBaselines, openByArtboard, reports, primary, fullscreen, onToggleFullscreen,
-      openOverview, openPresent, openBoard, openDemo, openCompare, selectCatalogArtboard, openReport,
-      openDecisionsDrawer: () => { setDrawerTab("decisions"); setDrawerOpen(true); },
-      locateCommentInDrawer: (commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); setDrawerTab("comments"); setDrawerOpen(true); },
-      runGate: () => void runGateAction(false), toggleDrawer: () => setDrawerOpen(v => !v), publish: () => void publishAction(),
-    }),
+    () => (
+      commandPaletteOpen
+        ? buildDesktopCommandItems({
+            t, view, displayedView, workflow, manifest, totalArtboards, selectedArtboard,
+            availableBaselines, openByArtboard, reports, primary, fullscreen, onToggleFullscreen,
+            openOverview, openPresent, openBoard, openDemo, openCompare, selectCatalogArtboard, openReport,
+            openDecisionsDrawer: () => { setDrawerTab("decisions"); setDrawerOpen(true); },
+            locateCommentInDrawer: (commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); setDrawerTab("comments"); setDrawerOpen(true); },
+            runGate: () => void runGateAction(false), toggleDrawer: () => setDrawerOpen(v => !v), publish: () => void publishAction(),
+          })
+        : EMPTY_COMMAND_ITEMS
+    ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [availableBaselines, displayedView, fullscreen, manifest, onToggleFullscreen, openByArtboard, primary.disabled, primary.key, primary.label, reports, selectedArtboard, t, totalArtboards, view?.artboards, view?.comments, view?.stages, workflow],
+    [commandPaletteOpen, availableBaselines, displayedView, fullscreen, manifest, onToggleFullscreen, openByArtboard, primary.disabled, primary.key, primary.label, reports, selectedArtboard, t, totalArtboards, view?.artboards, view?.comments, view?.stages, workflow],
   );
 
   return (

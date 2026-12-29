@@ -56,8 +56,15 @@ export async function copyShareUrl(url: string): Promise<boolean> {
   return false;
 }
 
+type ExportPanelProps = { theme: PluginTheme; hostId?: string; compact?: boolean; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null };
+
 /** Share manager: active LAN shares in the global entry, or one design's share card. */
-export function ExportPanel({ theme, hostId = "default", compact = false, open, onClose, singleDesign = null }: { theme: PluginTheme; hostId?: string; compact?: boolean; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null }) {
+export function ExportPanel(props: ExportPanelProps) {
+  if (!props.open) return null;
+  return <ExportPanelContent {...props} />;
+}
+
+function ExportPanelContent({ theme, hostId = "default", compact = false, open, onClose, singleDesign = null }: ExportPanelProps) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const exportsQueryKey = queryKeys.reportExports(resolvedHostId);

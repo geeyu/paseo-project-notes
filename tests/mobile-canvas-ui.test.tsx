@@ -119,7 +119,8 @@ describe("native mobile canvas viewer", () => {
     expect(tree).toContain("1/1");
     expect(tree).toContain("directoryCatalog");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments", "actionConfirmDesign"]));
-    expect(host.calls.find(call => call.name === "project-notes.canvas.list_designs")?.input).toEqual({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001" });
+    // Known initialSlug skips redundant cold-start list_designs directory scan.
+    expect(host.calls.find(call => call.name === "project-notes.canvas.list_designs")).toBeUndefined();
     expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
     const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
     await act(async () => { more.props.onPress(); });

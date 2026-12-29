@@ -16,14 +16,9 @@ import {
   type LaunchSqliteRepo,
 } from "./sqlite-repo";
 
-/** Minimum interval before re-checking unchanged directory contents on hot indexed queries. */
-const DISK_SYNC_THROTTLE_MS = 2_000;
-/** Small-directory fast stat cap for in-place `writeFile` edits when dir mtime is unchanged. */
-const SMALL_DIR_INLINE_CHECK_LIMIT = 8;
-
 /**
  * Bidirectional JSON mirror and legacy `launches/*.json` disk-to-SQLite synchronizer.
- * Uses directory mtime + throttle gating so unchanged directories skip `readdir + N×stat`,
+ * Uses directory `statKey` gating so unchanged directories skip `readdir + N×stat` completely,
  * never overwrites newer SQLite rows with older JSON mirrors, and never batch-deletes
  * SQLite-only rows written by another process.
  */
@@ -32,7 +27,6 @@ export class LaunchDiskSync {
   private syncInFlight: Promise<void> | null = null;
   private initialSyncDone = false;
   private lastDirStatKey: string | null = null;
-  private lastSyncAt = 0;
 
   constructor(
     private readonly root: string,
@@ -46,7 +40,6 @@ export class LaunchDiskSync {
       const info = await stat(this.root, { bigint: true });
       if (info.isDirectory()) {
         this.lastDirStatKey = statKey(info);
-        this.lastSyncAt = Date.now();
       }
     } catch {
       /* ignore missing root */
@@ -162,9 +155,10 @@ export class LaunchDiskSync {
   async writeRecordLocked(record: Journal, targetFile: string, owned?: () => Promise<void>): Promise<void> {
     const fileName = `${record.launchId}.json`;
     if (this.mirrorJson) {
+      // SQLite WAL already guarantees ACID durability; skip file/directory fsync on the compatibility JSON mirror.
       await atomicWriteFile(targetFile, JSON.stringify(record, null, 2) + "\n", {
-        fsync: true,
-        fsyncDir: true,
+        fsync: false,
+        fsyncDir: false,
         mode: 0o600,
         dirMode: 0o700,
         beforeRename: owned,
@@ -288,7 +282,6 @@ export class LaunchDiskSync {
   async syncDiskToSqlite(options: { mode?: "indexed" | "scan"; force?: boolean } = {}): Promise<void> {
     if (!this.mirrorJson) return;
     if (this.syncInFlight) return this.syncInFlight;
-    const mode = options.mode ?? "scan";
     const force = options.force === true;
 
     const run = (async () => {
@@ -307,7 +300,6 @@ export class LaunchDiskSync {
           }
           this.lastDirStatKey = null;
           this.initialSyncDone = true;
-          this.lastSyncAt = Date.now();
           return;
         }
         throw error;
@@ -315,21 +307,19 @@ export class LaunchDiskSync {
 
       if (!dirInfo.isDirectory()) return;
       const dirKey = statKey(dirInfo);
-      const nowMs = Date.now();
 
       if (this.initialSyncDone && !force && this.lastDirStatKey === dirKey) {
-        const withinThrottle = nowMs - this.lastSyncAt < DISK_SYNC_THROTTLE_MS;
-        if (mode === "indexed" || (withinThrottle && this.syncedFiles.size > SMALL_DIR_INLINE_CHECK_LIMIT)) {
+        // Large directories rely on atomic rename updating parent dir mtime (zero readdir / N×stat overhead).
+        // Tiny directories (<= 8 files) cheaply stat known files so external in-place overwrites are seen immediately.
+        if (this.syncedFiles.size > 8) {
           return;
         }
-        if (this.syncedFiles.size > 0 && this.syncedFiles.size <= SMALL_DIR_INLINE_CHECK_LIMIT) {
-          // Small directory fast-path: zero `readdir`, only check existing known files for in-place overwrites.
-          const limit = pLimit(8);
-          await Promise.all([...this.syncedFiles.keys()].map(name => limit(() => this.syncOneFile(name))));
-          this.lastSyncAt = Date.now();
+        if (this.syncedFiles.size === 0) {
           return;
         }
-        if (withinThrottle) return;
+        const limit = pLimit(8);
+        await Promise.all([...this.syncedFiles.keys()].map(name => limit(() => this.syncOneFile(name))));
+        return;
       }
 
       let names: string[];
@@ -377,7 +367,6 @@ export class LaunchDiskSync {
       await Promise.all(names.map(name => limit(() => this.syncOneFile(name))));
       this.initialSyncDone = true;
       this.lastDirStatKey = dirKey;
-      this.lastSyncAt = Date.now();
     })();
     this.syncInFlight = run;
     try {

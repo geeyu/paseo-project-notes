@@ -7,10 +7,11 @@ import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest
 import { stageIdOf } from "../shared/canvas/view";
 import { designRef, parseDesignRef } from "../shared/links";
 import type { DesignStatus, SpaceDesignSummary } from "../shared/launch";
-import { resolveTaskDevAgentIds } from "./dev-agents";
+import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "./dev-agents";
 import { LinkStore } from "./links";
 import { pluginDataRoot } from "./store";
 import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
+import { listCachedDesignRootKeysForRoot } from "./design-library/paths";
 
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
@@ -147,22 +148,26 @@ export class DesignStatusService {
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
     const root = this.root();
-    const [meta, linkIndex] = await Promise.all([
+    const [meta, linkIndex, existingRootKeys] = await Promise.all([
       readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>)),
       this.links.snapshotIndex().catch(() => null),
+      listCachedDesignRootKeysForRoot(root).catch(() => null),
     ]);
     const requested = new Set(ids);
     const keys = new Set<string>();
+    const addKeyIfPresent = (key: string) => {
+      if (!existingRootKeys || existingRootKeys.has(key)) keys.add(key);
+    };
     const linkedRefsByTask = new Map<string, Set<string>>();
     for (const id of ids) {
-      keys.add(`note-${id}`);
+      addKeyIfPresent(`note-${id}`);
       const linked = linkIndex?.designsByTask.get(id) ?? [];
       if (linked.length) {
         const set = new Set<string>();
         for (const item of linked) {
           set.add(item.designId);
           const parsed = parseDesignRef(item.designId);
-          if (parsed) keys.add(parsed.key);
+          if (parsed) addKeyIfPresent(parsed.key);
         }
         linkedRefsByTask.set(id, set);
       }
@@ -170,8 +175,9 @@ export class DesignStatusService {
     for (const [metaKey, entry] of Object.entries(meta)) {
       const key = metaKey.split("/")[0]!;
       const noteId = entry.noteId !== undefined ? entry.noteId : (/^note-(.+)$/.exec(key)?.[1] ?? null);
-      if (noteId && requested.has(noteId)) keys.add(key);
+      if (noteId && requested.has(noteId)) addKeyIfPresent(key);
     }
+    if (keys.size === 0) return result;
     const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
     let resolvedActiveAgentIds: ReadonlySet<string> | null | undefined =
       typeof options.activeAgentIds === "function" ? undefined : (options.activeAgentIds ?? null);
@@ -207,9 +213,11 @@ export class DesignStatusService {
       if (explicit !== undefined) return explicit === taskId;
       return (/^note-(.+)$/.exec(entry.key)?.[1] ?? null) === taskId;
     };
-    let launchRecordsPromise: Promise<LaunchAgentRecordLite[]> | null = null;
-    const loadRecords = (): Promise<LaunchAgentRecordLite[]> => {
-      launchRecordsPromise ??= this.noteLaunchRecords().catch(() => []);
+    let launchRecordsPromise: Promise<{ records: LaunchAgentRecordLite[]; byItem: Map<string, LaunchAgentRecordLite[]> }> | null = null;
+    const loadRecords = (): Promise<{ records: LaunchAgentRecordLite[]; byItem: Map<string, LaunchAgentRecordLite[]> }> => {
+      launchRecordsPromise ??= this.noteLaunchRecords()
+        .catch(() => [] as LaunchAgentRecordLite[])
+        .then(records => ({ records, byItem: indexLaunchRecordsByItem(records) }));
       return launchRecordsPromise;
     };
     const idLimit = pLimit(8);
@@ -248,9 +256,9 @@ export class DesignStatusService {
           // Only query launch records & active daemon agents when an active baseline exists to check dev sync against.
           if (state.workflow.activeBaseline) {
             if (activeImplementationAgentIds === null) {
-              const records = await loadRecords();
+              const { records, byItem } = await loadRecords();
               const activeIds = await loadActiveAgentIds(records);
-              activeImplementationAgentIds = resolveTaskDevAgentIds(records, id, activeIds);
+              activeImplementationAgentIds = resolveTaskDevAgentIdsIndexed(byItem, id, activeIds);
             }
             detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
           } else {

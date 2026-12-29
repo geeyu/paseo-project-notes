@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import {
   Image,
   PanResponder,
+  Platform,
   View,
   type GestureResponderEvent,
   type NativeTouchEvent,
@@ -105,6 +106,8 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
   // Gesture handlers live for the component's whole life; everything they read lives in refs.
   const latest = useRef(view);
   latest.current = view;
+  const contentRef = useRef<View | null>(null);
+  const gestureRaf = useRef(0);
   const box = useRef({ frame, viewport, offsetX, offsetY });
   box.current = { frame, viewport, offsetX, offsetY };
   const gesture = useRef<StageGesture | null>(null);
@@ -120,7 +123,46 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
 
   useEffect(() => () => {
     if (tapTimer.current) clearTimeout(tapTimer.current);
+    if (gestureRaf.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(gestureRaf.current);
+      gestureRaf.current = 0;
+    }
   }, []);
+
+  function writeDirectTransform(next: { scale: number; x: number; y: number }): boolean {
+    const node = contentRef.current as unknown as {
+      style?: { transform?: string };
+      setNativeProps?: (props: Record<string, unknown>) => void;
+    } | null;
+    if (!node) return false;
+    if (Platform?.OS === "web" && node.style) {
+      node.style.transform = `translate3d(${next.x}px, ${next.y}px, 0) scale(${next.scale})`;
+      return true;
+    }
+    if (typeof node.setNativeProps === "function") {
+      node.setNativeProps({
+        style: { transform: [{ translateX: next.x }, { translateY: next.y }, { scale: next.scale }] },
+      });
+      return true;
+    }
+    return false;
+  }
+
+  function applyLive(next: { scale: number; x: number; y: number }): void {
+    const clamped = clampCoords(next.scale, next.x, next.y);
+    latest.current = clamped;
+    const flush = () => {
+      gestureRaf.current = 0;
+      if (!writeDirectTransform(latest.current)) {
+        setView(latest.current);
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      if (!gestureRaf.current) gestureRaf.current = requestAnimationFrame(flush);
+    } else {
+      flush();
+    }
+  }
 
   function cancelTapTimer(): void {
     if (!tapTimer.current) return;
@@ -145,8 +187,13 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
   }
 
   function apply(next: { scale: number; x: number; y: number }, settle = false): void {
+    if (gestureRaf.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(gestureRaf.current);
+      gestureRaf.current = 0;
+    }
     const clamped = settle ? settleCoords(next.scale, next.x, next.y) : clampCoords(next.scale, next.x, next.y);
     latest.current = clamped;
+    writeDirectTransform(clamped);
     setView(clamped);
   }
 
@@ -191,12 +238,11 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
       const spread = stageDistance(touches[0]!, touches[1]!);
       const scale = clampImageScale(pinch.scale * (pinch.distance > 0 && spread > 0 ? spread / pinch.distance : 1));
       const mid = stageMidpoint(touches[0]!, touches[1]!);
-      apply({
+      applyLive({
         scale,
         x: mid.x - pinch.anchor.x * scale,
         y: mid.y - pinch.anchor.y * scale,
       });
-      reportScale(true);
       return;
     }
     const pan = gesture.current;
@@ -225,8 +271,7 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
     if (pan.axis === "x-edge") return;
     const nextX = pan.axis === "y" ? pan.pan.x : pan.pan.x + dx;
     const nextY = pan.axis === "x" ? pan.pan.y : pan.pan.y + dy;
-    apply({ scale: latest.current.scale, x: nextX, y: nextY });
-    reportScale(true);
+    applyLive({ scale: latest.current.scale, x: nextX, y: nextY });
   }
 
   /** Double tap: when fit >= 1 toggles 1.0x <-> 2.0x; when fit < 1 toggles fit <-> 1.0x around tap point. */
@@ -349,6 +394,7 @@ export const ImageStage = forwardRef<ImageStageHandle, ImageStageProps>(function
       {...responder.panHandlers}
     >
       <View
+        ref={contentRef}
         style={{
           width: frame.width,
           height: frame.height,

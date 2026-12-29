@@ -152,8 +152,10 @@ export function buildDesktopCommandItems(p: BuildCommandItemsParams): CommandPal
   for (const ver of availableBaselines) {
     list.push({ id: `compare-${ver}`, group: "mode", title: t("compareSelectBaseline", { version: ver }), subtitle: t("compareTitle"), badge: ver, icon: "GitCompare", onSelect: () => p.openCompare(ver) });
   }
+  const stageById = new Map((view?.stages ?? []).map(s => [s.id, s]));
+  const boardTitleById = new Map((view?.artboards ?? []).map(a => [a.id, a.title]));
   for (const board of view?.artboards ?? []) {
-    const stage = view?.stages.find(s => s.id === board.stageId);
+    const stage = board.stageId ? stageById.get(board.stageId) : undefined;
     const openCount = openByArtboard.get(board.id) ?? 0;
     list.push({
       id: `board-${board.id}`, group: "artboard", title: board.title,
@@ -173,7 +175,7 @@ export function buildDesktopCommandItems(p: BuildCommandItemsParams): CommandPal
     });
   }
   for (const comment of view?.comments ?? []) {
-    const boardTitle = view?.artboards.find(a => a.id === comment.anchor.artboardId)?.title ?? comment.anchor.artboardId;
+    const boardTitle = boardTitleById.get(comment.anchor.artboardId) ?? comment.anchor.artboardId;
     list.push({
       id: `comment-${comment.id}`, group: "comment", title: `#${comment.number ?? "?"} ${comment.body}`, subtitle: boardTitle,
       badge: comment.status === "resolved" ? t("status_resolved") : t("status_pending"),
@@ -409,6 +411,8 @@ export function DesktopWorkspacePanes(props: DesktopWorkspacePanesProps) {
   const accentText = toneColor(theme, "accent", "text");
   const danger = colors.statusDanger ?? accentText;
 
+  const isDemoMode = mode.kind === "demo" && Boolean(displayedView) && !baselineVersion;
+
   return (
     <View style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: colors.surface0 }}>
       <DesktopTopbar
@@ -444,25 +448,25 @@ export function DesktopWorkspacePanes(props: DesktopWorkspacePanesProps) {
         onDismissNotice={props.onDismissNotice}
       />
 
-      {mode.kind === "demo" && displayedView && !baselineVersion ? (
+      {isDemoMode && displayedView ? (
         <DesktopDemo
           theme={theme} view={displayedView} t={t} initialArtboardId={selectedArtboard}
           busy={actionBusy === "publish-demo"} onCopyDemoLink={props.onPublishDemoLink}
           onExit={() => props.onSetMode({ kind: "present" })}
         />
-      ) : (
-        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          <DesktopSidebar
-            theme={theme} t={t} leftOpen={leftOpen} modeKind={mode.kind} activeReportId={mode.kind === "report" ? mode.id : null}
-            baselineVersion={baselineVersion} selectedArtboard={selectedArtboard} totalArtboards={totalArtboards}
-            displayedArtboards={displayedView?.artboards ?? []} groups={groups} other={other} reports={reports} workflow={workflow}
-            openDecisionCount={openDecisionCount} openByArtboard={openByArtboard}
-            onToggleLeft={props.onToggleLeft} onOpenOverview={props.onOpenOverview} onOpenPresent={() => props.onOpenPresent()}
-            onOpenAllBoards={() => props.onOpenBoard(null)} onSelectArtboard={props.onSelectCatalogArtboard} onOpenReport={props.onOpenReport}
-          />
+      ) : null}
+      <View style={{ flex: 1, minHeight: 0, flexDirection: "row", display: isDemoMode ? "none" : "flex" }}>
+        <DesktopSidebar
+          theme={theme} t={t} leftOpen={leftOpen} modeKind={mode.kind} activeReportId={mode.kind === "report" ? mode.id : null}
+          baselineVersion={baselineVersion} selectedArtboard={selectedArtboard} totalArtboards={totalArtboards}
+          displayedArtboards={displayedView?.artboards ?? []} groups={groups} other={other} reports={reports} workflow={workflow}
+          openDecisionCount={openDecisionCount} openByArtboard={openByArtboard}
+          onToggleLeft={props.onToggleLeft} onOpenOverview={props.onOpenOverview} onOpenPresent={() => props.onOpenPresent()}
+          onOpenAllBoards={() => props.onOpenBoard(null)} onSelectArtboard={props.onSelectCatalogArtboard} onOpenReport={props.onOpenReport}
+        />
 
-          <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" as never }}>
-            {showCanvas ? <View ref={hostRef as never} style={{ flex: 1, minHeight: 0 }} /> : null}
+        <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" as never }}>
+          <View ref={hostRef as never} style={{ flex: 1, minHeight: 0, display: showCanvas ? "flex" : "none" }} />
             {showCanvas && canvasStatus && canvasStatus.state !== "ready" && canvasStatus.state !== "idle" ? (
               <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 10, backgroundColor: colors.surface0 }}>
                 <Text style={{ color: canvasStatus.state === "error" ? danger : muted, fontSize: FONT.small, maxWidth: 420, textAlign: "center" }}>
@@ -586,7 +590,6 @@ export function DesktopWorkspacePanes(props: DesktopWorkspacePanesProps) {
             />
           ) : null}
         </View>
-      )}
 
       {commandPaletteOpen ? <DesktopCommandPalette theme={theme} t={t} items={commandItems} onClose={props.onCloseCommandPalette} /> : null}
     </View>

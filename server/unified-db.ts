@@ -11,6 +11,18 @@ import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, isBusyError, pluginDataRoot
 export const UNIFIED_DB_FILENAME = DB_FILENAME;
 export const LEGACY_UNIFIED_DB_FILENAME = "unified-state.sqlite";
 export const UNIFIED_BUSY_TIMEOUT_MS = 5000;
+const INODE_CHECK_INTERVAL_MS = 1500;
+
+/** Applies performance-tuned SQLite PRAGMAs (32 MiB page cache, memory temp store, best-effort 128 MiB mmap). */
+export function applySqlitePerfPragmas(db: DatabaseSync): void {
+  db.exec("PRAGMA cache_size = -32768;");
+  db.exec("PRAGMA temp_store = MEMORY;");
+  try {
+    db.exec("PRAGMA mmap_size = 134217728;");
+  } catch {
+    /* ignore platforms or filesystems that reject mmap */
+  }
+}
 
 const UNIFIED_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS state_documents (
@@ -63,8 +75,10 @@ export interface UnifiedDbEntry {
   db: DatabaseSync;
   dbPath: string;
   ino: bigint;
+  lastInodeCheckAt: number;
   holders: number;
   pinnedByUnified: boolean;
+  perfPragmasApplied: boolean;
   boardSchemaReady: boolean;
   unifiedSchemaReady: boolean;
   pendingLegacyPaths: Set<string>;
@@ -302,6 +316,10 @@ function initUnifiedSchemaAndLegacyMerges(
   entry.db.exec("PRAGMA journal_mode = WAL;");
   entry.db.exec("PRAGMA synchronous = NORMAL;");
   entry.db.exec("PRAGMA foreign_keys = ON;");
+  if (!entry.perfPragmasApplied && !isInUnifiedTx(entry.db)) {
+    applySqlitePerfPragmas(entry.db);
+    entry.perfPragmasApplied = true;
+  }
   entry.db.exec(UNIFIED_SCHEMA_SQL);
 
   const legacyCandidates = new Set<string>([
@@ -341,6 +359,7 @@ export function acquireUnifiedDb(
   const existing = sharedDbs.get(resolved);
   if (existing) {
     if (currentIno !== null && currentIno === existing.ino) {
+      existing.lastInodeCheckAt = Date.now();
       existing.holders += 1;
       return existing;
     }
@@ -356,8 +375,10 @@ export function acquireUnifiedDb(
     db,
     dbPath: resolved,
     ino,
+    lastInodeCheckAt: Date.now(),
     holders: 1,
     pinnedByUnified: false,
+    perfPragmasApplied: false,
     boardSchemaReady: false,
     unifiedSchemaReady: false,
     pendingLegacyPaths: new Set<string>(),
@@ -398,8 +419,16 @@ export function openUnifiedDb(
   const dbDir = path.dirname(dbPath);
   const existing = sharedDbs.get(dbPath);
   if (existing) {
-    const currentIno = statInodeSync(dbPath);
-    if (currentIno !== null && currentIno === existing.ino) {
+    const now = Date.now();
+    const withinInodeWindow =
+      now >= existing.lastInodeCheckAt && now - existing.lastInodeCheckAt < INODE_CHECK_INTERVAL_MS;
+    let inodeMatches = withinInodeWindow;
+    if (!withinInodeWindow) {
+      const currentIno = statInodeSync(dbPath);
+      inodeMatches = currentIno !== null && currentIno === existing.ino;
+      if (inodeMatches) existing.lastInodeCheckAt = now;
+    }
+    if (inodeMatches) {
       if (!existing.unifiedSchemaReady) {
         initUnifiedSchemaAndLegacyMerges(existing, resolvedRoot, env);
       } else {
@@ -430,8 +459,10 @@ export function openUnifiedDb(
     db,
     dbPath,
     ino,
+    lastInodeCheckAt: Date.now(),
     holders: 0,
     pinnedByUnified: true,
+    perfPragmasApplied: false,
     boardSchemaReady: false,
     unifiedSchemaReady: false,
     pendingLegacyPaths: new Set<string>(),

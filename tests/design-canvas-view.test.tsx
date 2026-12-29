@@ -466,9 +466,12 @@ describe("DesignCanvasView implementation handoff", () => {
     await renderTracked(createElement(QueryClientProvider, { client },
       createElement(LazyDesignCanvasView, { theme, entry, compact: true, rpc: fakeChunkRpc as never } as never)));
 
-    expect(requested).toEqual([
+    // 1-RTT parallel fetch issues part 0..parts-1 concurrently for each chunk.
+    const partZeroRequests = requested.filter((_, idx) => (fakeChunkRpc.mock.calls[idx]?.[1] as { part: number }).part === 0);
+    expect(partZeroRequests).toEqual([
       { name: DESIGN_DESKTOP_CHUNK.name, hash: DESIGN_DESKTOP_CHUNK.hash },
       { name: DESIGN_MOBILE_CHUNK.name, hash: DESIGN_MOBILE_CHUNK.hash },
     ]);
+    expect(requested.length).toBe((DESIGN_DESKTOP_CHUNK.parts ?? 1) + (DESIGN_MOBILE_CHUNK.parts ?? 1));
   });
 });

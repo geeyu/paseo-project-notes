@@ -1,8 +1,10 @@
 import { pmOverviewInputSchema, type PmOverviewInput } from "../../../shared/admin-contract";
 import { resolvePoolDisplayName } from "../../../shared/display-labels";
-import { INBOX_PROJECT_ID } from "../../../shared/schema";
+import { parseDesignRef } from "../../../shared/links";
+import { INBOX_PROJECT_ID, type BoardItem } from "../../../shared/schema";
 import { keyFromDirectory } from "../../canvas/paths";
-import { buildLinkIndex } from "../../links";
+import { readDesignMeta, type DesignMeta } from "../../design-library";
+import { buildLinkIndex, type LinkSnapshotIndex } from "../../links";
 import { listExportRecords, reportRoot } from "../../report";
 import {
   allItems,
@@ -11,7 +13,10 @@ import {
   unifiedSpaceTaskIds,
   type AdminContext,
   type AdminRuntime,
+  type EnrichedDesignRecord,
 } from "./helpers";
+
+const EMPTY_INDEX: LinkSnapshotIndex = buildLinkIndex({ version: 1 as const, revision: 0, edges: [], updatedAt: "" });
 
 export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {}, ctx: AdminContext = {}) {
   const input = pmOverviewInputSchema.parse(raw);
@@ -20,15 +25,32 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
     ? ["currentSpace", "projects", "boardSummary", "designs", "ideas", "prompts", "shares"]
     : ["currentSpace", "projects", "boardSummary", "designs"]));
 
-  const [items, promptsFile, tax, linkFile, exportsList] = await Promise.all([
-    allItems(runtime),
-    runtime.prompts.read().catch(() => ({ version: 1 as const, revision: 0, prompts: [] })),
-    runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
-    runtime.links.read().catch(() => ({ version: 1 as const, revision: 0, edges: [], updatedAt: "" })),
-    include.has("shares") ? listExportRecords({ root: reportRoot(runtime.env) }).catch(() => []) : Promise.resolve([]),
+  const needAllItems = include.has("projects") || include.has("boardSummary") || include.has("ideas") || include.has("designs");
+  const needPrompts = include.has("boardSummary") || include.has("prompts");
+  const needTaxonomy = include.has("currentSpace") || include.has("projects") || include.has("designs") || include.has("boardSummary");
+  const needLinks = include.has("currentSpace") || include.has("projects") || include.has("boardSummary") || include.has("designs");
+  const needAllDesigns = include.has("projects") || include.has("boardSummary") || include.has("designs");
+  const needShares = include.has("shares");
+
+  const [items, promptsFile, tax, index, exportsList] = await Promise.all([
+    needAllItems ? allItems(runtime) : Promise.resolve([] as BoardItem[]),
+    needPrompts
+      ? runtime.prompts.read().catch(() => ({ version: 1 as const, revision: 0, prompts: [] }))
+      : Promise.resolve({ version: 1 as const, revision: 0, prompts: [] }),
+    needTaxonomy
+      ? runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] }))
+      : Promise.resolve({ revision: 0, pools: [], filters: [] }),
+    needLinks
+      ? runtime.links.snapshotIndex().catch(() => EMPTY_INDEX)
+      : Promise.resolve(EMPTY_INDEX),
+    needShares
+      ? listExportRecords({ root: reportRoot(runtime.env) }).catch(() => [])
+      : Promise.resolve([]),
   ]);
-  const index = buildLinkIndex(linkFile);
-  const designs = await listEnrichedDesigns(runtime, { items, taxonomy: tax, linkIndex: index });
+
+  const designs = needAllDesigns
+    ? await listEnrichedDesigns(runtime, { items, taxonomy: tax, linkIndex: index })
+    : ([] as EnrichedDesignRecord[]);
   const activeItems = items.filter(item => item.deletedAt === null);
   const tasks = activeItems.filter(item => item.kind === "task");
   const ideas = activeItems.filter(isInboxIdeaNode);
@@ -43,14 +65,66 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
   if (include.has("currentSpace")) {
     const cwdKey = ctx.cwd ? keyFromDirectory(ctx.cwd) : null;
     const spaceTaskIds = workspaceId ? await unifiedSpaceTaskIds(runtime, index, workspaceId) : [];
-    const spaceDesignIds = new Set(workspaceId ? (index.designsBySpace.get(workspaceId) ?? []) : []);
-    const spaceDesigns = activeDesigns.filter(d =>
-      spaceDesignIds.has(d.designId)
-      || (cwdKey && d.key === cwdKey)
-      || spaceTaskIds.some(tid => d.taskIds.includes(tid)),
-    );
     const spaceTaskSet = new Set(spaceTaskIds);
-    const spaceTasks = tasks.filter(t => spaceTaskSet.has(t.id));
+    const spaceDesignIds = new Set(workspaceId ? (index.designsBySpace.get(workspaceId) ?? []) : []);
+
+    let spaceTasks: BoardItem[];
+    if (needAllItems) {
+      spaceTasks = tasks.filter(t => spaceTaskSet.has(t.id));
+    } else if (spaceTaskSet.size === 0) {
+      spaceTasks = [];
+    } else if (typeof runtime.boards.getItemsByIds === "function") {
+      const fetched = await runtime.boards.getItemsByIds(spaceTaskSet, { includeDeleted: false }).catch(() => new Map());
+      spaceTasks = [...fetched.values()]
+        .map(entry => entry.item)
+        .filter((t: BoardItem) => t.deletedAt === null && t.kind === "task");
+    } else {
+      const fallbackAll = await allItems(runtime);
+      spaceTasks = fallbackAll.filter(t => t.deletedAt === null && t.kind === "task" && spaceTaskSet.has(t.id));
+    }
+
+    let spaceDesigns: EnrichedDesignRecord[];
+    if (needAllDesigns) {
+      spaceDesigns = activeDesigns.filter(d =>
+        spaceDesignIds.has(d.designId)
+        || (cwdKey && d.key === cwdKey)
+        || d.taskIds.some(tid => spaceTaskSet.has(tid)),
+      );
+    } else {
+      const candidateKeys = new Set<string>();
+      for (const ref of spaceDesignIds) {
+        const parsed = parseDesignRef(ref);
+        if (parsed) candidateKeys.add(parsed.key);
+      }
+      if (cwdKey) candidateKeys.add(cwdKey);
+      for (const tid of spaceTaskIds) {
+        candidateKeys.add(`note-${tid}`);
+        for (const dl of index.designsByTask.get(tid) ?? []) {
+          const parsed = parseDesignRef(dl.designId);
+          if (parsed) candidateKeys.add(parsed.key);
+        }
+      }
+      if (spaceTaskSet.size > 0) {
+        const meta = await readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({}));
+        for (const [metaKey, entry] of Object.entries(meta)) {
+          if (entry.noteId && spaceTaskSet.has(entry.noteId)) {
+            const key = metaKey.split("/")[0];
+            if (key) candidateKeys.add(key);
+          }
+        }
+      }
+      const scoped = candidateKeys.size > 0
+        ? await listEnrichedDesigns(runtime, { keys: [...candidateKeys], items: spaceTasks, taxonomy: tax, linkIndex: index })
+        : [];
+      spaceDesigns = scoped.filter(d =>
+        !d.archived && (
+          spaceDesignIds.has(d.designId)
+          || (cwdKey && d.key === cwdKey)
+          || d.taskIds.some(tid => spaceTaskSet.has(tid))
+        ),
+      );
+    }
+
     const poolNames = new Map(tax.pools.map(p => [p.id, p.name]));
     const spacePoolId = workspaceId ? (index.projectBySpace.get(workspaceId) ?? null) : null;
     const spacePoolName = resolvePoolDisplayName(spacePoolId, { lookup: poolNames, fallback: null });
@@ -81,45 +155,73 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
   }
 
   if (include.has("projects")) {
+    const taskCountsByPool = new Map<string, { inbox: number; todo: number; doing: number; done: number }>();
+    for (const task of tasks) {
+      const pid = task.poolId ?? task.projectId;
+      let counts = taskCountsByPool.get(pid);
+      if (!counts) {
+        counts = { inbox: 0, todo: 0, doing: 0, done: 0 };
+        taskCountsByPool.set(pid, counts);
+      }
+      if (task.status === "inbox") counts.inbox += 1;
+      else if (task.status === "todo") counts.todo += 1;
+      else if (task.status === "doing") counts.doing += 1;
+      else if (task.status === "done") counts.done += 1;
+    }
+    const designCountByPool = new Map<string, number>();
+    for (const d of activeDesigns) {
+      if (d.projectId) designCountByPool.set(d.projectId, (designCountByPool.get(d.projectId) ?? 0) + 1);
+    }
     out.projects = tax.pools.map(pool => {
-      const poolTasks = tasks.filter(t => (t.poolId ?? t.projectId) === pool.id);
-      const poolDesigns = activeDesigns.filter(d => d.projectId === pool.id);
+      const counts = taskCountsByPool.get(pool.id);
       return {
         id: pool.id,
         name: pool.name,
         color: pool.color,
         repoIds: pool.repoIds,
         counts: {
-          inbox: poolTasks.filter(t => t.status === "inbox").length,
-          todo: poolTasks.filter(t => t.status === "todo").length,
-          doing: poolTasks.filter(t => t.status === "doing").length,
-          done: poolTasks.filter(t => t.status === "done").length,
-          designs: poolDesigns.length,
+          inbox: counts?.inbox ?? 0,
+          todo: counts?.todo ?? 0,
+          doing: counts?.doing ?? 0,
+          done: counts?.done ?? 0,
+          designs: designCountByPool.get(pool.id) ?? 0,
         },
       };
     });
   }
 
   if (include.has("boardSummary")) {
+    let inbox = 0, todo = 0, doing = 0, done = 0, highPriorityActive = 0;
+    for (const t of tasks) {
+      if (t.status === "inbox") inbox += 1;
+      else if (t.status === "todo") todo += 1;
+      else if (t.status === "doing") doing += 1;
+      else if (t.status === "done") done += 1;
+      if (t.status !== "done" && t.priority === "high") highPriorityActive += 1;
+    }
+    let drafting = 0, in_review = 0, approved = 0, implementing = 0, delivered = 0, revising = 0, unlinked = 0;
+    for (const d of activeDesigns) {
+      if (d.lifecycleState === "drafting") drafting += 1;
+      else if (d.lifecycleState === "in_review") in_review += 1;
+      else if (d.lifecycleState === "approved") approved += 1;
+      else if (d.lifecycleState === "implementing") implementing += 1;
+      else if (d.lifecycleState === "delivered") delivered += 1;
+      else if (d.lifecycleState === "revising") revising += 1;
+      if (d.taskIds.length === 0) unlinked += 1;
+    }
     out.boardSummary = {
-      tasks: {
-        inbox: tasks.filter(t => t.status === "inbox").length,
-        todo: tasks.filter(t => t.status === "todo").length,
-        doing: tasks.filter(t => t.status === "doing").length,
-        done: tasks.filter(t => t.status === "done").length,
-        highPriorityActive: tasks.filter(t => t.status !== "done" && t.priority === "high").length,
-      },
+      tasks: { inbox, todo, doing, done, highPriorityActive },
       ideas: ideas.length,
       prompts: prompts.length,
       designs: {
         total: activeDesigns.length,
-        drafting: activeDesigns.filter(d => d.lifecycleState === "drafting").length,
-        in_review: activeDesigns.filter(d => d.lifecycleState === "in_review").length,
-        approved: activeDesigns.filter(d => d.lifecycleState === "approved").length,
-        implementing: activeDesigns.filter(d => d.lifecycleState === "implementing").length,
-        delivered: activeDesigns.filter(d => d.lifecycleState === "delivered").length,
-        revising: activeDesigns.filter(d => d.lifecycleState === "revising").length,
-        unlinked: activeDesigns.filter(d => d.taskIds.length === 0).length,
+        drafting,
+        in_review,
+        approved,
+        implementing,
+        delivered,
+        revising,
+        unlinked,
       },
     };
   }

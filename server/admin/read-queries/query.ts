@@ -1,3 +1,4 @@
+import pLimit from "p-limit";
 import { pmQueryInputSchema, type PmQueryInput } from "../../../shared/admin-contract";
 import { resolveSpaceDisplayTitle } from "../../../shared/display-labels";
 import { INBOX_PROJECT_ID, type BoardItem } from "../../../shared/schema";
@@ -9,6 +10,7 @@ import { getDefaultWorkspaceTitleCache } from "../../workspace-titles";
 import {
   AdminError,
   allItems,
+  getEnrichedDesignReports,
   isFullUuid,
   isInboxIdeaNode,
   isShortUuidPrefix,
@@ -78,12 +80,16 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
 
   if (input.entity === "spaces") {
     const titleCache = getDefaultWorkspaceTitleCache(runtime.env);
-    const [file, live, linkIndex, cachedTitles, items] = await Promise.all([
+    const hasBulkLaunchRecords = typeof runtime.launches?.records === "function";
+    const [file, live, linkIndex, cachedTitles, items, launchRes] = await Promise.all([
       runtime.spaces.read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
       runtime.loadWorkspaces().catch(() => []),
       runtime.links.snapshotIndex().catch(() => null),
       titleCache.snapshot().catch(() => new Map<string, string>()),
       allItems(runtime).catch(() => [] as BoardItem[]),
+      hasBulkLaunchRecords
+        ? runtime.launches!.records!().catch(() => null)
+        : Promise.resolve(null),
     ]);
     const taskTitleById = new Map<string, string>();
     for (const item of items) {
@@ -92,6 +98,73 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
       }
     }
     const storedByWs = new Map(Object.values(file.entries).map(entry => [entry.workspaceId, entry]));
+
+    const extraSpaceIds = new Set<string>();
+    if (linkIndex) {
+      for (const wsId of linkIndex.projectBySpace.keys()) extraSpaceIds.add(wsId);
+      for (const wsId of linkIndex.tasksBySpace.keys()) extraSpaceIds.add(wsId);
+      for (const wsId of linkIndex.designsBySpace.keys()) extraSpaceIds.add(wsId);
+    }
+    if (runtime.extraWorkspaceIds) {
+      try {
+        for (const wsId of runtime.extraWorkspaceIds()) {
+          if (wsId && wsId.trim()) extraSpaceIds.add(wsId.trim());
+        }
+      } catch { /* ignore */ }
+    }
+    if (ctx.workspaceId && ctx.workspaceId.trim()) {
+      extraSpaceIds.add(ctx.workspaceId.trim());
+    }
+
+    // Pre-build `Map<workspaceId, Set<itemId>>` once in O(R) instead of 50-200 serial N+1 `taskIdsForWorkspace` queries.
+    const launchTasksByWs = new Map<string, Set<string>>();
+    if (launchRes && Array.isArray(launchRes.records)) {
+      for (const record of launchRes.records) {
+        if (!record.workspaceId || !record.itemId) continue;
+        let set = launchTasksByWs.get(record.workspaceId);
+        if (!set) {
+          set = new Set();
+          launchTasksByWs.set(record.workspaceId, set);
+        }
+        set.add(record.itemId);
+      }
+    } else if (runtime.launches) {
+      const candidateWsIds = new Set<string>();
+      for (const entry of Object.values(file.entries)) {
+        if (entry.workspaceId) candidateWsIds.add(entry.workspaceId);
+      }
+      for (const ws of live) {
+        if (ws.workspaceId) candidateWsIds.add(ws.workspaceId);
+      }
+      for (const wsId of extraSpaceIds) candidateWsIds.add(wsId);
+      const wsList = [...candidateWsIds];
+      if (wsList.length > 0) {
+        if (typeof runtime.launches.taskIdsByWorkspaces === "function") {
+          const batch = await runtime.launches.taskIdsByWorkspaces(wsList).catch(() => new Map<string, string[]>());
+          for (const [wsId, tids] of batch.entries()) {
+            if (tids.length > 0) launchTasksByWs.set(wsId, new Set(tids));
+          }
+        } else {
+          const limit = pLimit(8);
+          await Promise.all(
+            wsList.map(wsId =>
+              limit(async () => {
+                const tids = await runtime.launches!.taskIdsForWorkspace(wsId).catch(() => []);
+                if (tids.length > 0) launchTasksByWs.set(wsId, new Set(tids));
+              }),
+            ),
+          );
+        }
+      }
+    }
+
+    const spaceTaskIdsOf = (wsId: string): string[] => {
+      const fromLinks = linkIndex?.tasksBySpace.get(wsId) ?? [];
+      const fromLaunches = launchTasksByWs.get(wsId);
+      if (!fromLaunches || fromLaunches.size === 0) return fromLinks;
+      return [...new Set([...fromLinks, ...fromLaunches])];
+    };
+
     const resolveSpaceTitle = (
       wsId: string,
       wsName: string | null | undefined,
@@ -125,7 +198,7 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
         rejectedIds.add(entry.workspaceId);
         continue;
       }
-      const taskIds = await unifiedSpaceTaskIds(runtime, linkIndex, entry.workspaceId);
+      const taskIds = spaceTaskIdsOf(entry.workspaceId);
       byId.set(entry.workspaceId, {
         workspaceId: entry.workspaceId,
         key: entry.key,
@@ -152,7 +225,7 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
       const stored = storedByWs.get(ws.workspaceId);
       const taskIds: string[] = Array.isArray(existing?.taskIds)
         ? (existing.taskIds as string[])
-        : await unifiedSpaceTaskIds(runtime, linkIndex, ws.workspaceId);
+        : spaceTaskIdsOf(ws.workspaceId);
       const effectiveCwd = ws.cwd || (ctx.workspaceId === ws.workspaceId ? (ctx.cwd ?? "") : "");
       const status = ws.status ?? "active";
       const isArchived = status === "archived";
@@ -170,22 +243,6 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
     }
     // Aggregate Spaces known from linkIndex, extraWorkspaceIds, and current ctx.workspaceId so projectless Spaces never disappear,
     // while strictly honoring host-rejected (internal/archived) IDs so they can never be revived as active.
-    const extraSpaceIds = new Set<string>();
-    if (linkIndex) {
-      for (const wsId of linkIndex.projectBySpace.keys()) extraSpaceIds.add(wsId);
-      for (const wsId of linkIndex.tasksBySpace.keys()) extraSpaceIds.add(wsId);
-      for (const wsId of linkIndex.designsBySpace.keys()) extraSpaceIds.add(wsId);
-    }
-    if (runtime.extraWorkspaceIds) {
-      try {
-        for (const wsId of runtime.extraWorkspaceIds()) {
-          if (wsId && wsId.trim()) extraSpaceIds.add(wsId.trim());
-        }
-      } catch { /* ignore */ }
-    }
-    if (ctx.workspaceId && ctx.workspaceId.trim()) {
-      extraSpaceIds.add(ctx.workspaceId.trim());
-    }
     for (const wsId of extraSpaceIds) {
       if (rejectedIds.has(wsId)) continue;
       const existing = byId.get(wsId);
@@ -196,10 +253,11 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
         }
         continue;
       }
-      const archivedEntry = Object.values(file.entries).find(entry => entry.workspaceId === wsId && entry.state === "archived");
+      const storedEntry = storedByWs.get(wsId);
+      const archivedEntry = storedEntry?.state === "archived" ? storedEntry : undefined;
       if (archivedEntry && !input.includeArchived) continue;
       const wsCwd = ctx.workspaceId === wsId && ctx.cwd ? ctx.cwd : null;
-      const taskIds = await unifiedSpaceTaskIds(runtime, linkIndex, wsId);
+      const taskIds = spaceTaskIdsOf(wsId);
       byId.set(wsId, {
         workspaceId: wsId,
         title: resolveSpaceTitle(wsId, null, archivedEntry?.title, taskIds, Boolean(archivedEntry)),
@@ -241,8 +299,9 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput, ctx: Admin
     if (input.entity === "reports") {
       const allReports: Array<Record<string, unknown>> = [];
       for (const d of designs) {
-        const state = await readDesignState(d.directory).catch(() => null);
-        for (const report of state?.reports ?? []) {
+        const reports = getEnrichedDesignReports(d)
+          ?? (await readDesignState(d.directory).then(state => state.reports, () => []));
+        for (const report of reports) {
           allReports.push({ ...report, designId: d.designId, designTitle: d.title, projectId: d.projectId });
         }
       }

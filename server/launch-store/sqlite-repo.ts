@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import {
   launchInputSchema,
@@ -141,8 +142,18 @@ export interface LaunchMirrorMetaInput {
   writtenAtIso?: string;
 }
 
+interface CachedLaunchEntry {
+  updatedAt: string;
+  payloadJson: string;
+  journal: Journal;
+  record: LaunchRecord;
+}
+
 /** SQLite repository encapsulating all `launch_records` and queued-input table operations. */
 export class LaunchSqliteRepo {
+  /** Parsed `Journal`/`LaunchRecord` cache keyed by `launch_id` and guarded by `(updated_at, payload_json)`. */
+  private readonly parsedCache = new LRUCache<string, CachedLaunchEntry>({ max: 2048 });
+
   constructor(readonly dbRoot: string) {}
 
   db(): DatabaseSync {
@@ -153,6 +164,7 @@ export class LaunchSqliteRepo {
     const db = this.db();
     const updatedAt = record.createdAt ?? fallbackAt ?? new Date().toISOString();
     const writtenAtIso = mirrorMeta?.writtenAtIso ?? new Date().toISOString();
+    const payloadJson = JSON.stringify(record);
     withUnifiedTx(db, () => {
       db.prepare(
         `INSERT INTO launch_records
@@ -172,7 +184,7 @@ export class LaunchSqliteRepo {
         record.agentId ?? null,
         record.stage,
         updatedAt,
-        JSON.stringify(record),
+        payloadJson,
       );
       setStateDocumentMeta(
         db,
@@ -181,6 +193,12 @@ export class LaunchSqliteRepo {
         mirrorMeta ? mirrorMeta.statKey : null,
         writtenAtIso,
       );
+    });
+    this.parsedCache.set(record.launchId, {
+      updatedAt,
+      payloadJson,
+      journal: record,
+      record: toLaunchRecord(record, updatedAt),
     });
   }
 
@@ -209,6 +227,7 @@ export class LaunchSqliteRepo {
       db.prepare("DELETE FROM launch_records WHERE launch_id = ?").run(launchId);
       db.prepare("DELETE FROM state_document_meta WHERE namespace = ?").run(launchMirrorNamespace(launchId));
     });
+    this.parsedCache.delete(launchId);
   }
 
   deleteRowsBatch(launchIds: readonly string[], onDeleted?: (launchId: string) => void): void {
@@ -220,20 +239,37 @@ export class LaunchSqliteRepo {
       for (const launchId of launchIds) {
         stmt.run(launchId);
         metaStmt.run(launchMirrorNamespace(launchId));
+        this.parsedCache.delete(launchId);
         onDeleted?.(launchId);
       }
     });
   }
 
-  parseRowToJournal(row: LaunchRow): { journal: Journal; updatedAt: string } | null {
+  private getOrParseCached(row: LaunchRow): CachedLaunchEntry | null {
+    const cached = this.parsedCache.get(row.launch_id);
+    if (cached && cached.updatedAt === row.updated_at && cached.payloadJson === row.payload_json) {
+      return cached;
+    }
     try {
-      return {
-        journal: journalSchema.parse(JSON.parse(row.payload_json)),
+      const journal = journalSchema.parse(JSON.parse(row.payload_json));
+      const entry: CachedLaunchEntry = {
         updatedAt: row.updated_at,
+        payloadJson: row.payload_json,
+        journal,
+        record: toLaunchRecord(journal, row.updated_at),
       };
+      this.parsedCache.set(row.launch_id, entry);
+      return entry;
     } catch {
+      this.parsedCache.delete(row.launch_id);
       return null;
     }
+  }
+
+  parseRowToJournal(row: LaunchRow): { journal: Journal; updatedAt: string } | null {
+    const entry = this.getOrParseCached(row);
+    if (!entry) return null;
+    return { journal: entry.journal, updatedAt: entry.updatedAt };
   }
 
   getRowById(id: string): LaunchRow | undefined {
@@ -260,13 +296,61 @@ export class LaunchSqliteRepo {
     return rows.map(row => row.launch_id);
   }
 
+  /** Lists launch records ordered by newest `updated_at DESC`, optionally pushing `LIMIT` into SQLite. */
+  listAll(options?: { limit?: number }): LaunchRecord[] {
+    const rawLimit = options?.limit;
+    if (typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0) {
+      return this.queryRecordsSql(
+        "SELECT * FROM launch_records ORDER BY updated_at DESC, launch_id ASC LIMIT ?",
+        Math.floor(rawLimit),
+      );
+    }
+    return this.queryRecordsSql("SELECT * FROM launch_records ORDER BY updated_at DESC, launch_id ASC");
+  }
+
+  /** Batch-loads distinct linked task IDs per workspace using `idx_launch_records_workspace_id` without JSON parsing. */
+  taskIdsByWorkspaces(workspaceIds: readonly string[]): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    const unique = [...new Set(workspaceIds.map(id => id.trim()).filter(Boolean))];
+    if (unique.length === 0) return out;
+
+    const db = this.db();
+    const seenByWs = new Map<string, Set<string>>();
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+      const chunk = unique.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = db
+        .prepare(
+          `SELECT workspace_id, item_id FROM launch_records WHERE workspace_id IN (${placeholders}) AND item_id != '' ORDER BY updated_at DESC, launch_id ASC`,
+        )
+        .all(...chunk) as Array<{ workspace_id: string | null; item_id: string }>;
+      for (const row of rows) {
+        if (!row.workspace_id || !row.item_id) continue;
+        let seen = seenByWs.get(row.workspace_id);
+        let list = out.get(row.workspace_id);
+        if (!seen || !list) {
+          seen = new Set<string>();
+          list = [];
+          seenByWs.set(row.workspace_id, seen);
+          out.set(row.workspace_id, list);
+        }
+        if (!seen.has(row.item_id)) {
+          seen.add(row.item_id);
+          list.push(row.item_id);
+        }
+      }
+    }
+    return out;
+  }
+
   queryRecordsSql(sql: string, ...params: Array<string | number>): LaunchRecord[] {
     const rows = this.db().prepare(sql).all(...params) as unknown as LaunchRow[];
     const records: LaunchRecord[] = [];
     for (const row of rows) {
-      const parsed = this.parseRowToJournal(row);
-      if (!parsed) continue;
-      records.push(toLaunchRecord(parsed.journal, parsed.updatedAt));
+      const entry = this.getOrParseCached(row);
+      if (!entry) continue;
+      records.push({ ...entry.record });
     }
     return records;
   }

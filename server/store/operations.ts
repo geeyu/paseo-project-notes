@@ -3,28 +3,32 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   fieldsSchema,
   noteVersionSchema,
-  type BoardSnapshot,
+  type BoardItem,
   type LockableTaskField,
   type NoteVersion,
   type WriteBoardInput,
 } from "../../shared/schema";
 import { t } from "../../shared/text";
-import { promoteDirectChildren, validateParent } from "./hierarchy";
+import { promoteDirectChildrenIncremental, validateParent } from "./hierarchy";
 import {
   BoardTooLarge,
   MAX_RECEIPTS,
   SINGLE,
-  boardToken,
+  baseBoardOverheadBytes,
   compactBoardBytes,
+  deleteFtsByRowid,
+  fastBoardToken,
   loadHistoryRows,
   loadReceipts,
   loadStoredItems,
   normalizeFields,
+  parseItem,
   storedItemSchema,
   stripItem,
   syncFtsItem,
   versionKey,
   type BoardWriteOptions,
+  type StoredItem,
 } from "./schema";
 
 export interface ApplyBoardOperationParams {
@@ -37,24 +41,43 @@ export interface ApplyBoardOperationParams {
 }
 
 export interface ApplyBoardOperationResult {
-  board: BoardSnapshot;
+  projectId: string;
+  revision: number;
   token: string;
+  previousToken: string | null;
+  approxBytes: number;
   itemId: string;
   replayed: boolean;
   touchedOtherProjects: string[];
+  opType: WriteBoardInput["operation"]["type"];
+  mutatedItem: BoardItem | null;
+  reparentedItems: BoardItem[];
+  purgedIds: string[];
+}
+
+/** Safety margin (160 KiB) covering worst-case active-item reserve (`4000 * 32 + 384`) + single-row delta slack. */
+const NEAR_LIMIT_RESERVE_MARGIN_BYTES = 163_840;
+
+function singleItemContentBytes(item: Pick<BoardItem, "deletedAt"> & Record<string, unknown>): number {
+  return Buffer.byteLength(JSON.stringify({ ...fieldsSchema.parse(item), deletedAt: item.deletedAt }));
+}
+
+function receiptApproxBytes(requestId: string, hash: string, stableHash: string, itemId: string): number {
+  return Buffer.byteLength(JSON.stringify({ requestId, hash, stableHash, itemId })) + 1;
 }
 
 /**
  * Executes a single validated board mutation (create/update/delete/restore/purge/emptyTrash/restoreVersion/repairHistory)
- * inside an active SQLite `BEGIN IMMEDIATE` transaction, enforcing idempotency receipts, optimistic revisions,
- * parent/child hierarchy invariants, FTS5 sync, and byte storage limits.
+ * inside an active SQLite `BEGIN IMMEDIATE` transaction using O(1) single-row incremental reads & writes,
+ * enforcing idempotency receipts, optimistic revisions, O(depth) parent/child hierarchy invariants,
+ * conditional O(log N) FTS5 sync, and byte storage limits.
  */
 export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoardOperationResult {
   const { db, input, hash, stableHash, maxFileBytes, options } = params;
 
   const boardRow = db
-    .prepare("SELECT revision, approx_bytes FROM boards WHERE project_id = ?")
-    .get(input.projectId) as { revision: number; approx_bytes: number } | undefined;
+    .prepare("SELECT revision, token, approx_bytes FROM boards WHERE project_id = ?")
+    .get(input.projectId) as { revision: number; token: string; approx_bytes: number } | undefined;
   if (boardRow && boardRow.approx_bytes > maxFileBytes) {
     throw new BoardTooLarge(SINGLE.tooLarge, boardRow.approx_bytes);
   }
@@ -66,99 +89,199 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
     if (existingReceipt.stable_hash ? existingReceipt.stable_hash !== stableHash : existingReceipt.hash !== hash) {
       throw new Error(t("serverStore.requestReused"));
     }
-    const items = loadStoredItems(db, input.projectId).map(stripItem);
     const revision = boardRow?.revision ?? 0;
-    const snapshot: BoardSnapshot = { projectId: input.projectId, revision, items };
+    const token = boardRow?.token ?? fastBoardToken(input.projectId, revision, existingReceipt.item_id, "", "replay");
+    const approxBytes = boardRow?.approx_bytes ?? 0;
+    let replayedItem: BoardItem | null = null;
+    if (existingReceipt.item_id) {
+      const row = db
+        .prepare("SELECT item_json FROM items WHERE project_id = ? AND item_id = ?")
+        .get(input.projectId, existingReceipt.item_id) as { item_json: string } | undefined;
+      if (row) replayedItem = parseItem(row.item_json);
+    }
     return {
-      board: snapshot,
-      token: boardToken(input.projectId, revision, items),
+      projectId: input.projectId,
+      revision,
+      token,
+      previousToken: boardRow?.token ?? null,
+      approxBytes,
       itemId: existingReceipt.item_id,
       replayed: true,
       touchedOtherProjects: [],
+      opType: input.operation.type,
+      mutatedItem: replayedItem,
+      reparentedItems: [],
+      purgedIds: [],
     };
   }
 
-  let items = loadStoredItems(db, input.projectId);
-  let revision = boardRow?.revision ?? 0;
-  const receipts = loadReceipts(db, input.projectId);
-  const contentSize = (list: readonly { deletedAt: string | null }[]) =>
-    Buffer.byteLength(JSON.stringify(list.map(item => ({ ...fieldsSchema.parse(item), deletedAt: item.deletedAt }))));
-  const beforeContentBytes = contentSize(items);
+  const previousRevision = boardRow?.revision ?? 0;
+  const previousToken = boardRow?.token ?? null;
+  const baseOverhead = baseBoardOverheadBytes(input.projectId);
+  const prevApproxBytes = boardRow?.approx_bytes ?? baseOverhead;
   const now = new Date().toISOString();
   const op = input.operation;
-  let itemId: string;
-  const purgedIds: string[] = [];
-  const reparentedIds: string[] = [];
   const touchedOtherProjects = new Set<string>();
+  const purgedIds: string[] = [];
+  let reparentedPairs: Array<{ before: BoardItem; after: BoardItem }> = [];
+  let itemId = "";
+  let mutatedItem: BoardItem | null = null;
+  let beforeItemForContentCheck: BoardItem | null = null;
+  let itemBytesDelta = 0;
   let historyCandidate: { itemId: string; version: NoteVersion; retainKeys: string[] } | null = null;
 
+  const nextRevision = previousRevision + 1;
+  const ensureBoardRow = (seedItemId: string, seedApproxBytes: number): string => {
+    const token = fastBoardToken(input.projectId, nextRevision, seedItemId, now, op.type);
+    db.prepare(
+      "INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, token = excluded.token, approx_bytes = excluded.approx_bytes, updated_at = excluded.updated_at",
+    ).run(input.projectId, nextRevision, token, seedApproxBytes, now);
+    return token;
+  };
+
+  let token: string;
+
   if (op.type === "create") {
-    if (items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
+    const countRow = db
+      .prepare("SELECT COUNT(*) AS cnt, MIN(position) AS min_pos FROM items WHERE project_id = ?")
+      .get(input.projectId) as { cnt: number; min_pos: number | null };
+    if (countRow.cnt >= 4000) throw new Error(t("serverStore.noteLimit"));
     const rawParentId = op.fields.parentId ?? null;
     const normalized = normalizeFields({ ...op.fields });
     if (options?.deriveUserLocks && normalized.kind === "task" && normalized.lastActor === undefined) {
       normalized.lastActor = "user";
     }
     if (rawParentId !== null) {
-      validateParent(db, input.projectId, items, null, rawParentId, normalized.kind);
+      validateParent(db, input.projectId, null, null, rawParentId, normalized.kind);
     }
-    const created = {
+    itemId = randomUUID();
+    const created = storedItemSchema.parse({
       ...normalized,
       parentId: normalized.kind === "prompt" ? null : rawParentId,
       completedAt: normalized.status === "done" ? now : null,
-    };
-    itemId = randomUUID();
-    items.unshift(
-      storedItemSchema.parse({
-        ...created,
-        id: itemId,
-        projectId: input.projectId,
-        revision: 1,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-        historyCount: 0,
-        historyKeys: [],
-      }),
-    );
+      id: itemId,
+      projectId: input.projectId,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      historyCount: 0,
+      historyKeys: [],
+    });
+    const cleanCreated = stripItem(created);
+    const afterItemJson = JSON.stringify(cleanCreated);
+    const afterHistoryKeysJson = "[]";
+    itemBytesDelta = Buffer.byteLength(afterItemJson) + Buffer.byteLength(afterHistoryKeysJson) + 20;
+
+    // Upsert `boards` first so `items.project_id` FK is satisfied for newly created boards.
+    token = ensureBoardRow(itemId, Math.max(baseOverhead, prevApproxBytes + itemBytesDelta));
+    const pos = countRow.min_pos !== null && countRow.min_pos !== undefined ? countRow.min_pos - 1 : 0;
+    const inserted = db
+      .prepare(
+        "INSERT INTO items (project_id, item_id, position, item_json, history_keys_json, deleted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(input.projectId, created.id, pos, afterItemJson, afterHistoryKeysJson, created.deletedAt, created.updatedAt);
+    syncFtsItem(db, input.projectId, cleanCreated, {
+      rowid: inserted.lastInsertRowid,
+      skipDelete: true,
+      wasActive: false,
+    });
+    mutatedItem = cleanCreated;
   } else if (op.type === "emptyTrash") {
-    if (revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
-    const removedItems = items.filter(item => item.deletedAt !== null);
-    purgedIds.push(...removedItems.map(item => item.id));
-    itemId = "";
-    promoteDirectChildren(db, input.projectId, items, removedItems, now, reparentedIds, touchedOtherProjects);
-    items = items.filter(item => item.deletedAt === null);
+    if (previousRevision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
+    const trashedRows = db
+      .prepare("SELECT rowid, item_id, item_json, history_keys_json FROM items WHERE project_id = ? AND deleted_at IS NOT NULL")
+      .all(input.projectId) as Array<{
+      rowid: number | bigint;
+      item_id: string;
+      item_json: string;
+      history_keys_json: string;
+    }>;
+    const removedTargets: Array<{ id: string; parentId: string | null; rowid: number | bigint }> = [];
+    for (const row of trashedRows) {
+      const parsed = parseItem(row.item_json);
+      purgedIds.push(row.item_id);
+      removedTargets.push({ id: row.item_id, parentId: parsed.parentId ?? null, rowid: row.rowid });
+      itemBytesDelta -= Buffer.byteLength(row.item_json) + Buffer.byteLength(row.history_keys_json) + 20;
+    }
+    const reparented = promoteDirectChildrenIncremental(db, input.projectId, removedTargets, now, touchedOtherProjects);
+    reparentedPairs = reparented.reparentedCurrent;
+    itemBytesDelta += reparented.currentBytesDelta;
+
+    const delItem = db.prepare("DELETE FROM items WHERE project_id = ? AND item_id = ?");
+    const delHist = db.prepare("DELETE FROM item_history WHERE project_id = ? AND item_id = ?");
+    for (const target of removedTargets) {
+      delItem.run(input.projectId, target.id);
+      delHist.run(input.projectId, target.id);
+      deleteFtsByRowid(db, input.projectId, target.id, target.rowid, false);
+    }
+    token = ensureBoardRow("", Math.max(baseOverhead, prevApproxBytes + itemBytesDelta));
   } else {
     itemId = op.id;
-    const index = items.findIndex(x => x.id === op.id);
-    if (index < 0) throw new Error(t("serverStore.missingNote"));
-    const existing = items[index]!;
+    const row = db
+      .prepare("SELECT rowid, position, item_json, history_keys_json FROM items WHERE project_id = ? AND item_id = ?")
+      .get(input.projectId, op.id) as
+      | { rowid: number | bigint; position: number; item_json: string; history_keys_json: string }
+      | undefined;
+    if (!row) throw new Error(t("serverStore.missingNote"));
+    const beforeClean = parseItem(row.item_json);
+    const existingKeys = JSON.parse(row.history_keys_json) as string[];
+    const existing: StoredItem = { ...beforeClean, historyKeys: existingKeys };
     if (existing.revision !== op.expectedRevision) throw new Error(t("serverStore.noteChanged"));
     if (op.type !== "restore" && op.type !== "purge" && op.type !== "repairHistory" && existing.deletedAt) {
       throw new Error(t("serverStore.noteTrashed"));
     }
     if (op.type === "restore" && !existing.deletedAt) throw new Error(t("serverStore.alreadyRestored"));
 
+    const beforeRowBytes = Buffer.byteLength(row.item_json) + Buffer.byteLength(row.history_keys_json);
+
     if (op.type === "purge") {
       if (!existing.deletedAt) throw new Error(t("serverStore.trashFirst"));
-      promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+      const reparented = promoteDirectChildrenIncremental(
+        db,
+        input.projectId,
+        [{ id: existing.id, parentId: existing.parentId ?? null }],
+        now,
+        touchedOtherProjects,
+      );
+      reparentedPairs = reparented.reparentedCurrent;
       purgedIds.push(itemId);
-      items.splice(index, 1);
+      db.prepare("DELETE FROM items WHERE project_id = ? AND item_id = ?").run(input.projectId, itemId);
+      db.prepare("DELETE FROM item_history WHERE project_id = ? AND item_id = ?").run(input.projectId, itemId);
+      deleteFtsByRowid(db, input.projectId, itemId, row.rowid, false);
+      itemBytesDelta = -(beforeRowBytes + 20) + reparented.currentBytesDelta;
+      token = ensureBoardRow(itemId, Math.max(baseOverhead, prevApproxBytes + itemBytesDelta));
     } else if (op.type === "repairHistory") {
       const histRows = loadHistoryRows(db, input.projectId, itemId);
       const present = new Set(histRows.map(r => r.key));
-      existing.historyKeys = (existing.historyKeys ?? []).filter(key => present.has(key));
-      existing.historyCount = Math.min(10, existing.historyKeys.length);
-      existing.revision++;
-      existing.updatedAt = now;
+      const repairedKeys = existingKeys.filter(key => present.has(key));
+      const repaired: StoredItem = {
+        ...existing,
+        historyKeys: repairedKeys,
+        historyCount: Math.min(10, repairedKeys.length),
+        revision: existing.revision + 1,
+        updatedAt: now,
+      };
+      const cleanRepaired = stripItem(repaired);
+      const afterItemJson = JSON.stringify(cleanRepaired);
+      const afterHistoryKeysJson = JSON.stringify(repairedKeys);
+      db.prepare(
+        "UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
+      ).run(afterItemJson, afterHistoryKeysJson, cleanRepaired.deletedAt, cleanRepaired.updatedAt, input.projectId, itemId);
+      itemBytesDelta = Buffer.byteLength(afterItemJson) + Buffer.byteLength(afterHistoryKeysJson) - beforeRowBytes;
+      mutatedItem = cleanRepaired;
+      token = ensureBoardRow(itemId, Math.max(baseOverhead, prevApproxBytes + itemBytesDelta));
     } else {
-      const histRows = loadHistoryRows(db, input.projectId, itemId);
-      const present = new Set(histRows.map(r => r.key));
-      const expectedKeys = existing.historyKeys ?? [];
+      beforeItemForContentCheck = beforeClean;
+      let histRowsCache: Array<{ version: NoteVersion; key: string; protected: boolean }> | null = null;
+      const getHistRows = () => (histRowsCache ??= loadHistoryRows(db, input.projectId, itemId));
+
       let version: NoteVersion | undefined;
       if (op.type === "restoreVersion") {
-        if (expectedKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
-        const committedSet = new Set(expectedKeys.slice(-10));
+        const histRows = getHistRows();
+        const present = new Set(histRows.map(r => r.key));
+        if (existingKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
+        const committedSet = new Set(existingKeys.slice(-10));
         const committedVersions = histRows
           .filter(r => committedSet.has(r.key))
           .map(r => r.version)
@@ -202,12 +325,20 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
         const nextKind = patch.kind ?? existing.kind;
         const nextStatus = patch.status ?? existing.status;
         if (patch.parentId !== undefined && patch.parentId !== null) {
-          validateParent(db, input.projectId, items, existing.id, patch.parentId, nextKind);
+          validateParent(db, input.projectId, null, existing.id, patch.parentId, nextKind);
         } else if (nextKind === "prompt" && (existing.parentId ?? null) !== null && patch.parentId === undefined) {
           patch.parentId = null;
         }
         if (existing.kind !== "prompt" && nextKind === "prompt") {
-          promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+          const reparented = promoteDirectChildrenIncremental(
+            db,
+            input.projectId,
+            [{ id: existing.id, parentId: existing.parentId ?? null }],
+            now,
+            touchedOtherProjects,
+          );
+          reparentedPairs = reparented.reparentedCurrent;
+          itemBytesDelta += reparented.currentBytesDelta;
         }
         const completedAt =
           patch.status === undefined
@@ -228,25 +359,41 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
         let nextParentId = restored.kind === "prompt" ? null : rawRestoredParent;
         if (nextParentId !== null) {
           try {
-            validateParent(db, input.projectId, items, existing.id, nextParentId, restored.kind);
+            validateParent(db, input.projectId, null, existing.id, nextParentId, restored.kind);
           } catch {
             nextParentId = null;
           }
         }
         if (existing.kind !== "prompt" && restored.kind === "prompt") {
-          promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+          const reparented = promoteDirectChildrenIncremental(
+            db,
+            input.projectId,
+            [{ id: existing.id, parentId: existing.parentId ?? null }],
+            now,
+            touchedOtherProjects,
+          );
+          reparentedPairs = reparented.reparentedCurrent;
+          itemBytesDelta += reparented.currentBytesDelta;
         }
         const completedAt = restored.status === "done" ? restored.completedAt ?? now : null;
         changes = { ...restored, parentId: nextParentId, completedAt };
       } else if (op.type === "delete") {
-        promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+        const reparented = promoteDirectChildrenIncremental(
+          db,
+          input.projectId,
+          [{ id: existing.id, parentId: existing.parentId ?? null }],
+          now,
+          touchedOtherProjects,
+        );
+        reparentedPairs = reparented.reparentedCurrent;
+        itemBytesDelta += reparented.currentBytesDelta;
         changes = { deletedAt: now };
       } else {
         // restore from trash: clear dangling/cyclic parentId safely instead of failing recovery.
         let nextParentId = existing.parentId ?? null;
         if (nextParentId !== null) {
           try {
-            validateParent(db, input.projectId, items, existing.id, nextParentId, existing.kind);
+            validateParent(db, input.projectId, null, existing.id, nextParentId, existing.kind);
           } catch {
             nextParentId = null;
           }
@@ -258,98 +405,52 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
         ("title" in changes && changes.title !== existing.title)
         || ("body" in changes && changes.body !== existing.body)
         || ("kind" in changes && changes.kind !== existing.kind);
+      let nextKeys = existingKeys;
+      let nextHistoryCount = existing.historyCount;
       if (contentChanged) {
-        if (expectedKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
+        const histRows = getHistRows();
+        const present = new Set(histRows.map(r => r.key));
+        if (existingKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
         const candidate = noteVersionSchema.parse(existing);
         const candidateKey = versionKey(candidate);
-        const nextKeys = [...new Set([...expectedKeys, candidateKey])].slice(-10);
-        existing.historyKeys = nextKeys;
-        existing.historyCount = nextKeys.length;
+        nextKeys = [...new Set([...existingKeys, candidateKey])].slice(-10);
+        nextHistoryCount = nextKeys.length;
         historyCandidate = { itemId, version: candidate, retainKeys: nextKeys };
       }
-      items[index] = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
-      normalizeFields(items[index]!);
+
+      const updated = storedItemSchema.parse({
+        ...existing,
+        ...changes,
+        historyKeys: nextKeys,
+        ...(nextHistoryCount !== undefined ? { historyCount: nextHistoryCount } : {}),
+        revision: existing.revision + 1,
+        updatedAt: now,
+      });
+      normalizeFields(updated);
+      const cleanUpdated = stripItem(updated);
+      const afterItemJson = JSON.stringify(cleanUpdated);
+      const afterHistoryKeysJson = JSON.stringify(nextKeys);
+      itemBytesDelta += Buffer.byteLength(afterItemJson) + Buffer.byteLength(afterHistoryKeysJson) - beforeRowBytes;
+
+      db.prepare(
+        "UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
+      ).run(afterItemJson, afterHistoryKeysJson, cleanUpdated.deletedAt, cleanUpdated.updatedAt, input.projectId, itemId);
+
+      // Conditional O(log N) FTS5 sync: skip completely when title, body, and deletedAt are unchanged.
+      const ftsChanged =
+        beforeClean.title !== cleanUpdated.title
+        || beforeClean.body !== cleanUpdated.body
+        || beforeClean.deletedAt !== cleanUpdated.deletedAt;
+      if (ftsChanged) {
+        syncFtsItem(db, input.projectId, cleanUpdated, {
+          rowid: row.rowid,
+          wasActive: beforeClean.deletedAt === null,
+        });
+      }
+
+      mutatedItem = cleanUpdated;
+      token = ensureBoardRow(itemId, Math.max(baseOverhead, prevApproxBytes + itemBytesDelta));
     }
-  }
-
-  revision++;
-  const nextReceipts = [...receipts, { requestId: input.requestId, hash, stableHash, itemId }].slice(-MAX_RECEIPTS);
-  const cleanup =
-    ["delete", "purge", "emptyTrash", "restore", "repairHistory"].includes(op.type)
-    || (op.type !== "create" && contentSize(items) <= beforeContentBytes);
-  const reserve = cleanup ? 0 : items.filter(item => item.deletedAt === null).length * 32 + 384;
-  let approxBytes = compactBoardBytes(input.projectId, revision, items, nextReceipts);
-  while (cleanup && approxBytes > maxFileBytes && nextReceipts.length > 1) {
-    nextReceipts.shift();
-    approxBytes = compactBoardBytes(input.projectId, revision, items, nextReceipts);
-  }
-  if (approxBytes + reserve > maxFileBytes) {
-    throw new Error(op.type === "restore" ? t("serverStore.restoreLimit") : t("serverStore.storageLimit"));
-  }
-
-  const cleanItems = items.map(stripItem);
-  const token = boardToken(input.projectId, revision, cleanItems);
-
-  // Persist board metadata + items + history + receipts in one atomic SQLite transaction.
-  db.prepare(
-    "INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, token = excluded.token, approx_bytes = excluded.approx_bytes, updated_at = excluded.updated_at",
-  ).run(input.projectId, revision, token, approxBytes, now);
-
-  const updateItemStmt = db.prepare(
-    "UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
-  );
-
-  if (op.type === "create") {
-    const created = items[0]!;
-    const minRow = db
-      .prepare("SELECT MIN(position) AS min_pos FROM items WHERE project_id = ?")
-      .get(input.projectId) as { min_pos: number | null } | undefined;
-    const pos = minRow?.min_pos !== null && minRow?.min_pos !== undefined ? minRow.min_pos - 1 : 0;
-    db.prepare(
-      "INSERT INTO items (project_id, item_id, position, item_json, history_keys_json, deleted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    ).run(
-      input.projectId,
-      created.id,
-      pos,
-      JSON.stringify(stripItem(created)),
-      JSON.stringify(created.historyKeys ?? []),
-      created.deletedAt,
-      created.updatedAt,
-    );
-    syncFtsItem(db, input.projectId, created);
-  } else if (op.type === "purge" || op.type === "emptyTrash") {
-    const delItem = db.prepare("DELETE FROM items WHERE project_id = ? AND item_id = ?");
-    const delHist = db.prepare("DELETE FROM item_history WHERE project_id = ? AND item_id = ?");
-    const delFts = db.prepare("DELETE FROM items_fts WHERE project_id = ? AND item_id = ?");
-    for (const id of purgedIds) {
-      delItem.run(input.projectId, id);
-      delHist.run(input.projectId, id);
-      delFts.run(input.projectId, id);
-    }
-  } else {
-    const updated = items.find(x => x.id === itemId)!;
-    updateItemStmt.run(
-      JSON.stringify(stripItem(updated)),
-      JSON.stringify(updated.historyKeys ?? []),
-      updated.deletedAt,
-      updated.updatedAt,
-      input.projectId,
-      updated.id,
-    );
-    syncFtsItem(db, input.projectId, updated);
-  }
-
-  for (const reparentedId of reparentedIds) {
-    const child = items.find(x => x.id === reparentedId);
-    if (!child) continue;
-    updateItemStmt.run(
-      JSON.stringify(stripItem(child)),
-      JSON.stringify(child.historyKeys ?? []),
-      child.deletedAt,
-      child.updatedAt,
-      input.projectId,
-      child.id,
-    );
   }
 
   if (historyCandidate) {
@@ -366,17 +467,66 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
       protected: number;
     }>;
     const delSeq = db.prepare("DELETE FROM item_history WHERE seq = ?");
-    for (const row of existingHist) {
-      if (row.protected === 0 && !retainSet.has(row.version_key)) delSeq.run(row.seq);
+    for (const histRow of existingHist) {
+      if (histRow.protected === 0 && !retainSet.has(histRow.version_key)) delSeq.run(histRow.seq);
     }
   }
 
-  if (nextReceipts.length < receipts.length + 1) {
-    db.prepare("DELETE FROM receipts WHERE project_id = ?").run(input.projectId);
-    const insReceipt = db.prepare(
-      "INSERT INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)",
+  const addedReceiptBytes = receiptApproxBytes(input.requestId, hash, stableHash, itemId);
+  const optimisticApprox = Math.max(baseOverhead, prevApproxBytes + itemBytesDelta + addedReceiptBytes);
+  const nearLimit =
+    optimisticApprox >= Math.floor(maxFileBytes * 0.85)
+    || optimisticApprox + NEAR_LIMIT_RESERVE_MARGIN_BYTES >= maxFileBytes;
+
+  let approxBytes: number;
+  if (nearLimit) {
+    const allItems = loadStoredItems(db, input.projectId);
+    const existingReceipts = loadReceipts(db, input.projectId);
+    const nextReceipts = [...existingReceipts, { requestId: input.requestId, hash, stableHash, itemId }].slice(
+      -MAX_RECEIPTS,
     );
-    for (const r of nextReceipts) insReceipt.run(input.projectId, r.requestId, r.hash, r.stableHash ?? null, r.itemId);
+    let contentDelta = 0;
+    if (op.type !== "create" && beforeItemForContentCheck && mutatedItem) {
+      contentDelta =
+        singleItemContentBytes(mutatedItem) - singleItemContentBytes(beforeItemForContentCheck);
+      for (const pair of reparentedPairs) {
+        contentDelta += singleItemContentBytes(pair.after) - singleItemContentBytes(pair.before);
+      }
+    }
+    const cleanup =
+      op.type === "delete"
+      || op.type === "purge"
+      || op.type === "emptyTrash"
+      || op.type === "restore"
+      || op.type === "repairHistory"
+      || (op.type !== "create" && contentDelta <= 0);
+    const reserve = cleanup ? 0 : allItems.filter(item => item.deletedAt === null).length * 32 + 384;
+    approxBytes = compactBoardBytes(input.projectId, nextRevision, allItems, nextReceipts);
+    while (cleanup && approxBytes > maxFileBytes && nextReceipts.length > 1) {
+      nextReceipts.shift();
+      approxBytes = compactBoardBytes(input.projectId, nextRevision, allItems, nextReceipts);
+    }
+    if (approxBytes + reserve > maxFileBytes) {
+      throw new Error(op.type === "restore" ? t("serverStore.restoreLimit") : t("serverStore.storageLimit"));
+    }
+    if (nextReceipts.length < existingReceipts.length + 1) {
+      db.prepare("DELETE FROM receipts WHERE project_id = ?").run(input.projectId);
+      const insReceipt = db.prepare(
+        "INSERT INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const r of nextReceipts) insReceipt.run(input.projectId, r.requestId, r.hash, r.stableHash ?? null, r.itemId);
+    } else {
+      db.prepare("INSERT INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)").run(
+        input.projectId,
+        input.requestId,
+        hash,
+        stableHash,
+        itemId,
+      );
+      db.prepare(
+        "DELETE FROM receipts WHERE project_id = ? AND seq NOT IN (SELECT seq FROM receipts WHERE project_id = ? ORDER BY seq DESC LIMIT ?)",
+      ).run(input.projectId, input.projectId, MAX_RECEIPTS);
+    }
   } else {
     db.prepare("INSERT INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)").run(
       input.projectId,
@@ -385,16 +535,32 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
       stableHash,
       itemId,
     );
-    db.prepare(
-      "DELETE FROM receipts WHERE project_id = ? AND seq NOT IN (SELECT seq FROM receipts WHERE project_id = ? ORDER BY seq DESC LIMIT ?)",
-    ).run(input.projectId, input.projectId, MAX_RECEIPTS);
+    const trimRes = db
+      .prepare(
+        "DELETE FROM receipts WHERE project_id = ? AND seq NOT IN (SELECT seq FROM receipts WHERE project_id = ? ORDER BY seq DESC LIMIT ?)",
+      )
+      .run(input.projectId, input.projectId, MAX_RECEIPTS);
+    const receiptDelta = Number(trimRes.changes) > 0 ? 0 : addedReceiptBytes;
+    approxBytes = Math.max(baseOverhead, prevApproxBytes + itemBytesDelta + receiptDelta);
+    if (approxBytes > maxFileBytes) {
+      throw new Error(op.type === "restore" ? t("serverStore.restoreLimit") : t("serverStore.storageLimit"));
+    }
   }
 
+  db.prepare("UPDATE boards SET approx_bytes = ? WHERE project_id = ?").run(approxBytes, input.projectId);
+
   return {
-    board: { projectId: input.projectId, revision, items: cleanItems },
+    projectId: input.projectId,
+    revision: nextRevision,
     token,
+    previousToken,
+    approxBytes,
     itemId,
     replayed: false,
     touchedOtherProjects: [...touchedOtherProjects],
+    opType: op.type,
+    mutatedItem,
+    reparentedItems: reparentedPairs.map(pair => pair.after),
+    purgedIds,
   };
 }

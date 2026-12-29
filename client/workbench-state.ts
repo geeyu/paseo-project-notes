@@ -173,11 +173,30 @@ function toPersistedSnapshot(state: WorkbenchState): PersistedWorkbenchState {
   };
 }
 
-function persistWorkbench(hostId: string, state: WorkbenchState): void {
+const PERSIST_DEBOUNCE_MS = 150;
+const pendingFlushers = new Set<() => void>();
+let unloadListenersAttached = false;
+
+function flushAllPendingPersists(): void {
+  for (const flush of [...pendingFlushers]) flush();
+}
+
+function ensureUnloadListeners(): void {
+  if (unloadListenersAttached) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  unloadListenersAttached = true;
+  window.addEventListener("pagehide", flushAllPendingPersists);
+  window.addEventListener("beforeunload", flushAllPendingPersists);
+}
+
+function persistWorkbench(hostId: string, state: WorkbenchState): string | null {
   try {
-    writePref(workbenchStorageKey(hostId), JSON.stringify(toPersistedSnapshot(state)));
+    const serialized = JSON.stringify(toPersistedSnapshot(state));
+    writePref(workbenchStorageKey(hostId), serialized);
+    return serialized;
   } catch {
     /* storage unavailable: in-memory copy remains authoritative for this session */
+    return null;
   }
 }
 
@@ -231,6 +250,8 @@ export interface CreateWorkbenchStoreOptions {
   persist?: boolean;
 }
 
+const cancelPersistByStore = new WeakMap<WorkbenchStateStore, () => void>();
+
 export function createWorkbenchStore(
   hostId: string,
   initial?: Partial<WorkbenchState>,
@@ -250,6 +271,37 @@ export function createWorkbenchStore(
       ? readPersistedWorkbench(key)
       : defaultWorkbenchState();
   const listeners = new Set<() => void>();
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingPersist = false;
+
+  const flushPersist = () => {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    pendingFlushers.delete(flushPersist);
+    if (!pendingPersist) return;
+    pendingPersist = false;
+    const serialized = persistWorkbench(key, state);
+    if (serialized !== null) lastRaw = serialized;
+  };
+
+  const cancelPersist = () => {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    pendingPersist = false;
+    pendingFlushers.delete(flushPersist);
+  };
+
+  const schedulePersist = () => {
+    pendingPersist = true;
+    ensureUnloadListeners();
+    pendingFlushers.add(flushPersist);
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = setTimeout(flushPersist, PERSIST_DEBOUNCE_MS);
+  };
 
   const commit = (next: WorkbenchState) => {
     const normalized: WorkbenchState = {
@@ -260,14 +312,11 @@ export function createWorkbenchStore(
     if (sameWorkbenchState(state, normalized)) return;
     const persistedChanged = persist && !samePersistedState(state, normalized);
     state = normalized;
-    if (persistedChanged) {
-      persistWorkbench(key, state);
-      lastRaw = readPref(workbenchStorageKey(key)).value;
-    }
+    if (persistedChanged) schedulePersist();
     for (const listener of listeners) listener();
   };
 
-  return {
+  const store: WorkbenchStateStore = {
     hostId: key,
     lastPersistedRaw: () => lastRaw,
     getState: () => state,
@@ -314,6 +363,8 @@ export function createWorkbenchStore(
       commit(defaultWorkbenchState());
     },
   };
+  cancelPersistByStore.set(store, cancelPersist);
+  return store;
 }
 
 const storesByHost = new Map<string, WorkbenchStateStore>();
@@ -324,6 +375,7 @@ export function getWorkbenchStore(hostId: string): WorkbenchStateStore {
   let store = storesByHost.get(key);
   const currentRaw = readPref(workbenchStorageKey(key)).value;
   if (!store || store.lastPersistedRaw() !== currentRaw) {
+    if (store) cancelPersistByStore.get(store)?.();
     store = createWorkbenchStore(key);
     storesByHost.set(key, store);
   }
@@ -333,11 +385,17 @@ export function getWorkbenchStore(hostId: string): WorkbenchStateStore {
 /** Clears cached host stores (useful for test isolation). */
 export function clearWorkbenchStoreCache(hostId?: string): void {
   if (hostId !== undefined) {
-    storesByHost.delete(hostId || "default");
-    writePref(workbenchStorageKey(hostId || "default"), "");
+    const key = hostId || "default";
+    const existing = storesByHost.get(key);
+    if (existing) cancelPersistByStore.get(existing)?.();
+    storesByHost.delete(key);
+    writePref(workbenchStorageKey(key), "");
     return;
   }
-  for (const key of storesByHost.keys()) writePref(workbenchStorageKey(key), "");
+  for (const [key, existing] of storesByHost.entries()) {
+    cancelPersistByStore.get(existing)?.();
+    writePref(workbenchStorageKey(key), "");
+  }
   storesByHost.clear();
 }
 

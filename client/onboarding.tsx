@@ -168,6 +168,8 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a completed lookup decides to retire the guide
   }, [open, manualOpen, loaded, hasTasks, hasReadyPool]);
 
+  if (!visible) return null;
+
   const steps: Array<{ icon: string; title: string; body: string; actions?: Array<{ label: string; onPress(): void }> }> = [
     {
       icon: "FolderTree",

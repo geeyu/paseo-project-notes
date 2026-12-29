@@ -73,6 +73,8 @@ let hoverBox: HTMLElement | null = null;
 let pickBox: HTMLElement | null = null;
 let interactHeld = false;
 let interactPointer = false;
+let annotateMoveRaf = 0;
+let pendingAnnotateMove: { x: number; y: number; mod: boolean } | null = null;
 let tapTimer = 0;
 let lastTouchEndAt = 0;
 let momentumId = 0;
@@ -561,6 +563,13 @@ window.addEventListener("message", (event) => {
   }
   if (message.type === "annotate") {
     setAnnotate(message.on === true);
+    return;
+  }
+  if (message.type === "grayscale") {
+    const enabled = message.enabled === true;
+    if (document.documentElement) {
+      document.documentElement.style.filter = enabled ? "grayscale(100%)" : "";
+    }
     return;
   }
   if (message.type === "clear-selection") {
@@ -1149,10 +1158,12 @@ document.addEventListener("pointerdown", (event) => {
   interactPointer = mod;
 }, true);
 
-document.addEventListener("pointermove", (event) => {
-  if (!annotate || drag || pinch) return;
-  const mod = Boolean(event.metaKey || event.ctrlKey);
-  if (mod) {
+function flushAnnotateMove(): void {
+  annotateMoveRaf = 0;
+  const pending = pendingAnnotateMove;
+  pendingAnnotateMove = null;
+  if (!pending || !annotate || drag || pinch) return;
+  if (pending.mod) {
     if (hovered) {
       hovered = null;
       drawAnnotate();
@@ -1160,10 +1171,20 @@ document.addEventListener("pointermove", (event) => {
     return;
   }
   if (interactHeld) interactHeld = false;
-  const el = target(document.elementFromPoint(event.clientX, event.clientY));
+  const el = target(document.elementFromPoint(pending.x, pending.y));
   if (el === hovered) return;
   hovered = el;
   drawAnnotate();
+}
+
+document.addEventListener("pointermove", (event) => {
+  if (!annotate || drag || pinch) return;
+  pendingAnnotateMove = {
+    x: event.clientX,
+    y: event.clientY,
+    mod: Boolean(event.metaKey || event.ctrlKey),
+  };
+  if (!annotateMoveRaf) annotateMoveRaf = scheduleFrame(flushAnnotateMove);
 }, true);
 
 document.addEventListener("pointerleave", () => {
@@ -1273,19 +1294,34 @@ function start(): void {
   }
   if (window.MutationObserver && document.body) {
     let mutTimer = 0;
-    const triggerMutation = () => {
+    let pendingChildList = false;
+    const triggerMutation = (hasChildList: boolean) => {
+      if (hasChildList) pendingChildList = true;
       if (mutTimer) return;
       mutTimer = window.setTimeout(() => {
         mutTimer = 0;
-        hideProtoRibbon();
+        const shouldCleanRibbon = pendingChildList;
+        pendingChildList = false;
+        if (shouldCleanRibbon) hideProtoRibbon();
         report();
-      }, 120);
+      }, 200);
     };
-    new MutationObserver(triggerMutation).observe(document.body, {
+    new MutationObserver((records) => {
+      let hasChildList = false;
+      let relevant = false;
+      for (let i = 0; i < records.length; i += 1) {
+        const r = records[i]!;
+        if (isOurs(r.target)) continue;
+        relevant = true;
+        if (r.type === "childList" && r.addedNodes.length > 0) hasChildList = true;
+      }
+      if (!relevant) return;
+      triggerMutation(hasChildList);
+    }).observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      characterData: true,
+      attributeFilter: ["class", "hidden", "open"],
     });
   }
   lastHeight = refreshContentMetrics().height;

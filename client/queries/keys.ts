@@ -1,12 +1,77 @@
 import * as paseoClient from "@getpaseo/plugin/client";
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { watchWorkspaceStateSub, type WorkspaceStateEvent } from "../../shared/workspace-state-sub";
+
+export type WorkspaceStateEventWithMeta = WorkspaceStateEvent & {
+  originRequestId?: string;
+  totals?: Record<string, number>;
+};
+
+let sharedFallbackQueryClient: QueryClient | null = null;
+
+/** Shared singleton fallback QueryClient for surfaces mounted outside a host QueryClientProvider. */
+export function getSharedFallbackQueryClient(): QueryClient {
+  if (!sharedFallbackQueryClient) {
+    sharedFallbackQueryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
+    });
+  }
+  return sharedFallbackQueryClient;
+}
+
+const OWN_REQUEST_MAX = 32;
+const OWN_REQUEST_TTL_MS = 15_000;
+const ownMutationRequestsByHost = new Map<string, Map<string, number>>();
+
+function pruneOwnRequests(map: Map<string, number>, now: number): void {
+  for (const [key, expiresAt] of map) {
+    if (expiresAt <= now) map.delete(key);
+  }
+  while (map.size > OWN_REQUEST_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Records a client-originated mutation `requestId` so echoed `watchWorkspaceStateSub` events skip redundant dashboard refetches. */
+export function markOwnMutationRequestId(hostId: string, requestId: string, now = Date.now()): void {
+  if (!hostId || !requestId) return;
+  let map = ownMutationRequestsByHost.get(hostId);
+  if (!map) {
+    map = new Map();
+    ownMutationRequestsByHost.set(hostId, map);
+  }
+  pruneOwnRequests(map, now);
+  map.delete(requestId);
+  map.set(requestId, now + OWN_REQUEST_TTL_MS);
+  pruneOwnRequests(map, now);
+}
+
+/** Returns true when `requestId` was recently submitted by this client for `hostId`. */
+export function isOwnMutationRequestId(hostId: string, requestId: string | undefined, now = Date.now()): boolean {
+  if (!hostId || !requestId) return false;
+  const map = ownMutationRequestsByHost.get(hostId);
+  if (!map) return false;
+  const expiresAt = map.get(requestId);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= now) {
+    map.delete(requestId);
+    if (map.size === 0) ownMutationRequestsByHost.delete(hostId);
+    return false;
+  }
+  return true;
+}
 
 /** Canonical TanStack Query keys shared across Space Cockpit, Page Peek, Board, Sidebar, and Dialogs. */
 export const queryKeys = {
   spaceInbox: (hostId: string, workspaceId?: string | null, poolId?: string | null) =>
     ["project-notes", "space-inbox", hostId, workspaceId ?? "__all__", poolId ?? "__all__"] as const,
+  spaceTotals: (hostId: string) =>
+    ["project-notes", "space-totals", hostId] as const,
+  searchItems: (hostId: string, query: string) =>
+    ["project-notes", "search", hostId, query] as const,
   taskContext: (hostId: string, itemId: string) =>
     ["project-notes", "task-context", hostId, itemId] as const,
   dashboard: (hostId: string) => ["project-notes", "dashboard", hostId] as const,
@@ -58,9 +123,11 @@ export const queryKeys = {
 export interface InvalidateProjectNotesOptions {
   itemId?: string;
   includeSpaceInbox?: boolean;
+  includeSpaceTotals?: boolean;
   includeTaskContext?: boolean;
   includeDashboard?: boolean;
   includeDesigns?: boolean;
+  includeCanvasDesignsOnly?: boolean;
   includeTaxonomy?: boolean;
   includeLaunches?: boolean;
   includePrompts?: boolean;
@@ -74,7 +141,12 @@ export async function invalidateProjectNotesQueries(
 ): Promise<void> {
   const tasks: Promise<unknown>[] = [];
   if (opts?.includeSpaceInbox !== false) {
-    tasks.push(queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] }));
+    tasks.push(
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.spaceTotals(hostId) }),
+    );
+  } else if (opts?.includeSpaceTotals) {
+    tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.spaceTotals(hostId) }));
   }
   if (opts?.includeTaskContext !== false) {
     tasks.push(
@@ -90,6 +162,10 @@ export async function invalidateProjectNotesQueries(
     tasks.push(
       queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", hostId] }),
       queryClient.invalidateQueries({ queryKey: ["project-notes", "design", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", hostId] }),
+    );
+  } else if (opts?.includeCanvasDesignsOnly) {
+    tasks.push(
       queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", hostId] }),
     );
   }
@@ -113,6 +189,7 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
   if (reasons.size === 0) {
     return {
       includeSpaceInbox: true,
+      includeSpaceTotals: true,
       includeTaskContext: true,
       includeDashboard: true,
       includeDesigns: true,
@@ -123,9 +200,11 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
   }
   const merged: Required<Omit<InvalidateProjectNotesOptions, "itemId">> = {
     includeSpaceInbox: false,
+    includeSpaceTotals: false,
     includeTaskContext: false,
     includeDashboard: false,
     includeDesigns: false,
+    includeCanvasDesignsOnly: false,
     includeTaxonomy: false,
     includeLaunches: false,
     includePrompts: false,
@@ -135,28 +214,64 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
       case "board":
         merged.includeDashboard = true;
         merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
+        merged.includeTaskContext = true;
+        break;
+      case "board:self":
+        // Local write already patched the dashboard cache; avoid echoing a second full dashboard refetch.
+        merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
         merged.includeTaskContext = true;
         break;
       case "design":
+        // Bare design event (including comment/tweak edits): refresh design views + lightweight totals without heavy space-inbox fan-out.
+        merged.includeDesigns = true;
+        merged.includeSpaceTotals = true;
+        break;
+      case "design:totals":
+        // Design workflow transition carrying totals signal: refresh design views and space inbox.
         merged.includeDesigns = true;
         merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
+        break;
+      case "design:comment":
+      case "design:tweak":
+        merged.includeCanvasDesignsOnly = true;
+        break;
+      case "attention":
+        merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
+        break;
+      case "checklist":
+        merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
+        merged.includeTaskContext = true;
+        break;
+      case "link":
+        merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
+        merged.includeTaskContext = true;
+        merged.includeDesigns = true;
         break;
       case "launch":
         merged.includeLaunches = true;
         merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
         merged.includeTaskContext = true;
         break;
       case "taxonomy":
         merged.includeTaxonomy = true;
         merged.includeDashboard = true;
         merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
         break;
       case "prompt":
         merged.includePrompts = true;
         break;
       default:
-        // Unknown / broad reason (`reconciled`, `link`, `checklist`, `attention`, etc.): full fallback.
+        // Broad or unknown reason (`reconciled`, etc.): full fallback.
         merged.includeSpaceInbox = true;
+        merged.includeSpaceTotals = true;
         merged.includeTaskContext = true;
         merged.includeDashboard = true;
         merged.includeDesigns = true;
@@ -169,11 +284,143 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
   return merged;
 }
 
-type ImperativeSubscribe = (
+export type ImperativeSubscribe = (
   contract: typeof watchWorkspaceStateSub,
   input: { workspaceId: string },
   onEvent: (ev: WorkspaceStateEvent) => void,
 ) => unknown;
+
+interface SharedSubscriptionEntry {
+  listeners: Set<(ev: WorkspaceStateEvent) => void>;
+  cleanup: () => void;
+}
+
+const sharedImperativeSubs = new WeakMap<ImperativeSubscribe, Map<string, SharedSubscriptionEntry>>();
+
+/**
+ * Host-level single-instance multiplexer for imperative `watchWorkspaceStateSub` subscriptions.
+ * Multiple consumers on the same `(subscribe, hostId, workspaceId)` share one underlying host stream
+ * and tear it down immediately when the last consumer unsubscribes.
+ */
+export function subscribeWorkspaceStateShared(
+  subscribe: ImperativeSubscribe,
+  hostId: string,
+  workspaceId: string,
+  listener: (ev: WorkspaceStateEvent) => void,
+): () => void {
+  const targetWorkspaceId = workspaceId || "*";
+  const key = `${hostId || "default"}\0${targetWorkspaceId}`;
+  let byKey = sharedImperativeSubs.get(subscribe);
+  if (!byKey) {
+    byKey = new Map();
+    sharedImperativeSubs.set(subscribe, byKey);
+  }
+  let entry = byKey.get(key);
+  if (!entry) {
+    const listeners = new Set<(ev: WorkspaceStateEvent) => void>();
+    const handle = subscribe(
+      watchWorkspaceStateSub,
+      { workspaceId: targetWorkspaceId },
+      ev => {
+        for (const fn of [...listeners]) {
+          try {
+            fn(ev);
+          } catch {
+            // Listener failures must never disrupt sibling subscribers.
+          }
+        }
+      },
+    );
+    const maybeReady = handle && typeof handle === "object" ? (handle as { ready?: unknown }).ready : undefined;
+    if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
+      (maybeReady as Promise<unknown>).catch(() => undefined);
+    }
+    entry = {
+      listeners,
+      cleanup: () => {
+        try {
+          if (typeof handle === "function") {
+            (handle as () => void)();
+          } else if (
+            handle
+            && typeof handle === "object"
+            && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function"
+          ) {
+            (handle as { unsubscribe: () => void }).unsubscribe();
+          }
+        } catch {
+          // Ignore host unsubscribe cleanup errors.
+        }
+      },
+    };
+    byKey.set(key, entry);
+  }
+  entry.listeners.add(listener);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const currentByKey = sharedImperativeSubs.get(subscribe);
+    const currentEntry = currentByKey?.get(key);
+    if (!currentEntry) return;
+    currentEntry.listeners.delete(listener);
+    if (currentEntry.listeners.size === 0) {
+      currentByKey!.delete(key);
+      if (currentByKey!.size === 0) sharedImperativeSubs.delete(subscribe);
+      currentEntry.cleanup();
+    }
+  };
+}
+
+interface HostInvalidationCoordinator {
+  refCount: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  pendingReasons: Set<string>;
+}
+
+const hostCoordinators = new WeakMap<QueryClient, Map<string, HostInvalidationCoordinator>>();
+
+function acquireHostCoordinator(queryClient: QueryClient, hostId: string): HostInvalidationCoordinator {
+  let byHost = hostCoordinators.get(queryClient);
+  if (!byHost) {
+    byHost = new Map();
+    hostCoordinators.set(queryClient, byHost);
+  }
+  let coord = byHost.get(hostId);
+  if (!coord) {
+    coord = { refCount: 0, timer: null, pendingReasons: new Set() };
+    byHost.set(hostId, coord);
+  }
+  coord.refCount += 1;
+  return coord;
+}
+
+function releaseHostCoordinator(queryClient: QueryClient, hostId: string): void {
+  const byHost = hostCoordinators.get(queryClient);
+  const coord = byHost?.get(hostId);
+  if (!coord) return;
+  coord.refCount -= 1;
+  if (coord.refCount <= 0) {
+    if (coord.timer !== null) {
+      clearTimeout(coord.timer);
+      coord.timer = null;
+    }
+    coord.pendingReasons.clear();
+    byHost!.delete(hostId);
+    if (byHost!.size === 0) hostCoordinators.delete(queryClient);
+  }
+}
+
+function classifyEventReason(hostId: string, ev?: WorkspaceStateEventWithMeta): string {
+  const rawReason = typeof ev?.reason === "string" && ev.reason.trim() ? ev.reason.trim() : "__unknown__";
+  if (rawReason === "board" && ev?.originRequestId && isOwnMutationRequestId(hostId, ev.originRequestId)) {
+    return "board:self";
+  }
+  if (rawReason === "design" && ev?.totals && Object.keys(ev.totals).length > 0) {
+    return "design:totals";
+  }
+  return rawReason;
+}
 
 function useDebouncedInvalidator(opts: {
   queryClient: QueryClient;
@@ -189,34 +436,38 @@ function useDebouncedInvalidator(opts: {
   debounceMsRef.current = opts.debounceMs ?? 250;
   const onEventRef = useRef(opts.onEvent);
   onEventRef.current = opts.onEvent;
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingReasonsRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => () => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    pendingReasonsRef.current.clear();
-  }, []);
+  useEffect(() => {
+    const qc = opts.queryClient;
+    const hostId = opts.hostId;
+    acquireHostCoordinator(qc, hostId);
+    return () => {
+      releaseHostCoordinator(qc, hostId);
+    };
+  }, [opts.queryClient, opts.hostId]);
 
   return useCallback((ev?: WorkspaceStateEvent) => {
     if (ev) onEventRef.current?.(ev);
-    const reason = typeof ev?.reason === "string" && ev.reason.trim() ? ev.reason.trim() : "__unknown__";
-    pendingReasonsRef.current.add(reason);
-    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    const qc = qcRef.current;
+    const hostId = hostIdRef.current;
+    const byHost = hostCoordinators.get(qc);
+    const coord = byHost?.get(hostId);
+    if (!coord) return;
+    const reason = classifyEventReason(hostId, ev as WorkspaceStateEventWithMeta | undefined);
+    coord.pendingReasons.add(reason);
+    if (coord.timer !== null) clearTimeout(coord.timer);
     const delay = Math.max(0, debounceMsRef.current);
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      const reasons = new Set(pendingReasonsRef.current);
-      pendingReasonsRef.current.clear();
-      void invalidateProjectNotesQueries(qcRef.current, hostIdRef.current, invalidationOptionsForReasons(reasons));
+    coord.timer = setTimeout(() => {
+      coord.timer = null;
+      const reasons = new Set(coord.pendingReasons);
+      coord.pendingReasons.clear();
+      void invalidateProjectNotesQueries(qc, hostId, invalidationOptionsForReasons(reasons));
     }, delay);
   }, []);
 }
 
 /**
- * Subscribes to `watchWorkspaceStateSub` via an imperative `subscribe` handle,
+ * Subscribes to `watchWorkspaceStateSub` via an imperative `subscribe` handle (multiplexed per host/workspace),
  * debouncing event bursts (default 250ms) and cleaning up both timer and subscription on unmount.
  */
 export function useWorkspaceStateInvalidation(opts: {
@@ -233,34 +484,19 @@ export function useWorkspaceStateInvalidation(opts: {
   useEffect(() => {
     if (typeof opts.subscribe !== "function") return;
     let active = true;
-    const handle = (opts.subscribe as ImperativeSubscribe)(
-      watchWorkspaceStateSub,
-      { workspaceId: targetWorkspaceId },
+    const unsub = subscribeWorkspaceStateShared(
+      opts.subscribe as ImperativeSubscribe,
+      opts.hostId,
+      targetWorkspaceId,
       ev => {
         if (active) schedule(ev);
       },
     );
-    const maybeReady = handle && typeof handle === "object" ? (handle as { ready?: unknown }).ready : undefined;
-    if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
-      (maybeReady as Promise<unknown>).catch(() => undefined);
-    }
     return () => {
       active = false;
-      try {
-        if (typeof handle === "function") {
-          (handle as () => void)();
-        } else if (
-          handle
-          && typeof handle === "object"
-          && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function"
-        ) {
-          (handle as { unsubscribe: () => void }).unsubscribe();
-        }
-      } catch {
-        // Ignore host unsubscribe cleanup errors.
-      }
+      unsub();
     };
-  }, [opts.subscribe, targetWorkspaceId, schedule]);
+  }, [opts.subscribe, opts.hostId, targetWorkspaceId, schedule]);
 }
 
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | undefined {
@@ -282,10 +518,13 @@ function useHostSubscriptionBound(opts: {
   workspaceId?: string;
   debounceMs?: number;
   onEvent?: (ev: WorkspaceStateEvent) => void;
-}): void {
+}): boolean {
   const schedule = useDebouncedInvalidator(opts);
   const input = useMemo(() => ({ workspaceId: opts.workspaceId || "*" }), [opts.workspaceId]);
-  rawUseHostSubscription!(watchWorkspaceStateSub, input, schedule);
+  const state = rawUseHostSubscription!(watchWorkspaceStateSub, input, schedule);
+  // Real Paseo SDK reports `{ status: "connecting" | "live" | "closed" | "error" }`;
+  // minimal test mocks that return `undefined` still count as registered.
+  return state === undefined ? true : state.status === "live";
 }
 
 function useHostSubscriptionNoop(_opts: {
@@ -294,13 +533,15 @@ function useHostSubscriptionNoop(_opts: {
   workspaceId?: string;
   debounceMs?: number;
   onEvent?: (ev: WorkspaceStateEvent) => void;
-}): void {
+}): boolean {
   // No host subscription hook exported in this runtime.
+  return false;
 }
 
 /**
  * Contributed-surface companion to `useWorkspaceStateInvalidation` that binds Paseo's native `useSubscription`
  * hook without ever wrapping a React hook call in `try/catch`.
+ * Returns `true` only when a live push subscription is active (allowing callers to pause fallback polling).
  */
 export const useHostWorkspaceStateInvalidation = rawUseHostSubscription
   ? useHostSubscriptionBound

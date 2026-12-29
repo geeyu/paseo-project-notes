@@ -10,7 +10,7 @@ import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
-import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceSetProjectRpc, type SpaceInboxSnapshot, type SpaceInboxTask } from "../shared/space-checklist";
+import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceSetProjectRpc, spaceTotalsRpc, type SpaceInboxSnapshot, type SpaceInboxTask } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import type { NotesServices } from "./board-controller";
@@ -59,6 +59,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const toast = useToast();
 
   const readInbox = paseoClient.useRpc(spaceInboxRpc);
+  const readSpaceTotals = paseoClient.useRpc(spaceTotalsRpc);
   const setSpaceProject = paseoClient.useRpc(spaceSetProjectRpc);
   const readTaxonomy = paseoClient.useRpc(readTaxonomyRpc);
   const readProjects = paseoClient.useRpc(projectsRpc);
@@ -86,12 +87,38 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   }, [workspaceId]);
 
   const projectsKey = useMemo(() => queryKeys.projects(hostId), [hostId]);
-  const inboxQuery = useQuery({ queryKey: queryKeys.spaceInbox(hostId), queryFn: () => readInbox({}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
+  const inboxKey = useMemo(() => queryKeys.spaceInbox(hostId, workspaceId), [hostId, workspaceId]);
+  const inboxQuery = useQuery({
+    queryKey: inboxKey,
+    queryFn: () => readInbox({ workspaceId, includeBody: true }),
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const totalsQuery = useQuery({
+    queryKey: queryKeys.spaceTotals(hostId),
+    queryFn: async () => {
+      try {
+        return await readSpaceTotals({});
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
   const taxonomyQuery = useQuery({ queryKey: queryKeys.taxonomy(hostId), queryFn: () => readTaxonomy({}).catch(() => ({ revision: 0, pools: [] as Pool[], filters: [] })), staleTime: 30_000, refetchOnWindowFocus: false, retry: false });
   const projectsQuery = useQuery({ queryKey: projectsKey, queryFn: () => readProjects({}).catch(() => ({ projects: [] as BoardProject[] })), staleTime: 30_000, refetchOnWindowFocus: false, retry: false });
-  const designsQuery = useQuery({ queryKey: queryKeys.designs(hostId, `workspace:${workspaceId}`), queryFn: () => listDesigns({ filter: "designs", workspaceId }).catch(() => ({ designs: [] as DesignLibraryEntryView[] })), staleTime: 15_000, refetchOnWindowFocus: false, retry: false });
+  const designsQuery = useQuery({
+    queryKey: queryKeys.designs(hostId, `workspace:${workspaceId}`),
+    queryFn: () => listDesigns({ filter: "designs", workspaceId, onlyWorkspace: true, includeComments: false }).catch(() => ({ designs: [] as DesignLibraryEntryView[] })),
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
 
-  useHostWorkspaceStateInvalidation({ queryClient, hostId, workspaceId: "*", debounceMs: 250 });
+  useHostWorkspaceStateInvalidation({ queryClient, hostId, workspaceId, debounceMs: 250 });
 
   const callMutationRpc = useMemo<CallRpc>(
     () => createRpcDispatcher<CallRpc>([
@@ -109,7 +136,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const repos = useMemo(() => repoOptionsOf(projectsQuery.data?.projects ?? []), [projectsQuery.data?.projects]);
 
   const currentSpaceEntry = useMemo(() => inbox?.spaces.find(e => e.workspaceId === workspaceId) ?? null, [inbox, workspaceId]);
-  const needsYouCount = inbox?.totals.needsYouCount ?? 0;
+  const needsYouCount = totalsQuery.data?.needsYouCount ?? inbox?.totals.needsYouCount ?? 0;
   const currentActiveTaskCount = useMemo(() => (currentSpaceEntry?.linkedTasks ?? []).filter(task => task.status !== "done").length, [currentSpaceEntry]);
 
   const { setTitle } = tab ?? {};
@@ -165,7 +192,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const handleCycleTaskStatus = useCallback(async (task: SpaceInboxTask) => {
     if (mutations.busyIds.has(task.itemId) || cyclingIdsRef.current.has(task.itemId)) return;
     cyclingIdsRef.current.add(task.itemId);
-    const inboxKey = queryKeys.spaceInbox(hostId);
     const previous = queryClient.getQueryData<SpaceInboxSnapshot>(inboxKey);
     const nextStatus = nextTaskStatus(task.status);
     queryClient.setQueryData<SpaceInboxSnapshot>(inboxKey, prev => prev ? {
@@ -181,7 +207,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     } finally {
       cyclingIdsRef.current.delete(task.itemId);
     }
-  }, [queryClient, hostId, mutations]);
+  }, [queryClient, inboxKey, mutations]);
 
   const handleReparentTask = useCallback(async (task: SpaceInboxTask, nextParentId: string | null) => {
     await mutations.reparent({ id: task.itemId, projectId: task.projectId, revision: task.revision, parentId: task.parentId ?? null }, nextParentId);

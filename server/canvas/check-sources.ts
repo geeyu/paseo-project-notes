@@ -1,7 +1,9 @@
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { artboardKind, type Manifest } from "../../shared/canvas/design";
+import { statKey } from "../atomic-io";
 import type { CheckSource, Finding } from "./check";
 import { PathError, resolveInside } from "./paths";
 
@@ -17,8 +19,8 @@ export interface CollectedDesignCheckSources {
   sources: CheckSource[];
   /** Number of HTML artboards declared in the manifest. */
   artboardCount: number;
-  /** Readable HTML artboard pages. */
-  pages: Array<{ file: string; html: string; reflow: boolean }>;
+  /** Readable HTML artboard pages with cached `parse5` ASTs reused by `checkPages(...)`. */
+  pages: Array<{ file: string; html: string; reflow: boolean; parsedDoc?: DefaultTreeAdapterTypes.Document }>;
   /** Readable local linked stylesheets referenced by HTML artboards. */
   stylesheets: Array<{ file: string; css: string }>;
   /** Relative paths of readable HTML artboard files. */
@@ -29,10 +31,17 @@ export interface CollectedDesignCheckSources {
   missingFiles: MissingCheckFile[];
 }
 
-/** Local stylesheet hrefs a page links via `<link rel="stylesheet">`, extracted via `parse5` HTML5 AST. */
-export function linkedStylesheets(html: string): string[] {
+interface CachedParsedHtml {
+  key: string;
+  html: string;
+  parsedDoc: DefaultTreeAdapterTypes.Document;
+  hrefs: string[];
+}
+
+const parsedHtmlCache = new LRUCache<string, CachedParsedHtml>({ max: 128 });
+
+function linkedStylesheetsFromDoc(doc: DefaultTreeAdapterTypes.Document): string[] {
   const hrefs: string[] = [];
-  const doc = parse(html);
   const stack: DefaultTreeAdapterTypes.Node[] = [doc];
   while (stack.length > 0) {
     const node = stack.pop()!;
@@ -57,21 +66,48 @@ export function linkedStylesheets(html: string): string[] {
   return hrefs;
 }
 
+/** Local stylesheet hrefs a page links via `<link rel="stylesheet">`, extracted via `parse5` HTML5 AST. */
+export function linkedStylesheets(html: string): string[] {
+  return linkedStylesheetsFromDoc(parse(html));
+}
+
+async function readAndParseHtmlCached(pagePath: string): Promise<{ html: string; parsedDoc: DefaultTreeAdapterTypes.Document; hrefs: string[] } | null> {
+  const resolved = path.resolve(pagePath);
+  const info = await stat(resolved, { bigint: true }).catch(() => null);
+  if (!info || !info.isFile()) {
+    parsedHtmlCache.delete(resolved);
+    return null;
+  }
+  const key = statKey(info);
+  const cached = parsedHtmlCache.get(resolved);
+  if (cached?.key === key) {
+    return { html: cached.html, parsedDoc: cached.parsedDoc, hrefs: cached.hrefs };
+  }
+  const html = await readFile(resolved, "utf8").catch(() => null);
+  if (html === null) return null;
+  const parsedDoc = parse(html, { sourceCodeLocationInfo: true });
+  const hrefs = linkedStylesheetsFromDoc(parsedDoc);
+  parsedHtmlCache.set(resolved, { key, html, parsedDoc, hrefs });
+  return { html, parsedDoc, hrefs };
+}
+
 /**
  * Single source of truth for loading a design's HTML artboards and their local linked stylesheets
  * with strict `resolveInside(dir, ...)` containment checks (blocks symlink escapes & path traversal).
+ * Parses each HTML page once with `sourceCodeLocationInfo: true` and attaches `parsedDoc` for `checkPages`.
  */
 export async function collectDesignCheckSources(dir: string, manifest: Manifest): Promise<CollectedDesignCheckSources> {
   const htmlBoards = manifest.artboards.filter(artboard => artboardKind(artboard) === "html");
   const realDir = await realpath(dir).catch(() => dir);
-  const pages: Array<{ file: string; html: string; reflow: boolean }> = [];
+  const pages: Array<{ file: string; html: string; reflow: boolean; parsedDoc?: DefaultTreeAdapterTypes.Document }> = [];
   const stylesheets: Array<{ file: string; css: string }> = [];
   const activeHtmlFiles: string[] = [];
   const fileToBoardId = new Map<string, string>();
   const missingFiles: MissingCheckFile[] = [];
   const seenStyles = new Set<string>();
 
-  for (const artboard of htmlBoards) {
+  for (let i = 0; i < htmlBoards.length; i += 1) {
+    const artboard = htmlBoards[i]!;
     fileToBoardId.set(artboard.file, artboard.id);
     let pagePath: string | null = null;
     let pageReason: "outside" | "missing" = "missing";
@@ -84,15 +120,15 @@ export async function collectDesignCheckSources(dir: string, manifest: Manifest)
       missingFiles.push({ artboardId: artboard.id, file: artboard.file, kind: "html", reason: pageReason });
       continue;
     }
-    const html = await readFile(pagePath, "utf8").catch(() => null);
-    if (html === null) {
+    const loaded = await readAndParseHtmlCached(pagePath);
+    if (!loaded) {
       missingFiles.push({ artboardId: artboard.id, file: artboard.file, kind: "html", reason: "missing" });
       continue;
     }
     activeHtmlFiles.push(artboard.file);
-    pages.push({ file: artboard.file, html, reflow: artboard.height == null });
+    pages.push({ file: artboard.file, html: loaded.html, reflow: artboard.height == null, parsedDoc: loaded.parsedDoc });
 
-    for (const href of linkedStylesheets(html)) {
+    for (const href of loaded.hrefs) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
       const clean = (href.split(/[?#]/, 1)[0] ?? "").trim();
       if (!clean) continue;
@@ -116,6 +152,11 @@ export async function collectDesignCheckSources(dir: string, manifest: Manifest)
         continue;
       }
       stylesheets.push({ file: rel, css });
+    }
+
+    // Yield the event loop between pages on multi-artboard designs so large HTML5 parses never stall RPC handling.
+    if (i + 1 < htmlBoards.length) {
+      await new Promise<void>(resolve => setImmediate(resolve));
     }
   }
 

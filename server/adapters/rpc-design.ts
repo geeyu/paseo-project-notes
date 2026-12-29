@@ -64,7 +64,7 @@ export function registerDesignRpcs(container: PluginContainer): void {
     designs.status(itemIds, { activeAgentIds: candidateIds => listActiveAgentIds(paseo, candidateIds) }),
   );
 
-  handle(designLibraryListRpc, async ({ filter, workspaceId }, { paseo }) => {
+  handle(designLibraryListRpc, async ({ filter, workspaceId, includeComments, itemId, onlyWorkspace }, { paseo }) => {
     const workspaceDesignKey = workspaceId
       ? await workspaceRoot(paseo, workspaceId).then(dir => (dir.startsWith("pn:") ? null : keyFromDirectory(dir)), () => null)
       : undefined;
@@ -75,7 +75,7 @@ export function registerDesignRpcs(container: PluginContainer): void {
       agentIdForWorkspace: latestAgentOf,
       readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
       links,
-    }, filter, workspaceDesignKey);
+    }, filter, workspaceDesignKey, { includeComments, itemId, onlyWorkspace, workspaceId });
   });
 
   handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, taskIds, title, lifecycleState, archived }, { paseo }) => {

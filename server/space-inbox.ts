@@ -1,7 +1,8 @@
 import pLimit from "p-limit";
+import type { LaunchRecord } from "../shared/launch";
 import { designRef, parseDesignRef } from "../shared/links";
 import type { BoardItem } from "../shared/schema";
-import type { SpaceInboxSnapshot } from "../shared/space-checklist";
+import type { SpaceInboxEntry, SpaceInboxSnapshot, SpaceTotals } from "../shared/space-checklist-schema";
 import type { SpaceEntry } from "../shared/spaces";
 import { keyFromDirectory } from "./canvas/paths";
 import { fetchDaemonWorkspacesByIds, type DaemonWorkspaceSnapshot } from "./daemon-rpc";
@@ -14,9 +15,11 @@ import {
   type DesignLibraryEntry,
   type DesignMeta,
 } from "./design-library";
+import { listCachedDesignRootKeysForRoot } from "./design-library/paths";
 import type { LinkIndex } from "./links";
+import { paseoHostGateway } from "./paseo-host-gateway";
 import { SpaceStore } from "./space-store";
-import { isInteractiveAgent, isTopLevelAgent } from "./space-inbox/blockers";
+import { collectNeedsYouItems, isInteractiveAgent, isTopLevelAgent } from "./space-inbox/blockers";
 import {
   aggregateDesignsSinglePass,
   finalizeSpaceInboxSnapshot,
@@ -28,22 +31,111 @@ import {
   fetchPaseoAgentById,
   fetchPaseoWorkspaceById,
   fromDaemonSnapshot,
-  indexLaunchWorkspaces,
   listPaseoAgents,
   listPaseoAgentsWithStatus,
-  listPaseoWorkspaces,
   resolveWorkspacePoolId,
 } from "./space-inbox/hydration";
 import {
+  isRecord,
   nonEmptyString,
   type RawAgent,
   type RawWorkspace,
   type SpaceInboxServiceDeps,
 } from "./space-inbox/types";
 import { pluginDataRoot } from "./store";
+import { withTimeout } from "./timeout";
 import { getDefaultWorkspaceTitleCache, type WorkspaceTitleCache } from "./workspace-titles";
 
 export type { SpaceInboxServiceDeps };
+
+function normalizeRawWorkspaceEntry(raw: Record<string, unknown>, fallbackId: string): RawWorkspace | "internal" {
+  if (raw.internal === true) return "internal";
+  const id = nonEmptyString(raw.id) ?? fallbackId;
+  const dir = nonEmptyString(raw.workspaceDirectory) ?? nonEmptyString(raw.directory);
+  return {
+    ...(raw as unknown as RawWorkspace),
+    id,
+    ...(dir ? { workspaceDirectory: dir } : {}),
+  };
+}
+
+/**
+ * Single-workspace fast lookup: tries `workspaces.ref(id).refresh()`, `workspaces.get(id)`, and
+ * cached `workspaces.ref(id).current()` before falling back to cached `listWorkspaces(paseo)`
+ * (for minimal test mocks that only expose `workspaces.list`).
+ */
+async function fetchSingleWorkspaceFast(
+  paseo: unknown,
+  wsFilter: string,
+): Promise<RawWorkspace | "internal" | null> {
+  const fromRef = await fetchPaseoWorkspaceById(paseo, wsFilter);
+  if (fromRef === "internal" || fromRef) return fromRef;
+
+  if (isRecord(paseo) && isRecord(paseo.workspaces)) {
+    const workspaces = paseo.workspaces;
+    if (typeof workspaces.get === "function") {
+      try {
+        const got = await withTimeout(
+          Promise.resolve((workspaces.get as (id: string) => unknown)(wsFilter)),
+          1_500,
+        );
+        if (isRecord(got)) return normalizeRawWorkspaceEntry(got, wsFilter);
+      } catch {
+        /* fall through */
+      }
+    }
+    if (typeof workspaces.ref === "function") {
+      try {
+        const ref = (workspaces.ref as (id: string) => unknown)(wsFilter);
+        if (isRecord(ref)) {
+          const cur = typeof ref.current === "function" ? (ref.current as () => unknown)() : null;
+          if (isRecord(cur)) return normalizeRawWorkspaceEntry(cur, wsFilter);
+        }
+      } catch {
+        /* fall through */
+      }
+    }
+  }
+
+  const listed = await paseoHostGateway.listWorkspaces(paseo, { includeInternal: true }).catch(() => ({ workspaces: [], ok: false }));
+  const found = listed.workspaces.find(entry => nonEmptyString(entry.id) === wsFilter);
+  if (found) return normalizeRawWorkspaceEntry(found, wsFilter);
+  return null;
+}
+
+/** Lists Paseo workspaces via the 2s TTL + singleflight gateway cache. */
+async function listCachedPaseoWorkspaces(paseo: unknown): Promise<RawWorkspace[]> {
+  const listed = await paseoHostGateway.listWorkspaces(paseo).catch(() => ({ workspaces: [], ok: false }));
+  return listed.workspaces as unknown as RawWorkspace[];
+}
+
+function indexLaunchRecordsByWorkspaceAndTask(
+  launchRecords: readonly LaunchRecord[],
+): {
+  launchWsByTask: Map<string, Set<string>>;
+  launchRecordsByWs: Map<string, LaunchRecord[]>;
+} {
+  const launchWsByTask = new Map<string, Set<string>>();
+  const launchRecordsByWs = new Map<string, LaunchRecord[]>();
+  for (const record of launchRecords) {
+    if (!record.workspaceId) continue;
+    let list = launchRecordsByWs.get(record.workspaceId);
+    if (!list) {
+      list = [];
+      launchRecordsByWs.set(record.workspaceId, list);
+    }
+    list.push(record);
+    if (record.itemId) {
+      let wsSet = launchWsByTask.get(record.itemId);
+      if (!wsSet) {
+        wsSet = new Set();
+        launchWsByTask.set(record.itemId, wsSet);
+      }
+      wsSet.add(record.workspaceId);
+    }
+  }
+  return { launchWsByTask, launchRecordsByWs };
+}
 
 /**
  * Single-pass Space Inbox aggregator: combines linked flat tasks, active designs,
@@ -76,7 +168,7 @@ export class SpaceInboxService {
   }
 
   async read(
-    input: { poolId?: string | null; workspaceId?: string },
+    input: { poolId?: string | null; workspaceId?: string; includeBody?: boolean },
     paseo: unknown,
   ): Promise<SpaceInboxSnapshot> {
     const generatedAt = new Date().toISOString();
@@ -86,9 +178,116 @@ export class SpaceInboxService {
     const poolFilter = wsFilter ? null : nonEmptyString(input.poolId);
 
     if (wsFilter) {
-      return this.readSingleWorkspace(wsFilter, paseo, env, root, generatedAt);
+      return this.readSingleWorkspace(wsFilter, paseo, env, root, generatedAt, input.includeBody);
     }
 
+    const state = await this.collectGlobalInboxState(paseo, env, root, generatedAt, { includeTitleCache: true });
+
+    const { allSpaceEntries, allNeedsYou } = projectSpacesAndNeedsYou({
+      candidateWsIds: state.candidateWsIds,
+      workspaceById: state.workspaceById,
+      storedByWs: state.storedByWs,
+      cachedTitleByWs: state.cachedTitleByWs,
+      primaryAgentByWs: state.agentReg.primaryAgentByWs,
+      archivedAgentByWs: state.agentReg.archivedAgentByWs,
+      interactiveAgents: state.visibleInteractiveAgents,
+      taskIdsByWs: state.taskIdsByWs,
+      taskById: state.taskById,
+      poolIdByWs: state.poolIdByWs,
+      poolById: state.poolById,
+      linkIdx: state.linkIdx,
+      designsByRef: state.designsByRef,
+      designMetas: state.designMetas,
+      launchRecordsByWs: state.launchRecordsByWs,
+      generatedAt,
+      titleCache: this.titleCache(),
+      includeBody: input.includeBody,
+    });
+
+    let scopedSpaces = allSpaceEntries;
+    let scopedNeedsYou = allNeedsYou;
+    let scopedTasks = state.activeTasks;
+    if (poolFilter) {
+      scopedSpaces = scopedSpaces.filter(space => space.poolId === poolFilter);
+      const scopedWsIds = new Set(scopedSpaces.map(space => space.workspaceId));
+      scopedNeedsYou = scopedNeedsYou.filter(
+        item => item.poolId === poolFilter || (Boolean(item.workspaceId) && scopedWsIds.has(item.workspaceId!)),
+      );
+      scopedTasks = state.activeTasks.filter(task => task.poolId === poolFilter);
+    }
+
+    return finalizeSpaceInboxSnapshot(generatedAt, scopedSpaces, scopedNeedsYou, scopedTasks);
+  }
+
+  /**
+   * Lightweight global counts for the workspace header hub button (`spaceTotalsRpc`):
+   * skips task body/snapshot/tree projection, title resolution, sorting, and full Zod payload validation.
+   */
+  async readTotals(paseo: unknown): Promise<SpaceTotals> {
+    const generatedAt = new Date().toISOString();
+    const env = this.env();
+    const root = designLibraryRoot(env);
+    const state = await this.collectGlobalInboxState(paseo, env, root, generatedAt, { includeTitleCache: false });
+
+    let activeSpaces = 0;
+    const liteSpaceById = new Map<string, SpaceInboxEntry>();
+    for (const wsId of state.candidateWsIds) {
+      const ws = state.workspaceById.get(wsId) ?? null;
+      const agent = state.agentReg.primaryAgentByWs.get(wsId) ?? null;
+      const stored = state.storedByWs.get(wsId) ?? null;
+      const archivedAgent = state.agentReg.archivedAgentByWs.get(wsId) ?? null;
+      const wsLaunches = state.launchRecordsByWs.get(wsId) ?? [];
+      const archived = Boolean(
+        ws?.archivedAt
+        || ws?.archivingAt
+        || ws?.status === "archived"
+        || (!ws
+          && !agent
+          && (stored?.state === "archived"
+            || Boolean(archivedAgent)
+            || (wsLaunches.length > 0 && wsLaunches.every(r => Boolean(r.archivedAt))))),
+      );
+      if (!archived) activeSpaces += 1;
+      liteSpaceById.set(wsId, {
+        workspaceId: wsId,
+        title: "",
+        poolId: state.poolIdByWs.get(wsId) ?? null,
+        archived,
+        linkedTasks: [],
+        linkedDesigns: [],
+        updatedAt: generatedAt,
+      });
+    }
+
+    const needsYou = collectNeedsYouItems({
+      interactiveAgents: state.visibleInteractiveAgents,
+      spaceById: liteSpaceById,
+      designsByRef: state.designsByRef,
+      designMetas: state.designMetas,
+      taskById: state.taskById,
+      generatedAt,
+    });
+
+    let activeTasks = 0;
+    for (const task of state.activeTasks) {
+      if (task.status !== "done") activeTasks += 1;
+    }
+
+    return {
+      needsYouCount: needsYou.length,
+      onlyDecisions: needsYou.length > 0 && needsYou.every(item => item.kind === "decision" || item.kind === "design_review"),
+      activeSpaces,
+      activeTasks,
+    };
+  }
+
+  private async collectGlobalInboxState(
+    paseo: unknown,
+    env: Record<string, string | undefined>,
+    root: string,
+    generatedAt: string,
+    opts: { includeTitleCache: boolean },
+  ) {
     const [
       boards,
       taxonomy,
@@ -104,16 +303,19 @@ export class SpaceInboxService {
       this.deps.boards.readAll().catch(() => []),
       this.deps.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
       this.deps.links.snapshotIndex().catch(() => null as LinkIndex | null),
-      this.deps.launches.records().catch(() => ({ revision: "", records: [] })),
-      listPaseoWorkspaces(paseo),
+      this.deps.launches.records().catch(() => ({ revision: "", records: [] as LaunchRecord[] })),
+      listCachedPaseoWorkspaces(paseo),
       listPaseoAgents(paseo),
       listDesigns({ root }).catch(() => []),
       readDesignMeta(env).catch(() => ({} as Record<string, DesignMeta>)),
       this.spacesStore().read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
-      this.titleCache().snapshot().catch(() => new Map<string, string>()),
+      opts.includeTitleCache
+        ? this.titleCache().snapshot().catch(() => new Map<string, string>())
+        : Promise.resolve(new Map<string, string>()),
     ]);
 
     const launchRecords = launchResult.records ?? [];
+    const { launchWsByTask, launchRecordsByWs } = indexLaunchRecordsByWorkspaceAndTask(launchRecords);
     const poolById = new Map(taxonomy.pools.map(pool => [pool.id, pool]));
     const storedByWs = new Map<string, SpaceEntry>();
     for (const entry of Object.values(spacesFile.entries)) {
@@ -209,7 +411,7 @@ export class SpaceInboxService {
       for (const id of internalWsIds) candidateWsIds.delete(id);
     }
 
-    // Hydrate agents absent from `agents.list()` (projectless Spaces) via extraAgentId + launchRecords.
+    // Hydrate agents absent from `agents.list()` (projectless Spaces) using pre-indexed `launchRecordsByWs` (O(R) total).
     const missingAgents: Array<{ wsId: string | null; agentId: string }> = [];
     const queuedAgentIds = new Set<string>(seenInteractiveIds);
     const queueCandidateAgent = (wsId: string | null, rawAgentId: string | null | undefined): void => {
@@ -221,15 +423,18 @@ export class SpaceInboxService {
     for (const wsId of candidateWsIds) {
       if (agentReg.primaryAgentByWs.has(wsId)) continue;
       queueCandidateAgent(wsId, this.deps.extraAgentIdForWorkspace?.(wsId));
-      const wsActiveLaunches = launchRecords
-        .filter(r => r.workspaceId === wsId && r.agentId && !r.archivedAt)
-        .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
-      for (const rec of wsActiveLaunches) queueCandidateAgent(wsId, rec.agentId);
-      if (wsActiveLaunches.length === 0) {
-        const latestArchived = launchRecords
-          .filter(r => r.workspaceId === wsId && r.agentId && r.archivedAt)
-          .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0];
-        if (latestArchived?.agentId) queueCandidateAgent(wsId, latestArchived.agentId);
+      const wsRecords = launchRecordsByWs.get(wsId);
+      if (wsRecords && wsRecords.length > 0) {
+        const wsActiveLaunches = wsRecords
+          .filter(r => r.agentId && !r.archivedAt)
+          .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+        for (const rec of wsActiveLaunches) queueCandidateAgent(wsId, rec.agentId);
+        if (wsActiveLaunches.length === 0) {
+          const latestArchived = wsRecords
+            .filter(r => r.agentId && r.archivedAt)
+            .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0];
+          if (latestArchived?.agentId) queueCandidateAgent(wsId, latestArchived.agentId);
+        }
       }
     }
     for (const rec of launchRecords) {
@@ -293,8 +498,6 @@ export class SpaceInboxService {
       cwdKeyToWsIds.set(key, list);
     }
 
-    const { launchWsByTask, launchRecordsByWs } = indexLaunchWorkspaces(launchRecords);
-
     // SINGLE PASS over active designs: read each design's state exactly ONCE.
     const designsByRef = await aggregateDesignsSinglePass({
       entries: libraryEntries,
@@ -310,44 +513,28 @@ export class SpaceInboxService {
       generatedAt,
     });
 
-    const { allSpaceEntries, allNeedsYou } = projectSpacesAndNeedsYou({
-      candidateWsIds,
-      workspaceById,
-      storedByWs,
-      cachedTitleByWs,
-      primaryAgentByWs: agentReg.primaryAgentByWs,
-      archivedAgentByWs: agentReg.archivedAgentByWs,
-      interactiveAgents: visibleInteractiveAgents,
-      taskIdsByWs,
+    return {
+      activeTasks,
       taskById,
-      poolIdByWs,
       poolById,
       linkIdx,
+      storedByWs,
+      cachedTitleByWs,
+      workspaceById,
+      candidateWsIds,
+      agentReg,
+      visibleInteractiveAgents,
+      taskIdsByWs,
+      poolIdByWs,
       designsByRef,
       designMetas,
       launchRecordsByWs,
-      generatedAt,
-      titleCache: this.titleCache(),
-    });
-
-    let scopedSpaces = allSpaceEntries;
-    let scopedNeedsYou = allNeedsYou;
-    let scopedTasks = activeTasks;
-    if (poolFilter) {
-      scopedSpaces = scopedSpaces.filter(space => space.poolId === poolFilter);
-      const scopedWsIds = new Set(scopedSpaces.map(space => space.workspaceId));
-      scopedNeedsYou = scopedNeedsYou.filter(
-        item => item.poolId === poolFilter || (Boolean(item.workspaceId) && scopedWsIds.has(item.workspaceId!)),
-      );
-      scopedTasks = activeTasks.filter(task => task.poolId === poolFilter);
-    }
-
-    return finalizeSpaceInboxSnapshot(generatedAt, scopedSpaces, scopedNeedsYou, scopedTasks);
+    };
   }
 
   /**
-   * Pushed-down single-workspace fast path: avoids `boards.readAll()`, unrelated workspace scans,
-   * and full design library directory walks when `input.workspaceId` is specified.
+   * Pushed-down single-workspace fast path: avoids `boards.readAll()`, full `listPaseoWorkspaces()`,
+   * unfiltered `launches.records()`, and full design library directory walks when `input.workspaceId` is specified.
    */
   private async readSingleWorkspace(
     wsFilter: string,
@@ -355,26 +542,38 @@ export class SpaceInboxService {
     env: Record<string, string | undefined>,
     root: string,
     generatedAt: string,
+    includeBody?: boolean,
   ): Promise<SpaceInboxSnapshot> {
+    const fetchScopedLaunches = this.deps.launches.records as (
+      options?: { workspaceId?: string; itemId?: string },
+    ) => Promise<{ revision: string; records: LaunchRecord[] }>;
+
     const [
       taxonomy,
       linkIdx,
       launchResult,
-      paseoWorkspaces,
+      fetchedWs,
       paseoAgentsResult,
       designMetas,
       spacesFile,
       cachedTitleByWs,
+      existingRootKeys,
     ] = await Promise.all([
       this.deps.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
       this.deps.links.snapshotIndex().catch(() => null as LinkIndex | null),
-      this.deps.launches.records().catch(() => ({ revision: "", records: [] })),
-      listPaseoWorkspaces(paseo),
+      fetchScopedLaunches.call(this.deps.launches, { workspaceId: wsFilter }).catch(() => ({ revision: "", records: [] as LaunchRecord[] })),
+      fetchSingleWorkspaceFast(paseo, wsFilter),
       listPaseoAgentsWithStatus(paseo, wsFilter),
       readDesignMeta(env).catch(() => ({} as Record<string, DesignMeta>)),
       this.spacesStore().read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
       this.titleCache().snapshot().catch(() => new Map<string, string>()),
+      listCachedDesignRootKeysForRoot(root).catch(() => null),
     ]);
+
+    if (fetchedWs === "internal") {
+      return finalizeSpaceInboxSnapshot(generatedAt, [], [], []);
+    }
+
     const paseoAgents = paseoAgentsResult.agents;
     const launchRecords = launchResult.records ?? [];
     const poolById = new Map(taxonomy.pools.map(pool => [pool.id, pool]));
@@ -383,20 +582,14 @@ export class SpaceInboxService {
       if (entry.workspaceId) storedByWs.set(entry.workspaceId, entry);
     }
 
-    let ws = paseoWorkspaces.find(entry => entry.id === wsFilter) ?? null;
+    let ws = fetchedWs;
     if (!ws) {
-      const fetched = await fetchPaseoWorkspaceById(paseo, wsFilter);
-      if (fetched === "internal") return finalizeSpaceInboxSnapshot(generatedAt, [], [], []);
-      if (fetched) {
-        ws = fetched;
-      } else {
-        const daemonMap = await this.fetchDaemonWorkspaces([wsFilter]).catch(
-          () => new Map<string, DaemonWorkspaceSnapshot>(),
-        );
-        const snap = daemonMap.get(wsFilter);
-        if (snap?.internal === true) return finalizeSpaceInboxSnapshot(generatedAt, [], [], []);
-        if (snap) ws = fromDaemonSnapshot(snap);
-      }
+      const daemonMap = await this.fetchDaemonWorkspaces([wsFilter]).catch(
+        () => new Map<string, DaemonWorkspaceSnapshot>(),
+      );
+      const snap = daemonMap.get(wsFilter);
+      if (snap?.internal === true) return finalizeSpaceInboxSnapshot(generatedAt, [], [], []);
+      if (snap) ws = fromDaemonSnapshot(snap);
     }
     const workspaceById = new Map<string, RawWorkspace>(ws ? [[ws.id, ws]] : []);
 
@@ -455,26 +648,29 @@ export class SpaceInboxService {
     for (const record of wsLaunches) if (record.itemId) rawWsTaskIds.add(record.itemId);
 
     const candidateDesignKeys = new Set<string>();
+    const addCandidateKey = (key: string) => {
+      if (!existingRootKeys || existingRootKeys.has(key)) candidateDesignKeys.add(key);
+    };
     for (const ref of linkIdx?.designsBySpace.get(wsFilter) ?? []) {
       const parsed = parseDesignRef(ref);
-      if (parsed) candidateDesignKeys.add(parsed.key);
+      if (parsed) addCandidateKey(parsed.key);
     }
     for (const taskId of rawWsTaskIds) {
-      candidateDesignKeys.add(`note-${taskId}`);
+      addCandidateKey(`note-${taskId}`);
       for (const linked of linkIdx?.designsByTask.get(taskId) ?? []) {
         const parsed = parseDesignRef(linked.designId);
-        if (parsed) candidateDesignKeys.add(parsed.key);
+        if (parsed) addCandidateKey(parsed.key);
       }
     }
     for (const [metaKey, meta] of Object.entries(designMetas)) {
       if (meta.noteId && rawWsTaskIds.has(meta.noteId)) {
         const key = metaKey.split("/")[0];
-        if (key) candidateDesignKeys.add(key);
+        if (key) addCandidateKey(key);
       }
     }
     const wsDir = ws?.workspaceDirectory ?? ws?.projectRootPath;
     const cwdKey = wsDir && !wsDir.startsWith("pn:") ? keyFromDirectory(wsDir) : null;
-    if (cwdKey) candidateDesignKeys.add(cwdKey);
+    if (cwdKey) addCandidateKey(cwdKey);
 
     const [taskMap, scopedLibraryEntries] = await Promise.all([
       fetchActiveTasksByIds(this.deps.boards, rawWsTaskIds),
@@ -554,7 +750,7 @@ export class SpaceInboxService {
       activeAgentIdSet.size > 0 || agentReg.archivedAgentByWs.size > 0 || hydratedAnyAgent || paseoAgentsResult.ok;
     const activeAgentIds = canDetermineActiveAgents ? activeAgentIdSet : null;
     const cwdKeyToWsIds = new Map<string, string[]>(cwdKey ? [[cwdKey, [wsFilter]]] : []);
-    const { launchWsByTask } = indexLaunchWorkspaces(launchRecords);
+    const { launchWsByTask } = indexLaunchRecordsByWorkspaceAndTask(launchRecords);
     const launchRecordsByWs = new Map<string, Array<{ archivedAt?: string | null }>>([[wsFilter, wsLaunches]]);
 
     const designsByRef = await aggregateDesignsSinglePass({
@@ -590,6 +786,7 @@ export class SpaceInboxService {
       launchRecordsByWs,
       generatedAt,
       titleCache: this.titleCache(),
+      includeBody,
     });
 
     const wsDesignRefs = new Set<string>(

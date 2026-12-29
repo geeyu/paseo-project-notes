@@ -17,8 +17,10 @@ import canvasEn from "../client/canvas/locales/en.json";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
+import { COCKPIT_CHUNK } from "../shared/generated/cockpit-chunk-manifest";
 import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
+import { DIALOGS_CHUNK } from "../shared/generated/dialogs-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "../shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "../shared/generated/ui-chunk-manifest";
@@ -34,22 +36,26 @@ import kitZh from "../shared/locales/kit/zh-CN.json";
  * The host serves `server/generated/*-chunk.txt` and caches it by the manifest hash, so a committed product that no
  * longer matches its source would ship stale UI. Re-bundling here fails the suite until `npm run build:client` runs.
  */
-const manifests: Record<string, { name: string; hash: string; api: number; bytes: number }> = {
+const manifests: Record<string, { name: string; hash: string; api: number; bytes: number; parts?: number }> = {
   ui: UI_CHUNK,
+  cockpit: COCKPIT_CHUNK,
+  dialogs: DIALOGS_CHUNK,
   "design-desktop": DESIGN_DESKTOP_CHUNK,
   "design-mobile": DESIGN_MOBILE_CHUNK,
   prompt: PROMPT_CHUNK,
   quick: QUICK_CHUNK,
   canvas: CANVAS_CHUNK,
 };
-/** Per-chunk byte budgets (~11-19% headroom above measured sizes; tight enough to catch any regression in mangle, marked isolation, runtime dedup, or locale pruning). */
+/** Per-chunk byte budgets (~12-18% headroom above measured sizes; tight enough to catch any regression in mangle, marked/fuse isolation, runtime dedup, or locale pruning). */
 const CHUNK_BYTE_BUDGETS: Record<string, number> = {
-  ui: 750_000,
-  "design-desktop": 450_000,
+  ui: 700_000,
+  cockpit: 330_000,
+  dialogs: 185_000,
+  "design-desktop": 430_000,
   "design-mobile": 310_000,
-  canvas: 120_000,
+  canvas: 125_000,
   prompt: 118_000,
-  quick: 15_000,
+  quick: 16_000,
 };
 
 const chunks: { name: string; entry: string; manifest: string; api: number }[] = JSON.parse(await readFile(join(root, "client-chunks.json"), "utf8"));
@@ -372,6 +378,7 @@ describe("client chunks", () => {
       const firstInput = getClientChunk.input.parse({ name: item.name, hash: item.hash, part: 0 });
       const firstOutput = getClientChunk.output.parse(realHandler(firstInput));
       expect(Buffer.byteLength(JSON.stringify(firstOutput))).toBeLessThanOrEqual(CLIENT_CHUNK_REPLY_BYTES);
+      expect(item.parts).toBe(firstOutput.parts);
       const parts = [firstOutput.code];
       for (let part = 1; part < firstOutput.parts; part += 1) {
         const nextInput = getClientChunk.input.parse({ name: item.name, hash: item.hash, part });

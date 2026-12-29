@@ -27,6 +27,11 @@ export interface CanvasMinimapController {
   isOpen(): boolean;
   setOpen(open: boolean): void;
   toggle(force?: boolean): boolean;
+  /** Updates pooled artboard `<rect>` nodes and projection (call on layout or board add/remove). */
+  renderBoards(): void;
+  /** Updates only the viewport indicator `<rect>` (4 attributes; zero `<rect>` DOM rebuilds). */
+  renderViewport(): void;
+  /** Convenience full refresh (`renderBoards` + `renderViewport`). */
   render(): void;
   destroy(): void;
 }
@@ -64,44 +69,34 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
 
   let open = true;
   let draggingPointer: number | null = null;
+  let dragSvgRect: DOMRect | null = null;
   let lastProjection: Projection | null = null;
+  const boardRects = new Map<string, SVGRectElement>();
 
   function computeProjection(): Projection | null {
-    const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
-    for (const board of boards.values()) {
-      if (board.placed) rects.push(board.placed);
-    }
-    if (rects.length === 0) return null;
-
-    const view = deps.getView();
-    const { width: vpW, height: vpH } = deps.viewportSize();
-    const vpWorld = vpW > 0 && vpH > 0 && view.zoom > 0
-      ? { x: -view.x / view.zoom, y: -view.y / view.zoom, width: vpW / view.zoom, height: vpH / view.zoom }
-      : null;
-
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (const r of rects) {
+    let count = 0;
+    for (const board of boards.values()) {
+      const r = board.placed;
+      if (!r) continue;
+      count += 1;
       if (r.x < minX) minX = r.x;
       if (r.y < minY) minY = r.y;
       if (r.x + r.width > maxX) maxX = r.x + r.width;
       if (r.y + r.height > maxY) maxY = r.y + r.height;
     }
-    if (vpWorld) {
-      // Include current viewport softly (capped to avoid collapsing boards into dots when panned far away).
-      const contentW = Math.max(maxX - minX, 400);
-      const contentH = Math.max(maxY - minY, 300);
-      const clampLeft = minX - contentW * 0.6;
-      const clampTop = minY - contentH * 0.6;
-      const clampRight = maxX + contentW * 0.6;
-      const clampBottom = maxY + contentH * 0.6;
-      minX = Math.min(minX, Math.max(clampLeft, vpWorld.x));
-      minY = Math.min(minY, Math.max(clampTop, vpWorld.y));
-      maxX = Math.max(maxX, Math.min(clampRight, vpWorld.x + vpWorld.width));
-      maxY = Math.max(maxY, Math.min(clampBottom, vpWorld.y + vpWorld.height));
-    }
+    if (count === 0) return null;
+
+    // Give a small breathing margin around content so panning near edges keeps a stable projection.
+    const padX = Math.max(120, (maxX - minX) * 0.08);
+    const padY = Math.max(90, (maxY - minY) * 0.08);
+    minX -= padX;
+    minY -= padY;
+    maxX += padX;
+    maxY += padY;
 
     const spanW = Math.max(1, maxX - minX);
     const spanH = Math.max(1, maxY - minY);
@@ -113,7 +108,7 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
     return { minX, minY, scale, offsetX, offsetY };
   }
 
-  function render(): void {
+  function renderBoards(): void {
     const proj = computeProjection();
     lastProjection = proj;
     if (!open || !proj) {
@@ -122,26 +117,53 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
     }
     element.hidden = false;
 
-    boardsLayer.replaceChildren();
-    for (const board of boards.values()) {
+    // Remove rects for deleted/unplaced boards without touching surviving nodes.
+    for (const [id, rect] of boardRects) {
+      const board = boards.get(id);
+      if (!board?.placed) {
+        rect.remove();
+        boardRects.delete(id);
+      }
+    }
+
+    for (const [id, board] of boards) {
       const placed = board.placed;
       if (!placed) continue;
-      const rect = doc.createElementNS(SVG_NS, "rect");
+      let rect = boardRects.get(id);
+      if (!rect) {
+        rect = doc.createElementNS(SVG_NS, "rect");
+        rect.setAttribute("class", "dc-minimap-board");
+        rect.setAttribute("rx", "1.5");
+        boardsLayer.append(rect);
+        boardRects.set(id, rect);
+      }
       const x = proj.offsetX + (placed.x - proj.minX) * proj.scale;
       const y = proj.offsetY + (placed.y - proj.minY) * proj.scale;
       const w = Math.max(3, placed.width * proj.scale);
       const h = Math.max(3, placed.height * proj.scale);
-      rect.setAttribute("class", "dc-minimap-board");
       rect.setAttribute("x", x.toFixed(1));
       rect.setAttribute("y", y.toFixed(1));
       rect.setAttribute("width", w.toFixed(1));
       rect.setAttribute("height", h.toFixed(1));
-      rect.setAttribute("rx", "1.5");
-      if (board.wrap.classList.contains("dc-focus") || board.wrap.classList.contains("dc-story-active")) {
-        rect.classList.add("dc-active");
-      }
-      boardsLayer.append(rect);
+      const active = board.wrap.classList.contains("dc-focus") || board.wrap.classList.contains("dc-story-active");
+      rect.classList.toggle("dc-active", active);
     }
+  }
+
+  function renderViewport(): void {
+    if (!open) {
+      element.hidden = true;
+      return;
+    }
+    if (!lastProjection) {
+      renderBoards();
+    }
+    const proj = lastProjection;
+    if (!proj) {
+      element.hidden = true;
+      return;
+    }
+    element.hidden = false;
 
     const view = deps.getView();
     const { width: vpW, height: vpH } = deps.viewportSize();
@@ -162,16 +184,21 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
       viewportRect.setAttribute("y", clampedY.toFixed(1));
       viewportRect.setAttribute("width", Math.max(6, clampedW).toFixed(1));
       viewportRect.setAttribute("height", Math.max(5, clampedH).toFixed(1));
-      viewportRect.style.display = "block";
-    } else {
+      if (viewportRect.style.display !== "block") viewportRect.style.display = "block";
+    } else if (viewportRect.style.display !== "none") {
       viewportRect.style.display = "none";
     }
+  }
+
+  function render(): void {
+    renderBoards();
+    renderViewport();
   }
 
   function panToClientPoint(clientX: number, clientY: number): void {
     const proj = lastProjection ?? computeProjection();
     if (!proj) return;
-    const rect = svg.getBoundingClientRect();
+    const rect = dragSvgRect ?? svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const mx = ((clientX - rect.left) / rect.width) * MINIMAP_WIDTH;
     const my = ((clientY - rect.top) / rect.height) * MINIMAP_HEIGHT;
@@ -194,6 +221,7 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
     event.preventDefault();
     event.stopPropagation();
     draggingPointer = event.pointerId;
+    dragSvgRect = svg.getBoundingClientRect();
     try {
       svg.setPointerCapture(event.pointerId);
     } catch {
@@ -212,6 +240,7 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
   const onPointerUp = (event: PointerEvent) => {
     if (draggingPointer !== event.pointerId) return;
     draggingPointer = null;
+    dragSvgRect = null;
     try {
       svg.releasePointerCapture(event.pointerId);
     } catch {
@@ -241,6 +270,8 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
       render();
       return open;
     },
+    renderBoards,
+    renderViewport,
     render,
     destroy() {
       svg.removeEventListener("pointerdown", onPointerDown);
@@ -248,6 +279,7 @@ export function createCanvasMinimap(deps: CanvasMinimapDeps): CanvasMinimapContr
       svg.removeEventListener("pointerup", onPointerUp);
       svg.removeEventListener("pointercancel", onPointerUp);
       element.removeEventListener("wheel", stopWheel);
+      boardRects.clear();
       element.remove();
     },
   };

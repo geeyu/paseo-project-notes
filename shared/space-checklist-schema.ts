@@ -145,6 +145,14 @@ export const spaceInboxSnapshotSchema = z.object({
 });
 export type SpaceInboxSnapshot = z.infer<typeof spaceInboxSnapshotSchema>;
 
+export const spaceTotalsSchema = z.object({
+  needsYouCount: z.number().int().nonnegative(),
+  onlyDecisions: z.boolean(),
+  activeSpaces: z.number().int().nonnegative(),
+  activeTasks: z.number().int().nonnegative(),
+});
+export type SpaceTotals = z.infer<typeof spaceTotalsSchema>;
+
 export const turnDigestTimelineSchema = z.object({
   turnId: z.string().max(160),
   summary: z.string().max(400),

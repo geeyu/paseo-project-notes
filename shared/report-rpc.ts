@@ -15,15 +15,25 @@ import {
   shareHostConfigSchema,
 } from "./report-schema";
 
+const designLibraryListEntrySchema = designLibraryEntrySchema.extend({
+  openCommentCount: z.number().int().nonnegative().optional(),
+});
+
 export const designLibraryListRpc = defineRpc({
   name: "project-notes.design-library.list",
   input: z.object({
     filter: z.enum(["all", "designs", "reports"]).optional(),
     /** Optional Paseo workspace id; when set, the server resolves its directory design key (`ws-<hash>`) for Space-scoped lookup. */
     workspaceId: z.string().min(1).max(160).optional(),
+    /** When false, omits full comment arrays (`comments: []`) while preserving accurate `commentCount` and `openCommentCount`. */
+    includeComments: z.boolean().optional(),
+    /** Optional task/item id pushdown filter: scans and builds only designs linked to this task. */
+    itemId: z.string().max(160).optional(),
+    /** When true with `workspaceId` (or resolved `workspaceDesignKey`), scans and builds only designs matching that Space. */
+    onlyWorkspace: z.boolean().optional(),
   }),
   output: z.object({
-    designs: z.array(designLibraryEntrySchema),
+    designs: z.array(designLibraryListEntrySchema),
     folders: z.array(designLibraryFolderEntrySchema).optional(),
     attachedReports: z.array(attachedReportSummarySchema).optional(),
     /** Directory-derived design key (`ws-<hash>`) of the requested `workspaceId`, when resolvable. */

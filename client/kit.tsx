@@ -1,7 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type TextInput as NativeTextInput, type TextStyle, type ViewStyle } from "react-native";
+import { Fragment, createContext, useContext, useEffect, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type FlatListProps, type StyleProp, type TextInput as NativeTextInput, type TextStyle, type ViewStyle } from "react-native";
 import { addDefaults, currentLanguage, t } from "../shared/i18n";
 import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
 
@@ -48,22 +49,106 @@ function compactTouchSlop(visualHeight: number, visualWidth?: number) {
 export const aria = (attributes: Record<string, boolean | string | undefined>): object =>
   Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== undefined).map(([key, value]) => [`aria-${key}`, value]));
 
+/** Surface visibility context: panels can broadcast hidden state so live loops/tickers pause automatically. */
+export const SurfaceVisibilityContext = createContext(true);
+export function useSurfaceVisible(): boolean {
+  return useContext(SurfaceVisibilityContext);
+}
+
+const NOOP_SEPARATORS = { highlight() {}, unhighlight() {}, updateProps() {} };
+function renderListSlot(slot: ReactElement | ComponentType<any> | null | undefined): ReactNode {
+  if (!slot) return null;
+  if (typeof slot === "function") {
+    const Slot = slot;
+    return <Slot />;
+  }
+  return slot;
+}
+function getHostFlatList(): typeof paseoUi.FlatList | undefined {
+  try {
+    const candidate = (paseoUi as { FlatList?: typeof paseoUi.FlatList }).FlatList;
+    return typeof candidate === "function" || (typeof candidate === "object" && candidate !== null) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** Uses Paseo's virtualized `FlatList` in production and falls back cleanly to `ScrollView` when partial test mocks omit `FlatList`. */
+export function VirtualFlatList<Item>(props: FlatListProps<Item>): ReactElement {
+  const HostFlatList = getHostFlatList();
+  if (HostFlatList) return <HostFlatList {...props} />;
+  const {
+    data,
+    renderItem,
+    keyExtractor,
+    ListHeaderComponent,
+    ListEmptyComponent,
+    ListFooterComponent,
+    testID,
+    style,
+    contentContainerStyle,
+    keyboardShouldPersistTaps,
+    nestedScrollEnabled,
+    showsVerticalScrollIndicator,
+  } = props;
+  const items = data ? Array.from(data) : [];
+  return (
+    <ScrollView
+      testID={testID}
+      style={style}
+      contentContainerStyle={contentContainerStyle}
+      keyboardShouldPersistTaps={keyboardShouldPersistTaps}
+      nestedScrollEnabled={nestedScrollEnabled}
+      showsVerticalScrollIndicator={showsVerticalScrollIndicator}
+    >
+      {renderListSlot(ListHeaderComponent)}
+      {items.length > 0
+        ? items.map((item, index) => (
+            <Fragment key={keyExtractor ? keyExtractor(item, index) : String(index)}>
+              {renderItem ? renderItem({ item, index, separators: NOOP_SEPARATORS }) : null}
+            </Fragment>
+          ))
+        : renderListSlot(ListEmptyComponent)}
+      {renderListSlot(ListFooterComponent)}
+    </ScrollView>
+  );
+}
+
 /** Semantic tones, or any palette hue for categories (e.g. `tone="violet"` for prompts). */
 export type Tone = "neutral" | "accent" | "info" | "success" | "warning" | "danger" | Hue;
 // index.client.tsx imports kit.tsx directly and runs under Paseo's strict host module allowlist (no extra client deps).
+const LUMINANCE_CACHE_LIMIT = 512;
+const luminanceCache = new Map<string, number | null>();
 function luminance(color: string): number | null {
+  const cached = luminanceCache.get(color);
+  if (cached !== undefined) return cached;
   const short = /^#([a-f\d])([a-f\d])([a-f\d])$/i.exec(color);
   const hex = short ? short.slice(1).map(part => part + part).join("") : /^#([a-f\d]{6})(?:[a-f\d]{2})?$/i.exec(color)?.[1];
-  if (!hex) return null;
-  const [r, g, b] = [0, 2, 4].map(offset => { const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  let result: number | null = null;
+  if (hex) {
+    const [r, g, b] = [0, 2, 4].map(offset => { const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
+    result = 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  }
+  if (luminanceCache.size >= LUMINANCE_CACHE_LIMIT) {
+    const oldest = luminanceCache.keys().next().value;
+    if (oldest !== undefined) luminanceCache.delete(oldest);
+  }
+  luminanceCache.set(color, result);
+  return result;
 }
 /** WCAG contrast ratio; unknown color formats count as readable. */
 export function contrast(a: string, b: string): number {
   const x = luminance(a), y = luminance(b);
   return x === null || y === null ? 21 : (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
-export const isDarkTheme = (theme: PluginTheme) => contrast(theme.colors.surface0, "#ffffff") > contrast(theme.colors.surface0, "#000000");
+const darkThemeCache = new WeakMap<object, { surface0: string; dark: boolean }>();
+export const isDarkTheme = (theme: PluginTheme): boolean => {
+  const surface0 = theme.colors.surface0;
+  const cached = darkThemeCache.get(theme);
+  if (cached && cached.surface0 === surface0) return cached.dark;
+  const dark = contrast(surface0, "#ffffff") > contrast(surface0, "#000000");
+  darkThemeCache.set(theme, { surface0, dark });
+  return dark;
+};
 /** Picks the higher-contrast foreground (`#ffffff` vs `#0B1210`) against a filled color swatch or badge. */
 export function contrastForeground(background: string): string {
   return contrast("#ffffff", background) >= contrast("#0B1210", background) ? "#ffffff" : "#0B1210";
@@ -459,6 +544,7 @@ export function TextField({ theme, label, value, onChangeText, placeholder, mult
 export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string; section?: string; divider?: boolean };
 /** Overflow ("···") actions. Keep frequent actions out of here — they belong in the toolbar. */
 export function ActionMenu({ theme, title, open, onClose, actions }: { theme: PluginTheme; title: string; open: boolean; onClose: () => void; actions: readonly MenuAction[] }) {
+  if (!open) return null;
   const { colors } = theme;
   return <Modal title={title} open={open} onOpenChange={next => { if (!next) onClose(); }}>
     <Modal.Content contentContainerStyle={{ paddingHorizontal: space.sm, paddingVertical: space.sm, gap: 0 }}>

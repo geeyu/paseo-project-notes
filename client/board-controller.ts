@@ -2,16 +2,16 @@ import { t } from "../shared/text";
 import * as paseoClient from "@getpaseo/plugin/client";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
+import { INBOX_PROJECT_ID, searchItemsRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { effectiveItemPoolId } from "../shared/display-labels";
 import { NO_REPO_ID, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { promptsReadRpc, type PromptItem, type PromptsFile } from "../shared/prompts";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
 import { spaceDismissNeedsYouRpc, spaceInboxRpc, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
 import { indexWorkTreeRollups } from "../shared/tree";
-import type { DashboardData } from "./sync";
+import type { BoardPatchInput, DashboardData } from "./sync";
 import { collectTags } from "../shared/organize";
 import type { Editor } from "./editor";
 import { itemKey, type ArchiveTab } from "./ui";
@@ -27,7 +27,7 @@ import type { DesignLibraryEntryView } from "../shared/report";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
 import type { NotesFilters } from "./store";
 import { openPromptScreen, openSpaceCockpit, openSpaceWorkspace, resolveHostId } from "./primitives/host-bridge";
-import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation } from "./queries/keys";
+import { invalidateProjectNotesQueries, markOwnMutationRequestId, queryKeys } from "./queries/keys";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import {
   boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, countWorkViews, createProjectLookup,
@@ -42,7 +42,7 @@ import {
   type DoneConfirmation,
   type Sheet,
 } from "./board-controller-actions";
-import { useWorkbenchState } from "./workbench-state";
+import { useWorkbenchActions, useWorkbenchSelector } from "./workbench-state";
 
 export { compareItems, errorText, unavailableText, BOARD_MIN_WIDTH, type BoardView } from "./board-selectors";
 export { useBoardDashboard } from "./board-dashboard";
@@ -81,6 +81,8 @@ const NO_FILTERS: SavedFilter[] = [];
 const NO_DESIGNS: DesignLibraryEntryView[] = [];
 const NO_PROMPTS: PromptItem[] = [];
 const NO_INBOX_SPACES: readonly SpaceInboxEntry[] = [];
+const EMPTY_NEEDS_IDS: ReadonlySet<string> = new Set();
+const NEEDS_PHASES = new Set(["needs", "check", "failed"]);
 
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
@@ -110,12 +112,14 @@ export interface BoardControllerInput {
   visible: boolean;
   dashboard: UseQueryResult<DashboardData, Error>;
   queryKey: readonly unknown[];
-  patchBoard: (board: BoardSnapshot) => void;
+  patchBoard: (board: BoardPatchInput) => void;
+  onIncludeTrashChange?: (includeTrash: boolean) => void;
 }
 
-export function useBoardController({ host, navigation, openScreen, services, params, defaultProjectId, compact, width, visible, dashboard: board, queryKey, patchBoard }: BoardControllerInput) {
+export function useBoardController({ host, navigation, openScreen, services, params, defaultProjectId, compact, width, visible, dashboard: board, queryKey, patchBoard, onIncludeTrashChange }: BoardControllerInput) {
   const hostId = resolveHostId(host);
   const write = useRpc(writeBoardRpc);
+  const loadSearchItems = useRpc(searchItemsRpc);
   const orchestrate = useRpc(orchestrateRpc);
   const loadSpaceInbox = useRpc(spaceInboxRpc);
   const dismissNeedsYouRpc = useRpc(spaceDismissNeedsYouRpc);
@@ -141,12 +145,39 @@ export function useBoardController({ host, navigation, openScreen, services, par
     services,
   }), [host, hostId, navigation, openScreen, services]);
 
-  // Unified per-hostId WorkbenchStateStore (single source of truth for persistent filters + session search/trash/kind).
-  const workbench = useWorkbenchState(hostId);
-  const wb = workbench.state;
+  // Fine-grained WorkbenchState selector (excludes treeCollapsedIds / treeCollapsedGroupIds / treeGroupByPool so tree folding never re-renders the Board).
+  const wbActions = useWorkbenchActions(hostId);
+  const wb = useWorkbenchSelector(
+    hostId,
+    state => ({
+      view: state.view,
+      poolId: state.poolId,
+      needsOnly: state.needsOnly,
+      workType: state.workType,
+      priority: state.priority,
+      boardLayout: state.boardLayout,
+      boardFlatMode: state.boardFlatMode,
+      treeIncludeInbox: state.treeIncludeInbox,
+      search: state.search,
+      includeTrash: state.includeTrash,
+      kind: state.kind,
+    }),
+    (a, b) =>
+      a.view === b.view
+      && a.poolId === b.poolId
+      && a.needsOnly === b.needsOnly
+      && a.workType === b.workType
+      && a.priority === b.priority
+      && a.boardLayout === b.boardLayout
+      && a.boardFlatMode === b.boardFlatMode
+      && a.treeIncludeInbox === b.treeIncludeInbox
+      && a.search === b.search
+      && a.includeTrash === b.includeTrash
+      && a.kind === b.kind,
+  );
 
   const search = wb.search;
-  const setSearch = workbench.setSearch;
+  const setSearch = wbActions.setSearch;
 
   // Combined filter view for legacy helpers (`activeFilterList`, `filterVisibleItems`).
   const filters = useMemo<NotesFilters>(() => ({
@@ -157,11 +188,11 @@ export function useBoardController({ host, navigation, openScreen, services, par
     includeTrash: wb.includeTrash,
   }), [wb.kind, wb.includeTrash, wb.poolId, wb.workType, wb.priority]);
 
-  const wbPatch = workbench.patch;
-  const wbResetFilters = workbench.resetFilters;
-  const wbSwitchView = workbench.switchView;
-  const wbSetSearch = workbench.setSearch;
-  const wbStore = workbench.store;
+  const wbPatch = wbActions.patch;
+  const wbResetFilters = wbActions.resetFilters;
+  const wbSwitchView = wbActions.switchView;
+  const wbSetSearch = wbActions.setSearch;
+  const wbStore = wbActions.store;
 
   const setFilters = useCallback((patch: Partial<NotesFilters>) => {
     const patchObj: Partial<typeof wb> = {};
@@ -187,6 +218,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmDone, setConfirmDone] = useState<DoneConfirmation | null>(null);
   const [archiveTab, setArchiveTab] = useState<ArchiveTab | null>(null);
+  useEffect(() => {
+    onIncludeTrashChange?.(archiveTab !== null || wb.includeTrash);
+  }, [archiveTab, wb.includeTrash, onIncludeTrashChange]);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -283,7 +317,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
 
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
   const [refreshing, setRefreshing] = useState(false);
-  const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => { patchBoard(result.board); } });
+  const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => { patchBoard(result); } });
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   // What the agents each note started are doing (cards, detail): the shared directory plus the plugin's launch records.
@@ -293,17 +327,19 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }, [hostBridge]);
   const launches = useLaunchLinks({ directory: services?.directory, hostId, enabled: visible, open: openAgent });
 
-  // Decoupled global PromptStore query (syncs prompt pill badge count without coupling to boards.sqlite).
-  const promptsKey = useMemo(() => queryKeys.prompts(hostId), [hostId]);
+  // Decoupled global PromptStore query (fetches deleted prompts only while QuickManager is open).
+  const [needDeletedPrompts, setNeedDeletedPrompts] = useState(params?.view === "quick");
+  const promptsKey = useMemo(() => [...queryKeys.prompts(hostId), needDeletedPrompts ? "all" : "active"] as const, [hostId, needDeletedPrompts]);
   const promptsQuery = useQuery<PromptsFile | null>({
     queryKey: promptsKey,
     enabled: visible,
     retry: false,
     staleTime: 15_000,
     refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       try {
-        return await readPromptsRpc({ includeDeleted: true });
+        return await readPromptsRpc({ includeDeleted: needDeletedPrompts });
       } catch {
         return null;
       }
@@ -316,7 +352,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const taxKey = useMemo(() => queryKeys.taxonomy(hostId), [hostId]);
   const loadTaxonomy = useRpc(readTaxonomyRpc);
   const saveTaxonomy = useRpc(writeTaxonomyRpc);
-  const taxonomy = useQuery({ queryKey: taxKey, retry: false, staleTime: Infinity, refetchOnWindowFocus: false, queryFn: () => loadTaxonomy({}) });
+  const taxonomy = useQuery({ queryKey: taxKey, enabled: visible, retry: false, staleTime: Infinity, refetchOnWindowFocus: false, queryFn: () => loadTaxonomy({}) });
   const pools = taxonomy.data?.pools ?? NO_POOLS;
   const filters$ = taxonomy.data?.filters ?? NO_FILTERS;
   const applyTaxonomy = async (operation: TaxonomyOperation) => {
@@ -338,8 +374,15 @@ export function useBoardController({ host, navigation, openScreen, services, par
     setOperationError(null); setPendingKey(key);
     const fingerprint = JSON.stringify({ projectId, operation });
     if (lastRequest.current?.fingerprint !== fingerprint) lastRequest.current = { fingerprint, id: requestId() };
+    const reqId = lastRequest.current.id;
+    markOwnMutationRequestId(hostId, reqId);
     try {
-      const result = await mutation.mutateAsync({ projectId, requestId: lastRequest.current.id, operation });
+      const result = await mutation.mutateAsync({
+        projectId,
+        requestId: reqId,
+        operation,
+        ...(operation.type !== "emptyTrash" ? { compactResponse: true } : {}),
+      });
       lastRequest.current = null;
       return result;
     } catch (error) {
@@ -369,6 +412,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const { quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, changeQuick, dropQuick, quickFor, quickNote } = useBoardQuickPrompts({
     services, boards, prompts: allPrompts, params, hasData: Boolean(board.data), mounted, setFilters, setOperationError, t, toast,
   });
+  useEffect(() => {
+    setNeedDeletedPrompts(quickOpen);
+  }, [quickOpen]);
 
   const unavailable = board.data?.unavailable ?? NO_UNAVAILABLE;
   const projectOf = useMemo(() => createProjectLookup(projects, { inbox: t("board.inbox"), unnamed: t("board.unnamedProject") }), [projects, t]);
@@ -409,6 +455,10 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const allItems = useMemo(() => boards.flatMap(snapshot => snapshot.items), [boards]);
   const knownTags = useMemo(() => collectTags(allItems).map(entry => entry.tag), [allItems]);
   const { activeItems, trashedItems, counts } = useMemo(() => splitItems(allItems), [allItems]);
+  const trashCount = useMemo(
+    () => (trashedItems.length > 0 ? trashedItems.length : boards.reduce((sum, snapshot) => sum + (snapshot.trashCount ?? 0), 0)),
+    [trashedItems.length, boards],
+  );
 
   // Clear deleted pool/saved-filter references safely once taxonomy loads.
   useEffect(() => {
@@ -452,13 +502,29 @@ export function useBoardController({ host, navigation, openScreen, services, par
     if (!launches?.directory) return null;
     return primaryLaunch(launchEntries(launches.directory, item.id, launches.records(item.id)))?.phase ?? null;
   }, [launches]);
+  const prevNeedsIdsRef = useRef<ReadonlySet<string>>(EMPTY_NEEDS_IDS);
   const needsIds = useMemo(() => {
-    if (!launches?.directory?.ready()) return new Set<string>();
-    return collectLaunchIds(activeItems, launchPhaseOf, new Set(["needs", "check", "failed"]));
+    const next = launches?.directory?.ready()
+      ? collectLaunchIds(activeItems, launchPhaseOf, NEEDS_PHASES)
+      : EMPTY_NEEDS_IDS;
+    const prev = prevNeedsIdsRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const id of next) {
+        if (!prev.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevNeedsIdsRef.current = next;
+    return next;
   }, [activeItems, launches, launchPhaseOf, needsTick]);
+  const effectiveNeedsIds = needsOnly ? needsIds : EMPTY_NEEDS_IDS;
 
-  const [settledSearch, setSettledSearch] = useState("");
-  useEffect(() => { const timer = setTimeout(() => setSettledSearch(search), 160); return () => clearTimeout(timer); }, [search]);
+  // Debouncing is owned by `ToolbarSearchField` so typing never re-renders the Board per keystroke.
+  const settledSearch = search;
   const needle = settledSearch.trim().toLowerCase();
 
   // Compatibility kind axis for legacy helpers/dialogs: inbox items map to "task" (status="inbox") on create.
@@ -474,9 +540,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
     poolId: wb.poolId,
     needsOnly,
     savedFilter: activeFilter,
-    needsIds,
+    needsIds: effectiveNeedsIds,
     poolOf,
-  }), [activeItems, trashedItems, wb.includeTrash, workViewKind, treeIncludeInbox, wb.poolId, needsOnly, activeFilter, needsIds, poolOf]);
+  }), [activeItems, trashedItems, wb.includeTrash, workViewKind, treeIncludeInbox, wb.poolId, needsOnly, activeFilter, effectiveNeedsIds, poolOf]);
 
   const sheetItem = sheet?.mode === "detail" ? allItems.find(item => itemKey(item) === sheet.key) ?? null : null;
   const designIds = useMemo(() => {
@@ -485,14 +551,16 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }, [scoped, sheetItem, params]);
   const designs = useDesignStatus(hostId, designIds);
 
+  const designParam = typeof params?.design === "string" && params.design ? params.design : null;
+  const wantsDesignLibrary = view === "designs" || designFocus !== null || params?.view === "design" || params?.view === "designs" || Boolean(designParam);
   const loadLibrary = useRpc(designLibraryListRpc);
   const designLibrary = useQuery({
     queryKey: queryKeys.designLibrary(hostId, "board"),
-    enabled: visible,
+    enabled: visible && wantsDesignLibrary,
     retry: false,
     staleTime: 15_000,
     refetchOnWindowFocus: false,
-    queryFn: () => loadLibrary({ filter: "designs" }),
+    queryFn: () => loadLibrary({ filter: "designs", includeComments: false }),
   });
   const rawDesigns = designLibrary.data?.designs ?? NO_DESIGNS;
 
@@ -500,7 +568,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     view, kind, includeTrash: wb.includeTrash, compact, boardLayout, width, poolId: wb.poolId, activeFilter,
   });
 
-  // Zero-polling Space Inbox query (invalidated reactively by `useHostWorkspaceStateInvalidation`).
+  // Zero-polling Space Inbox query without heavy body text (invalidated reactively by the host state subscription).
   const inboxPoolId = isSpacesView ? null : (activePoolId ?? null);
   const spaceInboxKey = useMemo(() => queryKeys.spaceInbox(hostId, null, inboxPoolId), [hostId, inboxPoolId]);
   const spaceInboxQuery = useQuery<SpaceInboxSnapshot | null>({
@@ -511,7 +579,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     refetchOnWindowFocus: false,
     queryFn: async () => {
       try {
-        return await loadSpaceInbox({ poolId: inboxPoolId });
+        return await loadSpaceInbox({ ...(inboxPoolId ? { poolId: inboxPoolId } : {}), includeBody: false });
       } catch {
         return null;
       }
@@ -520,14 +588,42 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const spaceInbox = spaceInboxQuery.data ?? null;
   const inboxSpaces = spaceInbox?.spaces ?? NO_INBOX_SPACES;
 
-  useHostWorkspaceStateInvalidation({
-    queryClient,
-    hostId,
-    workspaceId: "*",
+  const hasTruncatedBody = useMemo(() => scoped.some(item => item.bodyTruncated === true), [scoped]);
+  const searchTrimmed = settledSearch.trim();
+  const remoteSearchQuery = useQuery({
+    queryKey: queryKeys.searchItems(hostId, searchTrimmed),
+    enabled: visible && hasTruncatedBody && searchTrimmed.length >= 2,
+    retry: false,
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      try {
+        const res = await loadSearchItems({ query: searchTrimmed, limit: 200 });
+        return res.ids;
+      } catch {
+        return [] as string[];
+      }
+    },
   });
+  const remoteSearchIds = useMemo(
+    () => (searchTrimmed.length >= 2 && remoteSearchQuery.data?.length ? new Set(remoteSearchQuery.data) : null),
+    [searchTrimmed, remoteSearchQuery.data],
+  );
 
   const indexed = useMemo(() => indexItems(scoped, { inboxSpaces, poolLabel }), [scoped, inboxSpaces, poolLabel]);
-  const searched = useMemo(() => filterSearched(indexed, needle), [indexed, needle]);
+  const searched = useMemo(() => {
+    const local = filterSearched(indexed, needle);
+    if (!needle || !remoteSearchIds || remoteSearchIds.size === 0) return local;
+    const seen = new Set(local.map(item => item.id));
+    const extras: BoardItem[] = [];
+    for (const entry of indexed) {
+      if (!seen.has(entry.item.id) && remoteSearchIds.has(entry.item.id)) {
+        seen.add(entry.item.id);
+        extras.push(entry.item);
+      }
+    }
+    return extras.length > 0 ? [...local, ...extras] : local;
+  }, [indexed, needle, remoteSearchIds]);
   const visibleItems = useMemo(() => {
     const effectiveFilters = view === "inbox" ? { ...filters, workType: "all" as const } : filters;
     return filterVisibleItems(searched, effectiveFilters, poolOf);
@@ -586,7 +682,6 @@ export function useBoardController({ host, navigation, openScreen, services, par
   }, []);
   const closeDesignFocus = useCallback(() => setDesignFocus(null), []);
 
-  const designParam = typeof params?.design === "string" && params.design ? params.design : null;
   const designItem = typeof params?.itemId === "string" ? params.itemId : "";
   const parsedDesignRef = designParam && designParam.includes("/")
     ? (() => {
@@ -780,7 +875,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
         if (fields.kind === "task") openSection(`status:${fields.status}`);
         setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
         if (start) {
-          const created = result.board.items.find(item => item.id === result.itemId);
+          const created = result.item ?? result.board.items.find(item => item.id === result.itemId);
           if (created && askAgent) chooseAgent(created);
           else if (created) void controllerActions.startNote(created, workflowId, profileId);
         } else toast.show(t("library.saved"), { variant: "success" });
@@ -818,7 +913,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     taxonomyData: taxonomy.data, applyTaxonomy, pools, filters, filters$, filterById, activeFilter, setActiveSavedFilterId,
     needsOnly, toggleNeedsOnly, setPoolScope, selectionPool, activePoolId, stats, needsCount: needsIds.size,
     boardLayout, setBoardLayout, boardFlatMode, setBoardFlatMode, treeIncludeInbox, setTreeIncludeInbox,
-    compact, width, visible, kind, counts, kindCounts, workCounts, activeItems, activeWorkItems, trashedItems, allItems,
+    compact, width, visible, kind, counts, kindCounts, workCounts, activeItems, activeWorkItems, trashedItems, trashCount, allItems,
     visibleItems, boardVisibleItems, scoped, byStatus, workRollups, parentTitles,
     boardView, mobileBoard, showPool, isSpacesView,
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,

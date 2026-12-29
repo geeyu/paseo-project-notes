@@ -52,11 +52,45 @@ export interface WorkTreeViewProps {
 
 type PagePillInfo = { stage: string; status: string; queuedPosition?: number };
 
+type TreeNodeRowEntry = { kind: "node"; key: string; node: WorkTreeNode<BoardItem>; siblingIds: readonly string[]; canDemote: boolean; showPoolTag: boolean };
+
 type TreeRowEntry =
   | { kind: "group"; key: string; poolId: string; title: string; count: number; doneCount: number; open: boolean }
-  | { kind: "node"; key: string; node: WorkTreeNode<BoardItem>; siblingIds: readonly string[]; canDemote: boolean; showPoolTag: boolean }
+  | TreeNodeRowEntry
   | { kind: "group-add"; key: string; poolId: string; title: string }
   | { kind: "footer-add"; key: string };
+
+interface BuiltTreeSection {
+  roots: readonly WorkTreeNode<BoardItem>[];
+  rowByNodeId: ReadonlyMap<string, TreeNodeRowEntry>;
+}
+
+const treeRowKeyExtractor = (entry: TreeRowEntry) => entry.key;
+
+function buildTreeSection(subset: readonly BoardItem[], showPoolTag: boolean, parentIdsOut: string[]): BuiltTreeSection {
+  const roots = buildWorkTree(subset);
+  const rowByNodeId = new Map<string, TreeNodeRowEntry>();
+  const walk = (nodes: readonly WorkTreeNode<BoardItem>[]) => {
+    const siblingIds = nodes.map(n => n.item.id);
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i]!;
+      rowByNodeId.set(n.item.id, {
+        kind: "node",
+        key: itemKey(n.item),
+        node: n,
+        siblingIds,
+        canDemote: i > 0,
+        showPoolTag,
+      });
+      if (n.children.length > 0) {
+        parentIdsOut.push(n.item.id);
+        walk(n.children);
+      }
+    }
+  };
+  walk(roots);
+  return { roots, rowByNodeId };
+}
 
 const TreeRowItem = memo(function TreeRowItem({
   theme,
@@ -498,53 +532,11 @@ export function WorkTreeView({
     return map;
   }, [items, spaceOf]);
 
-  const { rows, allParentIds, groupPoolIds } = useMemo(() => {
-    const out: TreeRowEntry[] = [];
+  // Level 1 memo: builds WorkTree structures and precomputes stable per-node row entries (node + siblingIds + canDemote)
+  // completely independent of collapse state so folding one branch never busts memoization on sibling/other rows.
+  const treeBuild = useMemo(() => {
     const parentIds: string[] = [];
     const groupIds: string[] = [];
-
-    const appendTree = (subset: readonly BoardItem[], showPoolTag: boolean) => {
-      const subsetIds = new Set(subset.map(entry => entry.id));
-      const roots = buildWorkTree(subset);
-      const collectParents = (nodes: readonly WorkTreeNode<BoardItem>[]) => {
-        for (const n of nodes) {
-          if (n.children.length > 0) {
-            parentIds.push(n.item.id);
-            collectParents(n.children);
-          }
-        }
-      };
-      collectParents(roots);
-
-      const flat = flattenWorkTree(roots, collapsedIds);
-      const siblingsByParent = new Map<string, string[]>();
-      const siblingIndexById = new Map<string, number>();
-      for (const n of flat) {
-        const pid = n.item.parentId && subsetIds.has(n.item.parentId) ? n.item.parentId : "__root__";
-        let list = siblingsByParent.get(pid);
-        if (!list) {
-          list = [];
-          siblingsByParent.set(pid, list);
-        }
-        siblingIndexById.set(n.item.id, list.length);
-        list.push(n.item.id);
-      }
-
-      for (const n of flat) {
-        const pid = n.item.parentId && subsetIds.has(n.item.parentId) ? n.item.parentId : "__root__";
-        const sibs = siblingsByParent.get(pid) ?? [];
-        const idx = siblingIndexById.get(n.item.id) ?? 0;
-        out.push({
-          kind: "node",
-          key: itemKey(n.item),
-          node: n,
-          siblingIds: sibs,
-          canDemote: idx > 0,
-          showPoolTag,
-        });
-      }
-    };
-
     if (effectiveGrouped) {
       const buckets = new Map<string, { title: string; items: BoardItem[] }>();
       for (const pool of pools) buckets.set(pool.id, { title: pool.name, items: [] });
@@ -554,32 +546,69 @@ export function WorkTreeView({
         if (existing) existing.items.push(item);
         else buckets.set(pid, { title: poolLabel(item), items: [item] });
       }
+      const groups: Array<{ poolId: string; title: string; count: number; doneCount: number; section: BuiltTreeSection }> = [];
       for (const [poolId, bucket] of buckets) {
         if (!bucket.items.length) continue;
         groupIds.push(poolId);
-        const open = !collapsedGroups.has(poolId);
-        const doneCount = bucket.items.filter(entry => entry.status === "done").length;
-        out.push({
-          kind: "group",
-          key: `group:${poolId}`,
+        let doneCount = 0;
+        for (const entry of bucket.items) if (entry.status === "done") doneCount++;
+        groups.push({
           poolId,
           title: bucket.title,
           count: bucket.items.length,
           doneCount,
+          section: buildTreeSection(bucket.items, false, parentIds),
+        });
+      }
+      return { grouped: true as const, groups, flatSection: null, allParentIds: parentIds, groupPoolIds: groupIds };
+    }
+    const flatSection = buildTreeSection(items, allowGroupByPool, parentIds);
+    return { grouped: false as const, groups: null, flatSection, allParentIds: parentIds, groupPoolIds: groupIds };
+  }, [items, pools, poolOf, poolLabel, effectiveGrouped, allowGroupByPool]);
+
+  const { allParentIds, groupPoolIds } = treeBuild;
+
+  // Level 2 memo: fast linear flatten reusing Level 1's stable `TreeNodeRowEntry` objects (`node` + `siblingIds`).
+  const rows = useMemo(() => {
+    const out: TreeRowEntry[] = [];
+    if (effectiveGrouped && treeBuild.grouped) {
+      for (const group of treeBuild.groups) {
+        const open = !collapsedGroups.has(group.poolId);
+        out.push({
+          kind: "group",
+          key: `group:${group.poolId}`,
+          poolId: group.poolId,
+          title: group.title,
+          count: group.count,
+          doneCount: group.doneCount,
           open,
         });
         if (open) {
-          appendTree(bucket.items, false);
-          out.push({ kind: "group-add", key: `add:${poolId}`, poolId, title: bucket.title });
+          const flat = flattenWorkTree(group.section.roots, collapsedIds);
+          for (const n of flat) {
+            const row = group.section.rowByNodeId.get(n.item.id);
+            if (row) out.push(row);
+          }
+          out.push({ kind: "group-add", key: `add:${group.poolId}`, poolId: group.poolId, title: group.title });
         }
       }
-    } else {
-      appendTree(items, allowGroupByPool);
+    } else if (treeBuild.flatSection) {
+      const flat = flattenWorkTree(treeBuild.flatSection.roots, collapsedIds);
+      for (const n of flat) {
+        const row = treeBuild.flatSection.rowByNodeId.get(n.item.id);
+        if (row) out.push(row);
+      }
       if (items.length > 0) out.push({ kind: "footer-add", key: "footer-add" });
     }
+    return out;
+  }, [treeBuild, collapsedIds, collapsedGroups, effectiveGrouped, items.length]);
 
-    return { rows: out, allParentIds: parentIds, groupPoolIds: groupIds };
-  }, [items, pools, poolOf, poolLabel, effectiveGrouped, allowGroupByPool, collapsedIds, collapsedGroups]);
+  const listContentContainerStyle = useMemo(() => ({
+    paddingHorizontal: space.md,
+    paddingTop: space.sm,
+    paddingBottom: compact ? 84 : space.xxl,
+    gap: 5,
+  }), [compact]);
 
   const expandAll = useCallback(() => {
     wbActions.setCollapsedNodes([]);
@@ -753,18 +782,13 @@ export function WorkTreeView({
       ) : (
         <FlatList
           data={rows}
-          keyExtractor={entry => entry.key}
-          initialNumToRender={16}
-          maxToRenderPerBatch={16}
+          keyExtractor={treeRowKeyExtractor}
+          initialNumToRender={20}
+          maxToRenderPerBatch={15}
           windowSize={7}
           style={{ flex: 1 }}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{
-            paddingHorizontal: space.md,
-            paddingTop: space.sm,
-            paddingBottom: compact ? 84 : space.xxl,
-            gap: 5,
-          }}
+          contentContainerStyle={listContentContainerStyle}
           renderItem={renderEntry}
         />
       )}

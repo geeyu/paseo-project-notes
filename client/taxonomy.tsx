@@ -51,8 +51,7 @@ function BoundRepoRow({ theme, repo, isDefault, canMoveUp, canMoveDown, last = f
   </View>;
 }
 
-/** Projects and the repositories they launch from. Includes color swatch picker, ordering, and accurate task counts (including Inbox). */
-export function TaxonomyManager({ theme, open, compact, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: {
+type TaxonomyManagerProps = {
   theme: PluginTheme; open: boolean; compact?: boolean; onClose: () => void;
   pools: readonly Pool[]; repos: readonly { id: string; name: string; path?: string }[];
   stats: { pool: Map<string, number>; totalPool?: Map<string, number> };
@@ -64,7 +63,15 @@ export function TaxonomyManager({ theme, open, compact, onClose, pools, repos, s
   /** Optional fallback callback when server taxonomy schema does not yet expose `pool.move`. */
   onReorderPool?(poolId: string, delta: -1 | 1): void;
   error?: string | null; onDismiss?(): void;
-}) {
+};
+
+/** Projects and the repositories they launch from. Includes color swatch picker, ordering, and accurate task counts (including Inbox). */
+export function TaxonomyManager(props: TaxonomyManagerProps) {
+  if (!props.open) return null;
+  return <TaxonomyManagerContent {...props} />;
+}
+
+function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: TaxonomyManagerProps) {
   const { colors } = theme;
   const toast = useToast();
   const [selectedPoolId, setSelectedPoolId] = useState<string | null>(null);

@@ -87,8 +87,29 @@ let drag: {
 let suppressClick = false;
 let pickTimer = 0;
 let editing: { span: HTMLSpanElement; before: string; target: TextTargetData } | null = null;
+const DIRTY_HOVER = 1;
+const DIRTY_PICK = 2;
+const DIRTY_PINS = 4;
+const DIRTY_GUIDES = 8;
+const DIRTY_SIZE = 16;
+const DIRTY_OVERLAY = DIRTY_HOVER | DIRTY_PICK | DIRTY_PINS | DIRTY_GUIDES;
+const DIRTY_ALL = DIRTY_OVERLAY | DIRTY_SIZE;
 let frameQueued = false;
+let dirtyFlags = 0;
 let lastHeight = -1;
+interface PooledPin {
+  el: HTMLDivElement;
+  pin: PinData;
+  status: string;
+  selected: boolean;
+  number: number;
+  left: string;
+  top: string;
+  transform: string;
+}
+const pinPool = new Map<string, PooledPin>();
+let pendingHoverMove: { target: EventTarget | null; altKey: boolean } | null = null;
+let hoverMoveRaf = 0;
 let titles: Record<string, string> = Object.create(null);
 let hintEl: Element | null = null;
 let hintDest: LinkDestination | null = null;
@@ -141,7 +162,7 @@ function setLocalInteract(next: boolean, notifyHost = true): void {
     }
   }
   showToolCursor();
-  schedule();
+  schedule(DIRTY_HOVER | DIRTY_PINS);
   if (notifyHost) postRuntime({ type: "interact-hold", on: next });
 }
 
@@ -157,7 +178,7 @@ function clearInteract(notifyHost = true): void {
     hintDest = null;
   }
   showToolCursor();
-  schedule();
+  schedule(DIRTY_HOVER | DIRTY_PINS);
   if (notifyHost) postRuntime({ type: "interact-hold", on: false });
 }
 let touched: Node[] = [];
@@ -436,7 +457,7 @@ function startEdit(node: Text): void {
     selection.removeAllRanges();
     selection.addRange(all);
   }
-  schedule();
+  schedule(DIRTY_HOVER | DIRTY_PICK);
 }
 
 function endEdit(commit: boolean): void {
@@ -452,7 +473,7 @@ function endEdit(commit: boolean): void {
   if (commit && text !== done.before) {
     postRuntime({ type: "text-edited", target: done.target, before: done.before, after: text });
   }
-  schedule();
+  schedule(DIRTY_HOVER | DIRTY_PICK | DIRTY_SIZE);
 }
 
 function inEditor(el: EventTarget | null): boolean {
@@ -613,86 +634,45 @@ function place(box: HTMLElement | null, rect: RectBox | null, border: number): v
   box.style.height = `${rect.height}px`;
 }
 
-function render(): void {
-  frameQueued = false;
-  ensureLayer();
-  if (!layer || !grid || !hoverBox || !pinHoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag) return;
-  place(pinHoverBox, null, 1.5);
-  const preview = mode === "preview";
-  const interact = isInteractActive();
-  const tempAnnotate = isTempAnnotate();
-  const commenting = isCommentActive();
-  grid.style.display = guides && !preview ? "block" : "none";
-  const hovering = (commenting || (mode === "move" && !interact)) && hovered && hovered.isConnected && hovered !== selected && !drag && !marquee?.active && !editing;
-  hoverBox.className = `box hover${mode === "move" && !commenting ? " move" : ""}`;
-  place(hoverBox, hovering ? pageRect(hovered!) : null, 1.5);
-  const selectedPin = !picked && !pickedRegion && selectedId
-    ? pins.find((pin) => pin.id === selectedId) ?? null
-    : null;
-  if (pickedRegion) {
-    pickBox.className = "box pick region";
-    place(pickBox, pickedRegion, 2);
-  } else if (picked && picked.isConnected) {
-    pickBox.className = "box pick";
-    place(pickBox, pageRect(picked), 2);
-  } else if (selectedPin) {
-    const pinEl = findPinElement(selectedPin);
-    const pinRect = pinEl ? pageRect(pinEl) : selectedPin.rect;
-    pickBox.className = selectedPin.path?.startsWith("region@") ? "box pick region" : "box pick";
-    place(pickBox, pinRect, 1.5);
-  } else {
-    pickBox.className = "box pick";
-    place(pickBox, null, 2);
+function renderPinsLayer(showPins: boolean): void {
+  if (!layer) return;
+  if (!showPins) {
+    if (layer.style.display !== "none") layer.style.display = "none";
+    return;
   }
-  if (marquee && marquee.active) {
-    const x1 = Math.min(marquee.startX, marquee.curX) + window.scrollX;
-    const y1 = Math.min(marquee.startY, marquee.curY) + window.scrollY;
-    const w = Math.abs(marquee.curX - marquee.startX);
-    const h = Math.abs(marquee.curY - marquee.startY);
-    place(marqueeBox, { x: x1, y: y1, width: w, height: h }, 2);
-  } else {
-    place(marqueeBox, null, 2);
-  }
-  const boxed = editing ? editing.span : (mode === "move" || mode === "comment") && selected && selected.isConnected ? selected : null;
-  selBox.className = `box sel${editing ? " text" : ""}`;
-  place(selBox, boxed ? pageRect(boxed) : null, 1.5);
-  for (let c = 0; c < selBox.children.length; c++) {
-    (selBox.children[c] as HTMLElement).style.transform = `scale(${scale})`;
-  }
-  const hintRect = ((preview && !tempAnnotate) || interact) && hintEl && hintEl.isConnected && !drag && !editing ? pageRect(hintEl) : null;
-  place(hintBox, hintRect, 2);
-  if (hintRect && hintDest) {
-    const above = hintRect.y >= 24 * scale;
-    const label = titles[hintDest.key];
-    hintTag.textContent = `\u2192 ${typeof label === "string" && label ? label : hintDest.label}`;
-    hintTag.style.display = "block";
-    hintTag.style.transform = `scale(${scale})`;
-    hintTag.style.transformOrigin = above ? "0 100%" : "0 0";
-    hintTag.style.left = `${hintRect.x}px`;
-    hintTag.style.top = `${above ? hintRect.y - 22 * scale : hintRect.y + hintRect.height + 2}px`;
-  } else {
-    hintTag.style.display = "none";
-  }
-  while (layer.firstChild) layer.removeChild(layer.firstChild);
+  if (layer.style.display !== "") layer.style.display = "";
   const maxX = document.documentElement.clientWidth || window.innerWidth;
-  if (!preview || showPinsInPreview || tempAnnotate) {
-    for (const pin of pins) {
-      const el = findPinElement(pin);
-      const rect = el ? pageRect(el) : pin.rect;
+  const inset = 14 * scale;
+  const wanted = new Set<string>();
+
+  for (const pin of pins) {
+    wanted.add(pin.id);
+    const el = findPinElement(pin);
+    const rect = el ? pageRect(el) : pin.rect;
+    const isSel = pin.id === selectedId;
+    const left = `${Math.min(Math.max(rect.x + rect.width, inset), maxX - inset)}px`;
+    const top = `${Math.max(rect.y, inset)}px`;
+    const transform = `scale(${scale * (isSel ? 1.25 : 1)})`;
+
+    let pooled = pinPool.get(pin.id);
+    if (!pooled) {
       const dot = document.createElement("div");
-      dot.className = `pin${pin.id === selectedId ? " selected" : ""}${pin.status === "resolved" ? " resolved" : ""}`;
-      dot.style.background = COLORS[pin.status] || COLORS.pending!;
-      dot.style.transform = `scale(${scale * (pin.id === selectedId ? 1.25 : 1)})`;
-      const inset = 14 * scale;
-      dot.style.left = `${Math.min(Math.max(rect.x + rect.width, inset), maxX - inset)}px`;
-      dot.style.top = `${Math.max(rect.y, inset)}px`;
-      dot.textContent = String(pin.number);
-      dot.title = `#${pin.number}`;
+      const entry: PooledPin = {
+        el: dot,
+        pin,
+        status: "",
+        selected: !isSel,
+        number: -1,
+        left: "",
+        top: "",
+        transform: "",
+      };
       dot.addEventListener("pointerenter", () => {
         if (!pinHoverBox) return;
-        const liveEl = findPinElement(pin);
-        const liveRect = liveEl ? pageRect(liveEl) : pin.rect;
-        pinHoverBox.style.borderStyle = pin.path?.startsWith("region@") ? "dashed" : "solid";
+        const curPin = entry.pin;
+        const liveEl = findPinElement(curPin);
+        const liveRect = liveEl ? pageRect(liveEl) : curPin.rect;
+        pinHoverBox.style.borderStyle = curPin.path?.startsWith("region@") ? "dashed" : "solid";
         place(pinHoverBox, liveRect, 1.5);
       });
       dot.addEventListener("pointerleave", () => {
@@ -702,12 +682,134 @@ function render(): void {
         event.preventDefault();
         event.stopPropagation();
         place(pinHoverBox, null, 1.5);
-        postRuntime({ type: "pin", id: pin.id, viewport: viewRect(dot) });
+        postRuntime({ type: "pin", id: entry.pin.id, viewport: viewRect(dot) });
       });
       layer.appendChild(dot);
+      pinPool.set(pin.id, entry);
+      pooled = entry;
+    } else {
+      pooled.pin = pin;
+    }
+
+    if (pooled.status !== pin.status || pooled.selected !== isSel) {
+      pooled.status = pin.status;
+      pooled.selected = isSel;
+      pooled.el.className = `pin${isSel ? " selected" : ""}${pin.status === "resolved" ? " resolved" : ""}`;
+      pooled.el.style.background = COLORS[pin.status] || COLORS.pending!;
+    }
+    if (pooled.transform !== transform) {
+      pooled.transform = transform;
+      pooled.el.style.transform = transform;
+    }
+    if (pooled.left !== left) {
+      pooled.left = left;
+      pooled.el.style.left = left;
+    }
+    if (pooled.top !== top) {
+      pooled.top = top;
+      pooled.el.style.top = top;
+    }
+    if (pooled.number !== pin.number) {
+      pooled.number = pin.number;
+      pooled.el.textContent = String(pin.number);
+      pooled.el.title = `#${pin.number}`;
     }
   }
-  reportSize();
+
+  for (const [id, entry] of pinPool) {
+    if (!wanted.has(id)) {
+      entry.el.remove();
+      pinPool.delete(id);
+    }
+  }
+}
+
+function render(): void {
+  frameQueued = false;
+  const dirty = dirtyFlags;
+  dirtyFlags = 0;
+  if (!dirty) return;
+  ensureLayer();
+  if (!layer || !grid || !hoverBox || !pinHoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag) return;
+
+  const preview = mode === "preview";
+  const interact = isInteractActive();
+  const tempAnnotate = isTempAnnotate();
+  const commenting = isCommentActive();
+
+  if (dirty & DIRTY_GUIDES) {
+    grid.style.display = guides && !preview ? "block" : "none";
+  }
+
+  if (dirty & DIRTY_HOVER) {
+    const hovering = (commenting || (mode === "move" && !interact)) && hovered && hovered.isConnected && hovered !== selected && !drag && !marquee?.active && !editing;
+    hoverBox.className = `box hover${mode === "move" && !commenting ? " move" : ""}`;
+    place(hoverBox, hovering ? pageRect(hovered!) : null, 1.5);
+
+    if (marquee && marquee.active) {
+      const x1 = Math.min(marquee.startX, marquee.curX) + window.scrollX;
+      const y1 = Math.min(marquee.startY, marquee.curY) + window.scrollY;
+      const w = Math.abs(marquee.curX - marquee.startX);
+      const h = Math.abs(marquee.curY - marquee.startY);
+      place(marqueeBox, { x: x1, y: y1, width: w, height: h }, 2);
+    } else {
+      place(marqueeBox, null, 2);
+    }
+
+    const boxed = editing ? editing.span : (mode === "move" || mode === "comment") && selected && selected.isConnected ? selected : null;
+    selBox.className = `box sel${editing ? " text" : ""}`;
+    place(selBox, boxed ? pageRect(boxed) : null, 1.5);
+    if (boxed) {
+      for (let c = 0; c < selBox.children.length; c++) {
+        (selBox.children[c] as HTMLElement).style.transform = `scale(${scale})`;
+      }
+    }
+
+    const hintRect = ((preview && !tempAnnotate) || interact) && hintEl && hintEl.isConnected && !drag && !editing ? pageRect(hintEl) : null;
+    place(hintBox, hintRect, 2);
+    if (hintRect && hintDest) {
+      const above = hintRect.y >= 24 * scale;
+      const label = titles[hintDest.key];
+      hintTag.textContent = `\u2192 ${typeof label === "string" && label ? label : hintDest.label}`;
+      hintTag.style.display = "block";
+      hintTag.style.transform = `scale(${scale})`;
+      hintTag.style.transformOrigin = above ? "0 100%" : "0 0";
+      hintTag.style.left = `${hintRect.x}px`;
+      hintTag.style.top = `${above ? hintRect.y - 22 * scale : hintRect.y + hintRect.height + 2}px`;
+    } else {
+      hintTag.style.display = "none";
+    }
+  }
+
+  if (dirty & DIRTY_PICK) {
+    const selectedPin = !picked && !pickedRegion && selectedId
+      ? pins.find((pin) => pin.id === selectedId) ?? null
+      : null;
+    if (pickedRegion) {
+      pickBox.className = "box pick region";
+      place(pickBox, pickedRegion, 2);
+    } else if (picked && picked.isConnected) {
+      pickBox.className = "box pick";
+      place(pickBox, pageRect(picked), 2);
+    } else if (selectedPin) {
+      const pinEl = findPinElement(selectedPin);
+      const pinRect = pinEl ? pageRect(pinEl) : selectedPin.rect;
+      pickBox.className = selectedPin.path?.startsWith("region@") ? "box pick region" : "box pick";
+      place(pickBox, pinRect, 1.5);
+    } else {
+      pickBox.className = "box pick";
+      place(pickBox, null, 2);
+    }
+  }
+
+  if (dirty & DIRTY_PINS) {
+    place(pinHoverBox, null, 1.5);
+    renderPinsLayer(!preview || showPinsInPreview || tempAnnotate);
+  }
+
+  if (dirty & DIRTY_SIZE) {
+    reportSize();
+  }
 }
 
 function showToolCursor(): void {
@@ -727,7 +829,8 @@ function showToolCursor(): void {
   else html.removeAttribute("data-dc-interact");
 }
 
-function schedule(): void {
+function schedule(flags = DIRTY_OVERLAY): void {
+  dirtyFlags |= flags;
   if (frameQueued) return;
   frameQueued = true;
   requestAnimationFrame(render);
@@ -761,10 +864,13 @@ window.addEventListener("message", (event) => {
   if (!data || data.mark !== PROTOCOL_MARK) return;
   if (data.type === "welcome") {
     handshake.onWelcome(data);
+    return;
   } else if (data.type === "motion") {
     motionState.applyMotion(data);
+    return;
   } else if (data.type === "dc-state-sync") {
     motionState.syncState(data.state);
+    return;
   } else if (data.type === "mode") {
     cancelPick();
     mode = typeof data.mode === "string" && ["move", "hand", "comment", "preview"].includes(data.mode) ? data.mode : "preview";
@@ -774,21 +880,28 @@ window.addEventListener("message", (event) => {
     if (mode !== "move" && mode !== "comment") { selected = null; drag = null; marquee = null; picked = null; pickedRegion = null; pickChain = []; pickIndex = 0; endEdit(true); }
     else if (mode !== "move") { drag = null; marquee = null; }
     showToolCursor();
+    schedule(DIRTY_OVERLAY);
   } else if (data.type === "set-style") {
     const styled = typeof data.dcId === "string" ? document.querySelector(`[data-dc-id="${CSS.escape(data.dcId)}"]`) : null;
     if (styled && data.style && typeof data.style === "object") applyStyle(styled, data.style as Record<string, string>);
+    schedule(DIRTY_HOVER | DIRTY_PICK | DIRTY_PINS | DIRTY_SIZE);
   } else if (data.type === "set-text") {
     const textNode = data.target ? findText(data.target as TextTargetData) : null;
     if (textNode && typeof data.text === "string") textNode.data = data.text;
+    schedule(DIRTY_HOVER | DIRTY_PICK | DIRTY_PINS | DIRTY_SIZE);
   } else if (data.type === "tweaks") {
     applyTweaks(data.vars as Record<string, unknown>);
+    schedule(DIRTY_PINS | DIRTY_PICK | DIRTY_SIZE);
   } else if (data.type === "pins") {
     pins = Array.isArray(data.pins) ? (data.pins as PinData[]) : [];
     selectedId = typeof data.selectedId === "string" ? data.selectedId : null;
+    schedule(DIRTY_PINS | DIRTY_PICK);
   } else if (data.type === "guides") {
     guides = Boolean(data.on);
+    schedule(DIRTY_GUIDES);
   } else if (data.type === "zoom") {
     scale = typeof data.zoom === "number" && data.zoom > 0 ? 1 / data.zoom : 1;
+    schedule(DIRTY_HOVER | DIRTY_PICK | DIRTY_PINS);
   } else if (data.type === "clear-selection") {
     cancelPick();
     picked = null;
@@ -798,6 +911,7 @@ window.addEventListener("message", (event) => {
     marquee = null;
     selected = null;
     endEdit(true);
+    schedule(DIRTY_HOVER | DIRTY_PICK);
   } else if (data.type === "pick-step") {
     if ((mode === "comment" || metaAnnotate) && pickChain.length > 0) {
       const delta = data.delta === -1 ? -1 : 1;
@@ -808,6 +922,7 @@ window.addEventListener("message", (event) => {
         pickedRegion = null;
         hovered = null;
         emitPick(picked);
+        schedule(DIRTY_HOVER | DIRTY_PICK);
       }
     }
   } else if (data.type === "host-options") {
@@ -828,9 +943,11 @@ window.addEventListener("message", (event) => {
       reportSize();
     }
     showToolCursor();
+    schedule(DIRTY_OVERLAY);
   } else if (data.type === "clear-hover") {
     if (!hovered) return;
     hovered = null;
+    schedule(DIRTY_HOVER);
   } else if (data.type === "interact-hold") {
     hostInteractHeld = Boolean(data.on);
     if (hostInteractHeld) {
@@ -850,6 +967,7 @@ window.addEventListener("message", (event) => {
       }
     }
     showToolCursor();
+    schedule(DIRTY_HOVER | DIRTY_PINS);
   } else if (data.type === "link-titles") {
     titles = Object.create(null);
     const list = Array.isArray(data.entries) ? data.entries.slice(0, 200) : [];
@@ -859,9 +977,30 @@ window.addEventListener("message", (event) => {
       if (typeof e.file === "string" && e.file) titles[`file:${e.file}`] = e.title.slice(0, 120);
       if (typeof e.artboard === "string" && e.artboard) titles[`board:${e.artboard}`] = e.title.slice(0, 120);
     }
+    if (hintEl) schedule(DIRTY_HOVER);
   }
-  schedule();
 });
+
+function flushHoverMove(): void {
+  hoverMoveRaf = 0;
+  const move = pendingHoverMove;
+  pendingHoverMove = null;
+  if (!move) return;
+  if ((mode === "preview" && !isTempAnnotate()) || isInteractActive()) {
+    if (editing) return;
+    const jump = parseLinkTarget(move.target, isOurs);
+    const nextHint = jump ? jump.el : null;
+    if (nextHint !== hintEl || (jump && hintDest && jump.key !== hintDest.key)) {
+      hintEl = nextHint;
+      hintDest = jump;
+      schedule(DIRTY_HOVER);
+    }
+    return;
+  }
+  if ((!isCommentActive() && mode !== "move") || editing || marquee?.active) return;
+  const next = mode === "move" && !isCommentActive() ? movable(move.target) : target(move.target, move.altKey);
+  if (next !== hovered) { hovered = next; schedule(DIRTY_HOVER); }
+}
 
 document.addEventListener("mousemove", (event) => {
   const modHeld = Boolean(event.metaKey || event.ctrlKey);
@@ -870,25 +1009,13 @@ document.addEventListener("mousemove", (event) => {
   } else if (localInteractHeld || hostInteractHeld) {
     clearInteract(true);
   }
-  if ((mode === "preview" && !isTempAnnotate()) || isInteractActive()) {
-    if (editing) return;
-    const jump = parseLinkTarget(event.target, isOurs);
-    const nextHint = jump ? jump.el : null;
-    if (nextHint !== hintEl || (jump && hintDest && jump.key !== hintDest.key)) {
-      hintEl = nextHint;
-      hintDest = jump;
-      schedule();
-    }
-    return;
-  }
-  if ((!isCommentActive() && mode !== "move") || editing || marquee?.active) return;
-  const next = mode === "move" && !isCommentActive() ? movable(event.target) : target(event.target, event.altKey);
-  if (next !== hovered) { hovered = next; schedule(); }
+  pendingHoverMove = { target: event.target, altKey: event.altKey };
+  if (!hoverMoveRaf) hoverMoveRaf = requestAnimationFrame(flushHoverMove);
 }, true);
 
 document.addEventListener("mouseout", (event) => {
-  if (!event.relatedTarget && hovered) { hovered = null; schedule(); }
-  if (!event.relatedTarget && hintEl) { hintEl = null; hintDest = null; schedule(); }
+  if (!event.relatedTarget && hovered) { hovered = null; schedule(DIRTY_HOVER); }
+  if (!event.relatedTarget && hintEl) { hintEl = null; hintDest = null; schedule(DIRTY_HOVER); }
 });
 
 for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclick", "submit", "touchstart"] as const) {
@@ -996,7 +1123,7 @@ window.addEventListener("pointerdown", (event) => {
   try { window.focus(); } catch { /* ignore */ }
   selected = el;
   hovered = null;
-  schedule();
+  schedule(DIRTY_HOVER);
   const page = event.target === document.documentElement || event.target === document.body;
   const base = el ? baseOf(el) : null;
   const keys = base && base.kind === "position" ? ["left", "top"] : ["translate"];
@@ -1028,8 +1155,9 @@ window.addEventListener("pointermove", (event) => {
       pickedRegion = null;
       pickChain = [];
       pickIndex = 0;
+      schedule(DIRTY_HOVER | DIRTY_PICK);
     }
-    if (marquee.active) schedule();
+    if (marquee.active) schedule(DIRTY_HOVER);
     return;
   }
   if (!drag) return;
@@ -1043,7 +1171,7 @@ window.addEventListener("pointermove", (event) => {
   if (!drag.el || !drag.base) return;
   drag.moved = true;
   applyStyle(drag.el, styleFor(drag.base, dx, dy));
-  schedule();
+  schedule(DIRTY_HOVER | DIRTY_PINS);
 }, true);
 
 function endDrag(event: PointerEvent): void {
@@ -1073,7 +1201,7 @@ function endDrag(event: PointerEvent): void {
         pickChain = [];
         pickIndex = 0;
         hovered = null;
-        schedule();
+        schedule(DIRTY_HOVER | DIRTY_PICK);
         postRuntime({
           type: "pick",
           picked: describeRegion(viewBox, pageBox, done.rawTarget),
@@ -1082,7 +1210,7 @@ function endDrag(event: PointerEvent): void {
           canShrink: false,
         });
       } else {
-        schedule();
+        schedule(DIRTY_HOVER);
       }
       return;
     }
@@ -1094,7 +1222,7 @@ function endDrag(event: PointerEvent): void {
     if (mode === "comment") suppressClick = true;
     reportMove(done.el, done.before, styleFor(done.base, event.clientX - done.x, event.clientY - done.y));
   }
-  schedule();
+  schedule(DIRTY_HOVER | DIRTY_PINS | DIRTY_SIZE);
 }
 window.addEventListener("pointerup", endDrag, true);
 window.addEventListener("pointercancel", endDrag, true);
@@ -1132,7 +1260,7 @@ document.addEventListener("click", (event) => {
     selected = null;
     pickChain = buildSelectionChain(el, isOurs);
     pickIndex = 0;
-    schedule();
+    schedule(DIRTY_HOVER | DIRTY_PICK);
     cancelPick();
     // Temporary Cmd/Ctrl annotate or Presentation mode emits immediately (no double-click text edit delay).
     if (mode === "preview" || nativeScroll) {
@@ -1225,10 +1353,10 @@ window.addEventListener("keydown", (event) => {
     const after = styleFor(base, delta[0] * step, delta[1] * step);
     applyStyle(selected, after);
     reportMove(selected, before, after);
-    schedule();
+    schedule(DIRTY_HOVER | DIRTY_PINS | DIRTY_SIZE);
     return;
   }
-  if (key === "Escape" && selected) { cancelPick(); selected = null; schedule(); }
+  if (key === "Escape" && selected) { cancelPick(); selected = null; schedule(DIRTY_HOVER); }
   const wanted = key === "Escape" || (nativeScroll && !meta && !event.altKey && (key === "ArrowLeft" || key === "ArrowRight")) ||
     (event.shiftKey && (key === "G" || key === "g" || key === "?")) ||
     (meta && (key === "=" || key === "+" || key === "-" || key === "0" || key === "z" || key === "Z" || key === "k" || key === "K")) ||
@@ -1250,15 +1378,15 @@ window.addEventListener("blur", () => {
   clearInteract(true);
 });
 
-window.addEventListener("scroll", schedule, true);
-window.addEventListener("resize", schedule);
+window.addEventListener("scroll", () => schedule(DIRTY_HOVER | DIRTY_PICK | DIRTY_PINS), true);
+window.addEventListener("resize", () => schedule(DIRTY_SIZE | DIRTY_PINS | DIRTY_PICK));
 
 function start(): void {
   ensureLayer();
   showToolCursor();
   handshake.sendHello();
   if (window.ResizeObserver) {
-    const observer = new ResizeObserver(schedule);
+    const observer = new ResizeObserver(() => schedule(DIRTY_SIZE | DIRTY_PINS | DIRTY_PICK));
     observer.observe(document.documentElement);
     if (document.body) observer.observe(document.body);
   }
@@ -1268,27 +1396,40 @@ function start(): void {
       if (mutTimer) return;
       mutTimer = window.setTimeout(() => {
         mutTimer = 0;
-        schedule();
-      }, 120);
+        schedule(DIRTY_SIZE | DIRTY_PINS | DIRTY_PICK);
+      }, 200);
     };
     new MutationObserver((records) => {
       const ours = touched;
       touched = [];
-      if (records.every((r) => r.type === "attributes" && r.attributeName === "style" && ours.includes(r.target))) return;
+      let relevant = false;
+      for (let i = 0; i < records.length; i += 1) {
+        const r = records[i]!;
+        if (isOurs(r.target)) continue;
+        if (r.type === "attributes" && r.attributeName === "style" && ours.includes(r.target)) continue;
+        relevant = true;
+        break;
+      }
+      if (!relevant) return;
       triggerMutation();
-    }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["class", "hidden", "open", "style"],
+    });
   }
   window.addEventListener("load", () => {
     if (hideProtoNav && applyProtoNavVisibility()) {
       lastHeight = -1;
       reportSize();
     }
-    schedule();
+    schedule(DIRTY_SIZE | DIRTY_PINS | DIRTY_PICK);
   });
-  try { document.fonts?.ready?.then(() => schedule(), () => {}); } catch { /* ignore */ }
+  try { document.fonts?.ready?.then(() => schedule(DIRTY_SIZE | DIRTY_PINS | DIRTY_PICK), () => {}); } catch { /* ignore */ }
   lastHeight = pageHeight();
   postRuntime({ type: "ready", height: lastHeight });
-  schedule();
+  schedule(DIRTY_ALL);
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

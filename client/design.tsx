@@ -2,8 +2,8 @@ import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useMemo, useRef } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { designStatusRpc, type DesignStatus } from "../shared/launch";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
@@ -16,7 +16,7 @@ export const DESIGN_BATCH = 50;
 
 const NO_DESIGNS: Readonly<Record<string, DesignStatus | null>> = {};
 
-/** Every visible note's design, read together; silent when a read fails, so the board shows no line rather than an error. */
+/** Every visible note's design, read together; preserves cached statuses across filter switches to prevent badge flicker. */
 export function useDesignStatus(hostId: string | undefined, itemIds: readonly string[]): Readonly<Record<string, DesignStatus | null>> {
   const resolvedHostId = hostId || "default";
   const load = useRpc(designStatusRpc), foreground = useForeground();
@@ -24,10 +24,44 @@ export function useDesignStatus(hostId: string | undefined, itemIds: readonly st
   const idsKey = useMemo(() => ids.join(","), [ids]);
   const queryKey = useMemo(() => queryKeys.designStatus(resolvedHostId, idsKey), [resolvedHostId, idsKey]);
   const query = useQuery({
-    queryKey, enabled: foreground && ids.length > 0, retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
+    queryKey,
+    enabled: foreground && ids.length > 0,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
     queryFn: () => load({ itemIds: ids }),
   });
-  return query.data ?? NO_DESIGNS;
+  const cacheRef = useRef<{ hostId: string; map: Record<string, DesignStatus | null> }>({
+    hostId: resolvedHostId,
+    map: {},
+  });
+  if (cacheRef.current.hostId !== resolvedHostId) {
+    cacheRef.current = { hostId: resolvedHostId, map: {} };
+  }
+  return useMemo(() => {
+    const incoming = query.data;
+    const prev = cacheRef.current.map;
+    if (!incoming) {
+      return Object.keys(prev).length > 0 ? prev : NO_DESIGNS;
+    }
+    let changed = false;
+    let next: Record<string, DesignStatus | null> | null = null;
+    for (const [id, status] of Object.entries(incoming)) {
+      if (!(id in prev) || prev[id] !== status) {
+        if (!changed) {
+          changed = true;
+          next = { ...prev };
+        }
+        next![id] = status;
+      }
+    }
+    if (changed && next) {
+      cacheRef.current.map = next;
+      return next;
+    }
+    return Object.keys(prev).length > 0 ? prev : NO_DESIGNS;
+  }, [query.data, resolvedHostId]);
 }
 
 export interface DesignBadge {
