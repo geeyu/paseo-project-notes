@@ -19,10 +19,28 @@ export interface OutboxEventRecord<T = unknown> {
   updatedAt: string;
 }
 
+export interface OutboxDeferResult {
+  deferMs: number;
+  reason?: string;
+}
+
+/**
+ * Signals that an outbox handler cannot execute yet (e.g. host not ready after cold start)
+ * and should be postponed without consuming retry attempts or triggering `onError`.
+ */
+export class OutboxDeferError extends Error {
+  readonly deferMs: number;
+  constructor(deferMs: number, message = "Outbox event deferred") {
+    super(message);
+    this.name = "OutboxDeferError";
+    this.deferMs = Math.max(1, Math.floor(deferMs));
+  }
+}
+
 export type OutboxHandler<T = unknown> = (
   payload: T,
   event: OutboxEventRecord<T>,
-) => Promise<void> | void;
+) => Promise<void | OutboxDeferResult> | void | OutboxDeferResult;
 
 export interface EnqueueOutboxOptions {
   dedupeKey?: string | null;
@@ -42,6 +60,7 @@ export interface OutboxDrainResult {
   succeeded: number;
   retried: number;
   failed: number;
+  deferred?: number;
 }
 
 export interface TransactionalOutboxOptions {
@@ -54,6 +73,10 @@ export interface TransactionalOutboxOptions {
   baseBackoffMs?: number;
   /** Upper bound for retry backoff delay in ms (default 30s). */
   maxBackoffMs?: number;
+  /** Retention window for terminal (`completed`/`failed`) rows during GC (default 24h). */
+  pruneMaxAgeMs?: number;
+  /** Maximum number of newest terminal (`completed`/`failed`) rows kept during GC (default 200). */
+  pruneMaxKeep?: number;
   now?: () => number;
   onError?: (error: unknown, event: OutboxEventRecord) => void;
 }
@@ -74,6 +97,8 @@ interface OutboxRow {
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_BASE_BACKOFF_MS = 500;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
+const DEFAULT_PRUNE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_PRUNE_MAX_KEEP = 200;
 const DRAIN_BATCH_LIMIT = 50;
 
 function rowToRecord<T = unknown>(row: OutboxRow): OutboxEventRecord<T> {
@@ -110,9 +135,12 @@ function errorMessage(error: unknown): string {
 export class TransactionalOutbox {
   private readonly explicitDb: DatabaseSync | null;
   private readonly rootDir: string;
+  private readonly env?: Record<string, string | undefined>;
   private readonly maxAttempts: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly pruneMaxAgeMs: number;
+  private readonly pruneMaxKeep: number;
   private readonly now: () => number;
   private readonly onError?: (error: unknown, event: OutboxEventRecord) => void;
   private readonly handlers = new Map<string, OutboxHandler<any>>();
@@ -125,16 +153,19 @@ export class TransactionalOutbox {
 
   constructor(options: TransactionalOutboxOptions = {}) {
     this.explicitDb = options.db ?? null;
+    this.env = options.env;
     this.rootDir = options.rootDir ?? pluginDataRoot(options.env);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.baseBackoffMs = Math.max(1, options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS);
     this.maxBackoffMs = Math.max(this.baseBackoffMs, options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS);
+    this.pruneMaxAgeMs = Math.max(0, options.pruneMaxAgeMs ?? DEFAULT_PRUNE_MAX_AGE_MS);
+    this.pruneMaxKeep = Math.max(0, options.pruneMaxKeep ?? DEFAULT_PRUNE_MAX_KEEP);
     this.now = options.now ?? Date.now;
     this.onError = options.onError;
   }
 
   private getDb(override?: DatabaseSync): DatabaseSync {
-    return override ?? this.explicitDb ?? openUnifiedDb(this.rootDir);
+    return override ?? this.explicitDb ?? openUnifiedDb(this.rootDir, this.env);
   }
 
   /** Registers an async event handler for `kind`; returns an unsubscribe callback. */
@@ -154,7 +185,8 @@ export class TransactionalOutbox {
 
   /**
    * Atomically enqueues an outbox event (safe to invoke inside an outer `withUnifiedTx`).
-   * Deduplicates against any active (`pending` or `processing`) event sharing `(kind, dedupeKey)`.
+   * Deduplicates against any queued `pending` event sharing `(kind, dedupeKey)` so an event
+   * currently in `processing` never swallows a newer concurrent state update.
    */
   enqueue<T = unknown>(
     kind: string,
@@ -175,7 +207,7 @@ export class TransactionalOutbox {
         const existing = db
           .prepare(
             `SELECT id FROM outbox_events
-             WHERE kind = ? AND dedupe_key = ? AND status IN ('pending', 'processing')
+             WHERE kind = ? AND dedupe_key = ? AND status = 'pending'
              LIMIT 1`,
           )
           .get(cleanKind, dedupeKey) as { id: string } | undefined;
@@ -253,6 +285,89 @@ export class TransactionalOutbox {
   /** Returns true when a retry wake timer is currently armed (useful for shutdown hygiene assertions). */
   hasPendingTimer(): boolean {
     return this.retryTimer !== null;
+  }
+
+  /**
+   * Immediately pulls forward deferred/scheduled pending events (optionally scoped to `kind`)
+   * so they become due now, and triggers an immediate asynchronous drain when running.
+   */
+  wakeNow(kind?: string): void {
+    if (this.stopped) return;
+    const db = this.getDb();
+    if (isInUnifiedTx(db)) {
+      this.scheduleDeferredWake();
+      return;
+    }
+    const nowMs = this.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const cleanKind = kind?.trim() || null;
+    withUnifiedTx(db, () => {
+      if (cleanKind) {
+        db.prepare(
+          `UPDATE outbox_events
+           SET next_attempt_at = ?, updated_at = ?
+           WHERE status = 'pending' AND kind = ? AND next_attempt_at > ?`,
+        ).run(nowMs, nowIso, cleanKind, nowMs);
+      } else {
+        db.prepare(
+          `UPDATE outbox_events
+           SET next_attempt_at = ?, updated_at = ?
+           WHERE status = 'pending' AND next_attempt_at > ?`,
+        ).run(nowMs, nowIso, nowMs);
+      }
+    });
+    if (this.started && !this.stopped && (!cleanKind || this.handlers.has(cleanKind))) {
+      this.clearTimer();
+      this.scheduleImmediateDrain();
+    }
+  }
+
+  /**
+   * Prunes terminal (`completed` / `failed`) rows older than `maxAgeMs` or beyond the newest
+   * `maxKeep` terminal rows, preventing `outbox_events` from growing without bound.
+   */
+  pruneCompleted(
+    maxAgeMs = this.pruneMaxAgeMs,
+    maxKeep = this.pruneMaxKeep,
+  ): number {
+    const db = this.getDb();
+    if (isInUnifiedTx(db)) return 0;
+    const safeMaxAgeMs = Math.max(0, Math.floor(maxAgeMs));
+    const safeMaxKeep = Math.max(0, Math.floor(maxKeep));
+    const cutoffIso = new Date(this.now() - safeMaxAgeMs).toISOString();
+
+    return withUnifiedTx(db, () => {
+      let deleted = 0;
+      const ageRes = db
+        .prepare(
+          `DELETE FROM outbox_events
+           WHERE status IN ('completed', 'failed') AND updated_at < ?`,
+        )
+        .run(cutoffIso);
+      deleted += Number(ageRes.changes ?? 0);
+
+      const countRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM outbox_events
+           WHERE status IN ('completed', 'failed')`,
+        )
+        .get() as { cnt?: number } | undefined;
+      if (Number(countRow?.cnt ?? 0) > safeMaxKeep) {
+        const overflowRes = db
+          .prepare(
+            `DELETE FROM outbox_events
+             WHERE id IN (
+               SELECT id FROM outbox_events
+               WHERE status IN ('completed', 'failed')
+               ORDER BY updated_at DESC, created_at DESC, rowid DESC
+               LIMIT -1 OFFSET ?
+             )`,
+          )
+          .run(safeMaxKeep);
+        deleted += Number(overflowRes.changes ?? 0);
+      }
+      return deleted;
+    });
   }
 
   /** Drains all currently due pending events serially via `p-queue` (`concurrency: 1`). */
@@ -338,7 +453,27 @@ export class TransactionalOutbox {
         summary.processed += 1;
 
         try {
-          await handler(event.payload, event);
+          const outcome = await handler(event.payload, event);
+          if (
+            outcome
+            && typeof outcome === "object"
+            && typeof outcome.deferMs === "number"
+            && Number.isFinite(outcome.deferMs)
+            && outcome.deferMs > 0
+          ) {
+            const deferNowMs = this.now();
+            const deferNowIso = new Date(deferNowMs).toISOString();
+            const nextAttemptAt = deferNowMs + Math.max(1, Math.floor(outcome.deferMs));
+            withUnifiedTx(db, () => {
+              db.prepare(
+                `UPDATE outbox_events
+                 SET status = 'pending', next_attempt_at = ?, updated_at = ?
+                 WHERE id = ?`,
+              ).run(nextAttemptAt, deferNowIso, event.id);
+            });
+            summary.deferred = (summary.deferred ?? 0) + 1;
+            continue;
+          }
           const doneIso = new Date(this.now()).toISOString();
           withUnifiedTx(db, () => {
             db.prepare(
@@ -349,6 +484,20 @@ export class TransactionalOutbox {
           });
           summary.succeeded += 1;
         } catch (error) {
+          if (error instanceof OutboxDeferError) {
+            const deferNowMs = this.now();
+            const deferNowIso = new Date(deferNowMs).toISOString();
+            const nextAttemptAt = deferNowMs + error.deferMs;
+            withUnifiedTx(db, () => {
+              db.prepare(
+                `UPDATE outbox_events
+                 SET status = 'pending', next_attempt_at = ?, updated_at = ?
+                 WHERE id = ?`,
+              ).run(nextAttemptAt, deferNowIso, event.id);
+            });
+            summary.deferred = (summary.deferred ?? 0) + 1;
+            continue;
+          }
           const nextAttempts = event.attempts + 1;
           const errMsg = errorMessage(error);
           const failNowMs = this.now();
@@ -381,6 +530,10 @@ export class TransactionalOutbox {
           }
         }
       }
+    }
+
+    if (summary.succeeded > 0 || summary.failed > 0) {
+      this.pruneCompleted();
     }
 
     if (this.started && !this.stopped) {

@@ -1,11 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
-import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
+import { basename, type FileReference } from "../shared/files";
 import { t as translateKey } from "../shared/i18n";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
 import type { SpaceInboxDesign, SpaceInboxEntry, SpaceInboxTask } from "../shared/space-checklist";
@@ -13,6 +13,7 @@ import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tree";
 import { designStatusBadge } from "./design";
+import { FilePreviewDialog } from "./files";
 import {
   Badge,
   Button,
@@ -29,23 +30,19 @@ import {
   toneColor,
   type Tone,
 } from "./kit";
-import { openCommitDiffPanel, openFilePanel } from "./primitives/host-bridge";
+import { openTaskAuthorityRef, openTaskCommitDiff } from "./primitives/host-bridge";
 import { ReparentPicker, type NoteItem } from "./primitives/reparent-picker";
-import { TaskSnapshotCard, isLocalPathRef } from "./primitives/task-snapshot-card";
+import { TaskSnapshotCard } from "./primitives/task-snapshot-card";
 import { StatusGlyph, nextTaskStatus, statusLabel } from "./primitives/task-status";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
 
 export type TaskTreeItem = SpaceInboxTask & { id: string };
 
-function safeClient<K extends keyof typeof paseoClient>(k: K): (typeof paseoClient)[K] | undefined {
-  try { return paseoClient[k]; } catch { return undefined; }
-}
 function safeUi<K extends keyof typeof paseoUi>(k: K): (typeof paseoUi)[K] | undefined {
   try { return paseoUi[k]; } catch { return undefined; }
 }
 
-const rawOpenExternalUrl = safeClient("openExternalUrl");
 const HostMarkdown = safeUi("Markdown") as ComponentType<paseoUi.MarkdownProps> | undefined;
 
 export function lifecycleBadge(input: { lifecycleState?: string | null; openDecisions?: number; needsDevSync?: boolean; activeBaseline?: string | null; workingVersion?: string | null }): { label: string; tone: Tone } {
@@ -74,6 +71,7 @@ function inboxTaskToNoteItem(task: SpaceInboxTask): NoteItem {
 export interface SpaceDetailViewProps {
   theme: PluginTheme;
   compact: boolean;
+  hostId?: string;
   workspaceId: string;
   entry: SpaceInboxEntry | null;
   pools: readonly Pool[];
@@ -102,7 +100,7 @@ export interface SpaceDetailViewProps {
  * Current Space body: project affiliation picker, linked designs section, and infinite-depth WorkNode task tree.
  */
 export function SpaceDetailView({
-  theme, compact, workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
+  theme, compact, hostId = "default", workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
   busyIds, poolBusy, undoneTasks, wsLayout, onSelectPool, onOrganize, onCreateTask, onAddSubtask, onSpinoffTask,
   onCycleTaskStatus, onReparentTask, onUndoTask, onOpenTaskDetail, onOpenDesign,
 }: SpaceDetailViewProps) {
@@ -122,6 +120,7 @@ export function SpaceDetailView({
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
   const [reparentTask, setReparentTask] = useState<SpaceInboxTask | null>(null);
   const [pendingDoneTaskId, setPendingDoneTaskId] = useState<string | null>(null);
+  const [filePreview, setFilePreview] = useState<{ file: FileReference; projectId?: string | null } | null>(null);
 
   useEffect(() => {
     setPoolMenuOpen(false);
@@ -129,6 +128,7 @@ export function SpaceDetailView({
     setHighlightedTaskId(null);
     setReparentTask(null);
     setPendingDoneTaskId(null);
+    setFilePreview(null);
   }, [workspaceId]);
 
   const effectivePoolId = poolIdOverride !== undefined ? poolIdOverride : (metaPoolId ?? entry?.poolId ?? null);
@@ -198,15 +198,33 @@ export function SpaceDetailView({
   };
 
   const openCommitDiff = (sha: string) => {
-    if (!openCommitDiffPanel({ wsLayout }, sha)) void copyText(sha).then(() => toast.show(sha.slice(0, 7), { variant: "info" }), () => undefined);
+    openTaskCommitDiff(sha, {
+      wsLayout,
+      toast,
+      copiedMessage: short => `${t("board.copied")} ${short}`,
+    });
   };
 
-  const openAuthorityRef = (ref: string) => {
-    const trimmed = ref.trim();
-    if (!trimmed) return;
-    if (/^https?:\/\//i.test(trimmed) && typeof rawOpenExternalUrl === "function") { void rawOpenExternalUrl(trimmed).catch(() => undefined); return; }
-    if (isLocalPathRef(trimmed) && openFilePanel({ wsLayout }, trimmed)) return;
-    void copyText(trimmed).then(() => toast.show(trimmed, { variant: "info" }), () => undefined);
+  const openAuthorityRef = (ref: string, projectId?: string | null) => {
+    openTaskAuthorityRef(ref, {
+      designs: mergedDesigns,
+      onOpenDesign: target => {
+        const key = target.key ?? target.matched?.key;
+        if (key && target.slug) {
+          onOpenDesign({
+            key,
+            slug: target.slug,
+            taskIds: target.matched?.taskIds,
+            workspaceId,
+            multipleInSpace: mergedDesigns.length > 1,
+          });
+        }
+      },
+      wsLayout,
+      onPreviewFile: filePath => setFilePreview({ file: { label: basename(filePath), path: filePath }, projectId }),
+      toast,
+      copiedMessage: t("board.copied"),
+    });
   };
 
   return (
@@ -585,7 +603,7 @@ export function SpaceDetailView({
 
                       {isExpanded ? (
                         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
-                          <TaskSnapshotCard snapshot={task.snapshot} designTitles={designTitlesMap} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={openAuthorityRef} />
+                          <TaskSnapshotCard snapshot={task.snapshot} designTitles={designTitlesMap} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={ref => openAuthorityRef(ref, task.repoId ?? task.projectId)} />
                           {task.body?.trim() ? (
                             <View style={{ gap: 3 }}>
                               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.bodyPreview")}</Text>
@@ -626,6 +644,9 @@ export function SpaceDetailView({
           onClose={() => setReparentTask(null)}
           onSelectParent={async nextParentId => { await onReparentTask(reparentTask, nextParentId); setReparentTask(null); }}
         />
+      ) : null}
+      {filePreview ? (
+        <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview.file} projectId={filePreview.projectId} onClose={() => setFilePreview(null)} />
       ) : null}
     </View>
   );

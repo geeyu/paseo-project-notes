@@ -102,10 +102,18 @@ export function registerBoardRpcs(container: PluginContainer): void {
     removeUnusedSpaces,
   } = container;
 
+  const emitBoardState = (
+    targets: string | readonly string[],
+    kind: "board" | "launch" | "link",
+  ): void => {
+    const workspaceIds = Array.isArray(targets) ? [...targets] : [targets];
+    stateBus.emit(workspaceIds, kind);
+  };
+
   handle(promptsReadRpc, input => promptStore.read({ includeDeleted: input.includeDeleted }));
   handle(promptsWriteRpc, async input => {
     const result = await promptStore.write(input);
-    stateBus.emit("*", "board");
+    emitBoardState("*", "board");
     return result;
   });
 
@@ -136,7 +144,10 @@ export function registerBoardRpcs(container: PluginContainer): void {
         trackBackground(syncWorkspaceMetadataSafe(paseo, wsId, { [WORKSPACE_META_KEYS.POOL_ID]: null }));
       }
       await removeUnusedSpaces(paseo, entry => entry.poolId === operation.id || entry.key === `pool:${operation.id}` ? "pool-deleted" : null);
-      stateBus.emit(cleaned.affectedSpaces.length > 0 ? [...cleaned.affectedSpaces, "*"] : "*", "link");
+      emitBoardState(
+        cleaned.affectedSpaces.length > 0 ? [...cleaned.affectedSpaces, "*"] : "*",
+        "link",
+      );
     } else if (operation.type === "pool.update" && operation.repoIds) {
       const bound = new Set(operation.repoIds);
       await removeUnusedSpaces(paseo, entry => {
@@ -144,9 +155,9 @@ export function registerBoardRpcs(container: PluginContainer): void {
         if (entry.key === `pool:${operation.id}` && entry.projectId && !bound.has(entry.projectId)) return "repo-unbound";
         return null;
       });
-      stateBus.emit("*", "board");
+      emitBoardState("*", "board");
     } else {
-      stateBus.emit("*", "board");
+      emitBoardState("*", "board");
     }
     return written;
   });
@@ -208,7 +219,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
     if (restored.restored) {
       if (restored.workspaceId) {
         trackWorkspace(restored.workspaceId, restored.agentId);
-        stateBus.emit([restored.workspaceId, "*"], "launch");
+        emitBoardState([restored.workspaceId, "*"], "launch");
         syncSpaceTaskStats(paseo, restored.workspaceId);
       }
       return { mode: "restored" as const, agentId: restored.agentId, workspaceId: restored.workspaceId };
@@ -225,7 +236,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
     if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? t("serverLaunch.operationFailed"));
     if (settled.workspaceId) {
       trackWorkspace(settled.workspaceId, settled.agentId);
-      stateBus.emit([settled.workspaceId, "*"], "launch");
+      emitBoardState([settled.workspaceId, "*"], "launch");
       syncSpaceTaskStats(paseo, settled.workspaceId);
     }
     return { mode: "restarted" as const, agentId: settled.agentId ?? null, workspaceId: settled.workspaceId ?? null };
@@ -265,7 +276,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
       resolvedAgentId ? { ...input, agentId: resolvedAgentId } : input,
       paseo,
     );
-    stateBus.emit([input.workspaceId, "*"], "launch");
+    emitBoardState([input.workspaceId, "*"], "launch");
     syncSpaceTaskStats(paseo, input.workspaceId);
     return res;
   });
@@ -276,7 +287,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
       resolvedAgentId ? { ...input, agentId: resolvedAgentId } : input,
       paseo,
     );
-    stateBus.emit([input.workspaceId, "*"], "launch");
+    emitBoardState([input.workspaceId, "*"], "launch");
     syncSpaceTaskStats(paseo, input.workspaceId);
     return res;
   });
@@ -290,7 +301,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
   });
   handle(unbindWorkspaceRpc, async ({ launchId }, { paseo }) => {
     const { workspaceId } = await launches.unbind(launchId);
-    stateBus.emit(workspaceId ? [workspaceId, "*"] : "*", "launch");
+    emitBoardState(workspaceId ? [workspaceId, "*"] : "*", "launch");
     syncSpaceTaskStats(paseo, workspaceId);
     return { ok: true as const };
   });
@@ -304,7 +315,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
   handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
-  handle(readFileRpc, async ({ path: file }, { paseo }) => {
+  handle(readFileRpc, async ({ path: file, projectId }, { paseo }) => {
     const [listed, boards] = await Promise.all([projects.list(paseo).catch(() => []), store.readAll().catch(() => [])]);
     const explicit = new Set<string>();
     for (const board of boards) {
@@ -312,7 +323,20 @@ export function registerBoardRpcs(container: PluginContainer): void {
         for (const reference of fileReferences(item.body)) explicit.add(reference.path);
       }
     }
-    return readFilePreview(file, { allowedRoots: listed.map(project => project.projectRootPath), explicitPaths: explicit });
+    const trimmed = file.trim();
+    const isRelative =
+      trimmed !== "~"
+      && !trimmed.startsWith("~/")
+      && !path.isAbsolute(trimmed)
+      && !/^[A-Za-z]:[\\/]|^\\\\/.test(trimmed);
+    const baseDir = isRelative && projectId
+      ? listed.find(project => project.projectId === projectId)?.projectRootPath
+      : undefined;
+    return readFilePreview(file, {
+      allowedRoots: listed.map(project => project.projectRootPath),
+      explicitPaths: explicit,
+      ...(baseDir ? { baseDir } : {}),
+    });
   });
   handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));
 
@@ -556,7 +580,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
     const affected = new Set<string>(["*"]);
     for (const wsId of linkIdx?.spacesByTask.get(result.itemId) ?? []) affected.add(wsId);
     for (const r of launchRes.records) if (r.workspaceId) affected.add(r.workspaceId);
-    stateBus.emit([...affected], "board");
+    emitBoardState([...affected], "board");
     for (const wsId of affected) syncSpaceTaskStats(paseo, wsId);
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (!result.replayed && current && input.operation.type === "create" && input.operation.organize) {

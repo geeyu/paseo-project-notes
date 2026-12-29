@@ -1,10 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, type RefObject } from "react";
+import { createElement, useEffect, useRef, useState, type RefObject } from "react";
 import { Platform } from "react-native";
 import type { Comment } from "../../shared/canvas/design";
 import type { Picked } from "../../shared/canvas/runtime-protocol";
 import { toneColor } from "../kit";
+import { computeFloatingPopoverPosition } from "./canvas-popover";
 import type { PresentTranslate, ScreenBox } from "./present-slide";
 
 export type PresentPopover =
@@ -45,6 +46,19 @@ export interface PresentCommentPopoverProps {
   onSetEditing(editing: boolean, initialBody?: string): void;
 }
 
+const DEFAULT_POPOVER_WIDTH = 320;
+const DEFAULT_POPOVER_HEIGHT = 240;
+
+function readWebViewport(): { width: number; height: number } {
+  if (Platform?.OS === "web" && typeof window !== "undefined") {
+    return {
+      width: window.innerWidth || 1280,
+      height: window.innerHeight || 800,
+    };
+  }
+  return { width: 1280, height: 800 };
+}
+
 function formatTargetChip(
   target: { dcId?: string; tag: string; text: string; rect: { width: number; height: number } },
   t: PresentTranslate,
@@ -63,21 +77,6 @@ function formatTargetChip(
   }
   const snippet = clip(target.text, 22);
   return snippet ? `<${target.tag}> ${snippet}` : `<${target.tag}>`;
-}
-
-function popoverCoordinates(anchor: ScreenBox): { left: number; top: number } {
-  const width = 320;
-  const height = 240;
-  const margin = 12;
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  let left = anchor.left + anchor.width + 12;
-  if (left + width > vw - margin) {
-    const onLeft = anchor.left - width - 12;
-    left = onLeft >= margin ? onLeft : Math.max(margin, Math.min(vw - width - margin, anchor.left));
-  }
-  const top = Math.max(margin, Math.min(vh - height - margin, anchor.top));
-  return { left: Math.round(left), top: Math.round(top) };
 }
 
 export function PresentCommentPopover({
@@ -100,7 +99,41 @@ export function PresentCommentPopover({
   onDelete,
   onSetEditing,
 }: PresentCommentPopoverProps) {
-  if (!popover || Platform.OS !== "web" || typeof document === "undefined") return null;
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState(readWebViewport);
+  const [measuredSize, setMeasuredSize] = useState({ width: DEFAULT_POPOVER_WIDTH, height: DEFAULT_POPOVER_HEIGHT });
+
+  const isWebActive = Boolean(popover && Platform?.OS === "web" && typeof document !== "undefined");
+
+  useEffect(() => {
+    if (!isWebActive || typeof window === "undefined") return;
+    const syncViewport = () => setViewport(readWebViewport());
+    syncViewport();
+    if (typeof window.addEventListener !== "function") return;
+    window.addEventListener("resize", syncViewport);
+    return () => window.removeEventListener("resize", syncViewport);
+  }, [isWebActive]);
+
+  useEffect(() => {
+    if (!isWebActive) return;
+    const node = cardRef.current;
+    if (!node) return;
+    const width = node.offsetWidth || DEFAULT_POPOVER_WIDTH;
+    const height = node.offsetHeight || DEFAULT_POPOVER_HEIGHT;
+    setMeasuredSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+  }, [
+    isWebActive,
+    popover?.kind,
+    popover?.kind === "existing" ? popover.editing : null,
+    activeExistingComment?.id,
+    activeExistingComment?.body,
+    activeExistingComment?.resolution,
+    popoverError,
+    viewport.width,
+    viewport.height,
+  ]);
+
+  if (!popover || Platform?.OS !== "web" || typeof document === "undefined") return null;
   if (popover.kind === "existing" && !activeExistingComment) return null;
 
   const { colors } = theme;
@@ -114,7 +147,14 @@ export function PresentCommentPopover({
   const successLine = toneColor(theme, "success", "line");
   const danger = colors.statusDanger ?? accentText;
 
-  const pos = popoverCoordinates(popover.anchorRect);
+  const pos = computeFloatingPopoverPosition({
+    anchor: popover.anchorRect,
+    popoverSize: measuredSize,
+    viewport,
+    margin: 12,
+    gap: 12,
+    preferredPlacement: "right",
+  });
   const btnStyle = (primary = false, dangerBtn = false): Record<string, string | number> => ({
     height: "28px",
     padding: "0 10px",
@@ -489,14 +529,19 @@ export function PresentCommentPopover({
     createElement(
       "div",
       {
+        ref: cardRef,
         "data-testid": "present-comment-popover",
+        "data-placement": pos.placement,
         onClick: (event: MouseEvent) => event.stopPropagation(),
         style: {
           position: "fixed",
           left: `${pos.left}px`,
           top: `${pos.top}px`,
-          width: "320px",
-          maxWidth: "calc(100vw - 24px)",
+          width: `${Math.min(DEFAULT_POPOVER_WIDTH, pos.maxWidth)}px`,
+          maxWidth: `${pos.maxWidth}px`,
+          maxHeight: `${pos.maxHeight}px`,
+          overflowY: "auto",
+          boxSizing: "border-box",
           padding: "12px",
           display: "flex",
           flexDirection: "column",

@@ -27,6 +27,10 @@ const IMAGE: Record<string, true> = {
 };
 const TEXTUAL = /^(text\/|application\/(json|yaml|toml|xml|x-ndjson|x-www-form-urlencoded)$)/;
 
+function isAbsoluteInput(raw: string): boolean {
+  return raw === "~" || raw.startsWith("~/") || path.isAbsolute(raw) || /^[A-Za-z]:[\\/]|^\\\\/.test(raw);
+}
+
 function absolute(raw: string): string {
   if (raw.startsWith("~/")) return path.join(homedir(), raw.slice(2));
   // file:///Users/a reached here as /Users/a; Windows file URLs as C:/...
@@ -46,6 +50,8 @@ function looksBinary(sample: Buffer): boolean {
 }
 
 export interface FilePreviewOptions {
+  /** Base directory for resolving relative paths; relative paths are strictly confined inside `baseDir`. */
+  baseDir?: string;
   /** Extra allowed roots (bound project/workspace directories); plugin-data is always allowed. */
   allowedRoots?: readonly string[];
   /** Exact files a saved note links to, already resolved or raw absolute paths. */
@@ -125,7 +131,20 @@ export async function fileMeta(raw: string): Promise<{ path: string; name: strin
  * everything else as metadata only. Reads are bounded: a note can never pull a multi-gigabyte file into the app.
  */
 export async function readFilePreview(raw: string, options: FilePreviewOptions = {}): Promise<FilePreview> {
-  const file = absolute(raw);
+  const trimmedRaw = raw.trim();
+  const isRelative = !isAbsoluteInput(trimmedRaw);
+  let resolvedBaseDir: string | null = null;
+  let file: string;
+  if (isRelative && options.baseDir) {
+    resolvedBaseDir = path.resolve(options.baseDir);
+    file = path.resolve(resolvedBaseDir, trimmedRaw);
+    const relFromBase = path.relative(resolvedBaseDir, file);
+    if (relFromBase === "" || relFromBase.startsWith("..") || path.isAbsolute(relFromBase)) {
+      throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(trimmedRaw) }));
+    }
+  } else {
+    file = absolute(raw);
+  }
   if (isSensitivePath(file, options.env)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   const real = await realpath(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw new Error(t("serverFiles.missing"));
@@ -140,7 +159,18 @@ export async function readFilePreview(raw: string, options: FilePreviewOptions =
   if (SENSITIVE_PASEO_FILES[realBase] === true && paseoHomesReal.some(dir => isSameOrInside(dir, real))) {
     throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   }
-  const rootCandidates = [pluginDataRoot(options.env), ...(options.allowedRoots ?? [])];
+  if (resolvedBaseDir) {
+    const realBaseDir = await realpath(resolvedBaseDir).catch(() => resolvedBaseDir);
+    const realRel = path.relative(realBaseDir, real);
+    if (realRel === "" || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+      throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(file) }));
+    }
+  }
+  const rootCandidates = [
+    pluginDataRoot(options.env),
+    ...(resolvedBaseDir ? [resolvedBaseDir] : []),
+    ...(options.allowedRoots ?? []),
+  ];
   const roots = await Promise.all(rootCandidates.map(async root => realpath(root).catch(() => path.resolve(root))));
   const explicit = new Set<string>();
   for (const candidate of options.explicitPaths ?? []) {

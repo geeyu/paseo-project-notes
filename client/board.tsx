@@ -2,13 +2,14 @@ import { t } from "../shared/text";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactElement, type ReactNode } from "react";
 import { currentLanguage } from "../shared/i18n";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import { Platform, Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { effectiveItemPoolId, resolvePoolDisplayName, sanitizeDesignLabel } from "../shared/display-labels";
+import { buildWorkTree, flattenWorkTree } from "../shared/tree";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { OverlayModalShell } from "./design-modal-shell";
 import { defaultShareHostConfig, toReportExportRpcInput, type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../shared/report-schema";
@@ -18,6 +19,7 @@ import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, EmptyState, IconButton, NO_WRAP_LABEL, Skeleton, Spacer, control, fontSize, hairline, iconSize, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { activeFilterList, GroupHeader, KIND_ICONS, KIND_LABELS, NeedsYouStrip, NoteCard, NoteRow, STATUSES, STATUS_LABELS, STATUS_TONES, itemKey, statusColor, statusText } from "./ui";
+import type { ResolvedDesignAuthorityRef } from "./primitives/host-bridge";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph } from "./primitives/task-status";
 import { queryKeys } from "./queries/keys";
@@ -26,7 +28,8 @@ import { WorkspaceBinder } from "./launch-ui";
 import { QuickManager, quickChanges } from "./quick-ui";
 import { quickRef } from "../shared/quick";
 import { cancelQueuedRpc, NO_REPO_ID } from "../shared/launch";
-import { DesignGallery } from "./design-gallery";
+import { DesignGallery, designMatchesSearch } from "./design-gallery";
+import { hasOpenWebOverlay, isEditableKeyTarget, listenWebKeydown } from "./web";
 import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { OnboardingGuide } from "./onboarding";
 import { copyShareUrl, displayShareUrl, ExportPanel } from "./export";
@@ -83,7 +86,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     treeIncludeInbox, setTreeIncludeInbox,
     workCounts, activeItems, activeWorkItems, trashedItems, allItems, visibleItems, byStatus, workRollups, parentTitles,
     boardView, mobileBoard, showPool, isSpacesView, repos, projectOf, projectName, poolOf, poolById,
-    poolLabel, asProject, reposFor, defaultRepoFor, search, setSearch, needle, resetViewFilters, filterBarOpen, setFilterBarOpen, confirmDone, setConfirmDone, submitConfirmDone,
+    poolLabel, asProject, reposFor, defaultRepoFor, search, setSearch, needle, resetViewFilters, filterBarOpen, setFilterBarOpen, shortcutsBlocked, confirmDone, setConfirmDone, submitConfirmDone,
     detailSpace, detailOnOpenSpace,
     designs, designLibrary, rawDesigns, designFocus, openDesignEntry, closeDesignFocus,
     openDesign, openDesignArtboard, openDesignReport, view, switchView,
@@ -116,6 +119,10 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingVisible, setOnboardingVisible] = useState(false);
+  const [inboxOverlayOpen, setInboxOverlayOpen] = useState(false);
+  const [keyboardFocusKey, setKeyboardFocusKey] = useState<string | null>(null);
+  const searchInputRef = useRef<{ focus?: () => void } | null>(null);
   const toast = useToast();
   const exportReport = useRpc(reportExportRpc);
   const listReports = useRpc(reportListRpc);
@@ -144,7 +151,8 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
   useEffect(() => { setDetailProfileId(null); }, [sheetItem?.id]);
-  useEffect(() => { setSelectedIds(null); }, [view, setSelectedIds]);
+  useEffect(() => { setSelectedIds(null); setKeyboardFocusKey(null); }, [view, setSelectedIds]);
+  useEffect(() => { if (selectedIds !== null) setKeyboardFocusKey(null); }, [selectedIds]);
 
   const handleTreeMore = useCallback((item: BoardItem) => setCardMenu(item), [setCardMenu]);
   const handleToggleIncludeInbox = useCallback(() => setTreeIncludeInbox(value => !value), [setTreeIncludeInbox]);
@@ -414,10 +422,6 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       ? filters.poolId !== null || filters.priority === "high"
       : filters.poolId !== null || filters.workType !== "all" || filters.priority === "high" || needsOnly || activeFilter !== null || (view === "board" && boardFlatMode);
   const hasCollapsedActiveBar = !isSpacesView && !filterBarOpen && (activeFilters.length > 0 || scopeActiveChip !== null || (view === "board" && boardFlatMode));
-  const resetAllBoardFilters = useCallback(() => {
-    resetViewFilters();
-    setBoardFlatMode(false);
-  }, [resetViewFilters, setBoardFlatMode]);
   const createDisabled = view === "designs" ? designLibrary.isPending : !board.data;
   const handleCreate = view === "designs" ? () => openDesignCreate() : () => openCreate(view === "inbox" ? "inbox" : "todo");
 
@@ -465,21 +469,48 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   };
 
   const activePeekKey = sheet?.mode === "detail" ? sheet.key : null;
+  const activeFocusKey = activePeekKey ?? keyboardFocusKey;
+  const wrapKeyboardFocus = (item: BoardItem, focused: boolean, child: ReactElement): ReactElement => {
+    if (!focused) return child;
+    return (
+      <View
+        testID={`keyboard-focus-${item.id}`}
+        style={{
+          borderRadius: radius.lg + 2,
+          borderWidth: 2,
+          borderColor: withAlpha(colors.accent, 0.55),
+          padding: 1,
+        }}
+      >
+        {child}
+      </View>
+    );
+  };
   const card = (item: BoardItem) => {
     const key = itemKey(item);
-    const isSelected = selectedIds !== null ? selectedIds.has(item.id) : activePeekKey === key;
-    return <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === key} actions={actions} launches={launches} compact={compact} hasLaunch={(launches?.records(item.id)?.length ?? 0) > 0}
-      design={designs[item.id] ?? null} onOpenDesign={openDesign} onUndoAutoTransition={undoAutoTransition}
-      rollup={workRollups.get(item.id) ?? null} parentTitle={boardFlatMode && item.parentId ? parentTitles.get(item.parentId) ?? null : null}
-      selectable={selectedIds !== null} selected={isSelected} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
+    const isKeyboardFocused = selectedIds === null && activePeekKey === null && keyboardFocusKey === key;
+    const isSelected = selectedIds !== null ? selectedIds.has(item.id) : activeFocusKey === key;
+    return wrapKeyboardFocus(
+      item,
+      isKeyboardFocused,
+      <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === key} actions={actions} launches={launches} compact={compact} hasLaunch={(launches?.records(item.id)?.length ?? 0) > 0}
+        design={designs[item.id] ?? null} onOpenDesign={openDesign} onUndoAutoTransition={undoAutoTransition}
+        rollup={workRollups.get(item.id) ?? null} parentTitle={boardFlatMode && item.parentId ? parentTitles.get(item.parentId) ?? null : null}
+        selectable={selectedIds !== null} selected={isSelected} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />,
+    );
   };
   const row = (item: BoardItem) => {
     const key = itemKey(item);
-    const isSelected = selectedIds !== null ? selectedIds.has(item.id) : activePeekKey === key;
-    return <NoteRow key={key} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === key} actions={actions} launches={launches} compact={compact}
-      design={designs[item.id] ?? null} onOpenDesign={openDesign} onUndoAutoTransition={undoAutoTransition}
-      rollup={workRollups.get(item.id) ?? null} parentTitle={boardFlatMode && item.parentId ? parentTitles.get(item.parentId) ?? null : null}
-      selectable={selectedIds !== null} selected={isSelected} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
+    const isKeyboardFocused = selectedIds === null && activePeekKey === null && keyboardFocusKey === key;
+    const isSelected = selectedIds !== null ? selectedIds.has(item.id) : activeFocusKey === key;
+    return wrapKeyboardFocus(
+      item,
+      isKeyboardFocused,
+      <NoteRow key={key} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === key} actions={actions} launches={launches} compact={compact}
+        design={designs[item.id] ?? null} onOpenDesign={openDesign} onUndoAutoTransition={undoAutoTransition}
+        rollup={workRollups.get(item.id) ?? null} parentTitle={boardFlatMode && item.parentId ? parentTitles.get(item.parentId) ?? null : null}
+        selectable={selectedIds !== null} selected={isSelected} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />,
+    );
   };
 
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
@@ -490,6 +521,190 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
     if (open && section.collapsible && !section.items.length) entries.push({ key: `empty:${section.key}`, empty: true });
     return entries;
   }), [sections, needle, closedSections]);
+
+  type KeyboardNavTarget =
+    | { key: string; kind: "item"; item: BoardItem }
+    | { key: string; kind: "design"; design: DesignLibraryEntryView };
+
+  const keyboardNavItems = useMemo<KeyboardNavTarget[]>(() => {
+    if (view === "board") {
+      const items = boardView
+        ? [...byStatus.todo, ...byStatus.doing, ...byStatus.done]
+        : listEntries.filter((entry): entry is { key: string; item: BoardItem } => "item" in entry).map(entry => entry.item);
+      return items.map(item => ({ key: itemKey(item), kind: "item", item }));
+    }
+    if (view === "tree") {
+      return flattenWorkTree(buildWorkTree(visibleItems)).map(node => ({ key: itemKey(node.item), kind: "item", item: node.item }));
+    }
+    if (view === "inbox") {
+      return visibleItems.map(item => ({ key: itemKey(item), kind: "item", item }));
+    }
+    if (view === "designs") {
+      return activeGalleryDesigns
+        .filter(design => (filters.poolId === null || design.poolId === filters.poolId) && designMatchesSearch(design, needle, designPoolName(design)))
+        .map(design => ({ key: `design:${design.key}/${design.slug}`, kind: "design", design }));
+    }
+    return [];
+  }, [view, boardView, byStatus, listEntries, visibleItems, activeGalleryDesigns, filters.poolId, needle, designPoolName]);
+
+  const anyModalOpen = shortcutsBlocked || viewMenuOpen || detailMenuOpen || reparentMenuTarget !== null
+    || designCardMenu !== null || designCreateOpen || onboardingOpen || onboardingVisible || inboxOverlayOpen;
+
+  const keyboardCtxRef = useRef({
+    view,
+    navItems: keyboardNavItems,
+    focusKey: keyboardFocusKey,
+    openCreate,
+    openDesignCreate,
+    instantStartSpace,
+    openDetail,
+    openDesignEntry,
+    setFilterBarOpen,
+    resetViewFilters,
+    focusInboxCaptureRef,
+  });
+  keyboardCtxRef.current = {
+    view,
+    navItems: keyboardNavItems,
+    focusKey: keyboardFocusKey,
+    openCreate,
+    openDesignCreate,
+    instantStartSpace,
+    openDetail,
+    openDesignEntry,
+    setFilterBarOpen,
+    resetViewFilters,
+    focusInboxCaptureRef,
+  };
+
+  // Desktop Linear-grade keyboard flow (`/` search, `n` new, `j`/`k`/`ArrowDown`/`ArrowUp` move, `Enter` open, `Escape` clear).
+  useEffect(() => {
+    if (Platform?.OS !== "web" || compact || anyModalOpen || typeof window === "undefined" || typeof listenWebKeydown !== "function") return;
+    const isEditable = (target: unknown): boolean => {
+      if (typeof isEditableKeyTarget === "function" && isEditableKeyTarget(target)) return true;
+      if (!target || typeof target !== "object") return false;
+      const el = target as { tagName?: unknown; isContentEditable?: unknown; getAttribute?: unknown; closest?: unknown };
+      if (typeof el.tagName === "string" && /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName)) return true;
+      if (el.isContentEditable === true) return true;
+      if (typeof el.getAttribute === "function") {
+        const attr = el.getAttribute("contenteditable");
+        if (attr === "" || attr === "true" || attr === "plaintext-only") return true;
+      }
+      if (typeof el.closest === "function") {
+        try {
+          if (el.closest('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')) return true;
+        } catch {
+          // Ignore malformed host shims.
+        }
+      }
+      return false;
+    };
+    const INTERACTIVE_TAG_RE = /^(BUTTON|A|SELECT)$/i;
+    const INTERACTIVE_ROLE_RE = /^(button|link|menuitem|tab|checkbox|switch)$/i;
+    const INTERACTIVE_SELECTOR = 'button, a, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"]';
+    const isInteractiveControl = (target: unknown): boolean => {
+      if (!target || typeof target !== "object") return false;
+      const el = target as { tagName?: unknown; role?: unknown; getAttribute?: unknown; closest?: unknown };
+      if (typeof el.tagName === "string" && INTERACTIVE_TAG_RE.test(el.tagName)) return true;
+      if (typeof el.role === "string" && INTERACTIVE_ROLE_RE.test(el.role)) return true;
+      if (typeof el.getAttribute === "function") {
+        const role = el.getAttribute("role");
+        if (typeof role === "string" && INTERACTIVE_ROLE_RE.test(role)) return true;
+      }
+      if (typeof el.closest === "function") {
+        try {
+          if (el.closest(INTERACTIVE_SELECTOR)) return true;
+        } catch {
+          // Ignore malformed host shims.
+        }
+      }
+      return false;
+    };
+    return listenWebKeydown(event => {
+      if (event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditable(event.target)) return;
+      if (typeof document !== "undefined" && document.activeElement && document.activeElement !== event.target && isEditable(document.activeElement)) return;
+      if (typeof hasOpenWebOverlay === "function" && hasOpenWebOverlay()) return;
+
+      const ctx = keyboardCtxRef.current;
+      const key = event.key;
+
+      if (key === "/") {
+        if (event.repeat) return;
+        const input = searchInputRef.current;
+        if (input && typeof input.focus === "function") {
+          event.preventDefault();
+          input.focus();
+        }
+        return;
+      }
+      if (key === "n") {
+        if (event.repeat) return;
+        event.preventDefault();
+        if (ctx.view === "designs") {
+          ctx.openDesignCreate();
+          return;
+        }
+        if (ctx.view === "inbox") {
+          if (ctx.focusInboxCaptureRef.current) {
+            ctx.focusInboxCaptureRef.current();
+            return;
+          }
+          ctx.openCreate("inbox");
+          return;
+        }
+        if (ctx.view === "spaces") {
+          void ctx.instantStartSpace();
+          return;
+        }
+        ctx.openCreate("todo");
+        return;
+      }
+      if (key === "j" || key === "ArrowDown") {
+        if (!ctx.navItems.length) return;
+        event.preventDefault();
+        const idx = ctx.focusKey ? ctx.navItems.findIndex(entry => entry.key === ctx.focusKey) : -1;
+        const nextIdx = idx < 0 ? 0 : Math.min(idx + 1, ctx.navItems.length - 1);
+        setKeyboardFocusKey(ctx.navItems[nextIdx]!.key);
+        return;
+      }
+      if (key === "k" || key === "ArrowUp") {
+        if (!ctx.navItems.length) return;
+        event.preventDefault();
+        const idx = ctx.focusKey ? ctx.navItems.findIndex(entry => entry.key === ctx.focusKey) : -1;
+        const nextIdx = idx < 0 ? ctx.navItems.length - 1 : Math.max(idx - 1, 0);
+        setKeyboardFocusKey(ctx.navItems[nextIdx]!.key);
+        return;
+      }
+      if (key === "Enter") {
+        if (event.repeat || !ctx.focusKey) return;
+        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+        if (isInteractiveControl(event.target) || isInteractiveControl(activeEl)) return;
+        const target = ctx.navItems.find(entry => entry.key === ctx.focusKey);
+        if (!target) return;
+        event.preventDefault();
+        if (target.kind === "item") ctx.openDetail(target.item);
+        else ctx.openDesignEntry(target.design);
+        return;
+      }
+      if (key === "f") {
+        if (event.repeat) return;
+        event.preventDefault();
+        ctx.setFilterBarOpen(value => !value);
+        return;
+      }
+      if (key === "Escape") {
+        if (event.repeat) return;
+        if (ctx.focusKey !== null) {
+          event.preventDefault();
+          setKeyboardFocusKey(null);
+          return;
+        }
+        ctx.resetViewFilters();
+      }
+    }, { platform: Platform?.OS });
+  }, [compact, anyModalOpen]);
 
   const list = <FlatList data={listEntries} keyExtractor={entry => entry.key} initialNumToRender={12} maxToRenderPerBatch={12} windowSize={5}
     style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.sm, gap: 6, paddingBottom: compact ? 72 : space.xxl }}
@@ -588,7 +803,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       allowGroupByPool={filters.poolId === null}
       includeInbox={treeIncludeInbox}
       onToggleIncludeInbox={handleToggleIncludeInbox}
-      selectedKey={activePeekKey}
+      selectedKey={activeFocusKey}
       busyKey={pendingKey}
       compact={compact}
       actions={actions}
@@ -611,7 +826,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       items={visibleItems}
       allWorkItems={activeWorkItems}
       pools={pools}
-      selectedKey={activePeekKey}
+      selectedKey={activeFocusKey}
       busyKey={pendingKey}
       capturing={capturingInbox}
       compact={compact}
@@ -629,6 +844,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       onChangePool={changeItemPool}
       onAttachParent={attachInboxToParent}
       onMore={handleTreeMore}
+      onOverlayOpenChange={setInboxOverlayOpen}
     />;
   } else if (mobileBoard) {
     content = mobilePager;
@@ -639,6 +855,37 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
   } else {
     content = list;
   }
+
+  const handleOpenAuthorityDesign = useCallback((item: BoardItem, target: ResolvedDesignAuthorityRef) => {
+    const matched = rawDesigns.find(entry =>
+      (target.key && entry.key === target.key && entry.slug === target.slug)
+      || entry.slug === target.slug,
+    );
+    if (matched) {
+      openDesignEntry(matched);
+      return;
+    }
+    if (designs[item.id]) {
+      openDesign(item.id, null, target.slug);
+      return;
+    }
+    if (target.key && target.slug) {
+      openDesignEntry({
+        key: target.key,
+        slug: target.slug,
+        title: sanitizeDesignLabel({ title: target.matched?.title, slug: target.slug, key: target.key }, t("boot.designLabel")),
+        commit: "",
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        archived: false,
+        artboards: [],
+        artboardRefs: [],
+        live: true,
+      });
+      return;
+    }
+    openDesign(item.id, null, target.slug);
+  }, [rawDesigns, openDesignEntry, designs, openDesign]);
 
   const renderDetailNode = (item: BoardItem, isCompactDetail: boolean) => (
     <NoteDetail
@@ -659,6 +906,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       launches={launches}
       design={designs[item.id] ?? null}
       onOpenDesign={slug => openDesign(item.id, null, slug ?? null)}
+      onOpenAuthorityDesign={target => handleOpenAuthorityDesign(item, target)}
       onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(item.id, artboardId, slug ?? null)}
       onOpenDesignReport={(reportId, slug) => openDesignReport(item.id, reportId, slug ?? null)}
       {...filing(item)}
@@ -696,6 +944,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       search={search}
       onChangeSearch={setSearch}
       searchPlaceholder={searchPlaceholder}
+      searchInputRef={searchInputRef}
       syncState={syncState}
       filterBarOpen={filterBarOpen}
       filterActive={filterActive}
@@ -733,7 +982,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       onManagePools={() => setManageOpen(true)}
       onToggleNeedsOnly={toggleNeedsOnly}
       onUpdateFilters={setFilters}
-      onResetFilters={resetAllBoardFilters}
+      onResetFilters={resetViewFilters}
       boardFlatMode={boardFlatMode}
       onToggleBoardFlatMode={() => setBoardFlatMode(!boardFlatMode)}
     />
@@ -742,13 +991,14 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       : null}
     <BoardActiveFilterBar
       theme={theme}
+      compact={compact}
       visible={hasCollapsedActiveBar}
       scopeActiveChip={scopeActiveChip}
       activeFilters={activeFilters}
       onClearFilter={setFilters}
       flatModeActive={view === "board" && boardFlatMode}
       onClearFlatMode={() => setBoardFlatMode(false)}
-      onResetAll={resetAllBoardFilters}
+      onResetAll={resetViewFilters}
     />
     {mobileTabs}
     {selectedIds ? (compact
@@ -928,7 +1178,7 @@ function Board({ theme, host, layout, navigation, openScreen, services, params, 
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => { setArchiveTab(null); openDetail(item); }} onEmptyTrash={() => void actionEmptyTrash()} />
     <TaxonomyManager theme={theme} compact={compact} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
-    <OnboardingGuide theme={theme} hostId={hostId} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} onStartSpace={() => void instantStartSpace()} repos={repos} />
+    <OnboardingGuide theme={theme} hostId={hostId} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onVisibleChange={setOnboardingVisible} onManage={() => setManageOpen(true)} onNewTask={() => openCreate("todo")} onStartSpace={() => void instantStartSpace()} repos={repos} />
     {services ? <QuickManager theme={theme} hostId={hostId} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} prompts={allPrompts.length ? allPrompts : undefined} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
       onEditPrompt={() => { setQuickOpen(false); setQuickError(null); openPromptsScreen(); }}

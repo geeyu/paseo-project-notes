@@ -73,6 +73,8 @@ export interface InboxViewProps {
   onChangePool: (item: BoardItem, poolId: string | null) => Promise<boolean> | void;
   onAttachParent: (item: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
   onMore: (item: BoardItem) => void;
+  /** Notifies the parent workbench when an internal Inbox picker/dialog opens or closes so global shortcuts stay muted. */
+  onOverlayOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -104,6 +106,7 @@ export function InboxView({
   onChangePool,
   onAttachParent,
   onMore,
+  onOverlayOpenChange,
 }: InboxViewProps) {
   const { colors } = theme;
   const dark = isDarkTheme(theme);
@@ -111,6 +114,13 @@ export function InboxView({
   const [poolPickerItem, setPoolPickerItem] = useState<BoardItem | null>(null);
   const [parentPickerItem, setParentPickerItem] = useState<BoardItem | null>(null);
   const inputRef = useRef<NativeTextInput>(null);
+  const poolPickerOpen = poolPickerItem !== null && (pools.length > 0 || effectiveItemPoolId(poolPickerItem) !== null);
+  const internalOverlayOpen = poolPickerOpen || parentPickerItem !== null;
+
+  useEffect(() => {
+    onOverlayOpenChange?.(internalOverlayOpen);
+    return () => { onOverlayOpenChange?.(false); };
+  }, [internalOverlayOpen, onOverlayOpenChange]);
 
   useEffect(() => {
     focusCaptureRef.current = () => { inputRef.current?.focus(); };
@@ -405,7 +415,7 @@ export function InboxView({
 
       <MoveDialog
         theme={theme}
-        open={poolPickerItem !== null && (pools.length > 0 || effectiveItemPoolId(poolPickerItem) !== null)}
+        open={poolPickerOpen}
         count={1}
         pools={pools}
         onClose={() => setPoolPickerItem(null)}

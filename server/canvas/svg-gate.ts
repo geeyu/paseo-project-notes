@@ -16,3 +16,14 @@ export { liangBarsky, parseTransform, sampleSvgPath } from "./svg-gate/geometry"
 export { parseSvgCoord } from "./svg-gate/css-cascade";
 export { estimateTextWidthPx } from "./svg-gate/text-metrics";
 export { auditSvgElements } from "./svg-gate/audit";
+export {
+  auditSvgWithBrowserBBox,
+  type BrowserBBoxRect,
+  type BrowserSvgAuditOptions,
+  type BrowserSvgAuditResult,
+  type BrowserSvgEntry,
+  type BrowserSvgEvaluationPayload,
+  type BrowserSvgEvaluator,
+  type BrowserSvgShapeSample,
+  type BrowserSvgTextSample,
+} from "./svg-gate/browser-bbox";

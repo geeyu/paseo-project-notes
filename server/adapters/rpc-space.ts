@@ -39,6 +39,14 @@ export function registerSpaceRpcs(container: PluginContainer): void {
     syncSpaceTaskStats,
   } = container;
 
+  const emitSpaceState = (
+    targets: string | readonly string[],
+    kind: "board" | "link" | "attention",
+  ): void => {
+    const workspaceIds = Array.isArray(targets) ? [...targets] : [targets];
+    stateBus.emit(workspaceIds, kind);
+  };
+
   handle(watchWorkspaceStateSub, ({ workspaceId }, { push, signal }) => {
     const off = stateBus.subscribe(workspaceId, event => { push(event); });
     if (signal.aborted) { off(); return; }
@@ -141,8 +149,8 @@ export function registerSpaceRpcs(container: PluginContainer): void {
         [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
       }).catch(() => undefined);
       invalidateDaemonWorkspaceCache(workspaceId);
-      if (migrated > 0) stateBus.emit([workspaceId, "*"], "board");
-      stateBus.emit([workspaceId, "*"], "link");
+      if (migrated > 0) emitSpaceState([workspaceId, "*"], "board");
+      emitSpaceState([workspaceId, "*"], "link");
       return migrated;
     });
     syncSpaceTaskStats(paseo, workspaceId);
@@ -167,7 +175,7 @@ export function registerSpaceRpcs(container: PluginContainer): void {
       ).catch(() => undefined);
       dismissedCount += 1;
     }
-    stateBus.emit("*", "attention");
+    emitSpaceState("*", "attention");
     return { ok: true as const, dismissedCount };
   });
 
@@ -176,7 +184,7 @@ export function registerSpaceRpcs(container: PluginContainer): void {
     const launchRes = await launches.records({ itemId: input.itemId }).catch(() => ({ records: [] as Array<{ workspaceId: string | null }> }));
     const extraSpaces = [...new Set(launchRes.records.map(r => r.workspaceId).filter((id): id is string => Boolean(id)))];
     if (extraSpaces.length > 0) {
-      stateBus.emit([...extraSpaces, "*"], "board");
+      emitSpaceState([...extraSpaces, "*"], "board");
       for (const wsId of extraSpaces) syncSpaceTaskStats(paseo, wsId);
     }
     return res;

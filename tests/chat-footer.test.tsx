@@ -28,7 +28,7 @@ vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressab
 vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
     { Content: ({ children }: { children: unknown }) => children as never });
-  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", useToast: () => ({ show: () => undefined }), copyText: async () => undefined };
 });
 
 const { ChatNoteFooter } = await import("../client/chat-footer");

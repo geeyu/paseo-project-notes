@@ -7,13 +7,9 @@ import type { TaskSnapshot } from "../../shared/board";
 import { formatAuthorityRefDisplay, sanitizeDesignLabel } from "../../shared/display-labels";
 import { t } from "../../shared/text";
 import { NO_WRAP_LABEL, control, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, type Tone } from "../kit";
+import { isLocalPathRef } from "./host-bridge";
 
-export function isLocalPathRef(ref: string): boolean {
-  const trimmed = ref.trim();
-  if (!trimmed) return false;
-  if (/^(https?:|viking:|design:|paseo:|mailto:)/i.test(trimmed)) return false;
-  return trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed);
-}
+export { isLocalPathRef };
 
 const DOC_EXT_RE = /\.(?:md|mdx|txt|pdf|docx?|rst|org|adoc)$/i;
 const CODE_EXT_RE = /\.(?:tsx?|jsx?|mjs|cjs|json|ya?ml|toml|go|py|rs|sql|s?css|html?|sh|zsh|bash|xml|proto|graphql|vue|svelte|java|kt|swift|c|cpp|h|hpp|env)$/i;
@@ -451,6 +447,7 @@ export function TaskSnapshotCard({
                     {headCommit ? (
                       onOpenCommit ? (
                         <Pressable
+                          testID="snapshot-commit-pill"
                           accessibilityRole="button"
                           accessibilityLabel={t("peek.commitOpenDiff", { sha: headCommit.slice(0, 7) })}
                           onPress={() => onOpenCommit(headCommit)}
@@ -680,6 +677,7 @@ export function TaskSnapshotCard({
               return (
                 <Pressable
                   key={`${idx}-${ref}`}
+                  testID={`snapshot-ref-${idx}`}
                   accessibilityRole="button"
                   accessibilityLabel={row.local ? t("peek.openFileRef", { path: displayRef }) : displayRef}
                   onPress={() => onOpenRef(ref)}

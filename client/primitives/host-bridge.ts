@@ -1,8 +1,11 @@
-type WorkspaceLayoutLike = {
+import * as paseoClient from "@getpaseo/plugin/client";
+import * as paseoUi from "@getpaseo/plugin/client/ui";
+
+export type WorkspaceLayoutLike = {
   open?: (
-    target: { panelId: string; params?: Record<string, unknown> },
+    target: { panelId: string; params?: Readonly<Record<string, string | number | undefined>> },
     options?: { placement?: { type: "beside" | "focused" }; intent?: "reveal" | "background" },
-  ) => void;
+  ) => unknown;
   close?: (tabId: string) => void;
   get?: () => { panes?: readonly unknown[]; tabs?: readonly { id: string; panelId: string }[] } | null;
 };
@@ -298,4 +301,241 @@ export function openFilePanel(host: unknown, path: string, workspaceId?: string 
   } catch {
     return false;
   }
+}
+
+const DESIGN_REF_PATH_RE = /^(?:design:|pn:(?:key|snap):)?(?:note-[0-9a-f-]{8,}|(?:dsn|ws)-[0-9a-f]{6,})\/[^\s]+$/i;
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
+
+/** Returns true when a snapshot authorityRef looks like a repository or local filesystem path. */
+export function isLocalPathRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (!trimmed) return false;
+  if (URI_SCHEME_RE.test(trimmed) && !/^file:/i.test(trimmed) && !WINDOWS_DRIVE_RE.test(trimmed)) {
+    return false;
+  }
+  if (/^file:/i.test(trimmed)) {
+    const rest = trimmed.replace(/^file:(?:\/\/(?:localhost)?)?/i, "").trim();
+    return Boolean(rest);
+  }
+  return trimmed.includes("/") || trimmed.includes("\\") || /\.[a-z0-9]{1,8}$/i.test(trimmed);
+}
+
+function safeOpenExternalUrl(): ((url: string) => Promise<unknown> | void) | null {
+  try {
+    const fn = (paseoClient as { openExternalUrl?: (url: string) => Promise<unknown> | void }).openExternalUrl;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeCopyText(): ((value: string) => Promise<unknown> | void) | null {
+  try {
+    const fn = (paseoUi as { copyText?: (value: string) => Promise<unknown> | void }).copyText;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface AuthorityDesignCandidate {
+  key?: string | null;
+  slug?: string | null;
+  title?: string | null;
+  taskIds?: readonly string[];
+  workspaceId?: string | null;
+}
+
+export interface ResolvedDesignAuthorityRef {
+  key: string | null;
+  slug: string;
+  raw: string;
+  matched?: AuthorityDesignCandidate;
+}
+
+export interface ToastLike {
+  show?: (message: string, options?: { variant?: "info" | "success" | "warning" | "error" }) => void;
+}
+
+export interface TaskAuthorityRefHandlers {
+  designs?: readonly AuthorityDesignCandidate[];
+  onOpenDesign?: (target: ResolvedDesignAuthorityRef) => void;
+  wsLayout?: WorkspaceLayoutLike | null;
+  host?: unknown;
+  workspaceId?: string | null;
+  onPreviewFile?: (path: string) => void;
+  openExternalUrl?: (url: string) => Promise<unknown> | void;
+  copyText?: (value: string) => Promise<unknown> | void;
+  toast?: ToastLike | null;
+  copiedMessage?: string | ((value: string) => string);
+  onCopied?: (value: string) => void;
+}
+
+export type AuthorityRefOpenResult = "design" | "external" | "file-panel" | "file-preview" | "copied" | "noop";
+
+function resolveDesignAuthorityRef(
+  trimmed: string,
+  designs: readonly AuthorityDesignCandidate[] | undefined,
+): ResolvedDesignAuthorityRef | null {
+  const candidates = designs ?? [];
+  const explicitDesign = /^design:/i.test(trimmed) || /^pn:(?:key|snap):/i.test(trimmed) || DESIGN_REF_PATH_RE.test(trimmed);
+  if (explicitDesign) {
+    const rawTarget = trimmed.replace(/^design:/i, "").replace(/^pn:(?:key|snap):/i, "").trim();
+    if (!rawTarget) return null;
+    const slashIdx = rawTarget.indexOf("/");
+    const key = slashIdx >= 0 ? rawTarget.slice(0, slashIdx).trim() || null : null;
+    const slug = (slashIdx >= 0 ? rawTarget.slice(slashIdx + 1) : rawTarget).replace(/\/+$/, "").trim();
+    if (!slug) return null;
+    const matched = candidates.find(entry => {
+      if (key && entry.key === key && entry.slug === slug) return true;
+      if (!key && entry.slug === slug) return true;
+      return Boolean(entry.key && entry.slug && `${entry.key}/${entry.slug}` === rawTarget);
+    }) ?? candidates.find(entry => entry.slug === slug);
+    return {
+      key: matched?.key ?? key,
+      slug: matched?.slug ?? slug,
+      raw: trimmed,
+      ...(matched ? { matched } : {}),
+    };
+  }
+  if (candidates.length > 0) {
+    const matched = candidates.find(entry =>
+      (entry.key && entry.slug && `${entry.key}/${entry.slug}` === trimmed)
+      || (entry.slug && entry.slug === trimmed),
+    );
+    if (matched && matched.slug) {
+      return {
+        key: matched.key ?? null,
+        slug: matched.slug,
+        raw: trimmed,
+        matched,
+      };
+    }
+  }
+  return null;
+}
+
+function normalizeLocalFileRef(trimmed: string): string | null {
+  if (/^file:\/\//i.test(trimmed)) {
+    const raw = trimmed.replace(/^file:\/\/(?:localhost)?/i, "");
+    try {
+      const decoded = decodeURIComponent(raw);
+      return decoded.trim() || null;
+    } catch {
+      return raw.trim() || null;
+    }
+  }
+  if (/^file:/i.test(trimmed)) {
+    const stripped = trimmed.slice("file:".length).trim();
+    return stripped || null;
+  }
+  return isLocalPathRef(trimmed) ? trimmed : null;
+}
+
+function fallbackCopy(
+  value: string,
+  opts: {
+    copyText?: (value: string) => Promise<unknown> | void;
+    toast?: ToastLike | null;
+    copiedMessage?: string | ((value: string) => string);
+    onCopied?: (value: string) => void;
+  },
+): "copied" | "noop" {
+  const copyFn = opts.copyText ?? safeCopyText();
+  if (typeof copyFn !== "function") return "noop";
+  void Promise.resolve(copyFn(value)).then(() => {
+    opts.onCopied?.(value);
+    const msg = typeof opts.copiedMessage === "function"
+      ? opts.copiedMessage(value)
+      : (opts.copiedMessage ?? value);
+    opts.toast?.show?.(msg, { variant: "info" });
+  }, () => undefined);
+  return "copied";
+}
+
+/**
+ * Unified router for clicking a task snapshot's `authorityRefs` entry:
+ * 1. Design ref (`design:<key>/<slug>`, `design:<slug>`, or matching `designs` entry) -> opens design canvas directly.
+ * 2. `https://` / `http://` external link -> opens via `openExternalUrl` (or guarded `window.open`).
+ * 3. Local file path -> opens Paseo `paseo/file` panel when `wsLayout` is present, else triggers built-in read-only `onPreviewFile`.
+ * 4. Fallback -> copies text to clipboard and notifies via Toast.
+ */
+export function openTaskAuthorityRef(ref: string, handlers: TaskAuthorityRefHandlers = {}): AuthorityRefOpenResult {
+  const trimmed = ref.trim();
+  if (!trimmed) return "noop";
+
+  const designRef = resolveDesignAuthorityRef(trimmed, handlers.designs);
+  if (designRef && typeof handlers.onOpenDesign === "function") {
+    handlers.onOpenDesign(designRef);
+    return "design";
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    const openExternal = handlers.openExternalUrl ?? safeOpenExternalUrl();
+    if (typeof openExternal === "function") {
+      void Promise.resolve(openExternal(trimmed)).catch(() => undefined);
+      return "external";
+    }
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      try {
+        window.open(trimmed, "_blank", "noopener,noreferrer");
+        return "external";
+      } catch {
+        // Fall through to clipboard copy fallback.
+      }
+    }
+    return fallbackCopy(trimmed, handlers);
+  }
+
+  const localPath = normalizeLocalFileRef(trimmed);
+  if (localPath) {
+    const layoutHost = handlers.wsLayout ? { wsLayout: handlers.wsLayout } : handlers.host;
+    if (layoutHost && openFilePanel(layoutHost, localPath, handlers.workspaceId)) {
+      return "file-panel";
+    }
+    if (typeof handlers.onPreviewFile === "function") {
+      handlers.onPreviewFile(localPath);
+      return "file-preview";
+    }
+  }
+
+  return fallbackCopy(trimmed, handlers);
+}
+
+export interface TaskCommitDiffHandlers {
+  wsLayout?: WorkspaceLayoutLike | null;
+  host?: unknown;
+  workspaceId?: string | null;
+  copyText?: (value: string) => Promise<unknown> | void;
+  toast?: ToastLike | null;
+  copiedMessage?: string | ((shortSha: string, fullSha: string) => string);
+  onCopied?: (shortSha: string, fullSha: string) => void;
+}
+
+export type CommitDiffOpenResult = "commit-panel" | "copied" | "noop";
+
+/**
+ * Unified router for clicking a task snapshot's commit hash:
+ * opens Paseo's `paseo/commit-diff` panel when `wsLayout` is available,
+ * otherwise copies the short 7-char SHA and notifies via Toast.
+ */
+export function openTaskCommitDiff(sha: string, handlers: TaskCommitDiffHandlers = {}): CommitDiffOpenResult {
+  const trimmed = sha.trim();
+  if (!trimmed) return "noop";
+  const layoutHost = handlers.wsLayout ? { wsLayout: handlers.wsLayout } : handlers.host;
+  if (layoutHost && openCommitDiffPanel(layoutHost, trimmed, handlers.workspaceId)) {
+    return "commit-panel";
+  }
+  const shortSha = trimmed.slice(0, 7);
+  const copyFn = handlers.copyText ?? safeCopyText();
+  if (typeof copyFn !== "function") return "noop";
+  void Promise.resolve(copyFn(shortSha)).then(() => {
+    handlers.onCopied?.(shortSha, trimmed);
+    const msg = typeof handlers.copiedMessage === "function"
+      ? handlers.copiedMessage(shortSha, trimmed)
+      : (handlers.copiedMessage ?? shortSha);
+    handlers.toast?.show?.(msg, { variant: "info" });
+  }, () => undefined);
+  return "copied";
 }

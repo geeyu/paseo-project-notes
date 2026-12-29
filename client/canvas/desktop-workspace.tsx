@@ -3,11 +3,11 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import type { View } from "react-native";
 import type { Anchor, Comment, CommentStatus, DesignWorkflowFile } from "../../shared/canvas/design";
 import { commentsPrompt } from "../../shared/canvas/prompts";
 import {
-  addComment, deleteComment, exportDesign, getReport,
+  addComment, deleteComment, exportDesign,
   markCommentsSent, runDesignGate, saveTweaks, updateComment,
   type DesignView, type RunDesignGateOutput,
 } from "../../shared/canvas/rpc";
@@ -17,21 +17,20 @@ import {
   isStarterPlaceholderDesign, needsDevSyncOf, openDecisionsOf,
 } from "../../shared/canvas/view";
 import type { DesignLibraryEntryView } from "../../shared/report";
-import { toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
-import { DesktopCommandPalette, type CommandPaletteItem } from "./desktop-command-palette";
-import { DesktopCompare } from "./desktop-compare";
-import { DesktopDemo } from "./desktop-demo";
-import { DesktopDrawer, type DesktopCommentFilter, type DesktopDrawerTab } from "./desktop-drawer";
-import { DesktopOverview } from "./desktop-overview";
-import { DesktopPresent } from "./desktop-present";
-import { DesktopReport, FONT } from "./desktop-report";
-import { DesktopSidebar } from "./desktop-sidebar";
-import { DesktopConfirmCard, DesktopTopbar, type DesktopMoreItem } from "./desktop-topbar";
-import { canPickFiles, downloadZipBase64 } from "./files";
+import type { DesktopCommentFilter, DesktopDrawerTab } from "./desktop-drawer";
+import {
+  DesktopWorkspacePanes,
+  buildDesktopCommandItems,
+  resolveDesktopChromeMeta,
+  useWorkspaceKeyboardLayers,
+  type DesktopConfirmKind,
+  type DesktopWorkspaceMode,
+} from "./desktop-workspace-panes";
+import { downloadZipBase64 } from "./files";
 import { describeError, type CallRpc } from "./types";
 import {
-  approveAndHandoffDesign, copyLinkToClipboard, discardRevisionRpc, formatShortTime,
+  approveAndHandoffDesign, copyLinkToClipboard, discardRevisionRpc,
   formatWorkflowStatusLabel, publishDesignRpc, reopenDesignDecision, resolveDecisionRpc,
   sendStarterDraftRequest, startDesignImplementation, startRevisionRpc, syncDesignToDev,
   undoDesignReconcile, type WorkflowTranslate,
@@ -43,17 +42,7 @@ import {
   useDesignSession,
 } from "./use-design-session";
 
-const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as object) : {};
-
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
-type Mode =
-  | { kind: "overview" }
-  | { kind: "present" }
-  | { kind: "board" }
-  | { kind: "demo" }
-  | { kind: "compare"; baselineVersion: string; returnTo: "overview" | "present" | "board" }
-  | { kind: "report"; id: string };
-type ConfirmKind = "approve" | "sync" | "discard";
 
 export interface DesktopWorkspaceProps {
   theme: PluginTheme;
@@ -102,7 +91,6 @@ export function DesktopWorkspace({
   onCanvasActiveChange, canvasHandleRef,
 }: DesktopWorkspaceProps) {
   const resolvedHostId = resolveCanvasHostId(hostId);
-  const colors = theme.colors;
   const paseo = usePaseo();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -110,11 +98,8 @@ export function DesktopWorkspace({
     (key, values) => translate(key, values ? Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)])) : undefined),
     [translate],
   );
-  const muted = colors.foregroundMuted;
-  const accentText = toneColor(theme, "accent", "text");
-  const danger = colors.statusDanger ?? accentText;
 
-  const [mode, setMode] = useState<Mode>({ kind: "overview" });
+  const [mode, setMode] = useState<DesktopWorkspaceMode>({ kind: "overview" });
   const [selectedArtboard, setSelectedArtboard] = useState<string | null>(null);
   const [boardFocusSeq, setBoardFocusSeq] = useState(0);
   const [presentFocusSeq, setPresentFocusSeq] = useState(0);
@@ -123,7 +108,7 @@ export function DesktopWorkspace({
   const [leftOpen, setLeftOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DesktopDrawerTab>("comments");
-  const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
+  const [confirm, setConfirm] = useState<DesktopConfirmKind | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [commentFilter, setCommentFilter] = useState<DesktopCommentFilter>("pending");
   const [roundExpanded, setRoundExpanded] = useState<Record<string, boolean>>({});
@@ -141,100 +126,23 @@ export function DesktopWorkspace({
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
   const focusedSelectionRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    setCommandPaletteOpen(false);
-    setGateResult(null);
-  }, [workspaceId, entry.slug]);
+  useEffect(() => { setCommandPaletteOpen(false); setGateResult(null); }, [workspaceId, entry.slug]);
 
-  // Strict Escape layering (capture tier): headerMenu -> commandPalette -> confirmCard.
-  useEffect(() => {
-    if (!baselineMenuOpen && !moreOpen && !commandPaletteOpen && !confirm) return;
-    const target =
-      typeof document !== "undefined" && typeof document.addEventListener === "function"
-        ? document
-        : typeof window !== "undefined" && typeof window.addEventListener === "function"
-          ? window
-          : null;
-    if (!target) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation?.();
-      if (baselineMenuOpen || moreOpen) {
-        setBaselineMenuOpen(false);
-        setMoreOpen(false);
-      } else if (commandPaletteOpen) {
-        setCommandPaletteOpen(false);
-      } else if (confirm) {
-        setConfirm(null);
-        setActionError(null);
-      }
-    };
-    target.addEventListener("keydown", onKeyDown as EventListener, true);
-    return () => target.removeEventListener("keydown", onKeyDown as EventListener, true);
-  }, [baselineMenuOpen, moreOpen, commandPaletteOpen, confirm]);
+  const closeMenus = useCallback(() => { setBaselineMenuOpen(false); setMoreOpen(false); }, []);
+  const cancelConfirm = useCallback(() => { setConfirm(null); setActionError(null); }, []);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
-  // Strict Escape layering (bubble tier): lightbox -> stageEscape (presentPopover / annotate) -> compare -> drawer, plus Cmd/Ctrl+K trigger.
-  useEffect(() => {
-    const target =
-      typeof document !== "undefined" && typeof document.addEventListener === "function"
-        ? document
-        : typeof window !== "undefined" && typeof window.addEventListener === "function"
-          ? window
-          : null;
-    if (!target) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        event.stopPropagation();
-        setBaselineMenuOpen(false);
-        setMoreOpen(false);
-        setCommandPaletteOpen((v) => !v);
-        return;
-      }
-      if (event.key !== "Escape") return;
-      if (lightboxCloseRef.current) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        lightboxCloseRef.current();
-        return;
-      }
-      if (stageEscapeRef.current?.()) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        return;
-      }
-      if (mode.kind === "compare") {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        setMode({ kind: mode.returnTo });
-        return;
-      }
-      if (drawerOpen) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        setDrawerOpen(false);
-      }
-    };
-    target.addEventListener("keydown", onKeyDown as EventListener, false);
-    return () => target.removeEventListener("keydown", onKeyDown as EventListener, false);
-  }, [drawerOpen, mode]);
+  useWorkspaceKeyboardLayers({
+    baselineMenuOpen, moreOpen, commandPaletteOpen, confirm, drawerOpen, mode,
+    lightboxCloseRef, stageEscapeRef, onCloseMenus: closeMenus,
+    onSetCommandPaletteOpen: setCommandPaletteOpen, onCancelConfirm: cancelConfirm,
+    onSetMode: setMode, onCloseDrawer: closeDrawer,
+  });
 
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const session = useDesignSession({
-    hostId: resolvedHostId,
-    workspaceId,
-    slug: entry.slug,
-    callRpc,
-    enabled: Boolean(entry.slug),
-    version: baselineVersion,
-    poll: !isReadOnly,
+    hostId: resolvedHostId, workspaceId, slug: entry.slug, callRpc,
+    enabled: Boolean(entry.slug), version: baselineVersion, poll: !isReadOnly,
   });
 
   const view = session.view;
@@ -320,13 +228,8 @@ export function DesktopWorkspace({
     if (selectedArtboard && !view.artboards.some(a => a.id === selectedArtboard)) setSelectedArtboard(null);
   }, [view, mode, selectedArtboard]);
 
-  const refreshCaches = useCallback(() => {
-    void session.invalidate({ includeLibrary: true, includeReports: true });
-  }, [session.invalidate]);
-
-  const updateCachedWorkflow = useCallback((slug: string, workflowNext: DesignWorkflowFile) => {
-    session.updateWorkflow(workflowNext, slug);
-  }, [session.updateWorkflow]);
+  const refreshCaches = useCallback(() => { void session.invalidate({ includeLibrary: true, includeReports: true }); }, [session.invalidate]);
+  const updateCachedWorkflow = useCallback((slug: string, workflowNext: DesignWorkflowFile) => { session.updateWorkflow(workflowNext, slug); }, [session.updateWorkflow]);
 
   const runAction = useCallback(async (key: string, work: () => Promise<void>) => {
     if (actionBusy) return;
@@ -386,8 +289,7 @@ export function DesktopWorkspace({
       session.setLiveData(prev => prev && prev.slug === entry.slug
         ? { ...prev, workflow: result.workflow, devAgents: prev.devAgents.map(a => a.agentId === result.syncedAgentId ? { ...a, syncedVersion: activeBaseline } : a) }
         : prev, entry.slug);
-      setConfirm(null);
-      setNotice(t("syncedToast"));
+      setConfirm(null); setNotice(t("syncedToast"));
       if (onClose) onClose();
     });
   }, [activeBaseline, agentId, callRpc, entry.slug, onClose, runAction, session.setLiveData, t, workspaceId]);
@@ -405,8 +307,7 @@ export function DesktopWorkspace({
     if (!entry.slug) return;
     await runAction("discard", async () => {
       updateCachedWorkflow(entry.slug, await discardRevisionRpc(callRpc, { workspaceId, slug: entry.slug }));
-      setConfirm(null);
-      setNotice(t("discardedToast"));
+      setConfirm(null); setNotice(t("discardedToast"));
     });
   }, [callRpc, entry.slug, runAction, t, updateCachedWorkflow, workspaceId]);
 
@@ -420,8 +321,7 @@ export function DesktopWorkspace({
       const result = await publishDesignRpc(callRpc, { workspaceId, slug: entry.slug, title: manifest.title });
       void invalidateDesignReportsForHost(queryClient, resolvedHostId);
       const copied = await copyLinkToClipboard(result.url);
-      setPublishedUrl(result.url);
-      setPublishedDemoUrl(result.demoUrl ?? null);
+      setPublishedUrl(result.url); setPublishedDemoUrl(result.demoUrl ?? null);
       setNotice(copied ? t("publishedCopied", { url: result.url }) : t("published", { url: result.url }));
       toast?.show(copied ? t("publishedCopiedToast") : t("published", { url: result.url }), { variant: "success" });
     });
@@ -434,8 +334,7 @@ export function DesktopWorkspace({
       void invalidateDesignReportsForHost(queryClient, resolvedHostId);
       const demoLink = result.demoUrl ?? result.url;
       const copied = await copyLinkToClipboard(demoLink);
-      setPublishedUrl(result.url);
-      setPublishedDemoUrl(demoLink);
+      setPublishedUrl(result.url); setPublishedDemoUrl(demoLink);
       setNotice(copied ? t("demoLinkCopied", { url: demoLink }) : t("published", { url: demoLink }));
       toast?.show(copied ? t("demoLinkCopiedToast") : t("published", { url: demoLink }), { variant: "success" });
     });
@@ -443,8 +342,7 @@ export function DesktopWorkspace({
 
   const runGateAction = useCallback(async (attachReport = false) => {
     if (!entry.slug || !manifest) return;
-    setDrawerTab("gate");
-    setDrawerOpen(true);
+    setDrawerTab("gate"); setDrawerOpen(true);
     await runAction(attachReport ? "gate-attach" : "gate", async () => {
       const result = await callRpc(runDesignGate, { workspaceId, slug: entry.slug, includeExternalUiGate: true, attachReport }) as RunDesignGateOutput;
       setGateResult(result);
@@ -513,10 +411,7 @@ export function DesktopWorkspace({
         try {
           const result = await callRpc(saveTweaks, { workspaceId, slug: entry.slug, values: nextValues });
           session.setLiveData(prev => prev ? { ...prev, tweakValues: result.values } : prev, entry.slug);
-        } catch (failure) {
-          setActionError(t("actionFailed", { error: describeError(failure) }));
-          break;
-        }
+        } catch (failure) { setActionError(t("actionFailed", { error: describeError(failure) })); break; }
       }
       refreshCaches();
     } finally { tweakInFlight.current = false; }
@@ -532,8 +427,7 @@ export function DesktopWorkspace({
     const checked = checkValue(tweak, raw);
     if (checked === null) return;
     const next = prune(tweaks, { ...tweakDraft, [tweak.id]: checked });
-    setTweakDraft(next);
-    saveTweakValues(next);
+    setTweakDraft(next); saveTweakValues(next);
   }, [saveTweakValues, tweakDraft, tweaks]);
 
   const sendPendingComments = useCallback(async () => {
@@ -555,9 +449,8 @@ export function DesktopWorkspace({
     try {
       await sendStarterDraftRequest({ paseo, agentId: entry.agentId, title: manifest.title, slug: entry.slug });
       setNotice(t("starterDraftSent"));
-    } catch (failure) {
-      setActionError(t("starterDraftFailed", { error: describeError(failure) }));
-    } finally { setActionBusy(null); }
+    } catch (failure) { setActionError(t("starterDraftFailed", { error: describeError(failure) })); }
+    finally { setActionBusy(null); }
   }, [actionBusy, entry.agentId, entry.slug, manifest, paseo, t]);
 
   const openDevPage = () => {
@@ -569,38 +462,15 @@ export function DesktopWorkspace({
   const showCanvas = mode.kind === "board" && !baselineVersion;
   const selectedReport = mode.kind === "report" ? view?.reports.find(r => r.id === mode.id) ?? null : null;
 
-  useEffect(() => {
-    onCanvasActiveChange?.(showCanvas);
-    return () => { onCanvasActiveChange?.(false); };
-  }, [showCanvas, onCanvasActiveChange]);
+  useEffect(() => { onCanvasActiveChange?.(showCanvas); return () => { onCanvasActiveChange?.(false); }; }, [showCanvas, onCanvasActiveChange]);
+  useEffect(() => { if (showCanvas && view && canvasStatus?.state === "ready") canvasHandleRef?.current?.syncDesign?.(view); }, [showCanvas, view, canvasStatus?.state, canvasHandleRef]);
 
-  useEffect(() => {
-    if (!showCanvas || !view || canvasStatus?.state !== "ready") return;
-    canvasHandleRef?.current?.syncDesign?.(view);
-  }, [showCanvas, view, canvasStatus?.state, canvasHandleRef]);
-
-  const openBoard = (artboardId: string | null = null) => {
-    setBaselineVersion(null); setSelectedArtboard(artboardId);
-    if (artboardId) setBoardFocusSeq(seq => seq + 1);
-    setMode({ kind: "board" });
-  };
-  const openPresent = (artboardId: string | null = null) => {
-    setBaselineVersion(null);
-    setSelectedArtboard(artboardId ?? selectedArtboard ?? displayedView?.artboards[0]?.id ?? null);
-    if (artboardId) setPresentFocusSeq(seq => seq + 1);
-    setMode({ kind: "present" });
-  };
-  const openDemo = (artboardId: string | null = null) => {
-    setBaselineVersion(null); setDrawerOpen(false);
-    if (artboardId) setSelectedArtboard(artboardId);
-    setMode({ kind: "demo" });
-  };
+  const openBoard = (artboardId: string | null = null) => { setBaselineVersion(null); setSelectedArtboard(artboardId); if (artboardId) setBoardFocusSeq(seq => seq + 1); setMode({ kind: "board" }); };
+  const openPresent = (artboardId: string | null = null) => { setBaselineVersion(null); setSelectedArtboard(artboardId ?? selectedArtboard ?? displayedView?.artboards[0]?.id ?? null); if (artboardId) setPresentFocusSeq(seq => seq + 1); setMode({ kind: "present" }); };
+  const openDemo = (artboardId: string | null = null) => { setBaselineVersion(null); setDrawerOpen(false); if (artboardId) setSelectedArtboard(artboardId); setMode({ kind: "demo" }); };
   const openCompare = (version: string) => {
-    const returnTo: "overview" | "present" | "board" =
-      mode.kind === "compare" ? mode.returnTo : mode.kind === "present" || mode.kind === "board" ? mode.kind : "overview";
-    setBaselineVersion(null);
-    setBaselineMenuOpen(false);
-    setMoreOpen(false);
+    const returnTo: "overview" | "present" | "board" = mode.kind === "compare" ? mode.returnTo : mode.kind === "present" || mode.kind === "board" ? mode.kind : "overview";
+    setBaselineVersion(null); setBaselineMenuOpen(false); setMoreOpen(false);
     setMode({ kind: "compare", baselineVersion: version, returnTo });
   };
   const selectCatalogArtboard = (artboardId: string) => {
@@ -609,38 +479,6 @@ export function DesktopWorkspace({
   };
   const openOverview = () => { setBaselineVersion(null); setMode({ kind: "overview" }); };
   const openReport = (reportId: string) => { setBaselineVersion(null); setMode({ kind: "report", id: reportId }); };
-
-  const primary = (() => {
-    if (isReadOnly || !manifest) return { key: "share", label: t("actionShare"), disabled: actionBusy !== null, onPress: () => void publishAction() };
-    if (workflow?.state === "drafting" && starter) return { key: "ask-agent-draft", label: t("actionAskAgentDraft"), disabled: actionBusy !== null, onPress: () => void askAgentDraft() };
-    if (workflow?.state === "drafting" || workflow?.state === "in_review") return { key: "confirm-design", label: t("actionConfirmDesign"), disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } };
-    if (workflow?.state === "revising") return { key: "confirm-revision", label: t("actionConfirmRevision"), disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } };
-    if (workflow?.state === "delivered") return { key: "share", label: t("actionShare"), disabled: actionBusy !== null, onPress: () => void publishAction() };
-    if ((view?.devAgents.length ?? 0) === 0) return { key: "start-implementation", label: t("actionStartImplementation"), disabled: actionBusy !== null, onPress: () => void startImplementationAction() };
-    if (needsSync) return { key: "sync-dev", label: t("actionSyncToDev"), disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("sync"); } };
-    return { key: "open-dev", label: t("actionOpenDevPage"), disabled: false, onPress: openDevPage };
-  })();
-
-  const statusLabel = formatWorkflowStatusLabel(workflow, isReadOnly, t);
-  const baselineLabel = (() => {
-    if (baselineVersion) {
-      return isRevisionSnapshotId(baselineVersion)
-        ? t("desktopViewingRevision", { round: activeRevisionRound?.round ?? 1 })
-        : t("desktopViewingBaseline", { version: baselineVersion });
-    }
-    if (!workflow) return "";
-    if (workflow.state === "approved" || workflow.state === "implementing" || workflow.state === "delivered") return t("desktopCurrentBaseline", { version: workflow.activeBaseline ?? workflow.workingVersion });
-    if (workflow.state === "revising") return t("desktopWorkingRevision", { version: workflow.workingVersion });
-    if (workflow.state === "in_review") return t("desktopWorkingReview", { version: workflow.workingVersion });
-    return t("desktopWorkingDraft", { version: workflow.workingVersion });
-  })();
-  const confirmTitle = confirm === "sync" ? t("syncTitle", { version: activeBaseline ?? workingVersion })
-    : confirm === "discard" ? t("discardTitle")
-      : workflow?.state === "revising" ? t("confirmRevisionTitle", { version: workingVersion }) : t("confirmDesignTitle", { version: workingVersion });
-
-  const statusTone = isReadOnly ? "neutral" : workflow?.state === "in_review" ? "warning" : workflow?.state === "approved" || workflow?.state === "delivered" ? "success" : "accent";
-  const totalArtboards = displayedView?.artboards.length ?? 0;
-  const reports = view?.reports ?? [];
 
   const exportZipAction = async () => {
     if (!manifest || actionBusy) return;
@@ -652,393 +490,99 @@ export function DesktopWorkspace({
     finally { setActionBusy(null); }
   };
 
-  const moreItems: DesktopMoreItem[] = [
-    { key: "refresh", label: t("menuRefresh"), icon: "RefreshCw", danger: false, disabled: actionBusy !== null, onPress: () => { refreshCaches(); void session.refetch(); } },
-    ...(!isReadOnly && workflow?.state === "drafting" && starter
-      ? [{ key: "confirm-design", label: t("actionConfirmDesign"), icon: "CheckCircle2" as const, danger: false, disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } }] : []),
-    ...(manifest && canPickFiles ? [{ key: "export-zip", label: t("deliverExportZip"), icon: "Download" as const, danger: false, disabled: actionBusy !== null, onPress: () => void exportZipAction() }] : []),
-    ...(onRenameDesign ? [{ key: "rename", label: t("renameDesign"), icon: "Pencil" as const, danger: false, disabled: false, onPress: onRenameDesign }] : []),
-    ...(!isReadOnly && (workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")
-      ? [{ key: "start-revision", label: t("desktopStartRevision"), icon: "GitBranch" as const, danger: false, disabled: actionBusy !== null, onPress: () => void startRevisionAction() }] : []),
-    ...(!isReadOnly && workflow?.state === "revising"
-      ? [{ key: "discard-revision", label: t("menuDiscardRevision"), icon: "RotateCcw" as const, danger: true, disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("discard"); } }] : []),
-  ];
+  const statusLabel = formatWorkflowStatusLabel(workflow, isReadOnly, t);
+  const totalArtboards = displayedView?.artboards.length ?? 0;
+  const reports = view?.reports ?? [];
+  const { primary, baselineLabel, confirmTitle, statusTone, moreItems } = resolveDesktopChromeMeta({
+    t, isReadOnly, manifest, workflow, starter, view, needsSync, baselineVersion,
+    activeRevisionRound, confirm, activeBaseline, workingVersion, actionBusy, onRenameDesign,
+    onPublish: () => void publishAction(), onAskAgentDraft: () => void askAgentDraft(),
+    onOpenConfirm: kind => { setActionError(null); setConfirm(kind); },
+    onStartImplementation: () => void startImplementationAction(), onOpenDevPage: openDevPage,
+    onRefresh: () => { refreshCaches(); void session.refetch(); },
+    onExportZip: () => void exportZipAction(), onStartRevision: () => void startRevisionAction(),
+  });
 
-  const availableBaselines = useMemo(
-    () => [...(workflow?.baselines ?? [])].reverse().map((b) => b.version),
-    [workflow?.baselines],
+  const availableBaselines = useMemo(() => [...(workflow?.baselines ?? [])].reverse().map(b => b.version), [workflow?.baselines]);
+  const registerLightboxClose = useCallback((closer: (() => void) | null) => { lightboxCloseRef.current = closer; }, []);
+  const registerStageEscape = useCallback((handler: (() => boolean) | null) => { stageEscapeRef.current = handler; }, []);
+
+  const commandItems = useMemo(
+    () => buildDesktopCommandItems({
+      t, view, displayedView, workflow, manifest, totalArtboards, selectedArtboard,
+      availableBaselines, openByArtboard, reports, primary, fullscreen, onToggleFullscreen,
+      openOverview, openPresent, openBoard, openDemo, openCompare, selectCatalogArtboard, openReport,
+      openDecisionsDrawer: () => { setDrawerTab("decisions"); setDrawerOpen(true); },
+      locateCommentInDrawer: (commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); setDrawerTab("comments"); setDrawerOpen(true); },
+      runGate: () => void runGateAction(false), toggleDrawer: () => setDrawerOpen(v => !v), publish: () => void publishAction(),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [availableBaselines, displayedView, fullscreen, manifest, onToggleFullscreen, openByArtboard, primary.disabled, primary.key, primary.label, reports, selectedArtboard, t, totalArtboards, view?.artboards, view?.comments, view?.stages, workflow],
   );
 
-  const registerLightboxClose = useCallback((closer: (() => void) | null) => {
-    lightboxCloseRef.current = closer;
-  }, []);
-
-  const registerStageEscape = useCallback((handler: (() => boolean) | null) => {
-    stageEscapeRef.current = handler;
-  }, []);
-
-  const commandItems: CommandPaletteItem[] = useMemo(() => {
-    const list: CommandPaletteItem[] = [
-      { id: "mode-overview", group: "mode", title: t("modeOverviewShort"), subtitle: t("catalogOverview"), icon: "FileText", onSelect: openOverview },
-      { id: "mode-present", group: "mode", title: t("modePresentShort"), subtitle: t("desktopPresentMode"), icon: "Presentation", onSelect: () => openPresent() },
-      { id: "mode-board", group: "mode", title: t("modeBoardShort"), subtitle: t("desktopAllArtboards"), icon: "LayoutGrid", onSelect: () => openBoard(null) },
-    ];
-    if (displayedView && totalArtboards > 0) {
-      list.push({ id: "mode-demo", group: "mode", title: t("desktopDemoShort"), subtitle: t("demoModeLabel"), icon: "Play", onSelect: () => openDemo(selectedArtboard) });
-    }
-    for (const ver of availableBaselines) {
-      list.push({
-        id: `compare-${ver}`,
-        group: "mode",
-        title: t("compareSelectBaseline", { version: ver }),
-        subtitle: t("compareTitle"),
-        badge: ver,
-        icon: "GitCompare",
-        onSelect: () => openCompare(ver),
-      });
-    }
-    for (const board of view?.artboards ?? []) {
-      const stage = view?.stages.find((s) => s.id === board.stageId);
-      const openCount = openByArtboard.get(board.id) ?? 0;
-      list.push({
-        id: `board-${board.id}`,
-        group: "artboard",
-        title: board.title,
-        ...(stage ? { subtitle: stage.title } : {}),
-        ...(openCount > 0 ? { badge: t("desktopCommentBadge", { count: openCount }) } : {}),
-        keywords: `${board.id} ${board.file}`,
-        icon: "Frame",
-        onSelect: () => selectCatalogArtboard(board.id),
-      });
-    }
-    for (const report of reports) {
-      list.push({
-        id: `report-${report.id}`,
-        group: "report",
-        title: report.title,
-        badge: t("directoryReport"),
-        icon: "FileCheck2",
-        onSelect: () => openReport(report.id),
-      });
-    }
-    for (const decision of workflow?.decisions ?? []) {
-      list.push({
-        id: `decision-${decision.id}`,
-        group: "decision",
-        title: decision.title,
-        subtitle: decision.context,
-        badge: decision.status === "open" ? t("overviewDecisionOpen") : t("overviewDecisionResolved"),
-        keywords: decision.id,
-        icon: "CheckSquare",
-        onSelect: () => {
-          setDrawerTab("decisions");
-          setDrawerOpen(true);
-        },
-      });
-    }
-    for (const comment of view?.comments ?? []) {
-      const boardTitle = view?.artboards.find((a) => a.id === comment.anchor.artboardId)?.title ?? comment.anchor.artboardId;
-      list.push({
-        id: `comment-${comment.id}`,
-        group: "comment",
-        title: `#${comment.number ?? "?"} ${comment.body}`,
-        subtitle: boardTitle,
-        badge: comment.status === "resolved" ? t("status_resolved") : t("status_pending"),
-        icon: "MessageSquare",
-        onSelect: () => {
-          setPendingCommentFocus(comment.id);
-          openBoard(comment.anchor.artboardId);
-          setDrawerTab("comments");
-          setDrawerOpen(true);
-        },
-      });
-    }
-    if (manifest) {
-      list.push(
-        {
-          id: "act-gate",
-          group: "action",
-          title: t("desktopGateShort"),
-          subtitle: t("gateReportTitle"),
-          icon: "ShieldCheck",
-          onSelect: () => void runGateAction(false),
-        },
-        {
-          id: "act-drawer",
-          group: "action",
-          title: t("desktopDrawerToggle"),
-          icon: "PanelRight",
-          onSelect: () => setDrawerOpen((v) => !v),
-        },
-        {
-          id: "act-share",
-          group: "action",
-          title: t("desktopShare"),
-          icon: "Share2",
-          onSelect: () => void publishAction(),
-        },
-      );
-    }
-    if (workflow && !primary.disabled) {
-      list.push({
-        id: `act-primary-${primary.key}`,
-        group: "action",
-        title: primary.label,
-        icon: "Sparkles",
-        onSelect: () => primary.onPress(),
-      });
-    }
-    if (onToggleFullscreen) {
-      list.push({
-        id: "act-fullscreen",
-        group: "action",
-        title: fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen"),
-        icon: fullscreen ? "Minimize2" : "Maximize2",
-        onSelect: onToggleFullscreen,
-      });
-    }
-    return list;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    availableBaselines,
-    displayedView,
-    fullscreen,
-    manifest,
-    onToggleFullscreen,
-    openByArtboard,
-    primary.disabled,
-    primary.key,
-    primary.label,
-    reports,
-    selectedArtboard,
-    t,
-    totalArtboards,
-    view?.artboards,
-    view?.comments,
-    view?.stages,
-    workflow,
-  ]);
-
-  const closeMenus = () => { setBaselineMenuOpen(false); setMoreOpen(false); };
-  const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
-
   return (
-    <View style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: colors.surface0 }}>
-      <DesktopTopbar
-        theme={theme} t={t} title={manifest?.title ?? entry.title ?? t("panelTitle")} statusLabel={statusLabel} statusTone={statusTone}
-        workflow={workflow} hasManifest={Boolean(manifest)} hasArtboards={Boolean(displayedView && totalArtboards > 0)} isReadOnly={isReadOnly}
-        modeKind={mode.kind} baselineVersion={baselineVersion} baselineLabel={baselineLabel} baselineMenuOpen={baselineMenuOpen}
-        snapshotRounds={snapshotRounds} drawerOpen={drawerOpen} drawerGateActive={drawerOpen && drawerTab === "gate"}
-        openCommentsCount={openComments.length} moreOpen={moreOpen} moreItems={moreItems}
-        primary={primary} actionBusy={actionBusy} actionError={actionError} notice={notice} publishedUrl={publishedUrl} publishedDemoUrl={publishedDemoUrl}
-        gateResult={gateResult} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} onClose={onClose}
-        onCloseMenus={closeMenus}
-        onToggleBaselineMenu={() => { setMoreOpen(false); setBaselineMenuOpen(v => !v); }}
-        onSelectBaseline={(version, openInPresent) => { setBaselineVersion(version); if (openInPresent) setMode({ kind: "present" }); else if (mode.kind === "compare") setMode({ kind: mode.returnTo }); setBaselineMenuOpen(false); }}
-        onCompareBaseline={version => openCompare(version)}
-        onSelectMode={next => {
-          if (next === "overview") openOverview();
-          else if (next === "present") openPresent();
-          else if (next === "board") openBoard(selectedArtboard);
-          else openDemo(selectedArtboard);
-        }}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onToggleGate={() => {
-          closeMenus();
-          if (mode.kind === "demo") setMode({ kind: "present" });
-          if (drawerOpen && drawerTab === "gate" && mode.kind !== "demo") {
-            setDrawerOpen(false);
-          } else {
-            setDrawerTab("gate");
-            setDrawerOpen(true);
-            if (!gateResult) void runGateAction(false);
-          }
-        }}
-        onToggleDrawer={() => {
-          closeMenus();
-          if (mode.kind === "demo") {
-            setMode({ kind: "present" });
-            setDrawerOpen(true);
-          } else {
-            setDrawerOpen(v => !v);
-          }
-        }}
-        onShare={() => { closeMenus(); void publishAction(); }}
-        onToggleMore={() => { setBaselineMenuOpen(false); setMoreOpen(v => !v); }}
-        onCopyUrl={(url, demo) => { void copyLinkToClipboard(url).then(ok => { if (ok) toast?.show(demo ? t("demoLinkCopiedToast") : t("publishedCopiedToast"), { variant: "success" }); }); }}
-        onOpenShareUrl={url => void openShareUrl(url)}
-        onDismissNotice={() => { setNotice(null); setPublishedUrl(null); setPublishedDemoUrl(null); setActionError(null); }}
-      />
-
-      {mode.kind === "demo" && displayedView && !baselineVersion ? (
-        <DesktopDemo
-          theme={theme} view={displayedView} t={t} initialArtboardId={selectedArtboard}
-          busy={actionBusy === "publish-demo"} onCopyDemoLink={() => void publishDemoLinkAction()} onExit={() => setMode({ kind: "present" })}
-        />
-      ) : (
-        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          <DesktopSidebar
-            theme={theme} t={t} leftOpen={leftOpen} modeKind={mode.kind} activeReportId={mode.kind === "report" ? mode.id : null}
-            baselineVersion={baselineVersion} selectedArtboard={selectedArtboard} totalArtboards={totalArtboards}
-            displayedArtboards={displayedView?.artboards ?? []} groups={groups} other={other} reports={reports} workflow={workflow}
-            openDecisionCount={openDecisionList.length} openByArtboard={openByArtboard}
-            onToggleLeft={() => setLeftOpen(v => !v)} onOpenOverview={openOverview} onOpenPresent={() => openPresent()}
-            onOpenAllBoards={() => openBoard(null)} onSelectArtboard={selectCatalogArtboard} onOpenReport={openReport}
-          />
-
-          <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" as never }}>
-            {showCanvas ? <View ref={hostRef as never} style={{ flex: 1, minHeight: 0 }} /> : null}
-            {showCanvas && canvasStatus && canvasStatus.state !== "ready" && canvasStatus.state !== "idle" ? (
-              <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 10, backgroundColor: colors.surface0 }}>
-                <Text style={{ color: canvasStatus.state === "error" ? danger : muted, fontSize: FONT.small, maxWidth: 420, textAlign: "center" }}>
-                  {canvasStatus.state === "error" ? t("error", { error: canvasStatus.error ?? "" }) : t("loading")}
-                </Text>
-                {canvasStatus.state === "error" && onRetryCanvas ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetryCanvas}
-                    style={{ flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : null}
-            {!showCanvas ? (
-              <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0 }}>
-                {baselineVersion ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-                    <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 120, color: accentText, fontSize: FONT.small, fontWeight: "600" }}>
-                      {isRevisionSnapshotId(baselineVersion) && activeRevisionRound
-                        ? t("desktopRevisionBanner", { round: activeRevisionRound.round, time: formatShortTime(activeRevisionRound.at) })
-                        : t("desktopBaselineBanner", { version: baselineVersion })}
-                    </Text>
-                    <View style={{ flexShrink: 0, flexDirection: "row", gap: 2, padding: 2, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                      <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSnapshotViewOverview")} onPress={() => setMode({ kind: "overview" })}
-                        style={{ flexShrink: 0, minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind !== "present" ? colors.surface2 : "transparent" }}>
-                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: mode.kind !== "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind !== "present" ? "600" : "400" }}>{t("desktopSnapshotViewOverview")}</Text>
-                      </Pressable>
-                      <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSnapshotViewPresent")} onPress={() => setMode({ kind: "present" })}
-                        style={{ flexShrink: 0, minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind === "present" ? colors.surface2 : "transparent" }}>
-                        <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: mode.kind === "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind === "present" ? "600" : "400" }}>{t("desktopSnapshotViewPresent")}</Text>
-                      </Pressable>
-                    </View>
-                    <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBackToWorking")} onPress={() => setBaselineVersion(null)}
-                      style={{ flexShrink: 0, minHeight: 28, justifyContent: "center", paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                      <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-                {mode.kind === "compare" && view ? (
-                  <DesktopCompare
-                    theme={theme}
-                    t={t}
-                    hostId={resolvedHostId}
-                    workspaceId={workspaceId}
-                    slug={entry.slug}
-                    baselineVersion={mode.baselineVersion}
-                    availableBaselines={availableBaselines}
-                    workingView={view}
-                    initialArtboardId={selectedArtboard}
-                    callRpc={callRpc}
-                    onChangeBaseline={(nextVer) => setMode({ kind: "compare", baselineVersion: nextVer, returnTo: mode.returnTo })}
-                    onExit={() => setMode({ kind: mode.returnTo })}
-                  />
-                ) : displayedView && mode.kind === "present" ? (
-                  <DesktopPresent
-                    theme={theme} view={displayedView} t={t} openByArtboard={baselineVersion ? new Map() : openByArtboard}
-                    readOnly={isReadOnly || baselineVersion !== null} focusArtboardId={selectedArtboard} focusSeq={presentFocusSeq}
-                    onActiveArtboardChange={setSelectedArtboard} onAnnotateArtboard={id => openBoard(id)}
-                    onAddComment={addCommentInPlace} onUpdateComment={updateCommentInPlace} onDeleteComment={deleteCommentInPlace}
-                    registerLightboxClose={registerLightboxClose}
-                    registerStageEscape={registerStageEscape}
-                    onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-                  />
-                ) : (
-                  <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
-                    <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, ...webScrollY }}>
-                      {!displayedView ? (
-                        <View style={{ padding: 24 }}>
-                          <Text style={{ color: session.isVersionError ? danger : muted, fontSize: FONT.small }}>
-                            {session.isVersionError ? t("desktopBaselineLoadFailed", { error: describeError(session.versionError) })
-                              : session.isError ? t("error", { error: describeError(session.error) })
-                                : session.isPending || session.isVersionPending ? t("loading") : t("desktopNoDesign")}
-                          </Text>
-                        </View>
-                      ) : view && mode.kind === "report" && selectedReport && !baselineVersion ? (
-                        <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards}
-                          load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id })} t={t} />
-                      ) : (
-                        <DesktopOverview
-                          theme={theme} view={displayedView} readOnly={isReadOnly || baselineVersion !== null}
-                          readOnlyReason={isReadOnly ? sendDisabledReason : null} actionBusy={actionBusy} t={t}
-                          onOpenPresent={() => openPresent()} onOpenArtboard={id => openBoard(id)}
-                          onOpenStage={stageId => {
-                            const first = groupArtboardsByStage(displayedView.stages, displayedView.artboards).groups.find(g => g.stage.id === stageId)?.artboards[0];
-                            openBoard(first?.id ?? null);
-                          }}
-                          onOpenReport={openReport} onResolveDecision={resolveDecisionAction}
-                          onReopenDecision={reopenDecisionAction} onUndoReconcile={undoReconcileAction}
-                        />
-                      )}
-                    </View>
-                  </View>
-                )}
-              </View>
-            ) : null}
-            {confirm ? (
-              <DesktopConfirmCard
-                theme={theme} t={t} confirm={confirm} confirmTitle={confirmTitle} activeBaseline={activeBaseline}
-                activeBaselineRecord={activeBaselineRecord} blockingDecisions={blockingDecisions}
-                actionBusy={actionBusy} actionError={actionError}
-                onCancel={() => { setConfirm(null); setActionError(null); }}
-                onResolveDecisions={() => { setConfirm(null); setActionError(null); openOverview(); }}
-                onConfirm={() => {
-                  if (confirm === "approve") void approveAction(blockingDecisions.length > 0);
-                  else if (confirm === "sync") void syncToDevAction();
-                  else void discardRevisionAction();
-                }}
-              />
-            ) : null}
-          </View>
-
-          {drawerOpen ? (
-            <DesktopDrawer
-              theme={theme} t={t} view={view} workflow={workflow} isReadOnly={isReadOnly} baselineVersion={baselineVersion}
-              activeBaseline={activeBaseline} selectedArtboard={selectedArtboard} drawerTabs={drawerTabs} drawerTab={drawerTab}
-              commentFilter={commentFilter} openComments={openComments} resolvedComments={resolvedComments}
-              shownComments={shownComments} pendingComments={pendingComments} openDecisionCount={openDecisionList.length}
-              tweaks={tweaks} tweakDraft={tweakDraft} changedTweaks={changedTweaks} revisionRounds={revisionRounds}
-              snapshotRounds={snapshotRounds} roundExpanded={roundExpanded} actionBusy={actionBusy}
-              canSendPending={!isReadOnly && Boolean(sendToAgent) && !sendDisabledReason}
-              gateResult={gateResult}
-              onSelectTab={setDrawerTab} onClose={() => setDrawerOpen(false)} onSelectCommentFilter={setCommentFilter}
-              onLocateComment={(commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); }}
-              onMutateComment={(id, action) => void mutateComment(id, action)}
-              onSendPendingComments={() => void sendPendingComments()}
-              onSummaryCopied={() => toast?.show(t("drawerSummaryCopied"), { variant: "success" })}
-              onRunGate={() => void runGateAction(false)}
-              onAttachGateReport={() => void runGateAction(true)}
-              onOpenGateReport={reportId => openReport(reportId)}
-              onJumpToArtboard={artboardId => openBoard(artboardId)}
-              onResolveDecision={resolveDecisionAction} onReopenDecision={reopenDecisionAction}
-              onChangeTweakDraft={(id, value) => setTweakDraft(prev => ({ ...prev, [id]: value }))}
-              onCommitTweak={commitTweak}
-              onResetTweaks={() => { setTweakDraft({}); saveTweakValues({}); }}
-              onViewBaseline={version => { setBaselineVersion(version); setMode({ kind: "overview" }); }}
-              onCompareBaseline={version => openCompare(version)}
-              onViewRevisionSnapshot={snapshotId => { setBaselineVersion(snapshotId); setMode({ kind: "present" }); }}
-              onToggleRound={(roundId, nextExpanded) => setRoundExpanded(prev => ({ ...prev, [roundId]: nextExpanded }))}
-            />
-          ) : null}
-        </View>
-      )}
-
-      {commandPaletteOpen ? (
-        <DesktopCommandPalette
-          theme={theme}
-          t={t}
-          items={commandItems}
-          onClose={() => setCommandPaletteOpen(false)}
-        />
-      ) : null}
-    </View>
+    <DesktopWorkspacePanes
+      theme={theme} t={t} resolvedHostId={resolvedHostId} workspaceId={workspaceId} slug={entry.slug}
+      title={manifest?.title ?? entry.title ?? t("panelTitle")} statusLabel={statusLabel} statusTone={statusTone}
+      hasManifest={Boolean(manifest)} baselineLabel={baselineLabel} baselineMenuOpen={baselineMenuOpen}
+      moreOpen={moreOpen} moreItems={moreItems} primary={primary} notice={notice} publishedUrl={publishedUrl}
+      publishedDemoUrl={publishedDemoUrl} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} onClose={onClose}
+      callRpc={callRpc} hostRef={hostRef} mode={mode} showCanvas={showCanvas} isReadOnly={isReadOnly}
+      sendDisabledReason={sendDisabledReason} view={view} displayedView={displayedView} workflow={workflow}
+      sessionState={{ isVersionError: session.isVersionError, versionError: session.versionError, isError: session.isError, error: session.error, isPending: session.isPending, isVersionPending: session.isVersionPending }}
+      canvasStatus={canvasStatus} onRetryCanvas={onRetryCanvas} leftOpen={leftOpen} drawerOpen={drawerOpen}
+      drawerTabs={drawerTabs} drawerTab={drawerTab} baselineVersion={baselineVersion} activeBaseline={activeBaseline}
+      activeBaselineRecord={activeBaselineRecord} availableBaselines={availableBaselines} activeRevisionRound={activeRevisionRound}
+      selectedArtboard={selectedArtboard} presentFocusSeq={presentFocusSeq} selectedReport={selectedReport}
+      totalArtboards={totalArtboards} groups={groups} other={other} reports={reports}
+      openDecisionCount={openDecisionList.length} blockingDecisions={blockingDecisions} openByArtboard={openByArtboard}
+      commentFilter={commentFilter} openComments={openComments} resolvedComments={resolvedComments}
+      shownComments={shownComments} pendingComments={pendingComments} tweaks={tweaks} tweakDraft={tweakDraft}
+      changedTweaks={changedTweaks} revisionRounds={revisionRounds} snapshotRounds={snapshotRounds}
+      roundExpanded={roundExpanded} confirm={confirm} confirmTitle={confirmTitle} actionBusy={actionBusy}
+      actionError={actionError} canSendPending={!isReadOnly && Boolean(sendToAgent) && !sendDisabledReason}
+      gateResult={gateResult} commandPaletteOpen={commandPaletteOpen} commandItems={commandItems}
+      onCloseMenus={closeMenus}
+      onToggleBaselineMenu={() => { setMoreOpen(false); setBaselineMenuOpen(v => !v); }}
+      onToggleMore={() => { setBaselineMenuOpen(false); setMoreOpen(v => !v); }}
+      onToggleGate={() => {
+        closeMenus();
+        if (mode.kind === "demo") setMode({ kind: "present" });
+        if (drawerOpen && drawerTab === "gate" && mode.kind !== "demo") setDrawerOpen(false);
+        else { setDrawerTab("gate"); setDrawerOpen(true); if (!gateResult) void runGateAction(false); }
+      }}
+      onToggleDrawer={() => {
+        closeMenus();
+        if (mode.kind === "demo") { setMode({ kind: "present" }); setDrawerOpen(true); }
+        else setDrawerOpen(v => !v);
+      }}
+      onShare={() => { closeMenus(); void publishAction(); }}
+      onCopyUrl={(url, demo) => { void copyLinkToClipboard(url).then(ok => { if (ok) toast?.show(demo ? t("demoLinkCopiedToast") : t("publishedCopiedToast"), { variant: "success" }); }); }}
+      onOpenShareUrl={url => void openShareUrl(url)}
+      onDismissNotice={() => { setNotice(null); setPublishedUrl(null); setPublishedDemoUrl(null); setActionError(null); }}
+      onToggleLeft={() => setLeftOpen(v => !v)} onSetMode={setMode} onSetBaselineVersion={setBaselineVersion}
+      onSetSelectedArtboard={setSelectedArtboard} onOpenOverview={openOverview} onOpenPresent={openPresent}
+      onOpenBoard={openBoard} onOpenDemo={openDemo} onSelectCatalogArtboard={selectCatalogArtboard}
+      onOpenReport={openReport} onOpenCompare={openCompare} onPublishDemoLink={() => void publishDemoLinkAction()}
+      onAddComment={addCommentInPlace} onUpdateComment={updateCommentInPlace} onDeleteComment={deleteCommentInPlace}
+      onResolveDecision={resolveDecisionAction} onReopenDecision={reopenDecisionAction} onUndoReconcile={undoReconcileAction}
+      registerLightboxClose={registerLightboxClose} registerStageEscape={registerStageEscape}
+      onOpenCommandPalette={() => setCommandPaletteOpen(true)} onCloseCommandPalette={() => setCommandPaletteOpen(false)}
+      onCancelConfirm={cancelConfirm}
+      onConfirmAction={() => {
+        if (confirm === "approve") void approveAction(blockingDecisions.length > 0);
+        else if (confirm === "sync") void syncToDevAction();
+        else void discardRevisionAction();
+      }}
+      onSelectDrawerTab={setDrawerTab} onCloseDrawer={closeDrawer} onSelectCommentFilter={setCommentFilter}
+      onLocateComment={(commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); }}
+      onMutateComment={(id, action) => void mutateComment(id, action)}
+      onSendPendingComments={() => void sendPendingComments()}
+      onSummaryCopied={() => toast?.show(t("drawerSummaryCopied"), { variant: "success" })}
+      onRunGate={attachReport => void runGateAction(attachReport)}
+      onChangeTweakDraft={(id, value) => setTweakDraft(prev => ({ ...prev, [id]: value }))}
+      onCommitTweak={commitTweak} onResetTweaks={() => { setTweakDraft({}); saveTweakValues({}); }}
+      onToggleRound={(roundId, nextExpanded) => setRoundExpanded(prev => ({ ...prev, [roundId]: nextExpanded }))}
+    />
   );
 }

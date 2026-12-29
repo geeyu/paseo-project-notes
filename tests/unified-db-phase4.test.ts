@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { WORKSPACE_META_KEYS } from "../shared/space-checklist";
 import {
+  LEGACY_UNIFIED_DB_FILENAME,
+  UNIFIED_DB_FILENAME,
   closeUnifiedDb,
   getStateDocumentMeta,
   migrateJsonDocumentIfNeeded,
@@ -12,6 +17,9 @@ import {
   withUnifiedTx,
   writeStateDocument,
 } from "../server/unified-db";
+import { BoardStore, pluginDataRoot } from "../server/store";
+import { AdminService } from "../server/admin-service";
+import { createPluginContainer } from "../server/adapters/container";
 import { LaunchStore, type Journal } from "../server/launch-store";
 import { LinkStore } from "../server/links";
 import { SpaceStore } from "../server/space-store";
@@ -48,17 +56,20 @@ afterEach(async () => {
 });
 
 describe("Phase 4.1: Unified SQLite WAL foundation & lossless JSON migration", () => {
-  it("initializes unified-state.sqlite in WAL mode with normalized tables and indexes", async () => {
+  it("initializes single unified boards.sqlite in WAL mode with normalized tables and indexes", async () => {
     const dir = await makeTemp("pn-phase4-wal-");
     const db = openUnifiedDb(dir);
 
+    expect(UNIFIED_DB_FILENAME).toBe("boards.sqlite");
     const mode = db.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
     expect(mode.journal_mode.toLowerCase()).toBe("wal");
+    const timeout = db.prepare("PRAGMA busy_timeout").get() as { timeout: number };
+    expect(timeout.timeout).toBe(5000);
 
     const tables = (
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
     ).map(row => row.name);
-    expect(tables).toEqual(expect.arrayContaining(["state_documents", "launch_records", "outbox_events"]));
+    expect(tables).toEqual(expect.arrayContaining(["state_documents", "state_document_meta", "launch_records", "outbox_events"]));
 
     // Singleton cache returns the same live handle for normalized paths and cleanly closes on closeUnifiedDb.
     expect(openUnifiedDb(path.join(dir, ".")) === db).toBe(true);
@@ -67,6 +78,282 @@ describe("Phase 4.1: Unified SQLite WAL foundation & lossless JSON migration", (
     const reopened = openUnifiedDb(dir);
     expect(reopened !== db).toBe(true);
     expect((reopened.prepare("SELECT 1 AS ok").get() as { ok: number }).ok).toBe(1);
+  });
+
+  it("shares a single SQLite WAL file between BoardStore and openUnifiedDb, isolates close(), and auto-merges legacy unified-state.sqlite into .merged.bak", async () => {
+    const dir = await makeTemp("pn-phase4-single-db-");
+    const boardStore = new BoardStore(dir);
+
+    // 1. BoardStore and openUnifiedDb target the exact same physical SQLite file (`boards.sqlite`).
+    expect(boardStore.dbPath).toBe(unifiedDbPath(dir));
+
+    // Seed BoardStore first so `boards.sqlite` exists with board tables.
+    const created = await boardStore.write({
+      projectId: "prj_single",
+      requestId: "single-db-create-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "单库合并任务", body: "验证双库归一", status: "doing", priority: "high", pinned: false },
+      },
+    });
+
+    // 2. Seed a legacy `unified-state.sqlite` in WAL mode in the same directory containing all 4 tables.
+    const legacyPath = path.join(dir, LEGACY_UNIFIED_DB_FILENAME);
+    const legacyDb = new DatabaseSync(legacyPath);
+    legacyDb.exec("PRAGMA journal_mode = WAL;");
+    legacyDb.exec(`
+      CREATE TABLE state_documents (
+        namespace TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE state_document_meta (
+        namespace TEXT PRIMARY KEY,
+        legacy_path TEXT,
+        last_stat_key TEXT,
+        migrated_at TEXT NOT NULL
+      );
+      CREATE TABLE launch_records (
+        launch_id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL,
+        workspace_id TEXT,
+        agent_id TEXT,
+        status TEXT,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE TABLE outbox_events (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        dedupe_key TEXT,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        next_attempt_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    legacyDb
+      .prepare("INSERT INTO state_documents (namespace, payload_json, version, updated_at) VALUES (?, ?, ?, ?)")
+      .run("links", JSON.stringify({ version: 1, revision: 7, edges: [{ id: "edge-legacy-1" }] }), 7, "2026-12-28T09:00:00.000Z");
+    legacyDb
+      .prepare("INSERT INTO state_document_meta (namespace, legacy_path, last_stat_key, migrated_at) VALUES (?, ?, ?, ?)")
+      .run("links", path.join(dir, "links.json"), "stat-legacy-1", "2026-12-28T09:00:00.000Z");
+    legacyDb
+      .prepare("INSERT INTO launch_records (launch_id, item_id, workspace_id, agent_id, status, updated_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("launch-legacy-merge-1", created.itemId, "wks_legacy_1", "ag_legacy_1", "started", "2026-12-28T09:00:00.000Z", JSON.stringify({ launchId: "launch-legacy-merge-1" }));
+    legacyDb
+      .prepare("INSERT INTO outbox_events (id, kind, dedupe_key, payload_json, status, attempts, last_error, next_attempt_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("evt-legacy-1", "workspace.sync_stats", "wks_legacy_1", JSON.stringify({ workspaceId: "wks_legacy_1" }), "completed", 0, null, 1700000000000, "2026-12-28T09:00:00.000Z", "2026-12-28T09:00:00.000Z");
+    legacyDb.close();
+
+    // 3. Opening unified DB auto-merges legacy `unified-state.sqlite` losslessly into `boards.sqlite` and creates `.merged.bak`.
+    const unified = openUnifiedDb(dir);
+    const tables = (
+      unified.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
+    ).map(r => r.name);
+    expect(tables).toEqual(
+      expect.arrayContaining([
+        "boards",
+        "items",
+        "item_history",
+        "receipts",
+        "state_documents",
+        "state_document_meta",
+        "launch_records",
+        "outbox_events",
+      ]),
+    );
+
+    expect(readStateDocument<{ revision: number; edges: Array<{ id: string }> }>(unified, "links")?.payload).toEqual({
+      version: 1,
+      revision: 7,
+      edges: [{ id: "edge-legacy-1" }],
+    });
+    expect(getStateDocumentMeta(unified, "links")?.lastStatKey).toBe("stat-legacy-1");
+    expect(
+      unified.prepare("SELECT launch_id, workspace_id FROM launch_records WHERE launch_id = ?").get("launch-legacy-merge-1"),
+    ).toEqual({ launch_id: "launch-legacy-merge-1", workspace_id: "wks_legacy_1" });
+    expect(
+      unified.prepare("SELECT id, kind, status FROM outbox_events WHERE id = ?").get("evt-legacy-1"),
+    ).toEqual({ id: "evt-legacy-1", kind: "workspace.sync_stats", status: "completed" });
+
+    // Legacy file renamed to `.merged.bak` and companion `-wal`/`-shm` cleaned up.
+    await expect(stat(legacyPath)).rejects.toThrow();
+    await expect(stat(`${legacyPath}.merged.bak`)).resolves.toBeTruthy();
+    await expect(stat(`${legacyPath}-wal`)).rejects.toThrow();
+    await expect(stat(`${legacyPath}-shm`)).rejects.toThrow();
+
+    // 4. Handle isolation: closing BoardStore must NOT break openUnifiedDb, and closing unified DB must NOT break BoardStore.
+    boardStore.close();
+    expect(readStateDocument(unified, "links")?.version).toBe(7);
+
+    const boardStore2 = new BoardStore(dir);
+    expect((await boardStore2.read("prj_single")).items[0]?.title).toBe("单库合并任务");
+    closeUnifiedDb(dir);
+    expect((await boardStore2.read("prj_single")).items[0]?.id).toBe(created.itemId);
+    boardStore2.close();
+  });
+
+  it("maps default pluginDataRoot() to the same boards/boards.sqlite as default BoardStore()", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const home = await makeTemp("pn-phase4-prod-layout-");
+    process.env.PASEO_HOME = home;
+    try {
+      const defaultBoards = new BoardStore();
+      const dataRoot = pluginDataRoot();
+      expect(unifiedDbPath()).toBe(defaultBoards.dbPath);
+      expect(unifiedDbPath(dataRoot)).toBe(defaultBoards.dbPath);
+
+      // Seed legacy `<pluginDataRoot>/unified-state.sqlite` and verify openUnifiedDb(dataRoot) merges it into `boards/boards.sqlite`.
+      await mkdir(dataRoot, { recursive: true });
+      const legacyProdPath = path.join(dataRoot, LEGACY_UNIFIED_DB_FILENAME);
+      const legacyDb = new DatabaseSync(legacyProdPath);
+      legacyDb.exec(
+        "CREATE TABLE state_documents (namespace TEXT PRIMARY KEY, payload_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);",
+      );
+      legacyDb
+        .prepare("INSERT INTO state_documents (namespace, payload_json, version, updated_at) VALUES (?, ?, ?, ?)")
+        .run("prod_ns", JSON.stringify({ migrated: true }), 1, "2026-12-28T10:00:00.000Z");
+      legacyDb.close();
+
+      const db = openUnifiedDb(dataRoot);
+      expect(readStateDocument<{ migrated: boolean }>(db, "prod_ns")?.payload).toEqual({ migrated: true });
+      await expect(stat(`${legacyProdPath}.merged.bak`)).resolves.toBeTruthy();
+      defaultBoards.close();
+      closeUnifiedDb(dataRoot);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("aligns AdminService({ env: { PASEO_HOME: customTmp } }) and all independent stores onto a single boards.sqlite without dual-DB split", async () => {
+    const customTmp = await makeTemp("pn-phase4-admin-env-");
+    const customEnv = { PASEO_HOME: customTmp };
+    const dataRoot = pluginDataRoot(customEnv);
+    const service = new AdminService({ env: customEnv });
+    const outbox = new TransactionalOutbox({ env: customEnv });
+    const titles = new WorkspaceTitleCache({ env: customEnv });
+
+    try {
+      const expectedDbPath = service.boards.dbPath;
+      expect(expectedDbPath).toBe(path.join(dataRoot, "boards", UNIFIED_DB_FILENAME));
+      expect(unifiedDbPath(dataRoot, customEnv)).toBe(expectedDbPath);
+      expect(unifiedDbPath(dataRoot)).toBe(expectedDbPath);
+      expect(unifiedDbPath(path.dirname(expectedDbPath))).toBe(expectedDbPath);
+
+      await service.boards.write({
+        projectId: "__inbox__",
+        requestId: "admin-single-db-task-1",
+        operation: {
+          type: "create",
+          fields: { kind: "task", title: "自定义 PASEO_HOME 任务", body: "验证单库无分裂", status: "todo", priority: "normal", pinned: false },
+        },
+      });
+      await service.taxonomy.write(0, current => applyTaxonomyOperation(current, { type: "pool.create", name: "隔离环境池" }));
+      await service.links.setSpaceProject("wks_custom_env", "pool:custom");
+      await service.spaces.update(file => {
+        file.entries["pool:custom"] = {
+          key: "pool:custom",
+          workspaceId: "wks_custom_env",
+          title: "隔离空间",
+          projectId: "prj_env",
+          poolId: "pool:custom",
+          isolation: "local",
+          state: "active",
+          createdAt: "2026-12-29T00:00:00.000Z",
+          updatedAt: "2026-12-29T00:00:00.000Z",
+        };
+      });
+      await service.prompts.write({
+        requestId: "admin-single-db-prompt-1",
+        operation: { type: "create", fields: { title: "环境模板", body: "内容", tags: [], pinned: false } },
+      });
+      outbox.enqueue("custom.env.event", { ok: true }, { dedupeKey: "custom-env-1" });
+      titles.remember("wks_custom_env", "隔离工作区标题");
+      await titles.flush();
+
+      // Must NOT create a split `<pluginDataRoot>/boards.sqlite` file!
+      await expect(stat(path.join(dataRoot, UNIFIED_DB_FILENAME))).rejects.toThrow();
+      await expect(stat(expectedDbPath)).resolves.toBeTruthy();
+
+      // Verify all tables & namespaces live inside the exact same physical `boards/boards.sqlite`.
+      const inspectDb = new DatabaseSync(expectedDbPath);
+      try {
+        const namespaces = (
+          inspectDb.prepare("SELECT namespace FROM state_documents ORDER BY namespace ASC").all() as Array<{ namespace: string }>
+        ).map(row => row.namespace);
+        expect(namespaces).toEqual(expect.arrayContaining(["links", "prompts", "spaces", "taxonomy", "workspace_titles"]));
+        const itemCount = inspectDb.prepare("SELECT COUNT(*) AS cnt FROM items").get() as { cnt: number };
+        expect(itemCount.cnt).toBe(1);
+        const outboxCount = inspectDb.prepare("SELECT COUNT(*) AS cnt FROM outbox_events WHERE kind = 'custom.env.event'").get() as { cnt: number };
+        expect(outboxCount.cnt).toBe(1);
+      } finally {
+        inspectDb.close();
+      }
+    } finally {
+      titles.dispose();
+      await outbox.stop();
+      service.boards.close();
+      closeUnifiedDb(dataRoot, customEnv);
+    }
+  });
+
+  it("checkpoints legacy WAL into .merged.bak, preserves -wal/-shm if rename fails, and retries merge on subsequent openUnifiedDb", async () => {
+    const dir = await makeTemp("pn-phase4-legacy-rename-guard-");
+    const legacyPath = path.join(dir, LEGACY_UNIFIED_DB_FILENAME);
+    const legacyDb = new DatabaseSync(legacyPath);
+    try {
+      legacyDb.exec("PRAGMA journal_mode = WAL;");
+      legacyDb.exec("PRAGMA wal_autocheckpoint = 0;");
+      legacyDb.exec(
+        "CREATE TABLE state_documents (namespace TEXT PRIMARY KEY, payload_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);",
+      );
+      legacyDb
+        .prepare("INSERT INTO state_documents (namespace, payload_json, version, updated_at) VALUES (?, ?, ?, ?)")
+        .run("wal_guard", JSON.stringify({ intact: true }), 1, "2026-12-29T00:00:00.000Z");
+
+      // Block renameSync with a directory at `${legacyPath}.merged.bak` while legacyDb stays open in WAL mode
+      // (so genuine SQLite -wal and -shm files remain on disk after DETACH).
+      await mkdir(`${legacyPath}.merged.bak`);
+
+      const db = openUnifiedDb(dir);
+      expect(readStateDocument<{ intact: boolean }>(db, "wal_guard")?.payload).toEqual({ intact: true });
+      // Because renameSync failed, legacyPath and its genuine -wal/-shm sidecars MUST remain untouched!
+      await expect(stat(legacyPath)).resolves.toBeTruthy();
+      await expect(stat(`${legacyPath}-wal`)).resolves.toBeTruthy();
+      await expect(stat(`${legacyPath}-shm`)).resolves.toBeTruthy();
+
+      // Write a second row solely into the uncheckpointed WAL while legacyDb stays open, remove the blocker,
+      // and call openUnifiedDb(dir) (cache hit!) to prove retry + wal_checkpoint(TRUNCATE) + rename + cleanup.
+      legacyDb
+        .prepare("INSERT INTO state_documents (namespace, payload_json, version, updated_at) VALUES (?, ?, ?, ?)")
+        .run("wal_guard_2", JSON.stringify({ checkpointed: true }), 1, "2026-12-29T00:01:00.000Z");
+      await rm(`${legacyPath}.merged.bak`, { recursive: true, force: true });
+
+      expect(openUnifiedDb(dir)).toBe(db);
+      expect(readStateDocument<{ checkpointed: boolean }>(db, "wal_guard_2")?.payload).toEqual({ checkpointed: true });
+      await expect(stat(legacyPath)).rejects.toThrow();
+      await expect(stat(`${legacyPath}-wal`)).rejects.toThrow();
+      await expect(stat(`${legacyPath}-shm`)).rejects.toThrow();
+    } finally {
+      legacyDb.close();
+    }
+
+    // Verify `.merged.bak` is a self-contained SQLite file containing both checkpointed WAL rows even after -wal deletion.
+    const backupDb = new DatabaseSync(`${legacyPath}.merged.bak`);
+    try {
+      const row1 = backupDb.prepare("SELECT payload_json FROM state_documents WHERE namespace = 'wal_guard'").get() as { payload_json: string };
+      const row2 = backupDb.prepare("SELECT payload_json FROM state_documents WHERE namespace = 'wal_guard_2'").get() as { payload_json: string };
+      expect(JSON.parse(row1.payload_json)).toEqual({ intact: true });
+      expect(JSON.parse(row2.payload_json)).toEqual({ checkpointed: true });
+    } finally {
+      backupDb.close();
+    }
   });
 
   it("atomically migrates legacy JSON into state_documents and backs up original as .migrated.bak without data loss", async () => {
@@ -453,6 +740,308 @@ describe("Phase 4.3: TransactionalOutbox (atomic enqueue, dedupe, backoff retrie
     expect(outbox.getEvent(target.id)?.status).toBe("completed");
     expect(outbox.listEvents({ kind: "unregistered.noise", status: "pending" })).toHaveLength(60);
     expect(outbox.hasPendingTimer()).toBe(false);
+    await outbox.stop();
+  });
+
+  it("retries workspace.sync_stats automatically via container outbox after first metadata failure and completes on second attempt", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const home = await makeTemp("pn-phase4-outbox-sync-stats-");
+    process.env.PASEO_HOME = home;
+
+    let nowMs = 1_700_000_000_000;
+    const mockServer = {
+      handle: vi.fn(),
+      addHook: vi.fn(() => () => {}),
+      registerSettings: vi.fn(() => ({
+        read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+        subscribe: () => () => {},
+      })),
+    } as unknown as PluginServerContext;
+
+    const container = createPluginContainer(mockServer, {
+      outbox: {
+        maxAttempts: 3,
+        baseBackoffMs: 25,
+        now: () => nowMs,
+      },
+    });
+
+    try {
+      // Seed one doing task linked to `wks_retry_sync`.
+      const created = await container.store.write({
+        projectId: "__inbox__",
+        requestId: "outbox-sync-stats-task-1",
+        operation: {
+          type: "create",
+          fields: {
+            kind: "task",
+            title: "Outbox 自动重试任务",
+            body: "验证 workspace.sync_stats 失败重试",
+            status: "doing",
+            priority: "high",
+            pinned: false,
+          },
+        },
+      });
+      await container.links.link({
+        relation: "space_task",
+        fromType: "space",
+        fromId: "wks_retry_sync",
+        toType: "task",
+        toId: created.itemId,
+      });
+
+      const workspaceMeta: Record<string, unknown> = {};
+      let setMetadataAttempts = 0;
+      const flakyPaseo = {
+        workspaces: {
+          ref: vi.fn((id: string) => ({
+            id,
+            setMetadata: vi.fn(async (patch: Record<string, unknown>) => {
+              setMetadataAttempts += 1;
+              if (setMetadataAttempts === 1) {
+                throw new Error("transient daemon busy");
+              }
+              Object.assign(workspaceMeta, patch);
+            }),
+          })),
+        },
+      };
+
+      // Also verify `state_bus.emit` outbox handler delivers broadcasts cleanly.
+      const busEvents: Array<{ workspaceId: string; reason: string }> = [];
+      const offBus = container.stateBus.subscribe("wks_retry_sync", ev => {
+        busEvents.push({ workspaceId: ev.workspaceId, reason: ev.reason });
+      });
+      container.outbox.enqueue(
+        "state_bus.emit",
+        { workspaceIds: ["wks_retry_sync"], kind: "board" },
+        { dedupeKey: "test-bus-broadcast-1" },
+      );
+
+      // Enqueue `workspace.sync_stats` through the production helper.
+      container.syncSpaceTaskStats(flakyPaseo, "wks_retry_sync");
+
+      // Wait for attempt #1 to run and record transient failure + backoff.
+      await vi.waitFor(() => {
+        const events = container.outbox.listEvents({ kind: "workspace.sync_stats" });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          status: "pending",
+          attempts: 1,
+          lastError: "transient daemon busy",
+          nextAttemptAt: nowMs + 25,
+        });
+      });
+      expect(setMetadataAttempts).toBe(1);
+      expect(workspaceMeta[WORKSPACE_META_KEYS.TASK_STATS]).toBeUndefined();
+      expect(busEvents).toContainEqual({ workspaceId: "wks_retry_sync", reason: "board" });
+      offBus();
+
+      // Advance deterministic clock past backoff window and drain -> attempt #2 succeeds!
+      nowMs += 25;
+      const retryDrain = await container.outbox.drain();
+      expect(retryDrain.succeeded).toBeGreaterThanOrEqual(1);
+      expect(setMetadataAttempts).toBe(2);
+
+      const finalEvent = container.outbox.listEvents({ kind: "workspace.sync_stats" })[0]!;
+      expect(finalEvent).toMatchObject({
+        status: "completed",
+        attempts: 1,
+        lastError: null,
+      });
+      expect(workspaceMeta[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({
+        active: 1,
+        doing: 1,
+        done: 0,
+        inbox: 0,
+        designs: 0,
+      });
+    } finally {
+      await container.dispose();
+      expect(container.outbox.hasPendingTimer()).toBe(false);
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("defers workspace.sync_stats on cold start without paseo instead of dropping it, and wakes immediately once paseo arrives", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const home = await makeTemp("pn-phase4-outbox-cold-start-");
+    process.env.PASEO_HOME = home;
+
+    const nowMs = 1_700_000_000_000;
+    const dataRoot = pluginDataRoot();
+    // Pre-seed a task + link + pending `workspace.sync_stats` event in SQLite BEFORE container starts (simulating restart).
+    const seedBoards = new BoardStore();
+    const created = await seedBoards.write({
+      projectId: "__inbox__",
+      requestId: "cold-start-task-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "冷启动待同步任务", body: "验证无 paseo 不丢事件", status: "doing", priority: "high", pinned: false },
+      },
+    });
+    seedBoards.close();
+    const seedLinks = new LinkStore();
+    await seedLinks.link({
+      relation: "space_task",
+      fromType: "space",
+      fromId: "wks_cold_start",
+      toType: "task",
+      toId: created.itemId,
+    });
+    const seedOutbox = new TransactionalOutbox({ rootDir: dataRoot, now: () => nowMs });
+    const seeded = seedOutbox.enqueue(
+      "workspace.sync_stats",
+      { workspaceId: "wks_cold_start" },
+      { dedupeKey: "workspace.sync_stats:wks_cold_start" },
+    );
+    await seedOutbox.stop();
+
+    const mockServer = {
+      handle: vi.fn(),
+      addHook: vi.fn(() => () => {}),
+      registerSettings: vi.fn(() => ({
+        read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+        subscribe: () => () => {},
+      })),
+    } as unknown as PluginServerContext;
+
+    const container = createPluginContainer(mockServer, {
+      outbox: { maxAttempts: 3, baseBackoffMs: 25, now: () => nowMs },
+    });
+
+    try {
+      // Initial drain while paseo is NOT ready must defer without consuming attempts or marking completed.
+      await container.outbox.drain();
+      const deferred = container.outbox.getEvent(seeded.id);
+      expect(deferred).toMatchObject({
+        status: "pending",
+        attempts: 0,
+      });
+      expect(deferred!.nextAttemptAt).toBeGreaterThan(nowMs);
+
+      // First valid paseo arrives (e.g. first RPC/Hook) -> rememberPaseoHost wakes outbox immediately!
+      const workspaceMeta: Record<string, unknown> = {};
+      let refAttempts = 0;
+      const host = {
+        workspaces: {
+          ref: vi.fn((id: string) => {
+            refAttempts += 1;
+            if (refAttempts === 1) throw new Error("transient ref error");
+            return {
+              id,
+              setMetadata: vi.fn(async (patch: Record<string, unknown>) => {
+                Object.assign(workspaceMeta, patch);
+              }),
+            };
+          }),
+        },
+      };
+
+      container.rememberPaseoHost(host);
+
+      // First woken attempt hits synchronous workspaces.ref() throw -> retries cleanly (P2-1 verification).
+      await vi.waitFor(() => {
+        expect(container.outbox.getEvent(seeded.id)).toMatchObject({
+          status: "pending",
+          attempts: 1,
+          lastError: "transient ref error",
+        });
+      });
+
+      // Wake again (or advance clock) -> second attempt succeeds and writes TASK_STATS!
+      container.outbox.wakeNow("workspace.sync_stats");
+      await vi.waitFor(() => {
+        expect(container.outbox.getEvent(seeded.id)).toMatchObject({
+          status: "completed",
+          lastError: null,
+        });
+      });
+      expect(workspaceMeta[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({
+        active: 1,
+        doing: 1,
+        done: 0,
+      });
+    } finally {
+      await container.dispose();
+      expect(container.outbox.hasPendingTimer()).toBe(false);
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("preserves a new pending event when enqueued with the same dedupeKey while an earlier event is processing", async () => {
+    const dir = await makeTemp("pn-phase4-outbox-inflight-dedupe-");
+    const outbox = new TransactionalOutbox({ rootDir: dir });
+
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    let enteredFirst!: () => void;
+    const firstEntered = new Promise<void>(resolve => { enteredFirst = resolve; });
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+
+    outbox.registerHandler<{ seq: string }>("sync.state", async payload => {
+      seen.push(payload.seq);
+      if (payload.seq === "v1") {
+        enteredFirst();
+        await firstGate;
+      }
+    });
+
+    const e1 = outbox.enqueue("sync.state", { seq: "v1" }, { dedupeKey: "ws:shared" });
+    const drainPromise = outbox.drain();
+    await firstEntered;
+
+    // While v1 is `processing`, v2 MUST NOT be swallowed!
+    expect(outbox.getEvent(e1.id)?.status).toBe("processing");
+    const e2 = outbox.enqueue("sync.state", { seq: "v2" }, { dedupeKey: "ws:shared" });
+    expect(e2.enqueued).toBe(true);
+    expect(e2.deduplicated).toBe(false);
+    expect(e2.id).not.toBe(e1.id);
+
+    // While v2 is `pending`, v3 DOES deduplicate against pending v2.
+    const e3 = outbox.enqueue("sync.state", { seq: "v3" }, { dedupeKey: "ws:shared" });
+    expect(e3).toEqual({ id: e2.id, enqueued: false, deduplicated: true });
+
+    releaseFirst();
+    await drainPromise;
+
+    expect(seen).toEqual(["v1", "v2"]);
+    expect(outbox.getEvent(e1.id)?.status).toBe("completed");
+    expect(outbox.getEvent(e2.id)?.status).toBe("completed");
+    await outbox.stop();
+  });
+
+  it("prunes terminal completed/failed rows after drainSerial() to cap outbox_events growth", async () => {
+    const dir = await makeTemp("pn-phase4-outbox-gc-");
+    let nowMs = 1_700_000_000_000;
+    const outbox = new TransactionalOutbox({
+      rootDir: dir,
+      now: () => nowMs,
+    });
+    outbox.registerHandler("gc.work", () => undefined);
+
+    // Enqueue and drain 240 events -> default GC cap (200) keeps terminal rows bounded.
+    for (let i = 0; i < 240; i += 1) {
+      nowMs += 1;
+      outbox.enqueue("gc.work", { index: i });
+    }
+    const drained = await outbox.drain();
+    expect(drained.succeeded).toBe(240);
+
+    const remaining = outbox.listEvents({ status: "completed", limit: 500 });
+    expect(remaining.length).toBeLessThanOrEqual(200);
+    expect(remaining.length).toBe(200);
+
+    // Advance past 24h retention window and complete 1 new event -> older rows (> 24h) are pruned.
+    nowMs += 25 * 60 * 60 * 1000;
+    const fresh = outbox.enqueue("gc.work", { index: 999 });
+    await outbox.drain();
+    const afterAgePrune = outbox.listEvents({ status: "completed", limit: 500 });
+    expect(afterAgePrune).toHaveLength(1);
+    expect(afterAgePrune[0]?.id).toBe(fresh.id);
     await outbox.stop();
   });
 });

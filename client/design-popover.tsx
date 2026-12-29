@@ -1,16 +1,16 @@
-import type { PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
+import type { PluginHostProps, PluginOpenScreenInput, PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { ActivityIndicator, Image, Platform, Pressable, Text, View } from "react-native";
+import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { isRawInternalId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem } from "../shared/board";
-import { fileReferences } from "../shared/files";
+import { basename, fileReferences, readFileRpc, type FileReference } from "../shared/files";
 import { ancestorChain } from "../shared/tree";
-import { NoteFiles } from "./files";
+import { FilePreviewDialog, NoteFiles, fileSize } from "./files";
 import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
@@ -21,14 +21,21 @@ import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
 import { StatusSegmented, type Status } from "./primitives/task-status";
 import { queryKeys } from "./queries/keys";
-import { resolveHostId } from "./primitives/host-bridge";
+import { openTaskAuthorityRef, openTaskCommitDiff, resolveHostId } from "./primitives/host-bridge";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
 
+/** Optional design target hint forwarded when opening a specific design canvas in place. */
+export interface OpenDesignDialogTarget {
+  slug?: string | null;
+  key?: string | null;
+}
+
 /** One big dialog for the current Space: composer pill, chat footer, and cockpit ask this dialog to open a design or a task. */
 type DialogRequest =
-  | { kind: "design" | "task"; itemId: string; agentId?: string; seq: number }
-  | { kind: "latest-design"; workspaceId: string; itemId?: string; agentId?: string; seq: number };
+  | { kind: "design"; itemId: string; agentId?: string; slug?: string; designKey?: string; seq: number }
+  | { kind: "task"; itemId: string; agentId?: string; seq: number }
+  | { kind: "latest-design"; workspaceId: string; itemId?: string; agentId?: string; slug?: string; designKey?: string; seq: number };
 type DialogHostRegistration = { agentId: string; workspaceId: string | null };
 type DialogTarget = { kind?: "design" | "task" | "latest-design"; agentId?: string; workspaceId?: string };
 let request: DialogRequest | null = null;
@@ -52,7 +59,19 @@ export function hasSpaceDialogHost(target?: DialogTarget): boolean {
   }
   return false;
 }
-export function openDesignDialog(itemId: string, agentId?: string) { request = { kind: "design", itemId, ...(agentId ? { agentId } : {}), seq: ++seq }; emit(); }
+export function openDesignDialog(itemId: string, agentId?: string, target?: OpenDesignDialogTarget) {
+  const slug = target?.slug?.trim() || undefined;
+  const designKey = target?.key?.trim() || undefined;
+  request = {
+    kind: "design",
+    itemId,
+    ...(agentId ? { agentId } : {}),
+    ...(slug ? { slug } : {}),
+    ...(designKey ? { designKey } : {}),
+    seq: ++seq,
+  };
+  emit();
+}
 /** The header button's one-step path: opens the newest design belonging to this Space or its bound task (never another Space's). */
 export function openLatestDesignDialog(workspaceId: string, agentId?: string, itemId?: string) {
   request = { kind: "latest-design", workspaceId, ...(itemId ? { itemId } : {}), ...(agentId ? { agentId } : {}), seq: ++seq };
@@ -75,6 +94,10 @@ export function useSpaceDialog(agentId: string, workspaceId?: string | null): Di
 
 type DesignPopoverProps = PluginHostProps & {
   itemId?: string;
+  /** Optional target design slug to focus immediately when a task/Space owns multiple designs. */
+  slug?: string;
+  /** Optional target design directory key paired with `slug` when disambiguating referenced designs. */
+  designKey?: string;
   /** `latest` picks the newest design owned by this Space or its bound task; `design` stays strictly task-anchored. Neither crosses Spaces. */
   mode?: "design" | "latest";
   workspaceId?: string;
@@ -107,7 +130,7 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
 
-function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
+function DesignPopoverBody({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const hostId = resolveHostId(host);
   const query = useQuery({
@@ -122,7 +145,7 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
   useEffect(() => {
     setPickedSlug(null);
     setPicking(false);
-  }, [itemId, workspaceId]);
+  }, [itemId, workspaceId, slug, designKey]);
   const all = query.data?.designs ?? [];
   const workspaceDesignKey = query.data?.workspaceDesignKey ?? null;
   const designOnly = all.filter(design => design.kind !== "report" && design.key !== "reports")
@@ -135,10 +158,23 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
   const linked = mode === "latest"
     ? designOnly.filter(design => matchesTask(design) || matchesSpace(design))
     : designOnly.filter(matchesTask);
-  const matched = mode === "latest"
-    ? designOnly.find(matchesTask) ?? designOnly.find(matchesSpace)
-    : linked[0];
-  const picked = pickedSlug ? linked.find(design => `${design.key}/${design.slug}` === pickedSlug) ?? null : null;
+  const targetSlug = slug?.trim() || null;
+  const targetKey = designKey?.trim() || null;
+  const explicitMatch = targetSlug
+    ? (targetKey
+        ? (linked.find(design => design.key === targetKey && design.slug === targetSlug)
+          ?? designOnly.find(design => design.key === targetKey && design.slug === targetSlug))
+        : (linked.find(design => design.slug === targetSlug)
+          ?? designOnly.find(design => design.slug === targetSlug)))
+    : null;
+  const selectableDesigns = explicitMatch && !linked.some(design => design.key === explicitMatch.key && design.slug === explicitMatch.slug)
+    ? [explicitMatch, ...linked]
+    : linked;
+  const matched = explicitMatch
+    ?? (mode === "latest"
+      ? designOnly.find(matchesTask) ?? designOnly.find(matchesSpace)
+      : linked[0]);
+  const picked = pickedSlug ? selectableDesigns.find(design => `${design.key}/${design.slug}` === pickedSlug) ?? null : null;
   const entry = picked ?? matched ?? null;
   const colors = theme.colors;
   const frame = fill ? { flex: 1, minHeight: 0 } : { height: Math.min(layout.compact ? 420 : 520, 560), flexShrink: 0 };
@@ -244,13 +280,13 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
       </View>
     );
   }
-  const canSwitch = linked.length > 1;
+  const canSwitch = selectableDesigns.length > 1;
   if (picking) {
     return (
       <View style={frame}>
         {renderSafeBar({ title: t("designLibrary.switchDesign"), onBack: () => setPicking(false) })}
         <ScrollView contentContainerStyle={{ padding: space.md, gap: space.xs }}>
-          {linked.map(design => {
+          {selectableDesigns.map(design => {
             const id = `${design.key}/${design.slug}`;
             const active = entry !== null && id === `${entry.key}/${entry.slug}`;
             const title = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
@@ -334,8 +370,10 @@ function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", works
 }
 
 /** Single-layer full-screen modal on native/compact; large centered canvas modal on desktop web via OverlayModalShell. */
-export function DesignDialog({ theme, host, layout, itemId, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, rpc }: PluginHostProps & {
+export function DesignDialog({ theme, host, layout, itemId, slug, designKey, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, rpc }: PluginHostProps & {
   itemId?: string;
+  slug?: string;
+  designKey?: string;
   mode?: "design" | "latest";
   workspaceId?: string;
   currentAgentId?: string | null;
@@ -363,6 +401,8 @@ export function DesignDialog({ theme, host, layout, itemId, mode = "design", wor
         host={host}
         layout={layout}
         itemId={itemId}
+        slug={slug}
+        designKey={designKey}
         mode={mode}
         workspaceId={workspaceId}
         currentAgentId={currentAgentId}
@@ -392,6 +432,8 @@ export type TaskDialogProps = PluginHostProps & {
   onSelectTask?(itemId: string): void;
   /** Optional custom design opener when clicking a linked design (defaults to `openDesignDialog`). */
   onOpenDesign?(design: { key: string; slug: string; title: string }): void;
+  /** Optional Paseo workspace layout for opening native file/commit diff panels beside the current pane. */
+  wsLayout?: PluginWorkspaceLayout | null;
   /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
   rpc?: CallRpc;
 };
@@ -423,6 +465,81 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
   return <TaskDialogBody {...props} callRpc={callRpc} />;
 }
 
+function TaskRpcFilePreviewModal({
+  theme,
+  hostId,
+  file,
+  projectId,
+  callRpc,
+  onClose,
+}: {
+  theme: TaskDialogProps["theme"];
+  hostId: string;
+  file: FileReference;
+  projectId?: string | null;
+  callRpc: CallRpc;
+  onClose: () => void;
+}) {
+  const { colors } = theme;
+  const resolvedProjectId = projectId?.trim() || undefined;
+  const query = useQuery({
+    queryKey: ["project-notes", "file", hostId, file.path, resolvedProjectId ?? ""],
+    queryFn: () => {
+      const input: { path: string; projectId?: string } = {
+        path: file.path,
+        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+      };
+      return callRpc(readFileRpc, input);
+    },
+    retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const data = query.data;
+  return (
+    <Modal title={file.label || t("files.preview")} open onOpenChange={open => { if (!open) onClose(); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.md }}>
+        <Text selectable numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
+          {file.path}
+        </Text>
+        {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("files.loading")}</Text> : null}
+        {query.isError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.body }}>{query.error instanceof Error ? query.error.message : t("files.failed")}</Text> : null}
+        {data ? (
+          <View style={{ gap: space.sm }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{data.mime} · {fileSize(data.size)}</Text>
+            {data.kind === "text" ? (
+              <>
+                <ScrollView
+                  style={{ maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
+                  contentContainerStyle={{ padding: space.md }}
+                >
+                  <Text
+                    selectable
+                    style={{
+                      color: colors.foreground,
+                      fontSize: fontSize.meta,
+                      lineHeight: 19,
+                      fontFamily: typeof Platform?.select === "function"
+                        ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" })
+                        : "Menlo, monospace",
+                    }}
+                  >
+                    {data.text}
+                  </Text>
+                </ScrollView>
+                {data.truncated ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
+              </>
+            ) : null}
+            {data.kind === "image" ? <Image source={{ uri: data.dataUrl }} resizeMode="contain" style={{ width: "100%", height: 380, borderRadius: radius.md, backgroundColor: colors.surface2 }} /> : null}
+            {data.kind === "binary" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 21 }}>{t("files.binary")}</Text> : null}
+            <Button theme={theme} label={t("files.close")} onPress={onClose} />
+          </View>
+        ) : null}
+      </Modal.Content>
+    </Modal>
+  );
+}
+
 function TaskDialogBody({
   theme,
   host,
@@ -434,10 +551,13 @@ function TaskDialogBody({
   onClose,
   onSelectTask,
   onOpenDesign,
+  wsLayout = null,
+  rpc,
   callRpc,
 }: TaskDialogProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const colors = theme.colors;
+  const toast = useToast();
   const closeDialog = onClose ?? closeDesignDialog;
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
   const hostId = resolveHostId(host);
@@ -497,9 +617,10 @@ function TaskDialogBody({
   const [busy, setBusy] = useState(false);
   const [confirmDone, setConfirmDone] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [filePreview, setFilePreview] = useState<FileReference | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  useEffect(() => { setConfirmDone(false); setActionError(null); }, [itemId, item?.status]);
+  useEffect(() => { setConfirmDone(false); setActionError(null); setFilePreview(null); }, [itemId, item?.status]);
 
   const change = async (patch: { status?: Status; priority?: BoardItem["priority"] }) => {
     if (!item || busy) return;
@@ -643,6 +764,36 @@ function TaskDialogBody({
             designTitles={designTitles}
             theme={theme}
             compact={singleLayer}
+            onOpenRef={ref => {
+              openTaskAuthorityRef(ref, {
+                designs: linkedDesigns,
+                onOpenDesign: target => {
+                  if (onOpenDesign) {
+                    onOpenDesign({
+                      key: target.key ?? target.matched?.key ?? "",
+                      slug: target.slug,
+                      title: target.matched?.title ?? target.slug,
+                    });
+                  } else {
+                    openDesignDialog(item.id, currentAgentId ?? undefined, {
+                      slug: target.slug,
+                      key: target.key ?? target.matched?.key ?? undefined,
+                    });
+                  }
+                },
+                wsLayout,
+                onPreviewFile: filePath => setFilePreview({ label: basename(filePath), path: filePath }),
+                toast,
+                copiedMessage: t("board.copied"),
+              });
+            }}
+            onOpenCommit={sha => {
+              openTaskCommitDiff(sha, {
+                wsLayout,
+                toast,
+                copiedMessage: short => `${t("board.copied")} ${short}`,
+              });
+            }}
           />
 
           {linkedDesigns.length > 0 ? (
@@ -664,7 +815,7 @@ function TaskDialogBody({
                       hitSlop={singleLayer ? { top: 6, bottom: 6 } : 4}
                       onPress={() => {
                         if (onOpenDesign) onOpenDesign(design);
-                        else openDesignDialog(item.id, currentAgentId ?? undefined);
+                        else openDesignDialog(item.id, currentAgentId ?? undefined, { slug: design.slug, key: design.key });
                       }}
                       style={state => {
                         const { pressed, hovered } = hoverable(state);
@@ -702,7 +853,12 @@ function TaskDialogBody({
             </Text>
           ) : null}
 
-          {item.body?.trim() && fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
+          {item.body?.trim() && fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} projectId={item.repoId ?? item.projectId} /> : null}
+          {filePreview ? (
+            rpc
+              ? <TaskRpcFilePreviewModal theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} callRpc={callRpc} onClose={() => setFilePreview(null)} />
+              : <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} onClose={() => setFilePreview(null)} />
+          ) : null}
         </View>
       )}
     </OverlayModalShell>

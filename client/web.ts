@@ -56,8 +56,46 @@ export function useComposerDraft(agentId?: string): ComposerDraft | null {
   return useMemo(() => (hasTarget ? draftFromComposer(() => targetRef.current) : null), [hasTarget, agentId]);
 }
 
-const BLOCKING_KEY_TARGET_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], .xterm, #overlay-root';
-const OPEN_OVERLAY_SELECTOR = '[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]';
+const BLOCKING_KEY_TARGET_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], [data-paseo-plugin-portal="true"], .xterm, #overlay-root';
+const OPEN_OVERLAY_SELECTOR = [
+  '[data-testid="confirm-backdrop"]',
+  '[data-paseo-plugin-portal="true"]',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '#overlay-root [role="menu"]',
+  '#overlay-root [role="listbox"]',
+].join(", ");
+
+function isVisibleOverlayElement(el: unknown): boolean {
+  if (!el || typeof el !== "object") return false;
+  const node = el as {
+    hidden?: unknown;
+    getAttribute?: (name: string) => string | null;
+    style?: { display?: unknown; visibility?: unknown };
+  };
+  if (node.hidden === true) return false;
+  if (typeof node.getAttribute === "function") {
+    if (node.getAttribute("aria-hidden") === "true") return false;
+    if (node.getAttribute("hidden") !== null) return false;
+  }
+  if (node.style) {
+    if (node.style.display === "none" || node.style.visibility === "hidden") return false;
+  }
+  if (
+    typeof window !== "undefined"
+    && typeof window.getComputedStyle === "function"
+    && typeof Element !== "undefined"
+    && el instanceof Element
+  ) {
+    try {
+      const computed = window.getComputedStyle(el);
+      if (computed.display === "none" || computed.visibility === "hidden") return false;
+    } catch {
+      // Ignore synthetic DOM elements in tests.
+    }
+  }
+  return true;
+}
 
 /** True when a keyboard event originates from an editable control, terminal, or modal/menu overlay. */
 export function isEditableKeyTarget(target: unknown): boolean {
@@ -75,11 +113,33 @@ export function isEditableKeyTarget(target: unknown): boolean {
   return false;
 }
 
-/** True when a global web overlay/dialog/menu is mounted in the document. */
+/** True when a global web overlay/dialog/menu is mounted and visible in the document. */
 export function hasOpenWebOverlay(): boolean {
-  if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
+  if (typeof document === "undefined") return false;
   try {
-    return Boolean(document.querySelector(OPEN_OVERLAY_SELECTOR));
+    if (typeof document.querySelectorAll === "function") {
+      const matches = document.querySelectorAll(OPEN_OVERLAY_SELECTOR);
+      for (const el of Array.from(matches)) {
+        if (isVisibleOverlayElement(el)) return true;
+      }
+      return false;
+    }
+    if (typeof document.querySelector === "function") {
+      const match = document.querySelector(OPEN_OVERLAY_SELECTOR);
+      return Boolean(match && isVisibleOverlayElement(match));
+    }
+    const body = document.body as { querySelectorAll?: (s: string) => Iterable<unknown>; querySelector?: (s: string) => unknown } | null | undefined;
+    if (body && typeof body.querySelectorAll === "function") {
+      for (const el of Array.from(body.querySelectorAll(OPEN_OVERLAY_SELECTOR))) {
+        if (isVisibleOverlayElement(el)) return true;
+      }
+      return false;
+    }
+    if (body && typeof body.querySelector === "function") {
+      const match = body.querySelector(OPEN_OVERLAY_SELECTOR);
+      return Boolean(match && isVisibleOverlayElement(match));
+    }
+    return false;
   } catch {
     return false;
   }

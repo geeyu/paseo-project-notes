@@ -2,6 +2,161 @@ import type { Comment, CommentStatus } from "../../shared/canvas/design";
 import type { RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 import type { Board, CanvasApi, CanvasDomHelpers, Popover, Translate } from "./canvas-dom";
 
+export type FloatingPopoverPlacement = "bottom" | "top" | "right" | "left";
+
+export interface FloatingPopoverRect {
+  /** Left coordinate in viewport space (accepts either `x` or `left`). */
+  x?: number;
+  /** Top coordinate in viewport space (accepts either `y` or `top`). */
+  y?: number;
+  left?: number;
+  top?: number;
+  width: number;
+  height: number;
+}
+
+export interface FloatingPopoverInput {
+  anchor: FloatingPopoverRect;
+  popoverSize: { width: number; height: number };
+  viewport: { width: number; height: number };
+  /** Minimum inset from every viewport edge. Defaults to 8. */
+  margin?: number;
+  /** Gap between anchor and popover along the placement axis. Defaults to 8. */
+  gap?: number;
+  /** Preferred placement relative to the anchor. Defaults to "bottom". */
+  preferredPlacement?: FloatingPopoverPlacement;
+}
+
+export interface FloatingPopoverPosition {
+  left: number;
+  top: number;
+  placement: FloatingPopoverPlacement;
+  flipped: boolean;
+  shifted: boolean;
+  /** Effective maximum width guaranteed to stay inside the viewport safe area. */
+  maxWidth: number;
+  /** Effective maximum height guaranteed to stay inside the viewport safe area. */
+  maxHeight: number;
+}
+
+const OPPOSITE_PLACEMENT: Record<FloatingPopoverPlacement, FloatingPopoverPlacement> = {
+  bottom: "top",
+  top: "bottom",
+  right: "left",
+  left: "right",
+};
+
+const CROSS_AXIS_PLACEMENTS: Record<
+  FloatingPopoverPlacement,
+  readonly [FloatingPopoverPlacement, FloatingPopoverPlacement]
+> = {
+  bottom: ["right", "left"],
+  top: ["right", "left"],
+  right: ["bottom", "top"],
+  left: ["bottom", "top"],
+};
+
+/**
+ * Pure zero-dependency floating popover positioning engine:
+ * 1. Auto-flips to the opposite side (or cross axis when both primary sides overflow, e.g. 390px narrow viewports).
+ * 2. Smoothly clamps both axes into the viewport safe area and reports bounded `maxWidth` / `maxHeight`
+ *    so the popover is 100% inside the visible viewport and never clipped by any screen edge.
+ */
+export function computeFloatingPopoverPosition(input: FloatingPopoverInput): FloatingPopoverPosition {
+  const margin = Math.max(0, typeof input.margin === "number" && Number.isFinite(input.margin) ? input.margin : 8);
+  const gap = Math.max(0, typeof input.gap === "number" && Number.isFinite(input.gap) ? input.gap : 8);
+  const preferred = input.preferredPlacement ?? "bottom";
+
+  const vw = Math.max(0, Number.isFinite(input.viewport.width) ? input.viewport.width : 0);
+  const vh = Math.max(0, Number.isFinite(input.viewport.height) ? input.viewport.height : 0);
+  const safeLeft = Math.min(margin, Math.floor(vw / 2));
+  const safeTop = Math.min(margin, Math.floor(vh / 2));
+  const maxWidth = Math.max(0, Math.floor(vw - safeLeft * 2));
+  const maxHeight = Math.max(0, Math.floor(vh - safeTop * 2));
+
+  const rawW = Number.isFinite(input.popoverSize.width) ? Math.max(0, Math.ceil(input.popoverSize.width)) : 0;
+  const rawH = Number.isFinite(input.popoverSize.height) ? Math.max(0, Math.ceil(input.popoverSize.height)) : 0;
+  const effWidth = Math.min(rawW, maxWidth);
+  const effHeight = Math.min(rawH, maxHeight);
+
+  const rawAx = input.anchor.x ?? input.anchor.left ?? 0;
+  const rawAy = input.anchor.y ?? input.anchor.top ?? 0;
+  const ax = Number.isFinite(rawAx) ? rawAx : 0;
+  const ay = Number.isFinite(rawAy) ? rawAy : 0;
+  const aw = Math.max(0, Number.isFinite(input.anchor.width) ? input.anchor.width : 0);
+  const ah = Math.max(0, Number.isFinite(input.anchor.height) ? input.anchor.height : 0);
+
+  const spaceBySide: Record<FloatingPopoverPlacement, number> = {
+    bottom: vh - safeTop - (ay + ah + gap),
+    top: ay - gap - safeTop,
+    right: vw - safeLeft - (ax + aw + gap),
+    left: ax - gap - safeLeft,
+  };
+
+  const fits = (side: FloatingPopoverPlacement): boolean =>
+    side === "bottom" || side === "top"
+      ? spaceBySide[side] >= effHeight
+      : spaceBySide[side] >= effWidth;
+
+  const opposite = OPPOSITE_PLACEMENT[preferred];
+  let placement: FloatingPopoverPlacement = preferred;
+
+  if (!fits(preferred)) {
+    if (fits(opposite)) {
+      placement = opposite;
+    } else {
+      const [crossA, crossB] = CROSS_AXIS_PLACEMENTS[preferred];
+      const fitA = fits(crossA);
+      const fitB = fits(crossB);
+      if (fitA && fitB) {
+        placement = spaceBySide[crossB] > spaceBySide[crossA] ? crossB : crossA;
+      } else if (fitA) {
+        placement = crossA;
+      } else if (fitB) {
+        placement = crossB;
+      } else if (spaceBySide[opposite] > spaceBySide[preferred]) {
+        placement = opposite;
+      }
+    }
+  }
+
+  let rawLeft = ax;
+  let rawTop = ay;
+  if (placement === "bottom") {
+    rawLeft = ax;
+    rawTop = ay + ah + gap;
+  } else if (placement === "top") {
+    rawLeft = ax;
+    rawTop = ay - gap - effHeight;
+  } else if (placement === "right") {
+    rawLeft = ax + aw + gap;
+    rawTop = ay;
+  } else {
+    rawLeft = ax - gap - effWidth;
+    rawTop = ay;
+  }
+
+  const minLeft = safeLeft;
+  const maxLeft = Math.max(safeLeft, Math.floor(vw - safeLeft - effWidth));
+  const minTop = safeTop;
+  const maxTop = Math.max(safeTop, Math.floor(vh - safeTop - effHeight));
+
+  const roundedRawLeft = Math.round(rawLeft);
+  const roundedRawTop = Math.round(rawTop);
+  const left = Math.min(Math.max(roundedRawLeft, minLeft), maxLeft);
+  const top = Math.min(Math.max(roundedRawTop, minTop), maxTop);
+
+  return {
+    left,
+    top,
+    placement,
+    flipped: placement !== preferred,
+    shifted: left !== roundedRawLeft || top !== roundedRawTop,
+    maxWidth,
+    maxHeight,
+  };
+}
+
 export interface CanvasPopoverDeps {
   viewport: HTMLElement;
   dom: CanvasDomHelpers;
@@ -75,14 +230,23 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
     if (!popover) return;
     const screen = deps.toScreen(popover.state.boardId, popover.state.viewport);
     if (!screen) return;
-    const { width, height } = deps.viewportSize();
-    const boxWidth = 320;
-    const boxHeight = popover.node.offsetHeight || 160;
-    const left = Math.min(Math.max(8, screen.x), Math.max(8, width - boxWidth - 8));
-    let top = screen.y + screen.height + 8;
-    if (top + boxHeight > height - 8) top = Math.max(8, screen.y - boxHeight - 8);
-    popover.node.style.left = `${left}px`;
-    popover.node.style.top = `${top}px`;
+    const viewportRect = deps.viewportSize();
+    const boxWidth = popover.node.offsetWidth || 320;
+    const boxHeight = popover.node.offsetHeight || 180;
+    const pos = computeFloatingPopoverPosition({
+      anchor: screen,
+      popoverSize: { width: boxWidth, height: boxHeight },
+      viewport: viewportRect,
+      margin: 8,
+      gap: 8,
+      preferredPlacement: "bottom",
+    });
+    popover.node.style.left = `${pos.left}px`;
+    popover.node.style.top = `${pos.top}px`;
+    popover.node.style.maxWidth = `${pos.maxWidth}px`;
+    popover.node.style.maxHeight = `${pos.maxHeight}px`;
+    popover.node.style.overflowY = "auto";
+    popover.node.dataset.placement = pos.placement;
   }
 
   function composer(

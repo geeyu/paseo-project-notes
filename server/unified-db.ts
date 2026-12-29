@@ -1,12 +1,14 @@
-import { chmodSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
 import { statKey } from "./atomic-io";
-import { pluginDataRoot } from "./store";
+import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, isBusyError, pluginDataRoot } from "./store/schema";
 
-export const UNIFIED_DB_FILENAME = "unified-state.sqlite";
+/** Single unified SQLite WAL database shared with `BoardStore` (`boards.sqlite`). */
+export const UNIFIED_DB_FILENAME = DB_FILENAME;
+export const LEGACY_UNIFIED_DB_FILENAME = "unified-state.sqlite";
 
 const UNIFIED_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS state_documents (
@@ -59,6 +61,7 @@ interface UnifiedDbEntry {
   db: DatabaseSync;
   dbPath: string;
   ino: bigint;
+  pendingLegacyPaths: Set<string>;
 }
 
 const MAX_OPEN_UNIFIED_DBS = 128;
@@ -89,44 +92,219 @@ function statInodeSync(filePath: string): bigint | null {
   }
 }
 
-/** Resolves the unified SQLite WAL database path inside `rootDir` (defaults to `pluginDataRoot(env)`). */
+function isDirectorySync(dirPath: string): boolean {
+  try {
+    return statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the unified SQLite WAL database path (`boards.sqlite`), sharing the exact same SQLite
+ * file as `BoardStore`:
+ * - When `rootDir` is omitted, maps to `<defaultStorageRoot(env)>/boards.sqlite`.
+ * - When `rootDir` ends with `boards`, maps directly to `<rootDir>/boards.sqlite`.
+ * - When `rootDir` equals `pluginDataRoot(env)`, ends with `PLUGIN_ID`, or already contains a
+ *   `boards/` layout (without an existing `<rootDir>/boards.sqlite`), maps to
+ *   `<rootDir>/boards/boards.sqlite` so `AdminService({ env })` and all stores share one DB.
+ * - Otherwise maps directly to `<rootDir>/boards.sqlite` (matching `new BoardStore(rootDir).dbPath`).
+ */
 export function unifiedDbPath(
   rootDir?: string,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return path.join(path.resolve(rootDir ?? pluginDataRoot(env)), UNIFIED_DB_FILENAME);
+  const defaultDataRoot = path.resolve(pluginDataRoot(env));
+  if (rootDir === undefined) {
+    return path.join(path.resolve(defaultStorageRoot(env)), UNIFIED_DB_FILENAME);
+  }
+  const resolvedRoot = path.resolve(rootDir);
+  if (path.basename(resolvedRoot) === "boards") {
+    return path.join(resolvedRoot, UNIFIED_DB_FILENAME);
+  }
+  if (resolvedRoot === defaultDataRoot || path.basename(resolvedRoot) === PLUGIN_ID) {
+    return path.join(resolvedRoot, "boards", UNIFIED_DB_FILENAME);
+  }
+  const directDb = path.join(resolvedRoot, UNIFIED_DB_FILENAME);
+  const nestedBoardsDir = path.join(resolvedRoot, "boards");
+  const nestedDb = path.join(nestedBoardsDir, UNIFIED_DB_FILENAME);
+  if (!existsSync(directDb) && (existsSync(nestedDb) || isDirectorySync(nestedBoardsDir))) {
+    return nestedDb;
+  }
+  return directDb;
+}
+
+type LegacyMergeOutcome = "absent" | "merged" | "retry" | "corrupt";
+
+/**
+ * Losslessly merges a legacy `unified-state.sqlite` database into the active unified `boards.sqlite`
+ * inside a single atomic transaction via `ATTACH DATABASE` + `INSERT OR IGNORE`, checkpoints its WAL
+ * (`PRAGMA legacy_unified.wal_checkpoint(TRUNCATE)`) before detaching, renames the old file to
+ * `unified-state.sqlite.merged.bak`, and removes `-wal`/`-shm` sidecars only after rename succeeds.
+ */
+function mergeLegacyUnifiedDbIfPresent(db: DatabaseSync, legacyPath: string): LegacyMergeOutcome {
+  let info;
+  try {
+    info = statSync(legacyPath);
+  } catch {
+    return "absent";
+  }
+  if (!info.isFile() || info.size === 0) return "absent";
+
+  let attached = false;
+  let committed = false;
+  try {
+    db.prepare("ATTACH DATABASE ? AS legacy_unified").run(legacyPath);
+    attached = true;
+
+    const legacyTables = new Set(
+      (
+        db
+          .prepare("SELECT name FROM legacy_unified.sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name: string }>
+      ).map(row => row.name),
+    );
+
+    withUnifiedTx(db, () => {
+      if (legacyTables.has("state_documents")) {
+        db.exec(
+          `INSERT OR IGNORE INTO main.state_documents (namespace, payload_json, version, updated_at)
+           SELECT namespace, payload_json, version, updated_at FROM legacy_unified.state_documents`,
+        );
+      }
+      if (legacyTables.has("state_document_meta")) {
+        db.exec(
+          `INSERT OR IGNORE INTO main.state_document_meta (namespace, legacy_path, last_stat_key, migrated_at)
+           SELECT namespace, legacy_path, last_stat_key, migrated_at FROM legacy_unified.state_document_meta`,
+        );
+      }
+      if (legacyTables.has("launch_records")) {
+        db.exec(
+          `INSERT OR IGNORE INTO main.launch_records (launch_id, item_id, workspace_id, agent_id, status, updated_at, payload_json)
+           SELECT launch_id, item_id, workspace_id, agent_id, status, updated_at, payload_json FROM legacy_unified.launch_records`,
+        );
+      }
+      if (legacyTables.has("outbox_events")) {
+        db.exec(
+          `INSERT OR IGNORE INTO main.outbox_events (id, kind, dedupe_key, payload_json, status, attempts, last_error, next_attempt_at, created_at, updated_at)
+           SELECT id, kind, dedupe_key, payload_json, status, attempts, last_error, next_attempt_at, created_at, updated_at FROM legacy_unified.outbox_events`,
+        );
+      }
+    });
+    committed = true;
+
+    // Flush all legacy WAL frames into the legacy main file before detaching so `.merged.bak` is complete.
+    const checkpointRow = db
+      .prepare("PRAGMA legacy_unified.wal_checkpoint(TRUNCATE)")
+      .get() as { busy?: number } | undefined;
+    if (Number(checkpointRow?.busy ?? 0) !== 0) {
+      return "retry";
+    }
+  } catch (error) {
+    if (isBusyError(error)) {
+      return "retry";
+    }
+    // Never prevent opening the main DB if a legacy file is corrupt or unreadable.
+    return "corrupt";
+  } finally {
+    if (attached) {
+      try {
+        db.exec("DETACH DATABASE legacy_unified");
+      } catch {
+        /* ignore detach failure */
+      }
+    }
+  }
+
+  if (committed) {
+    const backupPath = `${legacyPath}.merged.bak`;
+    try {
+      renameSync(legacyPath, backupPath);
+    } catch (error) {
+      if (isEnoent(error)) return "absent";
+      // Never unlink -wal/-shm sidecars when renameSync fails; retry on a future open.
+      return "retry";
+    }
+    for (const suffix of ["-wal", "-shm"]) {
+      try {
+        unlinkSync(`${legacyPath}${suffix}`);
+      } catch {
+        /* ignore missing companion files */
+      }
+    }
+    return "merged";
+  }
+
+  return "absent";
+}
+
+function retryPendingLegacyMerges(db: DatabaseSync, pendingLegacyPaths: Set<string>): void {
+  if (pendingLegacyPaths.size === 0 || isInUnifiedTx(db)) return;
+  for (const legacyPath of [...pendingLegacyPaths]) {
+    if (mergeLegacyUnifiedDbIfPresent(db, legacyPath) !== "retry") {
+      pendingLegacyPaths.delete(legacyPath);
+    }
+  }
 }
 
 /**
- * Opens (or returns the cached singleton for) `unified-state.sqlite` in WAL mode.
- * Verifies the underlying inode so deleted/recreated directories in tests never use a stale handle.
+ * Opens (or returns the cached singleton for) the single unified SQLite WAL database (`boards.sqlite`).
+ * Verifies the underlying inode so deleted/recreated directories in tests never use a stale handle,
+ * and auto-merges any legacy `unified-state.sqlite` in the same data root on first open.
  */
-export function openUnifiedDb(rootDir?: string): DatabaseSync {
-  const resolvedRoot = path.resolve(rootDir ?? pluginDataRoot());
-  const dbPath = path.join(resolvedRoot, UNIFIED_DB_FILENAME);
-  const existing = dbCache.get(resolvedRoot);
+export function openUnifiedDb(
+  rootDir?: string,
+  env: Record<string, string | undefined> = process.env,
+): DatabaseSync {
+  const resolvedRoot = path.resolve(rootDir ?? pluginDataRoot(env));
+  const dbPath = unifiedDbPath(rootDir, env);
+  const dbDir = path.dirname(dbPath);
+  const existing = dbCache.get(dbPath);
   if (existing) {
     const currentIno = statInodeSync(dbPath);
     if (currentIno !== null && currentIno === existing.ino) {
+      retryPendingLegacyMerges(existing.db, existing.pendingLegacyPaths);
       return existing.db;
     }
-    dbCache.delete(resolvedRoot);
+    dbCache.delete(dbPath);
   }
 
-  mkdirSync(resolvedRoot, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(dbPath);
+  mkdirSync(dbDir, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(dbPath, { timeout: 5000 });
   try {
     chmodSync(dbPath, 0o600);
   } catch {
     /* best-effort restrictive mode */
   }
 
+  const pendingLegacyPaths = new Set<string>();
   try {
+    db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA synchronous = NORMAL;");
-    db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec(UNIFIED_SCHEMA_SQL);
+
+    const legacyCandidates = new Set<string>([
+      path.join(resolvedRoot, LEGACY_UNIFIED_DB_FILENAME),
+      path.join(dbDir, LEGACY_UNIFIED_DB_FILENAME),
+    ]);
+    if (resolvedRoot === path.resolve(defaultStorageRoot(env))) {
+      legacyCandidates.add(path.join(path.resolve(pluginDataRoot(env)), LEGACY_UNIFIED_DB_FILENAME));
+    }
+    if (path.basename(resolvedRoot) === "boards") {
+      const parentDir = path.dirname(resolvedRoot);
+      if (path.basename(parentDir) === PLUGIN_ID || parentDir === path.resolve(pluginDataRoot(env))) {
+        legacyCandidates.add(path.join(parentDir, LEGACY_UNIFIED_DB_FILENAME));
+      }
+    }
+    for (const legacyPath of legacyCandidates) {
+      if (path.resolve(legacyPath) !== path.resolve(dbPath)) {
+        if (mergeLegacyUnifiedDbIfPresent(db, legacyPath) === "retry") {
+          pendingLegacyPaths.add(legacyPath);
+        }
+      }
+    }
   } catch (error) {
     try {
       db.close();
@@ -137,18 +315,20 @@ export function openUnifiedDb(rootDir?: string): DatabaseSync {
   }
 
   const ino = statInodeSync(dbPath) ?? 0n;
-  dbCache.set(resolvedRoot, { db, dbPath, ino });
+  dbCache.set(dbPath, { db, dbPath, ino, pendingLegacyPaths });
   return db;
 }
 
 /** Closes one cached unified database handle by `rootDir`, or all cached handles when omitted. */
-export function closeUnifiedDb(rootDir?: string): void {
+export function closeUnifiedDb(
+  rootDir?: string,
+  env: Record<string, string | undefined> = process.env,
+): void {
   if (rootDir === undefined) {
     dbCache.clear();
     return;
   }
-  const resolvedRoot = path.resolve(rootDir);
-  dbCache.delete(resolvedRoot);
+  dbCache.delete(unifiedDbPath(rootDir, env));
 }
 
 /** Returns true while `db` is inside an active `withUnifiedTx` transaction on this handle. */
@@ -355,13 +535,7 @@ export async function migrateJsonDocumentIfNeeded<T>(
     const raced = readStateDocument<unknown>(db, namespace);
     if (raced) return { didInsert: false, value: parseFn(raced.payload) };
     writeStateDocument(db, namespace, parsed, { version: 1, updatedAt: nowIso });
-    setStateDocumentMeta(
-      db,
-      namespace,
-      legacyFilePath,
-      fileKey,
-      nowIso,
-    );
+    setStateDocumentMeta(db, namespace, legacyFilePath, fileKey, nowIso);
     return { didInsert: true, value: parsed };
   });
 

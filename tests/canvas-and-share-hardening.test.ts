@@ -3,6 +3,7 @@ import { act, createElement, forwardRef, useImperativeHandle } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import { computeStoryOrder, renderEdgesSvg, routeConnection } from "../client/canvas/spatial-flow";
+import { computeFloatingPopoverPosition } from "../client/canvas/canvas-popover";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
 import {
   invalidateDesignSession,
@@ -81,6 +82,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 
 const { DesktopDemo } = await import("../client/canvas/desktop-demo");
 const { DesktopWorkspace } = await import("../client/canvas/desktop-workspace");
+const { PresentCommentPopover } = await import("../client/canvas/present-popover");
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
 const { MobileMoreMenu } = await import("../client/canvas/mobile-drawer");
 const { MobileCommentDialog } = await import("../client/canvas/mobile-dialogs");
@@ -1227,6 +1229,198 @@ describe("offline share HTML & hub hardening (S key, spatial iframes, image artb
       const zhVal = (canvasZh as Record<string, string>)[key]!;
       expect(enVal).not.toMatch(/[\u4e00-\u9fff]/);
       expect(placeholders(enVal)).toEqual(placeholders(zhVal));
+    }
+  });
+});
+
+describe("canvas floating popover collision-flip & viewport safe-area clamping", () => {
+  it("auto-flips on all four placement axes when primary side lacks space", () => {
+    // bottom -> top near bottom edge
+    const bottomFlip = computeFloatingPopoverPosition({
+      anchor: { x: 120, y: 560, width: 140, height: 40 },
+      popoverSize: { width: 320, height: 180 },
+      viewport: { width: 1024, height: 640 },
+      margin: 8,
+      gap: 8,
+      preferredPlacement: "bottom",
+    });
+    expect(bottomFlip.placement).toBe("top");
+    expect(bottomFlip.flipped).toBe(true);
+    expect(bottomFlip.top).toBe(560 - 8 - 180);
+    expect(bottomFlip.left).toBe(120);
+
+    // top -> bottom near top edge
+    const topFlip = computeFloatingPopoverPosition({
+      anchor: { x: 120, y: 20, width: 140, height: 40 },
+      popoverSize: { width: 320, height: 180 },
+      viewport: { width: 1024, height: 640 },
+      margin: 8,
+      gap: 8,
+      preferredPlacement: "top",
+    });
+    expect(topFlip.placement).toBe("bottom");
+    expect(topFlip.flipped).toBe(true);
+    expect(topFlip.top).toBe(20 + 40 + 8);
+
+    // right -> left near right edge
+    const rightFlip = computeFloatingPopoverPosition({
+      anchor: { left: 760, top: 180, width: 140, height: 40 },
+      popoverSize: { width: 320, height: 200 },
+      viewport: { width: 1024, height: 700 },
+      margin: 12,
+      gap: 12,
+      preferredPlacement: "right",
+    });
+    expect(rightFlip.placement).toBe("left");
+    expect(rightFlip.flipped).toBe(true);
+    expect(rightFlip.left).toBe(760 - 12 - 320);
+    expect(rightFlip.top).toBe(180);
+
+    // left -> right near left edge
+    const leftFlip = computeFloatingPopoverPosition({
+      anchor: { left: 40, top: 180, width: 120, height: 40 },
+      popoverSize: { width: 320, height: 200 },
+      viewport: { width: 1024, height: 700 },
+      margin: 12,
+      gap: 12,
+      preferredPlacement: "left",
+    });
+    expect(leftFlip.placement).toBe("right");
+    expect(leftFlip.flipped).toBe(true);
+    expect(leftFlip.left).toBe(40 + 120 + 12);
+  });
+
+  it("falls back across axes and clamps inside the safe area on 390px narrow screens and cramped windows", () => {
+    // 390px narrow phone: preferred right cannot fit right OR left -> flips to bottom and shifts horizontally into safe area.
+    const narrowBottom = computeFloatingPopoverPosition({
+      anchor: { left: 260, top: 100, width: 100, height: 36 },
+      popoverSize: { width: 320, height: 220 },
+      viewport: { width: 390, height: 844 },
+      margin: 12,
+      gap: 12,
+      preferredPlacement: "right",
+    });
+    expect(narrowBottom.placement).toBe("bottom");
+    expect(narrowBottom.flipped).toBe(true);
+    expect(narrowBottom.shifted).toBe(true);
+    expect(narrowBottom.left).toBeGreaterThanOrEqual(12);
+    expect(narrowBottom.left + 320).toBeLessThanOrEqual(390 - 12);
+    expect(narrowBottom.top).toBe(100 + 36 + 12);
+    expect(narrowBottom.maxWidth).toBe(366);
+    expect(narrowBottom.maxHeight).toBe(820);
+
+    // 390px narrow phone near bottom edge -> flips to top cleanly.
+    const narrowTop = computeFloatingPopoverPosition({
+      anchor: { left: 260, top: 680, width: 100, height: 36 },
+      popoverSize: { width: 320, height: 220 },
+      viewport: { width: 390, height: 844 },
+      margin: 12,
+      gap: 12,
+      preferredPlacement: "right",
+    });
+    expect(narrowTop.placement).toBe("top");
+    expect(narrowTop.flipped).toBe(true);
+    expect(narrowTop.left).toBeGreaterThanOrEqual(12);
+    expect(narrowTop.left + 320).toBeLessThanOrEqual(390 - 12);
+    expect(narrowTop.top).toBe(680 - 12 - 220);
+
+    // Cramped small desktop window where popover is taller than viewport -> enforces maxHeight/maxWidth & never clips.
+    const cramped = computeFloatingPopoverPosition({
+      anchor: { x: 20, y: 120, width: 280, height: 40 },
+      popoverSize: { width: 320, height: 420 },
+      viewport: { width: 300, height: 260 },
+      margin: 10,
+      gap: 8,
+      preferredPlacement: "bottom",
+    });
+    expect(cramped.maxWidth).toBe(280);
+    expect(cramped.maxHeight).toBe(240);
+    expect(cramped.left).toBe(10);
+    expect(cramped.top).toBe(10);
+    expect(cramped.left + Math.min(320, cramped.maxWidth)).toBeLessThanOrEqual(300 - 10);
+    expect(cramped.top + Math.min(420, cramped.maxHeight)).toBeLessThanOrEqual(260 - 10);
+
+    // Off-screen anchors still clamp strictly into viewport safe area.
+    const offscreen = computeFloatingPopoverPosition({
+      anchor: { x: 4000, y: -600, width: 80, height: 32 },
+      popoverSize: { width: 320, height: 180 },
+      viewport: { width: 640, height: 480 },
+      margin: 8,
+      gap: 8,
+      preferredPlacement: "bottom",
+    });
+    expect(offscreen.left).toBeGreaterThanOrEqual(8);
+    expect(offscreen.left + 320).toBeLessThanOrEqual(640 - 8);
+    expect(offscreen.top).toBeGreaterThanOrEqual(8);
+    expect(offscreen.top + 180).toBeLessThanOrEqual(480 - 8);
+  });
+
+  it("renders PresentCommentPopover strictly inside viewport safe area on 390px narrow viewports", async () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).window = {
+      innerWidth: 390,
+      innerHeight: 420,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    (globalThis as Record<string, unknown>).document = {};
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        renderer = create(
+          createElement(PresentCommentPopover, {
+            theme,
+            t,
+            popover: {
+              kind: "new",
+              artboardId: "home",
+              picked: {
+                path: "body > button",
+                tag: "button",
+                text: "提交",
+                html: "<button>提交</button>",
+                rect: { x: 300, y: 310, width: 70, height: 32 },
+              },
+              anchorRect: { left: 300, top: 310, width: 70, height: 32 },
+              canExpand: false,
+              canShrink: false,
+            },
+            activeExistingComment: null,
+            draftText: "",
+            submitting: false,
+            popoverError: null,
+            textareaRef: { current: null },
+            canUpdate: true,
+            canDelete: true,
+            onChangeDraft: () => undefined,
+            onClose: () => undefined,
+            onStepPick: () => undefined,
+            onSubmitNew: () => undefined,
+            onSubmitEdit: () => undefined,
+            onToggleStatus: () => undefined,
+            onDelete: () => undefined,
+            onSetEditing: () => undefined,
+          }),
+        );
+      });
+      const card = renderer.root.find((n) => n.props?.["data-testid"] === "present-comment-popover");
+      const left = parseFloat(String(card.props.style.left));
+      const top = parseFloat(String(card.props.style.top));
+      const width = parseFloat(String(card.props.style.width));
+      const maxHeight = parseFloat(String(card.props.style.maxHeight));
+      expect(left).toBeGreaterThanOrEqual(12);
+      expect(left + width).toBeLessThanOrEqual(390 - 12);
+      expect(top).toBeGreaterThanOrEqual(12);
+      expect(top + Math.min(240, maxHeight)).toBeLessThanOrEqual(420 - 12);
+      expect(card.props.style.overflowY).toBe("auto");
+      expect(["top", "bottom", "left", "right"]).toContain(card.props["data-placement"]);
+      await act(async () => renderer.unmount());
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWindow;
+      if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = prevDocument;
     }
   });
 });

@@ -28,7 +28,7 @@ import { LinkStore } from "../links";
 import { BUILTIN_CATALOGS } from "../locales";
 import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "../orchestrate";
 import type { OrchestrateNoteServerOptions } from "../orchestration-tools";
-import { TransactionalOutbox } from "../outbox";
+import { OutboxDeferError, TransactionalOutbox, type TransactionalOutboxOptions } from "../outbox";
 import {
   PaseoHostGateway,
   captureAgentIdentityFromLabels,
@@ -87,6 +87,78 @@ const MAX_SEEN_WORKSPACES = 128;
 const MAX_RECENT_AGENTS_PER_WS = 8;
 const MAX_PENDING_PERMISSION_AGENTS = 256;
 const MAX_AGENT_IDENTITY_CACHE = 512;
+const SYNC_STATS_DEFER_MS = 15_000;
+
+export interface CreatePluginContainerOptions {
+  /** Optional overrides for the SQLite Transactional Outbox (e.g. deterministic clock/backoff in tests). */
+  outbox?: Pick<TransactionalOutboxOptions, "maxAttempts" | "baseBackoffMs" | "maxBackoffMs" | "pruneMaxAgeMs" | "pruneMaxKeep" | "now" | "onError">;
+}
+
+/**
+ * Wraps a Paseo host so `syncWorkspaceTaskStatsMetadata` retains its exact computation & serialization
+ * while surfacing transient `workspaces.ref` / `setMetadata` rejections back to `TransactionalOutbox` for automatic backoff retry.
+ */
+function createThrowingMetadataHost(paseo: PaseoWorkspaceSyncHost): {
+  host: PaseoWorkspaceSyncHost;
+  getMetadataError: () => unknown;
+} {
+  let metadataError: unknown = null;
+  const workspaces = paseo?.workspaces;
+  if (!workspaces || typeof workspaces !== "object") {
+    return { host: paseo, getMetadataError: () => metadataError };
+  }
+  const wrappedWorkspaces: PaseoWorkspaceSyncHost["workspaces"] = {
+    ...workspaces,
+    ...(typeof workspaces.ref === "function"
+      ? {
+          ref: (id: string) => {
+            let handle: ReturnType<NonNullable<NonNullable<PaseoWorkspaceSyncHost["workspaces"]>["ref"]>>;
+            try {
+              handle = workspaces.ref!.call(workspaces, id);
+            } catch (error) {
+              metadataError = error;
+              throw error;
+            }
+            if (!handle || typeof handle !== "object" || typeof handle.setMetadata !== "function") {
+              return handle;
+            }
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(handle) ?? Object.prototype),
+              handle,
+              {
+                setMetadata: async (patch: Record<string, unknown>) => {
+                  try {
+                    return await handle.setMetadata!.call(handle, patch);
+                  } catch (error) {
+                    metadataError = error;
+                    throw error;
+                  }
+                },
+              },
+            );
+          },
+        }
+      : {}),
+    ...(typeof workspaces.setMetadata === "function"
+      ? {
+          setMetadata: async (id: string, patch: Record<string, unknown>) => {
+            try {
+              return await workspaces.setMetadata!.call(workspaces, id, patch);
+            } catch (error) {
+              metadataError = error;
+              throw error;
+            }
+          },
+        }
+      : {}),
+  };
+  const host = Object.assign(
+    Object.create(Object.getPrototypeOf(paseo) ?? Object.prototype),
+    paseo,
+    { workspaces: wrappedWorkspaces },
+  ) as PaseoWorkspaceSyncHost;
+  return { host, getMetadataError: () => metadataError };
+}
 
 /** Stops the recorded share hub after verifying its identity; exported for unload/cleanup tests. */
 export function disposeReportHub(): Promise<void> {
@@ -153,7 +225,8 @@ export interface PluginContainer {
   clearAgentIdentity(agentId: string): void;
   countWorkspacePendingPermissions(workspaceId: string): number;
   clearWorkspacePendingPermissions(workspaceId: string): void;
-  syncSpaceTaskStats(paseo: unknown, workspaceId: string | null | undefined): void;
+  rememberPaseoHost(paseo: unknown, workspaceId?: string | null): void;
+  syncSpaceTaskStats(paseo: unknown, workspaceId: string | null | undefined, cwd?: string | null): void;
   resolveUniquePoolForRepo(repoId: string | null | undefined): Promise<{ id: string; name: string; repoIds: string[] } | null>;
   listActiveAgentIds(paseo: Paseo, candidateIds?: readonly string[]): Promise<Set<string> | null>;
   analysisAgent(paseo: Paseo, projectId: string): ReturnType<typeof resolveAnalysisAgent>;
@@ -172,7 +245,10 @@ export interface PluginContainer {
  * Dependency-injection container for `paseo-project-notes`: constructs and owns every Store,
  * LRU cache, Gateway, Service, and background task tracker, and exposes a deterministic `dispose()`.
  */
-export function createPluginContainer(server: PluginServerContext): PluginContainer {
+export function createPluginContainer(
+  server: PluginServerContext,
+  options: CreatePluginContainerOptions = {},
+): PluginContainer {
   const locales = createLocaleService(server, { pluginId: PLUGIN_ID, builtins: BUILTIN_CATALOGS });
   const hostGateway = new PaseoHostGateway();
   const store = new BoardStore();
@@ -184,7 +260,7 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
   const links = new LinkStore();
   const promptStore = new PromptStore(undefined, store);
   const dataRoot = pluginDataRoot();
-  const outbox = new TransactionalOutbox({ rootDir: dataRoot });
+  const outbox = new TransactionalOutbox({ rootDir: dataRoot, ...(options.outbox ?? {}) });
   const stateBus = new WorkspaceStateBus();
 
   const analysisAgent = (paseo: Paseo, projectId: string) =>
@@ -220,11 +296,18 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
       entry.latestAgentId = entry.recentAgents.keys().next().value ?? null;
     }
   };
+  const paseoByWorkspace = new LRUCache<string, PaseoWorkspaceSyncHost>({ max: MAX_SEEN_WORKSPACES });
+  let latestPaseo: PaseoWorkspaceSyncHost | null = null;
+  let hasDeferredSyncStats = false;
+
   const untrackWorkspace = (wsId: string | null | undefined): void => {
     const clean = typeof wsId === "string" ? wsId.trim() : "";
-    if (clean) trackedWorkspaces.delete(clean);
+    if (!clean) return;
+    trackedWorkspaces.delete(clean);
+    paseoByWorkspace.delete(clean);
   };
 
+  let unloading = false;
   const workspaceTitles = getDefaultWorkspaceTitleCache();
   const launches = new LaunchService(store, projects, undefined, {
     workflows,
@@ -262,7 +345,6 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
     onTaskTransition: event => { onTaskTransitionRef?.(event); },
   });
 
-  let unloading = false;
   const pendingBackgroundOps = new Set<Promise<unknown>>();
   const trackBackground = (op: Promise<unknown>): void => {
     const wrapped = op.catch(() => undefined).finally(() => {
@@ -270,28 +352,85 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
     });
     pendingBackgroundOps.add(wrapped);
   };
-  const syncSpaceTaskStats = (paseo: unknown, workspaceId: string | null | undefined): void => {
-    if (unloading || !paseo || !workspaceId || workspaceId === "*") return;
-    trackBackground(
-      syncWorkspaceTaskStatsMetadata({
-        paseo: paseo as PaseoWorkspaceSyncHost,
-        workspaceId,
-        boards: store,
-        links,
-        launches,
-        designs,
-      }),
-    );
+  const rememberPaseoHost = (paseo: unknown, workspaceId?: string | null): void => {
+    if (!paseo || typeof paseo !== "object") return;
+    const host = paseo as PaseoWorkspaceSyncHost;
+    const hadPaseo = latestPaseo !== null;
+    const hostChanged = latestPaseo !== host;
+    latestPaseo = host;
+    const cleanWs = typeof workspaceId === "string" ? workspaceId.trim() : "";
+    if (cleanWs && cleanWs !== "*") {
+      paseoByWorkspace.set(cleanWs, host);
+    } else if (hostChanged && paseoByWorkspace.size > 0) {
+      for (const key of [...paseoByWorkspace.keys()]) {
+        paseoByWorkspace.set(key, host);
+      }
+    }
+    if (!unloading && (!hadPaseo || hasDeferredSyncStats)) {
+      hasDeferredSyncStats = false;
+      try {
+        outbox.wakeNow("workspace.sync_stats");
+      } catch {
+        /* ignore outbox wake errors during teardown */
+      }
+    }
+  };
+  const syncSpaceTaskStats = (
+    paseo: unknown,
+    workspaceId: string | null | undefined,
+    cwd?: string | null,
+  ): void => {
+    if (unloading || !paseo || !workspaceId) return;
+    const cleanWsId = workspaceId.trim();
+    if (!cleanWsId || cleanWsId === "*") return;
+    rememberPaseoHost(paseo, cleanWsId);
+    try {
+      outbox.enqueue(
+        "workspace.sync_stats",
+        { workspaceId: cleanWsId, ...(cwd ? { cwd } : {}) },
+        { dedupeKey: `workspace.sync_stats:${cleanWsId}` },
+      );
+    } catch {
+      /* never block RPC/hook writes if outbox persistence fails during shutdown */
+    }
   };
   outbox.registerHandler<{
     workspaceIds?: string[];
     kind?: "board" | "launch" | "design" | "link" | "checklist" | "attention" | "reconciled";
+    alreadyEmitted?: boolean;
   }>(
     "state_bus.emit",
     payload => {
-      if (unloading) return;
-      const targets = Array.isArray(payload.workspaceIds) && payload.workspaceIds.length > 0 ? payload.workspaceIds : ["*"];
-      stateBus.emit(targets, payload.kind ?? "board");
+      if (unloading || payload?.alreadyEmitted) return;
+      const targets = Array.isArray(payload?.workspaceIds) && payload.workspaceIds.length > 0 ? payload.workspaceIds : ["*"];
+      stateBus.emit(targets, payload?.kind ?? "board");
+    },
+  );
+  outbox.registerHandler<{ workspaceId: string; cwd?: string | null }>(
+    "workspace.sync_stats",
+    async payload => {
+      if (unloading) {
+        throw new OutboxDeferError(SYNC_STATS_DEFER_MS, "container unloading");
+      }
+      const workspaceId = typeof payload?.workspaceId === "string" ? payload.workspaceId.trim() : "";
+      if (!workspaceId || workspaceId === "*") return;
+      const paseo = latestPaseo ?? paseoByWorkspace.get(workspaceId);
+      if (!paseo) {
+        hasDeferredSyncStats = true;
+        throw new OutboxDeferError(SYNC_STATS_DEFER_MS, "paseo host not ready");
+      }
+      const { host, getMetadataError } = createThrowingMetadataHost(paseo);
+      await syncWorkspaceTaskStatsMetadata({
+        paseo: host,
+        workspaceId,
+        ...(payload?.cwd !== undefined ? { cwd: payload.cwd } : {}),
+        boards: store,
+        links,
+        launches,
+        designs,
+      });
+      const metadataError = getMetadataError();
+      if (metadataError) throw metadataError;
     },
   );
   outbox.start();
@@ -308,7 +447,15 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
   const lifecycle = new TaskLifecycle(launches, async () => {
     const state = lifecycleState ? await lifecycleState.read() : null;
     return state?.status === "ready" ? state.values : { archiveOnDone: true, restoreOnReopen: true };
-  }, { spaces, boards: store, links, onTaskDone, workflows: async () => (await workflows.read()).config });
+  }, {
+    spaces,
+    boards: store,
+    links,
+    onTaskDone,
+    outbox,
+    onWorkspaceStatsChanged: (paseo, wsId) => syncSpaceTaskStats(paseo, wsId),
+    workflows: async () => (await workflows.read()).config,
+  });
   const onTaskTransition: NonNullable<AdminServiceDeps["onTaskTransition"]> = event => {
     const paseo = event.paseo as Paseo | undefined;
     if (!paseo) return;
@@ -512,6 +659,7 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
   ): void {
     if ("event" in contract) {
       server.handle(contract, (input, context) => {
+        rememberPaseoHost(context?.paseo);
         deferred.use(context?.paseo);
         watchAgents(context?.paseo);
         reviveHubOnce(context?.paseo);
@@ -519,6 +667,7 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
       });
     } else {
       server.handle(contract, (input, context) => {
+        rememberPaseoHost(context?.paseo);
         deferred.use(context?.paseo);
         watchAgents(context?.paseo);
         reviveHubOnce(context?.paseo);
@@ -557,6 +706,8 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
     await organizer.stop();
     await launches.stop();
     await outbox.stop();
+    paseoByWorkspace.clear();
+    latestPaseo = null;
     projects.stop();
     store.close();
     closeUnifiedDb(dataRoot);
@@ -609,6 +760,7 @@ export function createPluginContainer(server: PluginServerContext): PluginContai
     clearAgentIdentity,
     countWorkspacePendingPermissions,
     clearWorkspacePendingPermissions,
+    rememberPaseoHost,
     syncSpaceTaskStats,
     resolveUniquePoolForRepo,
     listActiveAgentIds,

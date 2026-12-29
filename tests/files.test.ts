@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileLinkMarkdown, filePathFromLink, fileReferences } from "../shared/files";
@@ -71,5 +71,36 @@ describe("file references", () => {
     await expect(readFilePreview(join(root, "escape.md"), { allowedRoots: [root] })).rejects.toThrow(/允许范围/);
     const explicit = await readFilePreview(join(outside, "notes.md"), { allowedRoots: [root], explicitPaths: [join(outside, "notes.md")] });
     expect(explicit.kind).toBe("text");
+  });
+
+  it("resolves relative paths strictly inside baseDir and blocks ../ and symlink escapes", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "project-notes-files-basedir-"));
+    roots.push(parent);
+    const projectRoot = join(parent, "repo-a");
+    const siblingRoot = join(parent, "repo-b");
+    await mkdir(join(projectRoot, "docs"), { recursive: true });
+    await mkdir(siblingRoot, { recursive: true });
+    await writeFile(join(projectRoot, "docs", "spec.md"), "# 规格说明\n");
+    await writeFile(join(projectRoot, ".env"), "SECRET=1\n");
+    await writeFile(join(siblingRoot, "other.md"), "# 兄弟仓库机密\n");
+    await symlink(join(siblingRoot, "other.md"), join(projectRoot, "docs", "link-out.md"));
+
+    const ok = await readFilePreview("docs/spec.md", { baseDir: projectRoot });
+    expect(ok).toMatchObject({ kind: "text", name: "spec.md", path: join(projectRoot, "docs", "spec.md") });
+    if (ok.kind === "text") expect(ok.text).toContain("规格说明");
+
+    const okDot = await readFilePreview("./docs/spec.md", { baseDir: projectRoot });
+    expect(okDot.kind).toBe("text");
+
+    // Relative `../` escape MUST be rejected even if the target directory is in allowedRoots!
+    await expect(
+      readFilePreview("../repo-b/other.md", { baseDir: projectRoot, allowedRoots: [projectRoot, siblingRoot] }),
+    ).rejects.toThrow(/允许范围/);
+    // Symlink inside baseDir pointing outside baseDir MUST also be rejected!
+    await expect(
+      readFilePreview("docs/link-out.md", { baseDir: projectRoot, allowedRoots: [projectRoot, siblingRoot] }),
+    ).rejects.toThrow(/允许范围/);
+    // Sensitive file inside baseDir MUST still be rejected!
+    await expect(readFilePreview(".env", { baseDir: projectRoot })).rejects.toThrow(/敏感/);
   });
 });

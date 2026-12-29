@@ -1,7 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View } from "react-native";
+import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import type { MutableRefObject } from "react";
+import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import type { Pool } from "../shared/taxonomy";
+import { t as translateKey } from "../shared/i18n";
 import { t } from "../shared/text";
 import type { BoardView } from "./board-controller";
 import {
@@ -10,11 +12,11 @@ import {
   ChipBar,
   IconButton,
   NO_WRAP_LABEL,
-  SearchField,
   Segmented,
   Spacer,
   SyncStatus,
   Toolbar,
+  aria,
   control,
   fontSize,
   hairline,
@@ -23,6 +25,7 @@ import {
   radius,
   space,
   toneColor,
+  useOwnedText,
 } from "./kit";
 import type { NotesFilters } from "./store";
 import { KIND_ICONS, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
@@ -64,6 +67,7 @@ export interface BoardToolbarProps {
   search: string;
   onChangeSearch: (value: string) => void;
   searchPlaceholder: string;
+  searchInputRef?: MutableRefObject<{ focus?: () => void } | null>;
   syncState: "live" | "syncing" | "stale" | "error" | null;
   filterBarOpen: boolean;
   filterActive: boolean;
@@ -86,6 +90,46 @@ export interface BoardToolbarProps {
   onChangeBoardLayout?: (board: boolean) => void;
 }
 
+function ToolbarSearchField({
+  theme,
+  value,
+  onChangeText,
+  placeholder,
+  inputRef,
+}: {
+  theme: PluginTheme;
+  value: string;
+  onChangeText: (value: string) => void;
+  placeholder: string;
+  inputRef?: MutableRefObject<{ focus?: () => void } | null>;
+}) {
+  const { colors } = theme;
+  const { input, seed, generation, onType } = useOwnedText(value, onChangeText, false);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md, paddingLeft: 10, paddingRight: value ? space.xxs : 10, borderRadius: radius.md, backgroundColor: colors.surface2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+      <Icon name="Search" size={14} color={colors.foregroundMuted} />
+      <TextInput
+        key={generation}
+        testID="board-search-input"
+        ref={(node: NativeTextInput | null) => {
+          (input as MutableRefObject<NativeTextInput | null>).current = node;
+          if (inputRef) inputRef.current = node as unknown as { focus?: () => void } | null;
+        }}
+        accessibilityLabel={placeholder}
+        defaultValue={seed}
+        onChangeText={onType}
+        placeholder={placeholder}
+        placeholderTextColor={colors.foregroundMuted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        returnKeyType="search"
+        style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 16, paddingVertical: 6 }}
+      />
+      {value ? <IconButton theme={theme} icon="X" label={translateKey("kitUi.clearSearch")} size="sm" onPress={() => onChangeText("")} /> : null}
+    </View>
+  );
+}
+
 /**
  * Main workbench toolbar:
  * - Desktop: `flexWrap: "wrap"` two-group layout (view Segmented + SearchField on left, actions + primary CTA on right)
@@ -104,6 +148,7 @@ export function BoardToolbar({
   search,
   onChangeSearch,
   searchPlaceholder,
+  searchInputRef,
   syncState,
   filterBarOpen,
   filterActive,
@@ -126,19 +171,65 @@ export function BoardToolbar({
   onChangeBoardLayout,
 }: BoardToolbarProps) {
   const { colors } = theme;
-  const searchField = <SearchField theme={theme} value={search} onChangeText={onChangeSearch} placeholder={searchPlaceholder} />;
+  const searchField = <ToolbarSearchField theme={theme} value={search} onChangeText={onChangeSearch} placeholder={searchPlaceholder} inputRef={searchInputRef} />;
   const sync = syncState ? <SyncStatus theme={theme} state={syncState} label={syncState === "syncing" && !compact ? t("board.syncing") : undefined} /> : null;
+  const filterEdge = compact ? control.compactMd : control.md;
+  const filterSlop = compact
+    ? { top: Math.max(6, Math.ceil((44 - filterEdge) / 2)), bottom: Math.max(6, Math.ceil((44 - filterEdge) / 2)), left: Math.max(6, Math.ceil((44 - filterEdge) / 2)), right: Math.max(6, Math.ceil((44 - filterEdge) / 2)) }
+    : { top: 8, bottom: 8, left: 6, right: 6 };
   const filterButton = (
-    <IconButton
-      theme={theme}
-      icon="Filter"
-      compact={compact}
-      label={t("library.filters")}
-      active={filterBarOpen || filterActive}
-      badge={filterActive}
+    <Pressable
       testID="filter-bar-toggle"
+      accessibilityRole="button"
+      accessibilityLabel={t("library.filters")}
+      accessibilityState={{ selected: filterBarOpen || filterActive, expanded: filterBarOpen }}
+      {...aria({ pressed: filterBarOpen || filterActive, expanded: filterBarOpen })}
       onPress={onToggleFilterBar}
-    />
+      hitSlop={filterSlop}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          width: filterEdge,
+          height: filterEdge,
+          flexShrink: 0,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: radius.md,
+          borderWidth: filterActive ? hairline : 0,
+          borderColor: filterActive ? toneColor(theme, "info", "line") : "transparent",
+          backgroundColor: filterActive
+            ? toneColor(theme, "info", "soft")
+            : filterBarOpen
+              ? colors.surface2
+              : hovered || pressed
+                ? colors.surface1
+                : "transparent",
+          opacity: pressed ? 0.8 : 1,
+        };
+      }}
+    >
+      <Icon
+        name="Filter"
+        size={iconSize.lg}
+        color={filterActive ? toneColor(theme, "info", "mark") : filterBarOpen ? colors.foreground : colors.foregroundMuted}
+      />
+      {filterActive ? (
+        <View
+          testID="filter-bar-badge"
+          style={{
+            position: "absolute",
+            top: 5,
+            right: 5,
+            width: 7,
+            height: 7,
+            borderRadius: 4,
+            backgroundColor: toneColor(theme, "info", "mark"),
+            borderWidth: 1.5,
+            borderColor: colors.surface0,
+          }}
+        />
+      ) : null}
+    </Pressable>
   );
   const moreButton = <IconButton theme={theme} icon="Ellipsis" compact={compact} label={t("board.more")} onPress={onOpenMore} />;
   const toolbarBorder = isSpacesView || (!filterBarOpen && !hasCollapsedActiveBar);
@@ -548,6 +639,7 @@ export function BoardFilterBar({
 /** Applied-filter tokens shown when the collapsible filter bar is hidden. */
 export function BoardActiveFilterBar({
   theme,
+  compact = false,
   visible,
   scopeActiveChip,
   activeFilters,
@@ -557,6 +649,7 @@ export function BoardActiveFilterBar({
   onResetAll,
 }: {
   theme: PluginTheme;
+  compact?: boolean;
   visible: boolean;
   scopeActiveChip: { key: string; label: string; onRemove: () => void } | null;
   activeFilters: readonly { key: string; label: string; clear: Partial<NotesFilters> }[];
@@ -567,18 +660,20 @@ export function BoardActiveFilterBar({
 }) {
   if (!visible) return null;
   return (
-    <ChipBar theme={theme} border>
-      {scopeActiveChip ? (
-        <Chip key={scopeActiveChip.key} theme={theme} label={scopeActiveChip.label} selected onRemove={scopeActiveChip.onRemove} testID="active-filter-scope" />
-      ) : null}
-      {activeFilters.map(entry => (
-        <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => onClearFilter(entry.clear)} testID={`active-filter-${entry.key}`} />
-      ))}
-      {flatModeActive && onClearFlatMode ? (
-        <Chip key="flat-mode" theme={theme} label={t("board.boardModeFlat")} selected onRemove={onClearFlatMode} testID="active-filter-subtasks" />
-      ) : null}
-      <Chip theme={theme} label={t("filters.clearAll")} onPress={onResetAll} testID="quick-clear" />
-    </ChipBar>
+    <View testID="active-filter-bar" style={{ flexGrow: 0, flexShrink: 0 }}>
+      <ChipBar theme={theme} border>
+        {scopeActiveChip ? (
+          <Chip key={scopeActiveChip.key} theme={theme} compact={compact} label={scopeActiveChip.label} selected onRemove={scopeActiveChip.onRemove} testID="active-filter-scope" />
+        ) : null}
+        {activeFilters.map(entry => (
+          <Chip key={entry.key} theme={theme} compact={compact} label={entry.label} selected onRemove={() => onClearFilter(entry.clear)} testID={`active-filter-${entry.key}`} />
+        ))}
+        {flatModeActive && onClearFlatMode ? (
+          <Chip key="flat-mode" theme={theme} compact={compact} label={t("board.boardModeFlat")} selected onRemove={onClearFlatMode} testID="active-filter-subtasks" />
+        ) : null}
+        <Chip theme={theme} compact={compact} label={t("filters.clearAll")} onPress={onResetAll} testID="quick-clear" />
+      </ChipBar>
+    </View>
   );
 }
 

@@ -97,12 +97,26 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
     clearAgentIdentity,
     countWorkspacePendingPermissions,
     clearWorkspacePendingPermissions,
+    rememberPaseoHost,
     syncSpaceTaskStats,
     resolveUniquePoolForRepo,
     orchestrateNote,
     onTaskDone,
     onTaskTransition,
   } = container;
+
+  const registerHook = ((name: string, fn: (payload: any, context: any) => any) =>
+    server.addHook(name as never, ((payload: any, context: any) => {
+      if (context?.paseo) {
+        const wsId =
+          payload?.workspace?.id
+          ?? payload?.agent?.workspaceId
+          ?? payload?.request?.workspaceId
+          ?? null;
+        rememberPaseoHost(context.paseo, typeof wsId === "string" ? wsId : null);
+      }
+      return fn(payload, context);
+    }) as never)) as typeof server.addHook;
 
   const reconcileWorkspaceAttention = async (
     paseo: Paseo,
@@ -160,7 +174,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   };
 
   try {
-    stopHooks.push(server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+    stopHooks.push(registerHook("agent.open.before", async ({ request }, { paseo }) => {
       if (request.purpose !== "interactive") return;
       rememberAgentIdentity(request.agentId, request.labels);
       // IM bot subagents (e.g. Gemini image-generator) must never receive project-notes tools, tracking, or prompts.
@@ -423,7 +437,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without agent.open.before */ }
 
   try {
-    stopHooks.push(server.addHook("workspace.create.before", async ({ request }) => {
+    stopHooks.push(registerHook("workspace.create.before", async ({ request }) => {
       try {
         if (readMetaPoolId(request.metadata)) return undefined;
         const repoId = projectIdFromCreateRequest(request);
@@ -443,7 +457,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without workspace.create.before */ }
 
   try {
-    stopHooks.push(server.addHook("workspace.create.after", async ({ workspace }, { paseo }) => {
+    stopHooks.push(registerHook("workspace.create.after", async ({ workspace }, { paseo }) => {
       try {
         const ws = workspace as { id: string; internal?: boolean; projectId?: string | null; title?: string | null; name?: string | null; cwd?: string | null; workspaceDirectory?: string | null; metadata?: Record<string, unknown> | null };
         if (ws.internal === true) return;
@@ -481,7 +495,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without workspace.create.after */ }
 
   try {
-    stopHooks.push(server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+    stopHooks.push(registerHook("agent.create.after", async ({ agent }, { paseo }) => {
       try {
         const hookAgent = agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null; title?: string | null };
         const ident = resolveAgentIdentity(hookAgent);
@@ -500,7 +514,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without agent.create.after */ }
 
   try {
-    stopHooks.push(server.addHook("workspace.archive.before", async ({ workspace }) => {
+    stopHooks.push(registerHook("workspace.archive.before", async ({ workspace }) => {
       try {
         const cwdKey = workspace.cwd && !workspace.cwd.startsWith("pn:") ? keyFromDirectory(workspace.cwd) : null;
         const checkSharedActiveTasks = async (): Promise<number> => {
@@ -584,7 +598,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without workspace.archive.before */ }
 
   try {
-    stopHooks.push(server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+    stopHooks.push(registerHook("agent.turn.before", async ({ agent }, { paseo }) => {
       const topAgent = agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null };
       const ident = resolveAgentIdentity(topAgent);
       const skipControlOrSubagent = ident.isSubagentLike || ident.isBotControl;
@@ -614,14 +628,14 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without agent.turn.before */ }
 
   try {
-    stopHooks.push(server.addHook("agent.close.after", async ({ agent }, { paseo }) => {
+    stopHooks.push(registerHook("agent.close.after", async ({ agent }, { paseo }) => {
       lifecycle.clearDeferredForAgent(agent.id);
       await clearAgentAttention(agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null }, paseo);
     }));
   } catch { /* older host */ }
 
   try {
-    stopHooks.push(server.addHook("agent.archive.after", async ({ agent }, { paseo }) => {
+    stopHooks.push(registerHook("agent.archive.after", async ({ agent }, { paseo }) => {
       lifecycle.clearDeferredForAgent(agent.id);
       await clearAgentAttention(agent as HookAgentIdentityInput & { id: string; workspaceId?: string | null }, paseo, { dropFromWorkspace: true });
       clearAgentIdentity(agent.id);
@@ -629,7 +643,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host */ }
 
   try {
-    stopHooks.push(server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    stopHooks.push(registerHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
       const ident = resolveAgentIdentity(agent as HookAgentIdentityInput);
       if (ident.isSubagentLike || ident.isBotControl) return;
       const run = async () => {
@@ -669,7 +683,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without agent.permission.before */ }
 
   try {
-    stopHooks.push(server.addHook("agent.permission.after", async (payload, { paseo }) => {
+    stopHooks.push(registerHook("agent.permission.after", async (payload, { paseo }) => {
       const { agent, requestId } = payload;
       const ident = resolveAgentIdentity(agent as HookAgentIdentityInput);
       if (ident.isSubagentLike || ident.isBotControl) return;
@@ -764,7 +778,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   // Event-driven background reconciliation: only top-level interactive dev/worker sessions trigger it
   // (never background/subagents, IM image subagents, or IM bot control sessions).
   try {
-    stopHooks.push(server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    stopHooks.push(registerHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
       const ident = resolveAgentIdentity(agent as HookAgentIdentityInput);
       if (ident.isSubagentLike || ident.isBotControl || !agent.workspaceId) return;
       trackWorkspace(agent.workspaceId, agent.id);
@@ -788,7 +802,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
   } catch { /* older host without agent.turn.after */ }
 
   try {
-    stopHooks.push(server.addHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
+    stopHooks.push(registerHook("workspace.archive.after", async ({ workspace }, { paseo }) => {
       clearWorkspacePendingPermissions(workspace.id);
       untrackWorkspace(workspace.id);
       invalidateDaemonWorkspaceCache(workspace.id);
@@ -798,6 +812,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
         launches.markArchivedByWorkspaceId(workspace.id, true),
       ]);
       stateBus.emit([workspace.id, "*"], "launch");
+      syncSpaceTaskStats(paseo, workspace.id);
       if (!isBotInternalWorkspaceMetadata(workspace.metadata)) {
         reconciler.scheduleWorkspace({ workspaceId: workspace.id, trigger: "workspace.archive.after", paseo });
       }

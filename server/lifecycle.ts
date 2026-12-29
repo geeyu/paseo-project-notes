@@ -11,6 +11,7 @@ import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from
 import { checkGitWorkspaceClean, resolveWorkspaceCwd, type GitWorkspaceCheckResult, type PaseoArchiveCheckHost } from "./git-gate";
 import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
+import type { TransactionalOutbox } from "./outbox";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
 import {
@@ -72,6 +73,10 @@ export interface TaskLifecycleDeps {
   unarchiveAgent?: (agentId: string) => Promise<void>;
   /** Optional read-only git archive safety probe override (defaults to `checkGitWorkspaceClean`). */
   checkGit?: (cwd: string) => Promise<GitWorkspaceCheckResult>;
+  /** Optional SQLite Transactional Outbox for durable post-transition state broadcasts. */
+  outbox?: Pick<TransactionalOutbox, "enqueue">;
+  /** Optional hook to schedule retryable workspace task-stats sync via Transactional Outbox. */
+  onWorkspaceStatsChanged?: (paseo: LifecyclePaseo, workspaceId: string) => void;
 }
 
 /** Active tasks of one Space: not deleted, status not done, and either mapped to the Space key or linked by a launch record. */
@@ -191,6 +196,25 @@ export class TaskLifecycle {
     await Promise.allSettled([...this.queues.values()].map(queue => queue.onIdle()));
   }
 
+  private notifyWorkspaceMutation(
+    paseo: LifecyclePaseo,
+    workspaceId: string | null | undefined,
+    action: string,
+  ): void {
+    const cleanWsId = typeof workspaceId === "string" ? workspaceId.trim() : "";
+    if (!cleanWsId || cleanWsId === "*") return;
+    this.deps.onWorkspaceStatsChanged?.(paseo, cleanWsId);
+    try {
+      this.deps.outbox?.enqueue(
+        "state_bus.emit",
+        { workspaceIds: [cleanWsId, "*"], kind: "launch" },
+        { dedupeKey: `state_bus:launch:lifecycle:${action}:${cleanWsId}` },
+      );
+    } catch {
+      /* never fail a lifecycle transition on outbox persistence */
+    }
+  }
+
   /** Loads only the requested task IDs via indexed lookup, with safe fallbacks for minimal test mocks. */
   private async loadItemsByIds(ids: ReadonlySet<string>): Promise<Map<string, BoardItem>> {
     const out = new Map<string, BoardItem>();
@@ -273,6 +297,7 @@ export class TaskLifecycle {
       ? await this.restoreSpaces(paseo, taskEntries)
       : new Set<string>();
     const preserveWorkspaces = new Set<string>();
+    const mutatedWorkspaces = new Set<string>();
     for (const record of taskRecords) {
       if (!isLifecycleManagedLaunch(record)) continue;
       if (archiving) {
@@ -293,10 +318,12 @@ export class TaskLifecycle {
         if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
           await this.archivePage(record, paseo);
           await this.launches.markArchived(record.launchId, true);
+          if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
         } else {
           const archivedOk = await this.archive(record, paseo, allRecords);
           if (archivedOk) {
             await this.launches.markArchived(record.launchId, true);
+            if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
           }
         }
       } else {
@@ -311,7 +338,11 @@ export class TaskLifecycle {
           await this.restore(record);
         }
         await this.launches.markArchived(record.launchId, false);
+        if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
       }
+    }
+    for (const wsId of mutatedWorkspaces) {
+      this.notifyWorkspaceMutation(paseo, wsId, action);
     }
     if (archiving && (action === "done" || action === "delete") && config?.space.mode !== "per-task") {
       // Recompute the Space only after the task's pages are archived; skip Spaces with deferred or externally managed runs.
@@ -424,6 +455,7 @@ export class TaskLifecycle {
         if (!gitGate.safe) return;
         const pages = latestRecords.filter(record => record.workspaceId === latestEntry.workspaceId && record.agentId && !record.bound).length;
         await this.deps.spaces!.archiveSpace(paseo, { key: latestEntry.key }, "tasks-finished", pages);
+        this.notifyWorkspaceMutation(paseo, latestEntry.workspaceId, "space-archive");
       });
     }
   }
@@ -470,6 +502,9 @@ export class TaskLifecycle {
           replaced.add(latestEntry.workspaceId);
           await this.launches.migrateWorkspace(latestEntry.workspaceId, updated.workspaceId);
           await this.deps.links?.migrateWorkspaceLinks?.(latestEntry.workspaceId, updated.workspaceId).catch(() => undefined);
+        }
+        if (updated?.workspaceId) {
+          this.notifyWorkspaceMutation(paseo, updated.workspaceId, "space-restore");
         }
       });
     }

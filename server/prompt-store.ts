@@ -74,7 +74,7 @@ function comparePrompts(a: PromptItem, b: PromptItem): number {
 }
 
 /**
- * Decoupled global Prompt Library backed by unified SQLite WAL (`unified-state.sqlite`, namespace `prompts`),
+ * Decoupled global Prompt Library backed by unified SQLite WAL (`boards.sqlite`, namespace `prompts`),
  * serialized with `p-queue` (`concurrency: 1`) and lossless auto-migration from legacy `prompts.json` & `boards.sqlite`.
  * Zero runtime dependency on `@getpaseo/plugin` so the standalone CLI (`bin/notes.mjs`) bundles cleanly.
  */
@@ -225,7 +225,10 @@ export class PromptStore {
 
   private async collectLegacyPrompts(): Promise<PromptItem[]> {
     const ownsStore = !this.legacyBoards;
-    const boards = this.legacyBoards ?? new BoardStore(path.join(this.root, "boards"));
+    const legacyBoardsDir = path.basename(path.resolve(this.root)) === "boards"
+      ? this.root
+      : path.join(this.root, "boards");
+    const boards = this.legacyBoards ?? new BoardStore(legacyBoardsDir);
     try {
       const snapshots = await boards.readAll();
       const byId = new Map<string, PromptItem>();

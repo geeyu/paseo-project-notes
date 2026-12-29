@@ -4,7 +4,6 @@ import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpas
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform } from "react-native";
 import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { effectiveItemPoolId } from "../shared/display-labels";
 import { NO_REPO_ID, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
@@ -33,7 +32,6 @@ import type { NotesFilters } from "./store";
 import { openPromptScreen, openSpaceCockpit, openSpaceWorkspace, resolveHostId } from "./primitives/host-bridge";
 import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation } from "./queries/keys";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
-import { hasOpenWebOverlay, isEditableKeyTarget, listenWebKeydown } from "./web";
 import {
   boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, countWorkViews, createProjectLookup,
   designIdsOf, errorText, filterBoardHierarchy, filterSearched, filterVisibleItems, groupByStatus,
@@ -188,8 +186,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const clearFilters = useCallback(() => {
     setActiveSavedFilterId(null);
     wbResetFilters();
+    wbPatch({ boardFlatMode: false });
     wbSetSearch("");
-  }, [wbResetFilters, wbSetSearch]);
+  }, [wbResetFilters, wbPatch, wbSetSearch]);
 
   const [designFocus, setDesignFocus] = useState<DesignFocusRequest | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
@@ -220,7 +219,11 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const boardLayout = wb.boardLayout === "kanban";
   const boardFlatMode = wb.boardFlatMode;
   const treeIncludeInbox = wb.treeIncludeInbox;
-  const filterBarOpen = wb.filterBarOpen;
+  const filterBarTouchedRef = useRef(false);
+  const [filterBarOpen, setFilterBarOpenState] = useState<boolean>(() => !compact);
+  useEffect(() => {
+    if (!filterBarTouchedRef.current) setFilterBarOpenState(!compact);
+  }, [compact]);
   const needsOnly = wb.needsOnly;
 
   const setBoardLayout = useCallback((kanban: boolean) => {
@@ -234,9 +237,9 @@ export function useBoardController({ host, navigation, openScreen, services, par
     wbPatch({ treeIncludeInbox: next });
   }, [wbPatch, wbStore]);
   const setFilterBarOpen = useCallback((value: boolean | ((prev: boolean) => boolean)) => {
-    const next = typeof value === "function" ? value(workbench.store.getState().filterBarOpen) : value;
-    workbench.patch({ filterBarOpen: next });
-  }, [workbench]);
+    filterBarTouchedRef.current = true;
+    setFilterBarOpenState(prev => (typeof value === "function" ? value(prev) : value));
+  }, []);
   const toggleNeedsOnly = useCallback(() => {
     workbench.patch({ needsOnly: !workbench.store.getState().needsOnly });
   }, [workbench]);
@@ -402,7 +405,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
   // Clear deleted pool/saved-filter references safely once taxonomy loads.
   useEffect(() => {
     if (!taxonomy.data) return;
-    if (wb.poolId !== null && !pools.some(pool => pool.id === wb.poolId)) workbench.patch({ poolId: null });
+    if (wb.poolId !== null && wb.poolId !== INBOX_PROJECT_ID && !pools.some(pool => pool.id === wb.poolId)) workbench.patch({ poolId: null });
     if (activeSavedFilterId && !filters$.some(filter => filter.id === activeSavedFilterId)) setActiveSavedFilterId(null);
   }, [taxonomy.data, pools, filters$, wb.poolId, activeSavedFilterId, workbench]);
 
@@ -768,40 +771,13 @@ export function useBoardController({ host, navigation, openScreen, services, par
   const resetViewFilters = useCallback(() => {
     setActiveSavedFilterId(null);
     wbResetFilters();
+    wbPatch({ boardFlatMode: false });
     wbSetSearch("");
-  }, [wbResetFilters, wbSetSearch]);
+  }, [wbResetFilters, wbPatch, wbSetSearch]);
 
-  const openCreateRef = useRef(openCreate);
-  openCreateRef.current = openCreate;
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const shortcutsBlocked = !visible || sheet !== null || confirmDone !== null || designFocus !== null || designView
+  const shortcutsBlocked = !visible || sheet !== null || confirmDone !== null || designFocus !== null
     || exportOpen || archiveTab !== null || manageOpen || cardMenu !== null || menuOpen
     || launchOpen || bindItem !== null || purgeItem !== null || quickOpen || moving !== null;
-
-  // Web keyboard shortcuts via client/web.ts (zero DOM references in board-controller.ts).
-  useEffect(() => {
-    if (Platform?.OS !== "web" || shortcutsBlocked || typeof listenWebKeydown !== "function") return;
-    return listenWebKeydown(event => {
-      if (event.defaultPrevented) return;
-      if (typeof isEditableKeyTarget === "function" && isEditableKeyTarget(event.target)) return;
-      if (typeof hasOpenWebOverlay === "function" && hasOpenWebOverlay()) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
-      if (event.key === "n") {
-        event.preventDefault();
-        if (viewRef.current === "inbox" && focusInboxCaptureRef.current) {
-          focusInboxCaptureRef.current();
-          return;
-        }
-        openCreateRef.current();
-      } else if (event.key === "f") {
-        event.preventDefault();
-        setFilterBarOpen(value => !value);
-      } else if (event.key === "Escape") {
-        resetViewFilters();
-      }
-    }, { platform: Platform?.OS });
-  }, [shortcutsBlocked, resetViewFilters, setFilterBarOpen]);
 
   const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = useCallback((id: string) => setSelectedIds(current => {
@@ -1254,7 +1230,7 @@ export function useBoardController({ host, navigation, openScreen, services, par
     visibleItems, boardVisibleItems, scoped, byStatus, workRollups, parentTitles,
     boardView, mobileBoard, showPool, isSpacesView,
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
-    search, setSearch, needle, settledSearch, clearFilters, resetViewFilters, filterBarOpen, setFilterBarOpen, confirmDone, setConfirmDone, submitConfirmDone,
+    search, setSearch, needle, settledSearch, clearFilters, resetViewFilters, filterBarOpen, setFilterBarOpen, shortcutsBlocked, confirmDone, setConfirmDone, submitConfirmDone,
     detailSpace, detailOnOpenSpace, openSpaceCockpitEntry,
     designs, designIds, designLibrary, rawDesigns, designFocus, setDesignFocus, openDesignEntry, closeDesignFocus, openDesign, openDesignArtboard, openDesignReport,
     view, designView, switchView,

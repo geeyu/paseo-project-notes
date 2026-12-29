@@ -1019,8 +1019,11 @@ describe("project scope and quick filters", () => {
     expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all").props.accessibilityState).toMatchObject({ selected: true });
   });
 
-  it("shows the exposed project chips plus 需要处理, type and priority chips on phones", async () => {
+  it("collapses the filter bar by default on phones and exposes project, 需要处理, type and priority chips after toggling", async () => {
     const root = await mount(true);
+    // Phones collapse the filter bar on first paint to reclaim vertical viewport.
+    expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(0);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-bar-toggle").props.onPress());
     expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
     expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "filter-pool-all")).toHaveLength(1);
     expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git")).toHaveLength(1);
@@ -1223,20 +1226,24 @@ describe("Notion multi-view workbench", () => {
     expect(root.findAll(node => is(node, "View") && node.props.testID === "task-detail-modal")).toHaveLength(0);
     await act(async () => renderer.unmount());
 
-    // Compact phone layout keeps project + quick filter chips intact, omits BoardModeSubBar & card Start button,
-    // exposes 包含子任务 chip, balanced 新建会话 + 新建任务 bottom bar, and opens fullscreen compact-detail.
+    // Compact phone layout defaults the filter bar collapsed on first paint, preserves balanced 新建会话 + 新建任务
+    // bottom bar, reveals all filter chips on toggling filter-bar-toggle, and opens fullscreen compact-detail.
     const phone = await mount(true);
     await layoutRootTo(phone, 390, 844);
     expect(phone.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(0);
+    expect(phone.findAll(node => node.props.testID === "filter-bar")).toHaveLength(0);
+    expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-bar-toggle")).toBeDefined();
+    expect(phone.find(node => is(node, "Pressable") && node.props.testID === "instant-start-space").props.accessibilityLabel).toBe("新建会话");
+    expect(pressables(phone, "新建任务")).toHaveLength(1);
+    expect(pressables(phone, "开始处理")).toHaveLength(0);
+    await act(async () => phone.find(node => is(node, "Pressable") && node.props.testID === "filter-bar-toggle").props.onPress());
+    expect(phone.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
     expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all")).toBeDefined();
     expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git")).toBeDefined();
     expect(phone.find(node => node.props.testID === "quick-needs")).toBeDefined();
     expect(phone.find(node => node.props.testID === "filter-worktype-bug")).toBeDefined();
     expect(phone.find(node => node.props.testID === "filter-priority-high")).toBeDefined();
     expect(phone.find(node => node.props.testID === "filter-include-subtasks")).toBeDefined();
-    expect(phone.find(node => is(node, "Pressable") && node.props.testID === "instant-start-space").props.accessibilityLabel).toBe("新建会话");
-    expect(pressables(phone, "新建任务")).toHaveLength(1);
-    expect(pressables(phone, "开始处理")).toHaveLength(0);
     await press(phone, "待办");
     await press(phone, "上线检查");
     await advance(0);

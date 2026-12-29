@@ -101,7 +101,7 @@ export function ConfigChecklist({ theme, hostId = "default", compact = false, on
  * First-run guide aligned with the Notion × Paseo unified WorkNode + Space Cockpit workflow.
  * Shows once on a fresh install; dismissing remembers the choice under `project-notes.onboarded`.
  */
-export function OnboardingGuide({ theme, hostId = "default", compact = false, onManage, onNewTask, onStartSpace, repos, manualOpen = false, onManualClose }: {
+export function OnboardingGuide({ theme, hostId = "default", compact = false, onManage, onNewTask, onStartSpace, repos, manualOpen = false, onManualClose, onVisibleChange }: {
   theme: PluginTheme;
   hostId?: string;
   compact?: boolean;
@@ -111,6 +111,7 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
   repos?: readonly { id: string; name: string }[];
   manualOpen?: boolean;
   onManualClose?(): void;
+  onVisibleChange?(visible: boolean): void;
 }) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
@@ -158,6 +159,10 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
   const hasReadyPool = hasRepos ? hasBoundPool : hasAnyPool;
   const loaded = dashboardQuery.isSuccess && taxonomyQuery.isSuccess;
   const visible = manualOpen || (open && loaded && !hasTasks && !hasReadyPool);
+  useEffect(() => {
+    onVisibleChange?.(visible);
+    return () => { onVisibleChange?.(false); };
+  }, [visible, onVisibleChange]);
   // A returning user on a new device already has board data: remember the choice silently and never block them.
   useEffect(() => {
     if (open && !manualOpen && loaded && (hasTasks || hasReadyPool)) { markOnboarded(); setOpen(false); }

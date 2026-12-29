@@ -70,6 +70,9 @@ export const FILE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 export const readFileRpc = defineRpc({
   name: "project-notes.file.read",
-  input: z.object({ path: z.string().min(1).max(4096) }),
+  input: z.object({
+    path: z.string().min(1).max(4096),
+    projectId: z.string().optional(),
+  }),
   output: filePreviewSchema,
 });

@@ -16,7 +16,7 @@ export function fileSize(bytes: number): string {
 }
 
 /** One row per file link in a note body; pressing it opens the read-only preview. */
-export function NoteFiles({ theme, body, hostId }: { theme: PluginTheme; body: string; hostId: string }) {
+export function NoteFiles({ theme, body, hostId, projectId }: { theme: PluginTheme; body: string; hostId: string; projectId?: string | null }) {
   const files = useMemo(() => fileReferences(body), [body]);
   const [open, setOpen] = useState<FileReference | null>(null);
   const toast = useToast();
@@ -40,18 +40,26 @@ export function NoteFiles({ theme, body, hostId }: { theme: PluginTheme; body: s
         <IconButton theme={theme} icon="Copy" size="sm" label={t("files.copyPath")} onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" }), () => undefined); }} />
       </View>
     </View>)}
-    <FilePreviewDialog theme={theme} hostId={hostId} file={open} onClose={() => setOpen(null)} />
+    <FilePreviewDialog theme={theme} hostId={hostId} file={open} projectId={projectId} onClose={() => setOpen(null)} />
   </View>;
 }
 
 /** Read-only file view: text and Markdown as text, pictures inline, anything else as its metadata and path. */
-export function FilePreviewDialog({ theme, hostId, file, onClose }: { theme: PluginTheme; hostId: string; file: FileReference | null; onClose: () => void }) {
+export function FilePreviewDialog({ theme, hostId, file, projectId, onClose }: { theme: PluginTheme; hostId: string; file: FileReference | null; projectId?: string | null; onClose: () => void }) {
   const read = useRpc(readFileRpc);
   const toast = useToast();
   const { colors } = theme;
+  const resolvedProjectId = projectId?.trim() || undefined;
+  type ReadFileInput = Parameters<typeof read>[0] & { projectId?: string };
   const query = useQuery({
-    queryKey: ["project-notes", "file", hostId, file?.path ?? ""],
-    queryFn: () => read({ path: file!.path }),
+    queryKey: ["project-notes", "file", hostId, file?.path ?? "", resolvedProjectId ?? ""],
+    queryFn: () => {
+      const input: ReadFileInput = {
+        path: file!.path,
+        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+      };
+      return read(input);
+    },
     enabled: file !== null, retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
   });
   const data = query.data;

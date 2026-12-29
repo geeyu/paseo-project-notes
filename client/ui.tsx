@@ -532,10 +532,11 @@ interface ActiveFilter { key: string; label: string; clear: Partial<NotesFilters
 
 export function activeFilterList(filters: Pick<NotesFilters, "poolId" | "workType" | "priority">, pools: readonly { id: string; name: string }[]): ActiveFilter[] {
   const list: ActiveFilter[] = [];
-  if (filters.poolId !== null && filters.poolId !== INBOX_PROJECT_ID && filters.poolId !== NO_REPO_ID) {
+  if (filters.poolId !== null && filters.poolId !== NO_REPO_ID) {
     const matched = pools.find(pool => pool.id === filters.poolId);
-    if (matched?.name) {
-      list.push({ key: "pool", label: t("filters.chipLabel", { name: t("filters.groupPool"), value: matched.name }), clear: { poolId: null } });
+    const poolName = matched?.name ?? (filters.poolId === INBOX_PROJECT_ID ? t("board.inbox") : null);
+    if (poolName) {
+      list.push({ key: "pool", label: t("filters.chipLabel", { name: t("filters.groupPool"), value: poolName }), clear: { poolId: null } });
     }
   }
   if (filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: "all" } });

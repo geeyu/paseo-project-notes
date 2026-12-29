@@ -68,16 +68,18 @@ function linksNamespaceFor(filePath: string): string {
 }
 
 /**
- * First-class relation graph backed by unified SQLite WAL (`unified-state.sqlite`, namespace `links`),
+ * First-class relation graph backed by unified SQLite WAL (`boards.sqlite`, namespace `links`),
  * serialized in-process with `p-queue` (`concurrency: 1`) and lossless auto-migration from legacy `links.json`.
  */
 export class LinkStore {
   readonly file: string;
   private readonly rootDir: string;
+  private readonly env?: Record<string, string | undefined>;
   private readonly namespace: string;
   private readonly queue = new PQueue({ concurrency: 1 });
 
   constructor(options: { file?: string; env?: Record<string, string | undefined> } = {}) {
+    this.env = options.env;
     this.file = path.resolve(options.file ?? linksFilePath(options.env));
     this.rootDir = path.dirname(this.file);
     this.namespace = linksNamespaceFor(this.file);
@@ -101,7 +103,7 @@ export class LinkStore {
     const legacyInfo = await this.statLegacyFile();
     if (!legacyInfo) return;
 
-    const db = openUnifiedDb(this.rootDir);
+    const db = openUnifiedDb(this.rootDir, this.env);
     const existingVersion = readStateDocumentVersion(db, this.namespace);
     if (!existingVersion) {
       try {
@@ -150,7 +152,7 @@ export class LinkStore {
 
   private async loadCached(): Promise<{ file: LinksFile; index: LinkIndex }> {
     const cacheId = this.cacheKeyPrefix();
-    const dbExists = existsSync(unifiedDbPath(this.rootDir));
+    const dbExists = existsSync(unifiedDbPath(this.rootDir, this.env));
     const legacyInfo = await this.statLegacyFile();
 
     if (!dbExists && !legacyInfo) {
@@ -165,11 +167,11 @@ export class LinkStore {
       await this.importExternalJsonIfNeeded(false);
     }
 
-    if (!existsSync(unifiedDbPath(this.rootDir))) {
+    if (!existsSync(unifiedDbPath(this.rootDir, this.env))) {
       return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
     }
 
-    const db = openUnifiedDb(this.rootDir);
+    const db = openUnifiedDb(this.rootDir, this.env);
     const meta = readStateDocumentVersion(db, this.namespace);
     if (!meta) {
       const entry = { key: "empty", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
@@ -204,7 +206,7 @@ export class LinkStore {
   }
 
   private readFromDbLocked(): LinksFile {
-    const db = openUnifiedDb(this.rootDir);
+    const db = openUnifiedDb(this.rootDir, this.env);
     const doc = readStateDocument<unknown>(db, this.namespace);
     if (!doc) return structuredClone(EMPTY_LINKS);
     try {
@@ -217,7 +219,7 @@ export class LinkStore {
   private mutate<T>(fn: (file: LinksFile, nowIso: string) => { changed: boolean; result: T }): Promise<T> {
     return this.queue.add(async () => {
       await this.importExternalJsonIfNeeded(true);
-      const db = openUnifiedDb(this.rootDir);
+      const db = openUnifiedDb(this.rootDir, this.env);
       return withUnifiedTx(db, () => {
         const current = this.readFromDbLocked();
         const nowIso = new Date().toISOString();

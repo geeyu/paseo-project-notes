@@ -74,12 +74,13 @@ function sanitizeTitlesDocument(raw: unknown): WorkspaceTitlesFile {
 
 /**
  * Persistent cache of human-friendly workspace titles backed by unified SQLite WAL
- * (`unified-state.sqlite`, namespace `workspace_titles`), serialized with `p-queue` (`concurrency: 1`)
+ * (`boards.sqlite`, namespace `workspace_titles`), serialized with `p-queue` (`concurrency: 1`)
  * and automatic lossless migration from legacy `workspace-titles.json`.
  */
 export class WorkspaceTitleCache {
   readonly file: string;
   private readonly root: string;
+  private readonly env?: Record<string, string | undefined>;
   private readonly debounceMs: number;
   private readonly maxEntries: number;
   private readonly entries = new Map<string, StoredTitleEntry>();
@@ -98,6 +99,7 @@ export class WorkspaceTitleCache {
       this.debounceMs = DEFAULT_DEBOUNCE_MS;
       this.maxEntries = DEFAULT_MAX_ENTRIES;
     } else {
+      this.env = rootOrOptions?.env;
       this.root = path.resolve(rootOrOptions?.root ?? pluginDataRoot(rootOrOptions?.env));
       this.file = path.join(this.root, FILE_NAME);
       this.debounceMs = rootOrOptions?.debounceMs ?? DEFAULT_DEBOUNCE_MS;
@@ -159,7 +161,7 @@ export class WorkspaceTitleCache {
     await this.writeQueue.add(async () => {
       while (this.dirty) {
         const snapshotVersion = this.dirtyVersion;
-        const db = openUnifiedDb(this.root);
+        const db = openUnifiedDb(this.root, this.env);
         if (existsSync(this.file)) {
           await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
             .catch(() => undefined);
@@ -254,10 +256,10 @@ export class WorkspaceTitleCache {
 
   private async loadFromStorage(): Promise<void> {
     const hasLegacy = existsSync(this.file);
-    const hasDb = existsSync(unifiedDbPath(this.root));
+    const hasDb = existsSync(unifiedDbPath(this.root, this.env));
     if (!hasLegacy && !hasDb) return;
 
-    const db = openUnifiedDb(this.root);
+    const db = openUnifiedDb(this.root, this.env);
     if (hasLegacy) {
       await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
         .catch(() => undefined);
@@ -288,7 +290,7 @@ export function getDefaultWorkspaceTitleCache(env?: Record<string, string | unde
   const existing = defaultCachesByRoot.get(root);
   if (existing && !existing.isDisposed()) return existing;
   if (existing) defaultCachesByRoot.delete(root);
-  const created = new WorkspaceTitleCache({ root });
+  const created = new WorkspaceTitleCache({ root, env });
   defaultCachesByRoot.set(root, created);
   return created;
 }

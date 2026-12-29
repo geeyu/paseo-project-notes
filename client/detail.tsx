@@ -1,17 +1,19 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, type PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
-import { Modal, Icon, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
+import { basename, type FileReference } from "../shared/files";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
 import { Banner, Button, Chip, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
 import { ALL_STATUSES, AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
+import { openTaskAuthorityRef, openTaskCommitDiff, type ResolvedDesignAuthorityRef } from "./primitives/host-bridge";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
@@ -24,7 +26,7 @@ import { cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } 
 import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
-import { NoteFiles } from "./files";
+import { FilePreviewDialog, NoteFiles } from "./files";
 import { launchEntries, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { pagePhase, pageRole } from "./space-page-helpers";
 
@@ -183,14 +185,20 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", compact = fa
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenAuthorityDesign, onOpenDesignArtboard, onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
+  /** Opens a design referenced in snapshot `authorityRefs` (including designs outside this task's direct status record). */
+  onOpenAuthorityDesign?: (target: ResolvedDesignAuthorityRef) => void;
   /** Opens this task's design directly on one artboard (stage artboard deep link). */
   onOpenDesignArtboard?: (artboardId: string, slug?: string | null) => void;
   /** Opens this task's design directly on one attached report. */
   onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
+  /** Optional custom commit diff handler; defaults to `openTaskCommitDiff`. */
+  onOpenCommit?: (sha: string) => void;
+  /** Optional Paseo workspace layout for opening native file/commit panels beside the current pane. */
+  wsLayout?: PluginWorkspaceLayout | null;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -230,6 +238,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
+  const [filePreview, setFilePreview] = useState<FileReference | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [reparentOpen, setReparentOpen] = useState(false);
   const [statusPickerOpen, setStatusPickerOpen] = useState(false);
@@ -246,6 +255,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     setSelectedProfileId(null);
     setAgentMenuOpen(false);
     setStatusPickerOpen(false);
+    setFilePreview(null);
     setNewDesignOpen(false);
     setNewDesignBrief("");
     setDesignError(null);
@@ -338,6 +348,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     }
     return map;
   }, [designs]);
+  const authorityDesigns = useMemo(
+    () => designs.map(entry => ({ key: entry.key ?? null, slug: entry.slug ?? null, title: entry.title ?? null })),
+    [designs],
+  );
   const itemPoolId = effectiveItemPoolId(item);
   const canMove = !trashed && (item.kind === "task" || item.kind === "idea") && Boolean(onFiling) && ((pools?.length ?? 0) > 0 || itemPoolId !== null);
   const pages = spacePages ?? [];
@@ -691,14 +705,36 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         theme={theme}
         compact={compact}
         onOpenRef={ref => {
-          void copyText(ref).then(() => toast.show(t("board.copied"), { variant: "success" })).catch(() => undefined);
+          openTaskAuthorityRef(ref, {
+            designs: authorityDesigns,
+            onOpenDesign: onOpenAuthorityDesign
+              ? target => onOpenAuthorityDesign(target)
+              : onOpenDesign
+                ? target => onOpenDesign(target.slug)
+                : undefined,
+            wsLayout,
+            onPreviewFile: filePath => setFilePreview({ label: basename(filePath), path: filePath }),
+            toast,
+            copiedMessage: t("board.copied"),
+          });
+        }}
+        onOpenCommit={sha => {
+          if (onOpenCommit) {
+            onOpenCommit(sha);
+            return;
+          }
+          openTaskCommitDiff(sha, {
+            wsLayout,
+            toast,
+            copiedMessage: short => `${t("board.copied")} ${short}`,
+          });
         }}
       />
     </View> : null}
     {hasBody || !hasRichContent ? <View style={{ gap: space.sm }}>
       {hasBody ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
-      {hasBody ? <NoteFiles theme={theme} body={item.body} hostId={hostId} /> : null}
+      {hasBody ? <NoteFiles theme={theme} body={item.body} hostId={hostId} projectId={item.repoId ?? item.projectId} /> : null}
     </View> : null}
     {!trashed && isWorkNode && (allItems !== undefined || triggerCreateSubtask) ? <View testID="detail-subtasks" style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
@@ -826,6 +862,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <Button theme={theme} label={t("detail.imageClose")} onPress={() => setImagePreview(null)} />
       </Modal.Content>
     </Modal>
+    {filePreview ? (
+      <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} onClose={() => setFilePreview(null)} />
+    ) : null}
     <Modal title={t("detail.newDesignTitle")} open={newDesignOpen} onOpenChange={open => { if (!open) closeNewDesign(); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md }}>

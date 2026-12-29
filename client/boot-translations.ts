@@ -38,6 +38,7 @@ export const BOOT_RESOURCES = {
       cancel: "Cancel",
       confirmDoneAction: "Mark as done",
       confirmDoneWarning: "Mark \"{{title}}\" as done? The workflow will automatically close and archive its linked session (you can reopen it from Completed).",
+      copied: "Copied",
       detail: "{{kind}} details",
       operationFailed: "The operation did not finish. Try again.",
       readFailed: "Records are temporarily unavailable",
@@ -116,6 +117,7 @@ export const BOOT_RESOURCES = {
       cancel: "取消", // i18n-ignore
       confirmDoneAction: "确认完成", // i18n-ignore
       confirmDoneWarning: "将「{{title}}」标记为已完成？按流程会自动结束并归档关联会话（可在「已完成」中重新打开）。", // i18n-ignore
+      copied: "已复制", // i18n-ignore
       detail: "{{kind}}详情", // i18n-ignore
       operationFailed: "操作没有完成，请重试。", // i18n-ignore
       readFailed: "暂时无法读取记录", // i18n-ignore
