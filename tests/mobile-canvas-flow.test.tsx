@@ -651,4 +651,52 @@ describe("mobile canvas block paging", () => {
     expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardPrev")[0]!.props.disabled).toBe(true);
     await act(async () => renderer.unmount());
   });
+
+  it("persists manual view-mode preference across artboard switches via capsule toggle and resets to auto from overflow menu", async () => {
+    current = makeDesign({ workflow: { state: "drafting" } });
+    const { renderer } = await mountPanel();
+
+    // Lands on a1 (layout: "flow") -> auto resolves to "phone" without locked dot.
+    expect(treeText(renderer)).toContain("概念图");
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-view-mode-locked-dot")).toHaveLength(0);
+
+    // Non-immersive mode already shows ‹ 1/2 ⌃ › in MobileBottomBar, so the floating capsule does NOT duplicate it.
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-capsule-pager")).toHaveLength(0);
+
+    // 1-tap toggle in the floating reading capsule switches to "desktop" and locks user preference.
+    const modeToggle = renderer.root.find((node) => node.props?.testID === "mobile-view-mode-toggle");
+    await act(async () => { modeToggle.props.onPress(); });
+    await flush();
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-view-mode-locked-dot")).toHaveLength(1);
+
+    // Enter immersive mode: MobileBottomBar hides and MobileImmersivePill exposes 1-tap ‹ 1/2 › paging.
+    await pressLabel(renderer, "mobileImmersiveEnter");
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-capsule-pager")).toHaveLength(1);
+
+    // Immersive pager steps to a2 (2/2) and back to a1 (1/2) while preserving locked "desktop" mode.
+    const capsuleNext = renderer.root.find((node) => node.props?.testID === "mobile-capsule-next");
+    await act(async () => { capsuleNext.props.onPress(); });
+    await flush();
+    expect(treeText(renderer)).toContain("主流程");
+
+    const capsulePrev = renderer.root.find((node) => node.props?.testID === "mobile-capsule-prev");
+    await act(async () => { capsulePrev.props.onPress(); });
+    await flush();
+    expect(treeText(renderer)).toContain("概念图");
+
+    // Exit immersive mode: bottom bar returns, capsule pager disappears, and locked "desktop" mode stays intact.
+    await pressLabel(renderer, "mobileImmersiveExit");
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-capsule-pager")).toHaveLength(0);
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-view-mode-locked-dot")).toHaveLength(1);
+    await pressLabel(renderer, "more");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewDesktop ✓", "menuViewPhone", "menuViewAuto"]));
+
+    // Choosing "menuViewAuto" clears the lock and restores a1 to automatic "phone" flow layout.
+    await pressLabel(renderer, "menuViewAuto");
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-view-mode-locked-dot")).toHaveLength(0);
+    await pressLabel(renderer, "more");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone ✓", "menuViewDesktop"]));
+    expect(labels(renderer)).not.toContain("menuViewAuto");
+    await act(async () => renderer.unmount());
+  });
 });

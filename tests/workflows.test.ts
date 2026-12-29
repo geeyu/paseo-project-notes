@@ -205,7 +205,8 @@ describe("workflow validation and skills", () => {
     expect(techPrompt).toContain("技术方案稿无需 UI 像素还原");
     expect(techPrompt).not.toContain("按设计的布局、间距、字体和颜色还原");
     const designPrompt = newDesignPrompt("新建设置页", "/designs");
-    expect(designPrompt).toContain("1 recommended direction by default");
+    expect(designPrompt).toContain("默认产出 1 个推荐方向");
+    expect(designPrompt).toContain("authoringGuide");
     expect(designPrompt).not.toContain("V0 概念");
   });
 });

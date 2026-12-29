@@ -25,6 +25,7 @@ export interface BuildMobileMoreActionsParams {
   mode: MobileCanvasMode | null;
   activeBoard: ArtboardView | null;
   viewMode: ViewMode;
+  isViewModeLocked?: boolean;
   grayscale: boolean;
   motionSlow: boolean;
   motionReduced: boolean;
@@ -38,6 +39,7 @@ export interface BuildMobileMoreActionsParams {
   publishing: boolean;
   refreshing: boolean;
   onSwitchViewMode(next: ViewMode): void;
+  onResetViewModeAuto?(): void;
   onToggleGrayscale(): void;
   onToggleMotionSlow(): void;
   onToggleMotionReduced(): void;
@@ -101,6 +103,15 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
         icon: "Layers",
         onPress: () => params.onSwitchViewMode("desktop"),
       });
+      if (params.isViewModeLocked && params.onResetViewModeAuto) {
+        actions.push({
+          key: "view-auto",
+          section: sectionView,
+          label: t("menuViewAuto"),
+          icon: "RotateCcw",
+          onPress: params.onResetViewModeAuto,
+        });
+      }
     }
     actions.push({
       key: "toggle-grayscale",
@@ -245,6 +256,9 @@ export function MobileImmersivePill({
   theme,
   t,
   pagePosition,
+  pageIndex = 0,
+  pageTotal = 1,
+  onStepPage,
   isFitted,
   zoomLabel,
   onToggleFit,
@@ -253,12 +267,29 @@ export function MobileImmersivePill({
   theme: PluginTheme;
   t: Translate;
   pagePosition: string | null;
+  pageIndex?: number;
+  pageTotal?: number;
+  onStepPage?(delta: -1 | 1): void;
   isFitted: boolean;
   zoomLabel: string;
   onToggleFit(): void;
   onExit(): void;
 }) {
   const { colors } = theme;
+  const showInteractivePager = pageTotal > 1 && Boolean(onStepPage);
+  const atFirstPage = pageIndex <= 0;
+  const atLastPage = pageIndex >= pageTotal - 1;
+  const stepStyle = (side: "left" | "right", disabled: boolean) => ({ pressed }: { pressed: boolean }) => ({
+    minWidth: 30,
+    minHeight: 32,
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    ...(side === "left"
+      ? { borderTopLeftRadius: 14, borderBottomLeftRadius: 14 }
+      : { borderTopRightRadius: 14, borderBottomRightRadius: 14 }),
+    backgroundColor: pressed ? colors.surface2 : "transparent",
+    opacity: disabled ? 0.35 : 1,
+  });
   return (
     <View
       testID="mobile-immersive-pill"
@@ -281,7 +312,53 @@ export function MobileImmersivePill({
         opacity: 0.92,
       }}
     >
-      {pagePosition ? (
+      {showInteractivePager ? (
+        <View
+          testID="mobile-capsule-pager"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            borderRadius: 14,
+            backgroundColor: colors.surface0,
+          }}
+        >
+          <Pressable
+            testID="mobile-capsule-prev"
+            accessibilityRole="button"
+            accessibilityLabel={t("mobileCapsulePrev")}
+            accessibilityState={{ disabled: atFirstPage }}
+            disabled={atFirstPage}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 2 }}
+            onPress={() => onStepPage?.(-1)}
+            style={stepStyle("left", atFirstPage)}
+          >
+            <Icon name="ChevronLeft" size={14} color={colors.foreground} />
+          </Pressable>
+          <SingleLineText
+            style={{
+              paddingHorizontal: 3,
+              color: colors.foregroundMuted,
+              fontSize: fontSize.meta,
+              fontWeight: "600",
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {pagePosition ?? `${pageIndex + 1}/${pageTotal}`}
+          </SingleLineText>
+          <Pressable
+            testID="mobile-capsule-next"
+            accessibilityRole="button"
+            accessibilityLabel={t("mobileCapsuleNext")}
+            accessibilityState={{ disabled: atLastPage }}
+            disabled={atLastPage}
+            hitSlop={{ top: 6, bottom: 6, left: 2, right: 6 }}
+            onPress={() => onStepPage?.(1)}
+            style={stepStyle("right", atLastPage)}
+          >
+            <Icon name="ChevronRight" size={14} color={colors.foreground} />
+          </Pressable>
+        </View>
+      ) : pagePosition ? (
         <SingleLineText style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
           {pagePosition}
         </SingleLineText>

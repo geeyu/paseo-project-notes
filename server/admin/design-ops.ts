@@ -20,6 +20,7 @@ import {
   effectiveDesignArchetype,
   manifestSchema,
   MANIFEST_FILE,
+  README_FILE,
   REPORTS_DIR,
   type Artboard,
   type DesignArchetype,
@@ -28,13 +29,19 @@ import {
   type Manifest,
 } from "../../shared/canvas/design";
 import { inferDesignIntent } from "../../shared/canvas/intent";
-import { escapeHtml } from "../../shared/html-utils";
 import { designRef } from "../../shared/links";
 import { t } from "../../shared/text";
-import { checkPages, summarizeFindingsByCategory, type FindingCategory } from "../canvas/check";
+import { checkPages, summarizeFindingsByCategory, type Finding, type FindingCategory } from "../canvas/check";
 import { collectDesignCheckSources, missingFilesToFindings } from "../canvas/check-sources";
 import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "../canvas/color-gate";
 import { compressToWebp } from "../canvas/compress";
+import {
+  designAuthoringGuide,
+  designGuide,
+  formatDesignCheckNextStep,
+  starterArtboardHtml,
+  type DesignCheckFixSummaryItem,
+} from "../canvas/guide";
 import * as canvasStore from "../canvas/store";
 import { renameLibraryDesign, updateDesignMeta } from "../design-library";
 import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
@@ -82,59 +89,40 @@ function defaultKindForArchetype(archetype: DesignArchetype | undefined): Design
 }
 
 function placeholderHtml(title: string, artboardTitle: string, archetype: DesignArchetype, theme?: UiTokenTheme): string {
-  const safeTitle = escapeHtml(title);
-  const safeArtboard = escapeHtml(artboardTitle);
-  const hint = archetype === "diagram"
-    ? "Replace with a self-contained interactive SVG diagram + detail panel."
-    : archetype === "spec"
-      ? "Replace with structured technical specification artboard (flowchart / architecture / ER / API)."
-      : "Replace with interactive HTML prototype artboard.";
-  if (theme) {
-    return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${safeTitle} · ${safeArtboard}</title>
-<link rel="stylesheet" href="tokens.css">
-<style>
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background-color: var(--color-bg-canvas); color: var(--color-text-primary); font: var(--font-size-base)/var(--font-line-height-normal) system-ui, sans-serif; padding: var(--space-5); }
-  main { max-width: 560px; text-align: center; background-color: var(--color-bg-surface); border: var(--border-width-default) solid var(--color-border-subtle); border-radius: var(--radius-lg); padding: var(--space-6); }
-  p { color: var(--color-text-secondary); }
-  @media (max-width: 820px) { body { padding: var(--space-4); } }
-</style>
-</head>
-<body>
-  <main data-dc-id="placeholder">
-    <h1>${safeArtboard}</h1>
-    <p>${hint}</p>
-  </main>
-</body>
-</html>
-`;
+  return starterArtboardHtml({
+    title,
+    artboardTitle,
+    archetype,
+    ...(theme ? { theme } : {}),
+  });
+}
+
+function buildFixSummary(findings: readonly Finding[]): DesignCheckFixSummaryItem[] {
+  const byRule = new Map<string, DesignCheckFixSummaryItem>();
+  for (const finding of findings) {
+    const existing = byRule.get(finding.rule);
+    const hint = finding.hint ?? finding.message;
+    if (!existing) {
+      byRule.set(finding.rule, {
+        rule: finding.rule,
+        level: finding.level,
+        category: finding.category,
+        count: 1,
+        hint,
+      });
+    } else {
+      existing.count += 1;
+      if (finding.level === "error" && existing.level !== "error") {
+        existing.level = "error";
+        existing.hint = hint;
+      }
+    }
   }
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${safeTitle} · ${safeArtboard}</title>
-<style>
-  :root { --bg: #f6f5f1; --ink: #18181b; --muted: #57534e; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 15px/1.6 system-ui, sans-serif; padding: 20px; }
-  main { max-width: 560px; text-align: center; }
-  p { color: var(--muted); }
-  @media (max-width: 820px) { body { padding: 14px; } }
-</style>
-</head>
-<body>
-  <main data-dc-id="placeholder">
-    <h1>${safeArtboard}</h1>
-    <p>${hint}</p>
-  </main>
-</body>
-</html>
-`;
+  return [...byRule.values()].sort((a, b) => {
+    if (a.level !== b.level) return a.level === "error" ? -1 : 1;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.rule.localeCompare(b.rule);
+  });
 }
 
 function referenceArtboardId(title: string): string {
@@ -197,6 +185,7 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
   }
   try {
     await writeFile(path.join(dir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await writeFile(path.join(dir, README_FILE), designGuide(archetype), "utf8");
     if (input.theme) {
       await writeFile(path.join(dir, "tokens.css"), UI_TOKEN_PRESET_CSS[input.theme], "utf8");
     }
@@ -236,6 +225,13 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     ...(input.theme ? { theme: input.theme, tokensFile: path.join(dir, "tokens.css") } : {}),
     directory: dir,
     manifest,
+    authoringGuide: designAuthoringGuide({
+      archetype,
+      ...(input.theme ? { theme: input.theme } : {}),
+      designId: ref,
+      directory: dir,
+      artboards: manifest.artboards.map((a) => ({ id: a.id, title: a.title, file: a.file })),
+    }),
     links: {
       projectId,
       taskIds,
@@ -492,6 +488,8 @@ export async function checkDesign(runtime: AdminRuntime, raw: AdminDesignCheckIn
   const errors = findings.filter(f => f.level === "error").length;
   const warnings = findings.length - errors;
   const byCategory = summarizeFindingsByCategory(findings);
+  const fixSummary = buildFixSummary(findings);
+  const nextStep = formatDesignCheckNextStep(errors, warnings, fixSummary);
   return {
     designId: resolved.designId,
     pages: collected.pages.length,
@@ -499,6 +497,8 @@ export async function checkDesign(runtime: AdminRuntime, raw: AdminDesignCheckIn
     errors,
     warnings,
     byCategory,
+    fixSummary,
+    nextStep,
     findings,
   };
 }

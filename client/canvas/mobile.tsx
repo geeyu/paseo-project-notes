@@ -282,6 +282,7 @@ function MobileCanvasPanelBody({
   const viewport = useMobileCanvasViewport({
     activeSlug,
     viewingVersion,
+    manifest: current?.manifest ?? null,
     artboards,
     activeBoard,
     annotate,
@@ -342,7 +343,9 @@ function MobileCanvasPanelBody({
     actionsRef.current?.setCommentsError(null);
   }, [activeBoard]);
 
+  const showChrome = Boolean(current?.manifest && !listError && !designError && designs && designs.length > 0);
   const isImmersive = immersive && mode?.kind === "artboard" && Boolean(activeBoard);
+  const bottomBarVisible = !isImmersive && showChrome && Boolean(workflow);
   const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
   const pagePosition = activeBoard ? `${Math.max(0, activeOrder) + 1}/${Math.max(1, orderedArtboards.length)}` : null;
 
@@ -379,6 +382,8 @@ function MobileCanvasPanelBody({
               html={artboard.html === null ? null : viewport.documentFor(artboard)}
               viewport={{ width: viewport.viewWidth, height: viewport.viewHeight }}
               viewMode={viewport.viewMode}
+              isViewModeLocked={viewport.isViewModeLocked}
+              gesturing={viewport.gesturing}
               grayscale={viewport.grayscale}
               immersive={isImmersive}
               measuredHeight={viewport.heights[viewport.heightKey(artboard)]}
@@ -396,7 +401,15 @@ function MobileCanvasPanelBody({
               }
               onOpenComment={actions.setOpenComment}
               fit={currentFit}
+              minZoom={viewport.minZoomFor(artboard)}
               onScale={(scale, center) => viewport.sendScale(artboard, scale, center)}
+              onZoomIn={() => viewport.zoomIn(artboard)}
+              onZoomOut={() => viewport.zoomOut(artboard)}
+              onZoomReset={() => viewport.zoomReset(artboard)}
+              onToggleViewMode={artboard.kind !== "image" ? viewport.toggleViewMode : undefined}
+              pageIndex={Math.max(0, activeOrder)}
+              pageTotal={orderedArtboards.length}
+              showPager={!bottomBarVisible}
               onTapStage={toggleImmersiveFromCanvas}
               onSwipeStage={stepArtboard}
               onRefresh={() => void refresh()}
@@ -417,6 +430,14 @@ function MobileCanvasPanelBody({
                 zoomFit: t("mobileZoomFit"),
                 zoomActual: t("mobileZoomActual"),
                 zoomReset: t("mobileZoomReset"),
+                zoomIn: t("mobileZoomIn"),
+                zoomOut: t("mobileZoomOut"),
+                modePhone: t("mobileCapsulePhone"),
+                modeDesktop: t("mobileCapsuleDesktop"),
+                switchToPhone: t("mobileSwitchToPhone"),
+                switchToDesktop: t("mobileSwitchToDesktop"),
+                prevPage: t("mobileCapsulePrev"),
+                nextPage: t("mobileCapsuleNext"),
                 compareOff: t("mobileCompareOff"),
                 compareLabel: (pct) => t("mobileCompareLabel", { pct }),
               }}
@@ -428,6 +449,9 @@ function MobileCanvasPanelBody({
             theme={theme}
             t={t}
             pagePosition={pagePosition}
+            pageIndex={Math.max(0, activeOrder)}
+            pageTotal={orderedArtboards.length}
+            onStepPage={stepArtboard}
             isFitted={isFitted}
             zoomLabel={immersiveZoomLabel}
             onToggleFit={() => viewport.canvasControl.current?.toggleFit()}
@@ -505,6 +529,7 @@ function MobileCanvasPanelBody({
         mode,
         activeBoard,
         viewMode: viewport.viewMode,
+        isViewModeLocked: viewport.isViewModeLocked,
         grayscale: viewport.grayscale,
         motionSlow: viewport.motionSlow,
         motionReduced: viewport.motionReduced,
@@ -517,7 +542,8 @@ function MobileCanvasPanelBody({
         actionBusy: actions.actionBusy,
         publishing: actions.publishing,
         refreshing,
-        onSwitchViewMode: viewport.switchViewMode,
+        onSwitchViewMode: viewport.setViewMode,
+        onResetViewModeAuto: viewport.resetViewModeAuto,
         onToggleGrayscale: () => viewport.setGrayscale((prev) => !prev),
         onToggleMotionSlow: () => {
           viewport.setMotionReduced(false);
@@ -548,8 +574,8 @@ function MobileCanvasPanelBody({
         onOpenLibrary,
       }),
     [
-      t, mode, activeBoard, viewport.viewMode, viewport.grayscale, viewport.motionSlow,
-      viewport.motionReduced, viewport.switchViewMode, viewport.setGrayscale,
+      t, mode, activeBoard, viewport.viewMode, viewport.isViewModeLocked, viewport.grayscale, viewport.motionSlow,
+      viewport.motionReduced, viewport.setViewMode, viewport.resetViewModeAuto, viewport.setGrayscale,
       viewport.setMotionReduced, viewport.setMotionSlow, actions.gateBusy, actions.gateResult,
       actions.actionBusy, actions.publishing, current?.manifest,
       isReadOnly, workflow, starter, refreshing, onSwitchDesign, onRenameDesign,
@@ -557,7 +583,6 @@ function MobileCanvasPanelBody({
     ],
   );
 
-  const showChrome = Boolean(current?.manifest && !listError && !designError && designs && designs.length > 0);
   const resolvedTitle = title ?? t("panelTitle");
 
   const sessionContextValue = useMemo<CanvasSessionContextValue>(

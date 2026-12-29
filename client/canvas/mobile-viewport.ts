@@ -1,14 +1,94 @@
 import type { HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
-import { effectiveArtboardLayout, type Anchor } from "../../shared/canvas/design";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { effectiveArtboardLayout, type Anchor, type Manifest } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
-import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
+import {
+  HOST_CAPS,
+  PAGE_ZOOM_MAX,
+  PAGE_ZOOM_MIN,
+  PROTOCOL_MARK,
+  RUNTIME_REV,
+  type RuntimeCommand,
+} from "../../shared/canvas/runtime-protocol";
 import type { PageCanvasControl, ViewMode } from "./mobile-page-canvas";
 import { fitScale, fitWidthScale, parseRuntimeMessage, previewHtml } from "./preview";
+
+/** User-intent view mode preference: `"auto"` picks per artboard layout; `"phone"`/`"desktop"` persists across HTML artboards. */
+export type ViewModePreference = "auto" | "phone" | "desktop";
+
+/** Remembered per-artboard zoom and pan transform for the current reading session. */
+export interface SavedBoardTransform {
+  scale: number;
+  pan: { x: number; y: number };
+}
+
+const ZOOM_STOPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.85, 1, 1.25, 1.5, 2, 2.5, 3, 4] as const;
+
+/**
+ * Resolves the effective mobile viewer layout mode synchronously from user preference + artboard metadata.
+ * - No board yet -> `"phone"` (prevents initial desktop flash).
+ * - Image artboards -> always `"desktop"`.
+ * - Manual `"phone"` / `"desktop"` preference -> persists across all HTML artboard switches.
+ * - `"auto"` -> `"flow"` resolves to `"phone"`, `"diagram" | "fixed"` resolves to `"desktop"`.
+ */
+export function resolveEffectiveViewMode(
+  preference: ViewModePreference,
+  board: ArtboardView | null,
+  manifest: Manifest | null = null,
+): ViewMode {
+  if (!board) return "phone";
+  if (board.kind === "image") return "desktop";
+  if (preference === "phone" || preference === "desktop") return preference;
+  const manifestBoard = manifest?.artboards.find((candidate) => candidate.id === board.id);
+  const layout = effectiveArtboardLayout({
+    layout: manifestBoard?.layout ?? board.layout,
+    kind: manifestBoard?.kind ?? board.kind,
+    height: manifestBoard?.height ?? board.height ?? undefined,
+  });
+  return layout === "flow" ? "phone" : "desktop";
+}
+
+/** Lowest zoom reachable by pinch or `−` button for the given view mode and fit scale. */
+export function minZoomForBoard(viewMode: ViewMode, fit: number): number {
+  if (viewMode === "phone") {
+    return Math.max(PAGE_ZOOM_MIN, Math.min(0.5, fit));
+  }
+  return Math.max(PAGE_ZOOM_MIN, Math.min(0.25, fit * 0.85));
+}
+
+/** Steps smoothly through ergonomic zoom stops (always including `minZoom`, `fit`, `100%`, and `maxZoom`). */
+export function stepZoomScale(
+  current: number,
+  direction: 1 | -1,
+  minZoom: number,
+  maxZoom = PAGE_ZOOM_MAX,
+  fit?: number,
+): number {
+  const candidates = new Set<number>([minZoom, maxZoom]);
+  if (typeof fit === "number" && Number.isFinite(fit) && fit >= minZoom && fit <= maxZoom) {
+    candidates.add(Number(fit.toFixed(3)));
+  }
+  for (const stop of ZOOM_STOPS) {
+    if (stop >= minZoom - 0.001 && stop <= maxZoom + 0.001) {
+      candidates.add(Math.min(maxZoom, Math.max(minZoom, stop)));
+    }
+  }
+  const sorted = [...candidates].sort((a, b) => a - b);
+  const eps = 0.015;
+  if (direction > 0) {
+    const next = sorted.find((stop) => stop > current + eps);
+    return next ?? maxZoom;
+  }
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    if (sorted[i]! < current - eps) return sorted[i]!;
+  }
+  return minZoom;
+}
 
 export interface UseMobileCanvasViewportOptions {
   activeSlug: string | null;
   viewingVersion: string | null;
+  manifest?: Manifest | null;
   artboards: readonly ArtboardView[];
   activeBoard: ArtboardView | null;
   annotate: boolean;
@@ -21,12 +101,13 @@ export interface UseMobileCanvasViewportOptions {
 }
 
 /**
- * Encapsulates mobile artboard viewport measurement, zoom/pan sync, iframe runtime command bridge,
- * HTML document caching, grayscale/motion flags, and overlay comparison cycling.
+ * Encapsulates mobile artboard viewport measurement, 3-state view-mode preference, per-board zoom/pan
+ * session persistence, pinch gesture lock, iframe runtime command bridge, and HTML document caching.
  */
 export function useMobileCanvasViewport({
   activeSlug,
   viewingVersion,
+  manifest = null,
   artboards,
   activeBoard,
   annotate,
@@ -40,15 +121,34 @@ export function useMobileCanvasViewport({
   const [canvasWidth, setCanvasWidth] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(0);
   const [heights, setHeights] = useState<Record<string, number>>({});
-  const [viewMode, setViewMode] = useState<ViewMode>("desktop");
+  const [viewModePreference, setViewModePreference] = useState<ViewModePreference>("auto");
+  const [gesturing, setGesturing] = useState(false);
   const [grayscale, setGrayscale] = useState(false);
   const [motionSlow, setMotionSlow] = useState(false);
   const [motionReduced, setMotionReduced] = useState(false);
   const [compareStep, setCompareStep] = useState(0);
   const [, setPageScaleTick] = useState(0);
 
+  const viewMode = useMemo(
+    () => resolveEffectiveViewMode(viewModePreference, activeBoard, manifest),
+    [viewModePreference, activeBoard, manifest],
+  );
+  const isViewModeLocked = viewModePreference !== "auto";
+
   const pendingCenter = useRef<Set<string>>(new Set());
+  const lastEffectBoardKey = useRef<string | null>(null);
+  const gesturingRef = useRef(false);
+  gesturingRef.current = gesturing;
+  const deferredViewportSync = useRef(false);
+  const lastSyncedInputRef = useRef<{
+    canvasWidth: number;
+    canvasHeight: number;
+    heights: Record<string, number>;
+    boardId: string | undefined;
+    viewMode: ViewMode;
+  } | null>(null);
   const canvasControl = useRef<PageCanvasControl | null>(null);
+  const boardTransforms = useRef(new Map<string, SavedBoardTransform>());
   const pageScales = useRef<Record<string, number>>({});
   const pagePans = useRef<Record<string, { x: number; y: number }>>({});
   const documents = useRef(new Map<string, string>());
@@ -56,78 +156,162 @@ export function useMobileCanvasViewport({
   const frames = useRef(new Map<string, HtmlFrameHandle>());
   const measuredHeights = useRef<Record<string, number>>({});
 
-  // Reset cached documents, demo state, and per-artboard transforms when switching designs.
+  // Reset cached documents, demo state, view-mode preference, and per-artboard transforms ONLY on design switch.
   useEffect(() => {
     documents.current.clear();
     sharedDemoState.current = {};
     setHeights({});
     measuredHeights.current = {};
-    setViewMode("desktop");
+    setViewModePreference("auto");
+    gesturingRef.current = false;
+    setGesturing(false);
+    deferredViewportSync.current = false;
+    lastSyncedInputRef.current = null;
     pendingCenter.current.clear();
+    lastEffectBoardKey.current = null;
+    boardTransforms.current.clear();
     pageScales.current = {};
     pagePans.current = {};
     setCompareStep(0);
   }, [activeSlug]);
 
-  // Each artboard picks its comfortable initial view mode: flow reflows, diagram/fixed fit the screen.
+  // Artboard switches reset per-board overlay comparison and active-gesture flag, never user view-mode preference.
   useEffect(() => {
-    if (!activeBoard) return;
-    const layout = effectiveArtboardLayout(activeBoard);
-    setViewMode(layout === "flow" ? "phone" : "desktop");
     setCompareStep(0);
-    // Only an artboard change resets the mode; layout edits keep the reader's choice until remount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    gesturingRef.current = false;
+    setGesturing(false);
   }, [activeBoard?.id]);
 
   const viewWidth = Math.max(1, canvasWidth);
   const viewHeight = Math.max(1, canvasHeight);
-  const scaleKey = (artboard: ArtboardView): string => `${artboard.id}:${viewMode}`;
-  const heightKey = (artboard: ArtboardView): string => `${artboard.id}:${viewMode}`;
+  const scaleKey = (artboard: ArtboardView, mode: ViewMode = viewMode): string => `${artboard.id}:${mode}`;
+  const heightKey = (artboard: ArtboardView, mode: ViewMode = viewMode): string => `${artboard.id}:${mode}`;
 
-  function frameSize(artboard: ArtboardView): { width: number; height: number } {
-    if (artboard.height != null) return { width: Math.max(1, artboard.width), height: Math.max(1, artboard.height) };
-    if (viewMode === "desktop") {
-      return { width: Math.max(1, artboard.width), height: Math.max(1, measuredHeights.current[heightKey(artboard)] ?? viewHeight) };
-    }
-    return { width: viewWidth, height: Math.max(1, measuredHeights.current[heightKey(artboard)] ?? viewHeight) };
+  function isPhoneFlow(artboard: ArtboardView, mode: ViewMode = viewMode): boolean {
+    return artboard.kind !== "image" && mode === "phone";
   }
 
-  function zoomViewport(artboard: ArtboardView): { width: number; height: number } {
-    const frame = frameSize(artboard);
+  function frameSize(artboard: ArtboardView, mode: ViewMode = viewMode): { width: number; height: number } {
+    if (artboard.kind === "image") {
+      return { width: Math.max(1, artboard.width), height: Math.max(1, artboard.height ?? viewHeight) };
+    }
+    if (mode === "desktop") {
+      return {
+        width: Math.max(1, artboard.width),
+        height: Math.max(1, artboard.height ?? measuredHeights.current[heightKey(artboard, mode)] ?? viewHeight),
+      };
+    }
     return {
-      width: Math.max(1, Math.min(frame.width, viewWidth)),
-      height: Math.max(1, Math.min(frame.height, viewHeight)),
+      width: viewWidth,
+      height: Math.max(1, measuredHeights.current[heightKey(artboard, mode)] ?? artboard.height ?? viewHeight),
     };
   }
 
-  function fitFor(artboard: ArtboardView): number {
-    const frame = frameSize(artboard);
-    if (artboard.height == null) return fitWidthScale(frame.width, viewWidth);
-    return fitScale(frame.width, frame.height, viewWidth, viewHeight);
+  function zoomViewport(): { width: number; height: number } {
+    return { width: viewWidth, height: viewHeight };
   }
 
-  function defaultScaleFor(artboard: ArtboardView): number {
-    if (viewMode === "phone" && effectiveArtboardLayout(artboard) === "flow") return 1;
-    return fitFor(artboard);
+  function fitFor(artboard: ArtboardView, mode: ViewMode = viewMode): number {
+    const frame = frameSize(artboard, mode);
+    if (artboard.kind === "image" || (mode === "desktop" && artboard.height != null)) {
+      return fitScale(frame.width, frame.height, viewWidth, viewHeight);
+    }
+    return fitWidthScale(frame.width, viewWidth);
   }
 
-  function postCommand(artboard: ArtboardView, command: RuntimeCommand | { type: "grayscale"; enabled: boolean }): void {
+  function defaultScaleFor(artboard: ArtboardView, mode: ViewMode = viewMode): number {
+    if (isPhoneFlow(artboard, mode)) return 1;
+    return fitFor(artboard, mode);
+  }
+
+  function minZoomFor(artboard: ArtboardView, mode: ViewMode = viewMode): number {
+    return minZoomForBoard(mode, fitFor(artboard, mode));
+  }
+
+  function recordTransform(key: string, scale: number, pan: { x: number; y: number }): void {
+    boardTransforms.current.set(key, { scale, pan });
+    pageScales.current = { ...pageScales.current, [key]: scale };
+    pagePans.current = { ...pagePans.current, [key]: pan };
+  }
+
+  function postCommand(artboard: ArtboardView, command: RuntimeCommand): void {
     frames.current.get(artboard.id)?.postMessage({ mark: PROTOCOL_MARK, ...command });
   }
 
-  function isPhoneFlow(artboard: ArtboardView): boolean {
-    return artboard.height == null && viewMode === "phone";
-  }
-
-  function sendScale(artboard: ArtboardView, scale: number, center = false): void {
+  function sendScale(
+    artboard: ArtboardView,
+    scale: number,
+    center = false,
+    restorePan?: { x: number; y: number },
+    modeOverride?: ViewMode,
+  ): void {
+    const mode = modeOverride ?? viewMode;
+    const key = scaleKey(artboard, mode);
+    const nextPan = center ? { x: 0, y: 0 } : (restorePan ?? boardTransforms.current.get(key)?.pan ?? pagePans.current[key] ?? { x: 0, y: 0 });
     postCommand(artboard, {
       type: "page-zoom",
       scale,
-      viewport: zoomViewport(artboard),
-      nativeScroll: isPhoneFlow(artboard),
-      ...(center ? { center: true } : {}),
+      viewport: zoomViewport(),
+      viewMode: mode,
+      ...(mode === "desktop" ? { designWidth: artboard.width } : {}),
+      designHeight: artboard.height ?? undefined,
+      fitScale: fitFor(artboard, mode),
+      nativeScroll: isPhoneFlow(artboard, mode),
+      ...(center ? { center: true } : restorePan ? { pan: restorePan } : {}),
     });
-    pageScales.current = { ...pageScales.current, [scaleKey(artboard)]: scale };
+    recordTransform(key, scale, nextPan);
+    setPageScaleTick((tick) => tick + 1);
+  }
+
+  function zoomIn(artboard: ArtboardView): void {
+    const key = scaleKey(artboard);
+    const current = boardTransforms.current.get(key)?.scale ?? pageScales.current[key] ?? defaultScaleFor(artboard);
+    const next = stepZoomScale(current, 1, minZoomFor(artboard), PAGE_ZOOM_MAX, fitFor(artboard));
+    if (artboard.kind === "image") {
+      recordTransform(key, next, boardTransforms.current.get(key)?.pan ?? { x: 0, y: 0 });
+      setPageScaleTick((tick) => tick + 1);
+      return;
+    }
+    postCommand(artboard, { type: "zoom-in", scale: next });
+    recordTransform(key, next, boardTransforms.current.get(key)?.pan ?? { x: 0, y: 0 });
+    setPageScaleTick((tick) => tick + 1);
+  }
+
+  function zoomOut(artboard: ArtboardView): void {
+    const key = scaleKey(artboard);
+    const current = boardTransforms.current.get(key)?.scale ?? pageScales.current[key] ?? defaultScaleFor(artboard);
+    const next = stepZoomScale(current, -1, minZoomFor(artboard), PAGE_ZOOM_MAX, fitFor(artboard));
+    if (artboard.kind === "image") {
+      recordTransform(key, next, boardTransforms.current.get(key)?.pan ?? { x: 0, y: 0 });
+      setPageScaleTick((tick) => tick + 1);
+      return;
+    }
+    postCommand(artboard, { type: "zoom-out", scale: next });
+    recordTransform(key, next, boardTransforms.current.get(key)?.pan ?? { x: 0, y: 0 });
+    setPageScaleTick((tick) => tick + 1);
+  }
+
+  function zoomReset(artboard: ArtboardView): void {
+    const key = scaleKey(artboard);
+    const base = defaultScaleFor(artboard);
+    gesturingRef.current = false;
+    setGesturing(false);
+    if (artboard.kind === "image") {
+      recordTransform(key, base, { x: 0, y: 0 });
+      setPageScaleTick((tick) => tick + 1);
+      return;
+    }
+    postCommand(artboard, { type: "zoom-reset", scale: base });
+    recordTransform(key, base, { x: 0, y: 0 });
+    setPageScaleTick((tick) => tick + 1);
+  }
+
+  function zoomSet(artboard: ArtboardView, scale: number, center = false): void {
+    const clamped = Math.max(PAGE_ZOOM_MIN, Math.min(PAGE_ZOOM_MAX, scale));
+    const key = scaleKey(artboard);
+    const nextPan = center ? { x: 0, y: 0 } : (boardTransforms.current.get(key)?.pan ?? { x: 0, y: 0 });
+    postCommand(artboard, { type: "zoom-set", scale: clamped, center });
+    recordTransform(key, clamped, nextPan);
     setPageScaleTick((tick) => tick + 1);
   }
 
@@ -138,7 +322,7 @@ export function useMobileCanvasViewport({
       postCommand(artboard, { type: "welcome", rev: RUNTIME_REV, caps: HOST_CAPS.filter((cap) => cap === "page-zoom") });
       return;
     }
-    if ((parsed.type === "ready" || parsed.type === "size") && artboard.height == null) {
+    if ((parsed.type === "ready" || parsed.type === "size") && artboard.kind !== "image") {
       const height = Math.ceil(parsed.height);
       const key = heightKey(artboard);
       measuredHeights.current[key] = height;
@@ -146,10 +330,14 @@ export function useMobileCanvasViewport({
     }
     if (parsed.type === "ready") {
       const key = scaleKey(artboard);
-      const stored = pageScales.current[key];
-      const center = pendingCenter.current.has(artboard.id) || stored === undefined;
-      pendingCenter.current.delete(artboard.id);
-      sendScale(artboard, stored ?? defaultScaleFor(artboard), center);
+      const saved = boardTransforms.current.get(key);
+      if (canvasWidth > 0) {
+        const needsCenter = pendingCenter.current.has(artboard.id) || saved === undefined;
+        pendingCenter.current.delete(artboard.id);
+        sendScale(artboard, saved?.scale ?? defaultScaleFor(artboard), needsCenter, needsCenter ? undefined : saved?.pan);
+      } else {
+        pendingCenter.current.add(artboard.id);
+      }
       postCommand(artboard, { type: "annotate", on: annotate });
       postCommand(artboard, { type: "grayscale", enabled: grayscale });
       postCommand(artboard, { type: "motion", speed: motionSlow ? 0.25 : 1, reduced: motionReduced });
@@ -159,15 +347,16 @@ export function useMobileCanvasViewport({
       return;
     }
     if (parsed.type === "page-scale") {
+      const isGesturing = parsed.active === true || parsed.gesturing === true;
+      gesturingRef.current = isGesturing;
+      setGesturing(isGesturing);
       const key = scaleKey(artboard);
-      const wasNative = Math.abs((pageScales.current[key] ?? 1) - 1) < 0.02;
-      const isNowNative = Math.abs(parsed.scale - 1) < 0.02;
-      if (parsed.active === true && wasNative === isNowNative) return;
       const pan = parsed.pan ?? { x: 0, y: 0 };
-      const previousPan = pagePans.current[key];
-      if (previousPan?.x === pan.x && previousPan?.y === pan.y && pageScales.current[key] === parsed.scale) return;
-      pageScales.current = { ...pageScales.current, [key]: parsed.scale };
-      pagePans.current = { ...pagePans.current, [key]: pan };
+      const previous = boardTransforms.current.get(key);
+      if (previous && previous.scale === parsed.scale && previous.pan.x === pan.x && previous.pan.y === pan.y) {
+        return;
+      }
+      recordTransform(key, parsed.scale, pan);
       setPageScaleTick((tick) => tick + 1);
       return;
     }
@@ -209,33 +398,112 @@ export function useMobileCanvasViewport({
     else onWarn(t("noSuchArtboard", { id: parsed.artboard ?? "" }));
   }
 
-  // Update the frame viewport when container dimensions or measured height change without snapping user pan.
+  // Update the frame viewport when container dimensions or measured height change without interrupting active gestures.
   useEffect(() => {
     if (canvasWidth <= 0 || !activeBoard) return;
+    const prevInput = lastSyncedInputRef.current;
+    const inputsChanged =
+      !prevInput ||
+      prevInput.canvasWidth !== canvasWidth ||
+      prevInput.canvasHeight !== canvasHeight ||
+      prevInput.heights !== heights ||
+      prevInput.boardId !== activeBoard.id ||
+      prevInput.viewMode !== viewMode;
+    if (!inputsChanged && !deferredViewportSync.current) return;
+    if (gesturing || gesturingRef.current) {
+      deferredViewportSync.current = true;
+      return;
+    }
+    deferredViewportSync.current = false;
+    lastSyncedInputRef.current = {
+      canvasWidth,
+      canvasHeight,
+      heights,
+      boardId: activeBoard.id,
+      viewMode,
+    };
     const key = scaleKey(activeBoard);
-    const hasStored = pageScales.current[key] !== undefined;
-    const needsCenter = pendingCenter.current.has(activeBoard.id) || !hasStored;
+    const switched = lastEffectBoardKey.current !== key;
+    lastEffectBoardKey.current = key;
+    const saved = boardTransforms.current.get(key);
+    const needsCenter = pendingCenter.current.has(activeBoard.id) || saved === undefined;
+    pendingCenter.current.delete(activeBoard.id);
+    const targetScale = saved?.scale ?? defaultScaleFor(activeBoard);
+    if (saved === undefined) {
+      recordTransform(key, targetScale, { x: 0, y: 0 });
+    }
     postCommand(activeBoard, {
       type: "page-zoom",
-      scale: pageScales.current[key] ?? defaultScaleFor(activeBoard),
-      viewport: zoomViewport(activeBoard),
+      scale: targetScale,
+      viewport: zoomViewport(),
+      viewMode,
+      ...(viewMode === "desktop" ? { designWidth: activeBoard.width } : {}),
+      designHeight: activeBoard.height ?? undefined,
+      fitScale: fitFor(activeBoard, viewMode),
       nativeScroll: isPhoneFlow(activeBoard),
-      ...(needsCenter ? { center: true } : { preservePan: true }),
+      ...(needsCenter ? { center: true } : switched && saved ? { pan: saved.pan } : { preservePan: true }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvasWidth, canvasHeight, heights, activeBoard?.id, viewMode]);
+  }, [canvasWidth, canvasHeight, heights, activeBoard?.id, viewMode, gesturing]);
 
-  function switchViewMode(next: ViewMode): void {
-    if (!activeBoard || next === viewMode) return;
-    setViewMode(next);
+  const setViewMode = useCallback(
+    (next: ViewMode): void => {
+      setViewModePreference(next);
+      gesturingRef.current = false;
+      setGesturing(false);
+      if (!activeBoard || activeBoard.kind === "image") return;
+      const natural = defaultScaleFor(activeBoard, next);
+      const nextKey = scaleKey(activeBoard, next);
+      pendingCenter.current.add(activeBoard.id);
+      recordTransform(nextKey, natural, { x: 0, y: 0 });
+      if (next === viewMode) {
+        postCommand(activeBoard, {
+          type: "set-view-mode",
+          viewMode: next,
+          ...(next === "desktop" ? { designWidth: activeBoard.width } : {}),
+          designHeight: activeBoard.height ?? undefined,
+          fitScale: fitFor(activeBoard, next),
+          viewport: zoomViewport(),
+          nativeScroll: isPhoneFlow(activeBoard, next),
+          scale: natural,
+        });
+      }
+      setPageScaleTick((tick) => tick + 1);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeBoard, viewMode, viewWidth, viewHeight],
+  );
+
+  const toggleViewMode = useCallback((): void => {
+    if (!activeBoard || activeBoard.kind === "image") return;
+    setViewMode(viewMode === "phone" ? "desktop" : "phone");
+  }, [activeBoard, setViewMode, viewMode]);
+
+  const resetViewModeAuto = useCallback((): void => {
+    setViewModePreference("auto");
+    gesturingRef.current = false;
+    setGesturing(false);
+    if (!activeBoard) return;
+    const resolved = resolveEffectiveViewMode("auto", activeBoard, manifest);
+    const natural = defaultScaleFor(activeBoard, resolved);
+    const nextKey = scaleKey(activeBoard, resolved);
     pendingCenter.current.add(activeBoard.id);
-    const width = activeBoard.height != null ? activeBoard.width : next === "desktop" ? activeBoard.width : viewWidth;
-    const height = activeBoard.height ?? measuredHeights.current[`${activeBoard.id}:${next}`] ?? viewHeight;
-    const fit = activeBoard.height == null ? fitWidthScale(width, viewWidth) : fitScale(width, Math.max(1, height), viewWidth, viewHeight);
-    const natural = next === "phone" && effectiveArtboardLayout(activeBoard) === "flow" ? 1 : fit;
-    pageScales.current = { ...pageScales.current, [`${activeBoard.id}:${next}`]: natural };
+    recordTransform(nextKey, natural, { x: 0, y: 0 });
+    if (resolved === viewMode && activeBoard.kind !== "image") {
+      postCommand(activeBoard, {
+        type: "set-view-mode",
+        viewMode: resolved,
+        ...(resolved === "desktop" ? { designWidth: activeBoard.width } : {}),
+        designHeight: activeBoard.height ?? undefined,
+        fitScale: fitFor(activeBoard, resolved),
+        viewport: zoomViewport(),
+        nativeScroll: isPhoneFlow(activeBoard, resolved),
+        scale: natural,
+      });
+    }
     setPageScaleTick((tick) => tick + 1);
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBoard, manifest, viewMode, viewWidth, viewHeight]);
 
   useEffect(() => {
     for (const artboard of artboards) postCommand(artboard, { type: "annotate", on: annotate });
@@ -268,6 +536,9 @@ export function useMobileCanvasViewport({
     viewHeight,
     heights,
     viewMode,
+    viewModePreference,
+    isViewModeLocked,
+    gesturing,
     grayscale,
     setGrayscale,
     motionSlow,
@@ -278,16 +549,25 @@ export function useMobileCanvasViewport({
     setCompareStep,
     canvasControl,
     frames,
+    boardTransforms,
     pageScales,
     pagePans,
     scaleKey,
     heightKey,
     fitFor,
     defaultScaleFor,
+    minZoomFor,
     postCommand,
     sendScale,
+    zoomIn,
+    zoomOut,
+    zoomReset,
+    zoomSet,
     handleMessage,
-    switchViewMode,
+    setViewMode,
+    switchViewMode: setViewMode,
+    toggleViewMode,
+    resetViewModeAuto,
     documentFor,
   };
 }

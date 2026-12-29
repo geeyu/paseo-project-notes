@@ -659,9 +659,10 @@ describe("Agent 12-tool contract, links query, dsn-* dev-agent sync, CLI & MCP",
 
   it("updates agent prompts and workflows.defaults.json to canonical 12-tool names and plugin-data path", () => {
     const np = newDesignPrompt("Build checkout", "/designs");
-    expect(np).toContain('design_mutate (op="add_decision")');
-    expect(np).toContain('design_mutate (op="add_report")');
-    expect(np).toContain('design_transition (action="submit_review")');
+    expect(np).toContain('design_mutate(op="add_decision")');
+    expect(np).toContain('design_mutate(op="add_report")');
+    expect(np).toContain('design_transition(action="submit_review")');
+    expect(np).toContain("window.__dcState");
     expect(np).not.toContain("design_submit_review");
 
     const tp = taskDesignPrompt("Build billing");

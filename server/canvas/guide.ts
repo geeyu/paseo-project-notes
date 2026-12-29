@@ -1,190 +1,325 @@
-import { SIZE_PRESETS } from "../../shared/canvas/design";
+import { SIZE_PRESETS, type DesignArchetype } from "../../shared/canvas/design";
+import type { UiTokenTheme } from "../../shared/canvas/themes";
 import { TWEAKS_CSS, TWEAKS_FILE } from "../../shared/canvas/tweaks";
+import { escapeHtml } from "../../shared/html-utils";
 
 const sizes = Object.entries(SIZE_PRESETS)
   .map(([name, size]) => `${name} ${size.width}x${size.height}`)
   .join(", ");
 
-/**
- * Written as the design folder's README.md and returned by design_create, so agents without the
- * tools follow it too. Paths are relative to this folder, which is the working directory the tools
- * use; an absolute path would put this machine's home into the repository.
- */
-export function designGuide(): string {
-  // i18n-ignore
-  return `# Designs
+/** Prefix used to detect current auto-generated README.md guides so user-authored READMEs stay untouched. */
+export const GUIDE_START = "# Paseo Design Canvas 编写指南";
 
-This folder holds designs shown on the Design canvas in Paseo. The user looks at them there,
-tests them in Demo mode, points at elements to leave comments, and asks you to revise. Designs live
-in the plugin's own data library (\`$PASEO_HOME/plugin-data/paseo-project-notes/designs/<key>/<slug>/\`);
-never create a \`design/\` folder or \`canvas.json\` inside a business repository. Always use the
-unified 12 plugin tools (\`pm_overview\`, \`pm_query\`, \`pm_get\`, \`design_create\`, \`design_mutate\`,
-\`design_check\`, \`design_transition\`, \`design_share\`) to resolve the actual absolute directory —
-never scan the disk (\`find ~\`, \`ls ~\`) for \`design.json\`.
+/** Legacy English prefix so older auto-generated README.md files upgrade cleanly on refresh. */
+export const LEGACY_GUIDE_START = "# Designs\n\nThis folder holds designs shown on the Design canvas in Paseo.";
 
-## Layout
-
-- \`<slug>/design.json\`: the design's manifest.
-- \`<slug>/<artboard>.html\`: one self-contained HTML page per artboard (or \`app.html\` for a cohesive interactive demo).
-- \`<slug>/references/<id>.webp\`: reference images, such as an implementation screenshot, shown as image artboards.
-- \`<slug>/comments.json\`: the user's comments, written by the canvas. Only mark comments resolved via \`design_mutate(op="resolve_comments")\`.
-- \`<slug>/${TWEAKS_FILE}\` and \`${TWEAKS_CSS}\`: the tweak values the user set, written by the canvas. Don't edit them.
-- \`canvas.json\`: marks this workspace as using the canvas.
-
-\`design.json\`:
-
-\`\`\`json
-{
-  "version": 1,
-  "title": "Order Console",
-  "kind": "prototype",
-  "archetype": "ui",
-  "description": "What this design is for, in a sentence or two.",
-  "artboards": [
-    { "id": "app", "title": "Interactive Demo", "file": "app.html", "width": 1440 }
-  ]
+export interface DesignAuthoringGuideOptions {
+  archetype: DesignArchetype;
+  theme?: UiTokenTheme;
+  designId?: string;
+  directory?: string;
+  artboards?: ReadonlyArray<{ id: string; title: string; file: string }>;
 }
-\`\`\`
 
-- \`archetype\` is one of \`diagram\` (flowchart/architecture/ER SVG), \`spec\` (API/DB/architecture spec), or \`ui\` (interactive UI / Demo / Motion Lab).
-- \`kind\` is one of \`prototype\`, \`wireframe\`, \`one-pager\`, \`slides\`, \`other\`.
-- \`id\` uses lowercase letters, digits and dashes; \`file\` is an \`.html\` file in the same folder.
-- \`width\` is the artboard width in CSS pixels. Presets: ${sizes}.
-- \`height\` fixes a screen height (e.g. a 390x844 phone frame, a set of slides); leave it out for a
-  page whose height follows its content. On the phone the viewer has a 电脑/手机 view switch: 电脑
-  (default) lays the page out at its designed \`width\` (the user pans and zooms to read it), while
-  手机 reflows a page without a height to the viewer's width (~390px). A fixed-height artboard keeps
-  its designed size in both views and is scaled to fit on a phone.
-- Artboards with the same \`group\` are variants of one screen and sit side by side.
-- An image artboard has \`"kind": "image"\` and \`"file": "references/<id>.webp"\`, and no page; it shows
-  the image itself. \`pairWith\` names the artboard it belongs beside, and \`note\` is a line the canvas shows.
+const ARCHETYPE_LABELS: Record<DesignArchetype, string> = {
+  diagram: "图解 / 流程 / 架构图",
+  spec: "技术方案 / API / 数据建模",
+  ui: "交互界面 / 原型 / 动效",
+};
 
-## Reference images
+function archetypeSectionLines(archetype: DesignArchetype): string[] {
+  if (archetype === "diagram") {
+    return [
+      "- 用内联 `<svg viewBox=\"0 0 W H\">` 搭配 `<g data-dc-id>` 点击高亮与联动详情卡，文字 ≥10px 且不溢出框体。",
+      "- 节点留白充足（≥48px，带标签通道 ≥80px）、连线绕行不穿字压框；标签压在连线上时先画不透明背景 `<rect>` 再画 `<text>`。",
+      "- 若做分步讲解白板，可在 `design.json` 配 `x`/`y`、`connections` 与 `storyOrder`（白板支持 `S` 渐进引出、`L` 激光笔、`D` 临时画笔）。",
+    ];
+  }
+  if (archetype === "spec") {
+    return [
+      "- 先读目标仓真实代码和同域约定再动笔，沿用既有路由、错误码与表命名，不造平行概念。",
+      "- 按问题复杂度自然拆板（单接口/单表 1 板直出，复杂系统按正交视角拆解，不强制 4 板）；内含结构/ER 矢量图时保持 `viewBox`、留白与不穿字压框。",
+      "- 把需要人拍板的取舍用 `design_mutate(op=\"add_decision\")` 登记，便于用户在「00 总览与决策」一键拍板。",
+    ];
+  }
+  return [
+    "- 多页交互优先单入口连贯应用原型（如 `app.html`），或用 `data-dc-link` + `window.__dcState` 跨页连通。",
+    "- 用真实业务数据（空值用 `—` 或「无记录」，不造假 `0`）并覆盖关键交互态（默认/空/加载/错态等）；若已生成 `tokens.css` 直接复用 semantic 变量、避免散落裸色值。",
+    "- 动效仅过渡 `transform`/`opacity`（禁 `transition: all`）、时长乘 `var(--dc-motion-scale, 1)`、监听 `dc:replay` 并遵循 `prefers-reduced-motion`；保留 `:focus-visible` 焦点环。",
+  ];
+}
 
-- \`design_mutate(op="add_reference", pairWith="<artboardId>", ...)\` adds a PNG, JPEG, WebP or HEIC image
-  as an image artboard: it compresses the image to WebP (at most 2048 px wide, normally under 500 KB),
-  writes \`references/<id>.webp\` and puts it on the canvas beside the artboard named by \`pairWith\`.
-- After implementing a design in the app, screenshot the result at the same viewport as the artboard
-  (plus grayscale hierarchy check), then attach it with \`design_mutate(op="add_reference")\` and
-  \`pairWith\` set to that artboard's id so the canvas shows the implementation next to the design.
-- Give the reference a \`title\` the user can read, such as "Built desktop", and a \`note\` on how it
-  was captured when that matters.
+/**
+ * Progressive, archetype-scoped authoring tutorial returned by `design_create` and
+ * `pm_get(entity="design", include=["guide"])`. Keeps creative structure free while making
+ * sandbox boundaries and archetype essentials unmistakable in ~25–35 lines.
+ */
+export function designAuthoringGuide(options: DesignAuthoringGuideOptions): string {
+  const sections: string[] = [];
+  sections.push(`# Paseo Design Canvas 编写指南（${options.archetype} · ${ARCHETYPE_LABELS[options.archetype]}）`);
 
-## Intent-driven design types & scope trimming
+  const placementLines: string[] = [];
+  if (options.designId) placementLines.push(`- designId: \`${options.designId}\``);
+  if (options.directory) placementLines.push(`- 设计目录: \`${options.directory}\``);
+  if (options.theme) placementLines.push(`- 主题变量: 已生成 \`tokens.css\`（\`${options.theme}\`），直接复用 semantic 变量`);
+  if (options.artboards?.length) {
+    const list = options.artboards.map((a) => `\`${a.file}\`（id: \`${a.id}\`，${a.title}）`).join("、");
+    placementLines.push(`- 初始画板（直接编辑即可）: ${list}`);
+  }
+  if (placementLines.length > 0) {
+    sections.push(["## 本次设计落点", ...placementLines].join("\n"));
+  }
 
-Match the archetype and board count strictly to the user's request — never dump 4 empty chapters for a focused task:
+  sections.push(
+    [
+      "## 画布沙箱 4 条核心机制",
+      "1. **离线自包含**：禁外链 CDN、`localStorage`/`sessionStorage`、`fetch`；跨页状态统一用内置 `window.__dcState`（`get/set/patch/reset/subscribe`）。",
+      "2. **稳定锚点与无障碍**：关键区块和交互控件加稳定 `data-dc-id`（修订保留旧 id）；每个 `<button>` / `[role=\"button\"]` 必须有可见文案或 `aria-label`。",
+      "3. **桌面 & 手机双端友好**：常规长页省略 `height` 并写 `@media (max-width: 820px)` 390px 单列回流（正文 ≥14px、输入框 ≥16px、零横向溢出）；仅手机真机框（`390×844`）或幻灯片才设固定 `height`（手机阅读器支持自动适配与手动锁「手机/桌面」视图且切页不重置）。",
+      "4. **内容自由、壳体归画布**：由你根据问题本质自主决定最清晰的页数、版式和叙事顺序，**不要套固定模板或硬凑空章节**；画布自带翻页/白板/演示/质检壳体，`diagram`/`spec` 勿在画板顶部重复自造导航条或重播/主题栏。",
+    ].join("\n"),
+  );
 
-- **Diagram / Flowchart / ER** (\`archetype: "diagram"\`, \`kind: "one-pager"\`, **1–2 artboards**): self-contained interactive inline \`<svg viewBox>\` with clickable \`<g data-dc-id>\` nodes and a linked detail panel.
-- **Focused API or DB Spec** (\`archetype: "spec"\`, \`kind: "one-pager"\`, **1 artboard**): when asked to design an API or schema alone, build a single rich interactive API Explorer (real request/response JSON, error codes, idempotency/concurrency boundaries) or interactive ER + DDL artboard.
-- **Full Technical / Architecture Spec** (\`archetype: "spec"\`, \`kind: "one-pager"\` or \`"report"\`, **up to 4 orthogonal artboards**, stages \`flow\` / \`concept\` / \`structure\` / \`delivery\`, no \`screens\`):
-  1. Read the target repo's \`AGENTS.md\` and existing sibling implementations FIRST; reuse existing route families, session/action flows, pagination shells and naming.
-  2. Split orthogonally without duplicating tables: **01 Flowchart & Role Sequence** / **02 System Architecture & Isolation Boundaries** / **03 Database ER & Interactive DDL** / **04 Interactive API Explorer & Error/State Matrix**.
-  3. Pin exact literal contracts (sign delimiters, timestamp units, casing, optional-param auth rules, concurrency/lock invariants) and verify cross-repo call sites in source code.
-- **Cohesive UI Demo / Admin Console** (\`archetype: "ui"\`, \`kind: "prototype"\`):
-  - Prefer a **single-entry cohesive App Shell (\`app.html\`)** sharing one real sidebar/topbar, in-memory router, real mock business records, modals/drawers and full states (default/empty/loading/error/forbidden/extreme), so the canvas **Demo** button and exported \`demo.html\` feel like a real running product with zero page flicker.
-  - When splitting across multiple \`.html\` artboards, connect flows with \`<a href>\` / \`data-dc-link\` AND persist shared state via \`window.__dcState\` (below) so form edits and filters survive cross-board jumps.
-- **Motion Lab** (\`archetype: "ui"\`, \`kind: "prototype"\`, **1–2 artboards**): interactive playground covering entrance choreography, micro-interactions, modal/page transitions and state transitions. Animate only \`transform\` and \`opacity\`, honor \`var(--dc-motion-scale, 1)\` and \`prefers-reduced-motion\`, and listen for \`window.addEventListener("dc:replay", ...)\` so the canvas Motion Debug bar (1× / 0.25× / 0.1× / Replay / Reduced Motion) drives it live.
+  sections.push(
+    [
+      `## 当前形态创作指南（${options.archetype}）`,
+      ...archetypeSectionLines(options.archetype),
+    ].join("\n"),
+  );
 
-Rules shared across all modes:
+  sections.push(
+    [
+      "## 收口动作",
+      "- 编辑完成后运行 `design_check` 清零全部 `error`，再调 `design_transition(action=\"submit_review\")`（不可自行审批或覆盖人类已拍板决策）。",
+    ].join("\n"),
+  );
 
-- **Content-only artboards (canvas owns the chrome)**: for \`diagram\` and \`spec\` designs, the Design Canvas host already renders artboard tabs, chapter navigation, theme chrome, and motion controls. **NEVER** duplicate a \`01~06\` cross-page navigation bar (\`.html\` / \`data-dc-link\` tabs) or redundant replay-motion / theme-toggle buttons at the top of \`diagram\`/\`spec\` artboards (\`duplicate-page-shell\`; in-page \`#anchor\` links remain allowed, and \`ui\` prototypes still build their own real product shell).
-- **Never pack unrelated stages into one giant document.** Declare \`stages\` with \`kind\` one of \`concept\` / \`structure\` / \`flow\` / \`screens\` / \`delivery\` / \`custom\` and set \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
-- Record key open decisions with \`design_mutate(op="add_decision")\` and attach visual or verification reports with \`design_mutate(op="add_report")\` so the user can review them block by block on desktop or phone.
-- After every round, run \`design_check\` (supports optional \`categories\` / \`artboardId\` filters) and fix every error to 0, then call \`design_transition(action="submit_review")\` so the user's phone bottom bar immediately shows 待确认. Inspect baseline/revision diffs with \`pm_get(entity="design", id="<designId>", include=["diff"])\`.
-- When revising, keep existing \`data-dc-id\` values; do not delete obsolete artboards — move them to group \`99 作废\`.
+  return `${sections.join("\n\n")}\n`;
+}
 
-## Writing pages
+/**
+ * Written as the design folder's README.md (and workspace canvas root README.md) so agents
+ * browsing files directly get the same clean, up-to-date Chinese reference.
+ */
+export function designGuide(archetype?: DesignArchetype): string {
+  const archetypeBlock = archetype
+    ? [
+        `## 当前形态要点（${archetype} · ${ARCHETYPE_LABELS[archetype]}）`,
+        "",
+        ...archetypeSectionLines(archetype),
+      ].join("\n")
+    : [
+        "## 三种形态要点（按问题本质自由组织，不套固定模板）",
+        "",
+        "- **`diagram`（图解 / 流程 / 架构图）**：内联 `<svg viewBox=\"0 0 W H\">` + `<g data-dc-id>` 点击高亮与联动详情卡；节点留白 `>= 48px`、带标签通道 `>= 80px`，连线绕行不穿字压框（`svg-connector-crosses-text`）；分步讲解白板可在 `design.json` 配 `x`/`y`、`connections` 与 `storyOrder`（支持 `S` 渐进引出、`L` 激光笔、`D` 临时画笔）。",
+        "- **`spec`（技术方案 / API / 数据建模）**：先读目标仓真实代码和同域约定再动笔；按复杂度自然拆板（单接口/单表 1 板直出，复杂系统按正交视角拆解，不强制 4 板）；开放取舍用 `design_mutate(op=\"add_decision\")` 登记到「00 总览与决策」。",
+        "- **`ui`（交互界面 / 原型 / 动效）**：多页交互优先单入口应用原型（`app.html`），或以 `data-dc-link` + `window.__dcState` 跨页连通，确保演示模式与导出 `demo.html` 流畅可点；可选 6 套预设 `theme` 自动生成 `tokens.css`；动效仅过渡 `transform`/`opacity`、时长乘 `var(--dc-motion-scale, 1)`、监听 `dc:replay` 并遵循 `prefers-reduced-motion`。",
+      ].join("\n");
 
-- Each page is complete HTML that works offline. Put CSS in \`<style>\` or in local .css files,
-  and use local images and fonts. The canvas blocks loading from the network, CDNs included.
-- Scripts run, so prototypes can be interactive. Keep them local too.
-- Put \`data-dc-id="<short-name>"\` on every element the user may want to talk about: sections,
-  cards, buttons, headings, images, form fields. Keep existing ids when you revise, so comments
-  stay attached to their elements.
-- Put values worth tuning (colors, spacing, radii, font sizes) in CSS custom properties on \`:root\`.
-- When asked for options, add variants as new artboards in one group instead of overwriting.
-- The user can drag elements on the canvas or fix text inline; treat their edits as intent and preserve them when revising.
+  return `${GUIDE_START}
 
-## Phone and narrow screens
+本目录存放 Paseo Design Canvas 设计稿（位于插件独立数据目录 \`$PASEO_HOME/plugin-data/paseo-project-notes/designs/<key>/<slug>/\`）。严禁在业务代码仓内创建 \`design/\` 或 \`canvas.json\`；任务、关联图与协作状态统一由插件 SQLite v2 WAL 数据库（\`boards/boards.sqlite\`）维护，请始终通过统一 12 工具（\`pm_overview\`、\`pm_query\`、\`pm_get\`、\`design_create\`、\`design_mutate\`、\`design_check\`、\`design_transition\`、\`design_share\`）读写，不要手动扫描磁盘或编辑旧版 JSON 元数据文件。
 
-The user reads designs on the phone often. Write every reflowing page (no fixed \`height\`) so both
-desktop (\`1440px\`) and mobile (\`390px\`) hold up cleanly:
+## 目录结构
 
-- Include \`<meta name="viewport" content="width=device-width, initial-scale=1">\` in every page.
-- Add narrow-screen rules (usually \`@media (max-width: 820px)\`): multi-column grids stack to one
-  column; fixed-width sidebars collapse to a top bar or drawer; tables scroll inside their card;
-  body text stays >= 14px, inputs >= 16px on mobile, and horizontal body overflow stays 0.
-- Use fixed \`height\` only for phone frames (\`390x844\`) and slide decks.
+- \`design.json\`：画板清单（\`archetype\`: \`diagram | spec | ui\`、\`kind\`、画板 \`width\` 预设：${sizes}，可选 \`height\` / \`x\` / \`y\` / \`connections\` / \`storyOrder\`）。
+- \`<artboard>.html\`：每个画板一个离线自包含 HTML 文件（连贯原型推荐单入口 \`app.html\`）。
+- \`references/<id>.webp\`：通过 \`design_mutate(op="add_reference", pairWith="<artboardId>")\` 压缩写入的参考图或实现验收截图。
+- \`${TWEAKS_FILE}\` 与 \`${TWEAKS_CSS}\`：画布实时调参输出（勿手工修改；用 \`design_mutate(op="set_tweaks")\` 声明，并在页面 \`<head>\` 末尾引入 \`<link rel="stylesheet" href="${TWEAKS_CSS}">\`）。
 
-## Interactions, Demo Mode & Cross-Board State (\`window.__dcState\`)
+${archetypeBlock}
 
-A design is a live prototype the user clicks through in Canvas **Demo Mode**, Run mode (\`P\`), or the
-exported zero-chrome share link (\`demo.html\` / \`?mode=demo\`):
+## 沙箱机制与质检底线
 
-- Move between artboards with \`<a href="checkout.html">Checkout</a>\` or \`data-dc-link="<artboardId>"\`.
-- **Cross-board shared state**: An artboard runs in a sandboxed iframe with an opaque origin, so
-  \`localStorage\`, \`sessionStorage\` and \`fetch\` are blocked. Use the built-in synchronous bridge
-  \`window.__dcState\` injected automatically by both the Canvas runtime and the share/demo player:
-  - \`window.__dcState.get(key, fallback)\` — read synchronously at page boot (zero race condition)
-  - \`window.__dcState.set(key, value)\` / \`window.__dcState.patch({ ... })\` — persist across artboard jumps
-  - \`window.__dcState.reset()\` — clear demo session state
-  - \`window.__dcState.subscribe((state) => { ... })\` — react to live state updates or resets
-- **Native Motion Debug Bar hooks**:
-  - Duration multiplier CSS var: \`calc(220ms * var(--dc-motion-scale, 1))\` (the host also scales WAAPI & CSS transitions automatically when switching \`1× / 0.25× / 0.1×\`).
-  - Reduced-motion toggle: the host overrides \`window.matchMedia("(prefers-reduced-motion: reduce)")\` live and toggles \`html[data-dc-reduced-motion="true"]\`.
-  - Replay trigger: listen to \`window.addEventListener("dc:replay", fn)\` to re-run entrance choreography without losing state.
+- **离线自包含与跨板状态**：沙箱禁用外链 CDN、\`localStorage\`/\`sessionStorage\` 与 \`fetch\`；跨画板状态统一通过内置同步桥 \`window.__dcState\`（\`get/set/patch/reset/subscribe\`）读写。
+- **桌面 & 手机双端适配**：常规长页省略 \`height\`，必写 \`<meta name="viewport" content="width=device-width, initial-scale=1">\` 与 \`@media (max-width: 820px)\` 390px 单列回流（正文 ≥14px、输入框 ≥16px、零横向溢出）；仅手机真机框（\`390x844\`）或幻灯片才设固定 \`height\`。手机阅读器支持自动适配与手动锁「手机/桌面」视图且切页不重置。
+- **内容自由、壳体归画布（\`duplicate-page-shell\`）**：根据问题本质自主决定页数与叙事结构，勿在 \`diagram\`/\`spec\` 画板顶部重复自造跨页导航条或重播/主题按钮。
+- **锚点与无障碍（\`unlabeled-control\`）**：关键区块和交互控件加稳定 \`data-dc-id\`（修订保留旧 id，作废画板移入 \`99 作废\` 组）；每个 \`<button>\` / \`[role="button"]\` 必须有可见文案或 \`aria-label\`；\`:focus-visible\` 保留清晰焦点环。
+- **SVG 几何 hygiene（\`svg-connector-crosses-text\`）**：图表 \`<svg>\` 必带 \`viewBox\`、文字 ≥10px 不溢出框体、节点间距 \`>= 48px\`、带标签通道 \`>= 80px\`、连线绕行不穿字压框。
+- **动效与演示（\`demo.html\`）**：仅过渡 \`transform\`/\`opacity\`（禁 \`transition: all\`），时长乘 \`var(--dc-motion-scale, 1)\`，监听 \`dc:replay\` 并提供 \`prefers-reduced-motion\` 降级。
 
-## Quality floor
+## 协作与交付流
 
-Every artboard is reviewed against this floor; call \`design_check\` (or click **质检** in the canvas)
-before handing off and fix every error it reports.
-
-- Honest content: use real fields and real values; show \`—\` or "无记录" rather than a fake \`0\`,
-  and never fake a success message for an unbacked error path.
-- Type and colour: visible text >= 12px, body text >= 14px; body contrast >= 4.5:1
-  (APCA Lc >= 75 primary, >= 60 secondary, >= 55 muted) and icons, focus rings and field borders
-  >= 3:1; keep surface/canvas separation readable on ordinary displays (OKLCH ΔL >= 0.025 or
-  border >= 2px). For \`archetype: "ui"\`, scaffold a verified \`tokens.css\` with
-  \`design_create(..., theme: "minimal-tool" | "tactile-playful" | "obsidian-dark" | "editorial-paper" | "glass-ios" | "high-contrast-pro")\`
-  and avoid hardcoded color literals outside \`:root\`. Use the canvas Grayscale toggle (\`Shift+M\` on
-  desktop, overflow menu on phone) to verify the 3-second visual focal point.
-- Spatial storytelling flow boards: for mind-maps, architecture walkthroughs, or horizontal
-  branching flows, place artboards spatially with \`x\` / \`y\`, connect them via \`connections\`
-  (\`{ id, from, to, label?, style?, color?, fromPort?, toPort? }\`), and optionally set
-  \`storyOrder\`. On the infinite whiteboard (and exported offline share), presenters can press
-  \`S\` for progressive "reveal next" camera gliding, \`L\` for the laser pointer, and \`D\` for
-  ephemeral drawing ink.
-- SVG geometry & diagram layout: every diagram \`<svg>\` must declare a valid \`viewBox="0 0 W H"\`
-  (\`svg-missing-viewbox\`); keep SVG text >= 10px (prefer 11-14px, < 8px is an error) and sized to
-  fit inside its card/pill without overflowing (\`svg-tiny-text\`, \`svg-text-overflow\`); leave **>= 48px**
-  spacing between node cards (**>= 80px** for channels carrying connector labels); route connectors
-  around cards and labels so lines never cross text or cut through intermediate node cards
-  (\`svg-connector-crosses-text\`, \`svg-connector-crosses-box\`, \`svg-label-overlap\`); if a label sits
-  directly on a connector, paint an opaque background pill \`<rect>\` *after* the connector and *before*
-  the \`<text>\`.
-- Controls: use \`<button>\` for actions and \`<a>\` for navigation (never bare \`<div onclick>\`);
-  never disable viewport pinch-zoom (\`user-scalable=no\` / \`maximum-scale=1\`); avoid Tailwind
-  arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); **every \`<button>\` and \`[role="button"]\` must
-  carry visible text, non-empty \`aria-label\`, \`title\`, \`aria-labelledby\`, \`<img alt>\`, or
-  \`<svg><title>\`** (\`unlabeled-control\` is a blocking error); \`<img>\` needs \`alt\`; phone touch
-  targets >= 44×44px; clickable controls need \`data-dc-id\`.
-- Keyboard and motion: \`:focus-visible\` shows a ring immediately (never \`outline: none\` without
-  replacement); animate only \`transform\` and \`opacity\`; never write \`transition: all\`; add a
-  \`@media (prefers-reduced-motion: reduce)\` fallback for every animation.
-- States are part of the design: cover default, hover, active, focus-visible, disabled, empty,
-  loading, error, partial failure, forbidden and extreme content. Pair loading with a sized skeleton,
-  empty with a clear next action, error with retry + preserved form input, disabled with a reason.
-
-## Tweaks
-
-Declare tweaks in \`design.json\` or via \`design_mutate(op="set_tweaks")\` so the user can tune CSS
-custom properties live without a round trip. Link \`<link rel="stylesheet" href="${TWEAKS_CSS}">\` last
-in each page's \`<head>\` and inspect current values via \`pm_get(entity="design", id="<designId>")\`.
-
-## Comments
-
-Comments arrive listing each comment's number, artboard, target (\`data-dc-id\` or CSS path) and user
-note. Apply the revision, then mark them resolved with \`design_mutate(op="resolve_comments", ...)\`
-with a concise one-line resolution per comment.
+1. 新建设计调 \`design_create\`（返回按形态裁剪的 \`authoringGuide\`）；修改已有设计可随时用 \`pm_get(entity="design", id="<designId>", include=["guide"])\` 获取指南，或 \`pm_get(entity="design", id="<designId>", include=["diff"])\` 查看基线/修订差异。
+2. 登记开放决策用 \`design_mutate(op="add_decision")\` / \`converge_decision\`；处理评论用 \`design_mutate(op="resolve_comments")\`；附加核验/对比报告用 \`design_mutate(op="add_report")\`。
+3. 交付前运行 \`design_check\` 将 \`error\` 清零，再调 \`design_transition(action="submit_review")\` 提交评审（审批与锁基线由人类确认，Agent 不可自行审批或覆盖已拍板决策）。
 `;
+}
+
+export interface StarterArtboardOptions {
+  title: string;
+  artboardTitle: string;
+  archetype: DesignArchetype;
+  theme?: UiTokenTheme;
+}
+
+/**
+ * Generates a clean, minimal, 0-error `design_check`-passing semantic starter HTML page for
+ * `design_create` tailored to the design's archetype and optional verified token theme.
+ */
+export function starterArtboardHtml(options: StarterArtboardOptions): string {
+  const safeTitle = escapeHtml(options.title);
+  const safeArtboard = escapeHtml(options.artboardTitle);
+  const tokenHead = options.theme
+    ? `<link rel="stylesheet" href="tokens.css">`
+    : "";
+  const fallbackVars = options.theme
+    ? ""
+    : `  :root {
+    --color-bg-canvas: #f2f4f7;
+    --color-bg-surface: #ffffff;
+    --color-text-primary: #111827;
+    --color-text-secondary: #4b5563;
+    --color-text-muted: #5b6472;
+    --color-text-on-accent: #ffffff;
+    --color-border-subtle: #d8dee6;
+    --color-border-strong: #6b7280;
+    --color-accent-primary: #1d4ed8;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --border-width-default: 1px;
+  }\n`;
+
+  const baseCss = `${fallbackVars}  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-bg-canvas);
+    color: var(--color-text-primary);
+    font: 15px/1.6 system-ui, -apple-system, sans-serif;
+    padding: var(--space-6);
+  }
+  main { max-width: 880px; margin: 0 auto; display: grid; gap: var(--space-5); }
+  .card {
+    background-color: var(--color-bg-surface);
+    border: var(--border-width-default) solid var(--color-border-subtle);
+    border-radius: var(--radius-lg);
+    padding: var(--space-6);
+  }
+  h1 { margin: 0 0 var(--space-3); font-size: 24px; line-height: 1.3; }
+  h2 { margin: 0 0 var(--space-3); font-size: 18px; line-height: 1.35; }
+  p { margin: 0; color: var(--color-text-secondary); }
+  button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--color-accent-primary);
+    outline-offset: 2px;
+  }
+  .primary-btn {
+    margin-top: var(--space-4);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 var(--space-5);
+    border: 0;
+    border-radius: var(--radius-md);
+    background-color: var(--color-accent-primary);
+    color: var(--color-text-on-accent);
+    font: 600 15px/1 system-ui, -apple-system, sans-serif;
+    cursor: pointer;
+    transition: transform calc(160ms * var(--dc-motion-scale, 1)) ease-out, opacity calc(160ms * var(--dc-motion-scale, 1)) ease-out;
+  }
+  .primary-btn:active { transform: scale(0.98); }
+  svg.diagram { width: 100%; height: auto; display: block; }
+  .node-card { fill: var(--color-bg-surface); stroke: var(--color-border-strong); stroke-width: 1.5; }
+  .node-title { fill: var(--color-text-primary); font-weight: 600; }
+  .node-sub { fill: var(--color-text-secondary); }
+  .edge-line { stroke: var(--color-border-strong); stroke-width: 2; }
+  @media (max-width: 820px) {
+    body { padding: var(--space-4); }
+    .card { padding: var(--space-4); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }`;
+
+  let body: string;
+  if (options.archetype === "diagram") {
+    body = `  <!-- 替换为真实矢量图与点击高亮联动逻辑：节点留白 >= 48px（带标签通道 >= 80px），连线不穿字压框 -->
+  <main data-dc-id="diagram-root">
+    <section class="card" data-dc-id="diagram-stage">
+      <h1 data-dc-id="diagram-title">${safeArtboard}</h1>
+      <svg class="diagram" viewBox="0 0 640 200" role="img" aria-label="${safeArtboard}" data-dc-id="diagram-svg">
+        <line x1="240" y1="100" x2="360" y2="100" class="edge-line" />
+        <g data-dc-id="node-start">
+          <rect x="40" y="56" width="200" height="88" rx="12" class="node-card" />
+          <text x="140" y="96" text-anchor="middle" font-size="14" class="node-title">起点节点</text>
+          <text x="140" y="120" text-anchor="middle" font-size="12" class="node-sub">替换为业务步骤</text>
+        </g>
+        <g data-dc-id="node-next">
+          <rect x="360" y="56" width="220" height="88" rx="12" class="node-card" />
+          <text x="470" y="96" text-anchor="middle" font-size="14" class="node-title">后续节点</text>
+          <text x="470" y="120" text-anchor="middle" font-size="12" class="node-sub">点击联动下方详情</text>
+        </g>
+      </svg>
+    </section>
+    <section class="card" data-dc-id="diagram-detail">
+      <h2>节点详情</h2>
+      <p>点击上方节点可展示对应状态、契约或边界说明。</p>
+    </section>
+  </main>`;
+  } else if (options.archetype === "spec") {
+    body = `  <!-- 先核对目标仓真实代码与同域约定，再按问题复杂度自然编写本画板内容；开放取舍用 design_mutate(op="add_decision") 登记 -->
+  <main data-dc-id="spec-root">
+    <section class="card" data-dc-id="spec-summary">
+      <h1 data-dc-id="spec-title">${safeArtboard}</h1>
+      <p>请替换为真实技术方案内容（流程、架构边界、数据建模或交互式 API 契约）。</p>
+    </section>
+  </main>`;
+  } else {
+    body = `  <!-- 替换为可交互界面原型：使用真实业务数据并覆盖关键交互态，跨页状态用 window.__dcState 共享 -->
+  <main data-dc-id="screen-root">
+    <section class="card" data-dc-id="screen-hero">
+      <h1 data-dc-id="screen-title">${safeArtboard}</h1>
+      <p>请替换为真实交互原型内容（支持桌面与 390px 手机回流）。</p>
+      <button type="button" class="primary-btn" data-dc-id="primary-action">主要操作</button>
+    </section>
+  </main>`;
+  }
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle} · ${safeArtboard}</title>
+${tokenHead ? `${tokenHead}\n` : ""}<style>
+${baseCss}
+</style>
+</head>
+<body>
+${body}
+</body>
+</html>
+`;
+}
+
+export interface DesignCheckFixSummaryItem {
+  rule: string;
+  level: "error" | "warn";
+  category: string;
+  count: number;
+  hint: string;
+}
+
+/** Formats a crisp, actionable 1-line `nextStep` summary for `design_check`. */
+export function formatDesignCheckNextStep(
+  errors: number,
+  warnings: number,
+  fixSummary: readonly DesignCheckFixSummaryItem[],
+): string {
+  if (errors === 0) {
+    return warnings > 0
+      ? "0 个阻塞错误，可提交评审（design_transition action=\"submit_review\"）；建议顺手清理剩余告警。"
+      : "全部检查通过（0 错），可调用 design_transition(action=\"submit_review\") 提交评审。";
+  }
+  const topErrors = fixSummary
+    .filter((item) => item.level === "error")
+    .slice(0, 4)
+    .map((item) => `${item.rule}×${item.count}`)
+    .join("、");
+  return `仍有 ${errors} 个阻塞错误（${topErrors || "见 findings"}），请全部修复后重新运行 design_check，清零错误后再提交评审。`;
 }

@@ -46,6 +46,22 @@ export function viewRect(el: Element): RectBox {
   return { x: r.left, y: r.top, width: r.width, height: r.height };
 }
 
+/**
+ * Normalizes an EventTarget (including iOS WKWebView `#text` nodes or VM test fakes) to its nearest Element.
+ */
+export function asElement(target: EventTarget | null): Element | null {
+  if (!target || typeof target !== "object") return null;
+  if (typeof Element !== "undefined" && target instanceof Element) return target;
+  const candidate = target as { nodeType?: unknown; tagName?: unknown; parentElement?: Element | null };
+  if (candidate.nodeType === 1 || typeof candidate.tagName === "string") {
+    return target as unknown as Element;
+  }
+  if (typeof candidate.parentElement !== "undefined" && candidate.parentElement && candidate.parentElement !== (target as unknown)) {
+    return asElement(candidate.parentElement);
+  }
+  return null;
+}
+
 function isSvgElement(el: Element): boolean {
   return el.namespaceURI === SVG_NS;
 }
@@ -79,15 +95,16 @@ export function resolveCommentTarget(
   isOurs: (node: Node | null) => boolean,
   preferNamed = false,
 ): Element | null {
-  if (!(raw instanceof Element) || isOurs(raw) || raw === document.documentElement) return null;
+  const start = asElement(raw);
+  if (!start || isOurs(start) || start === document.documentElement) return null;
 
   if (preferNamed) {
-    const named = raw.closest("[data-dc-id]");
+    const named = start.closest("[data-dc-id]");
     if (named && named !== document.documentElement && !isOurs(named)) return named;
-    return raw;
+    return start;
   }
 
-  let current: Element = raw;
+  let current: Element = start;
   const rawTag = current.tagName.toLowerCase();
 
   // 1. SVG text sub-elements (<tspan>, <textPath>) belong to their parent <text>.
@@ -333,9 +350,11 @@ export function cssPath(el: Element): string {
  * Form controls keep their own clicks.
  */
 export function parseLinkTarget(el: EventTarget | null, isOurs: (node: Node | null) => boolean): LinkDestination | null {
-  if (!(el instanceof Element) || isOurs(el)) return null;
-  if (el.closest("input,textarea,select,option,[contenteditable]")) return null;
-  const link = el.closest("[data-dc-link],a[href]");
+  const node = asElement(el);
+  if (!node || isOurs(node)) return null;
+  if (typeof node.closest !== "function") return null;
+  if (node.closest('input,textarea,select,option,[contenteditable]:not([contenteditable="false"])')) return null;
+  const link = node.closest("[data-dc-link],a[href]");
   if (!link || !link.isConnected) return null;
   const dcLink = link.getAttribute("data-dc-link");
   const destination = dcLink === null ? link.getAttribute("href") || "" : dcLink;
@@ -362,7 +381,8 @@ export function handleInteractClick(event: MouseEvent, isOurs: (node: Node | nul
     postRuntime(jump.message);
     return;
   }
-  const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+  const targetEl = asElement(event.target);
+  const anchor = targetEl && typeof targetEl.closest === "function" ? targetEl.closest("a[href]") : null;
   if (!anchor || isOurs(anchor)) return;
   const href = (anchor.getAttribute("href") || "").trim();
   if (!href) return;

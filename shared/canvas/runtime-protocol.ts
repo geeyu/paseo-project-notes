@@ -75,7 +75,28 @@ export type ToRuntime =
       preservePan?: boolean;
       /** When true (phone flow layout at 100%), the host enables native WebView vertical scrolling. */
       nativeScroll?: boolean;
+      viewMode?: "desktop" | "phone";
+      designWidth?: number;
+      designHeight?: number;
+      fitScale?: number;
+      pan?: { x: number; y: number };
     }
+  | { mark: typeof PROTOCOL_MARK; type: "zoom-in"; scale?: number }
+  | { mark: typeof PROTOCOL_MARK; type: "zoom-out"; scale?: number }
+  | { mark: typeof PROTOCOL_MARK; type: "zoom-reset"; scale?: number }
+  | { mark: typeof PROTOCOL_MARK; type: "zoom-set"; scale: number; center?: boolean }
+  | {
+      mark: typeof PROTOCOL_MARK;
+      type: "set-view-mode";
+      viewMode: "desktop" | "phone";
+      designWidth?: number;
+      designHeight?: number;
+      fitScale?: number;
+      viewport?: { width: number; height: number };
+      nativeScroll?: boolean;
+      scale?: number;
+    }
+  | { mark: typeof PROTOCOL_MARK; type: "grayscale"; enabled: boolean }
   /**
    * The phone viewer's annotate mode: a tap that stays a tap names the element under it and posts
    * it back as `pick`, so a comment can be written without leaving the phone. One finger still pans.
@@ -201,6 +222,7 @@ export const fromRuntimeSchema = z.discriminatedUnion("type", [
     /** The body's translate in the frame's pixels, so the host can lay overlays on the page. */
     pan: z.object({ x: z.number(), y: z.number() }).optional(),
     active: z.boolean().optional(),
+    gesturing: z.boolean().optional(),
   }),
   /** A click on a link or a `data-dc-link` element: another page of the design, or an artboard by id. */
   z

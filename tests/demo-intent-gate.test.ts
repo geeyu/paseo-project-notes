@@ -35,7 +35,10 @@ describe("auto-intent routing and scope trimming", () => {
     expect(api.archetype).toBe("spec");
     expect(api.focus).toBe("single-api");
     expect(api.maxArtboards).toBe(1);
-    expect(buildDesignLaunchPrompt("订单 API", api)).toContain("仅产出 1 张交互式 API Explorer");
+    const apiPrompt = buildDesignLaunchPrompt("订单 API", api);
+    expect(apiPrompt).toContain("交互式 API Explorer");
+    expect(apiPrompt).toContain("authoringGuide");
+    expect(apiPrompt).not.toContain("【自动判型");
 
     const er = inferDesignIntent("帮我做一份会员积分的数据库建表 DDL 设计");
     expect(er.archetype).toBe("spec");
@@ -47,34 +50,43 @@ describe("auto-intent routing and scope trimming", () => {
     expect(diagram.focus).toBe("diagram");
     expect(diagram.suggestedRepoMode).toBe("none");
     const diagramPrompt = buildDesignLaunchPrompt("支付回调状态机", diagram);
-    expect(diagramPrompt).toContain("纯内容画板");
-    expect(diagramPrompt).toContain("≥48px");
-    expect(diagramPrompt).toContain("≥80px");
-    expect(diagramPrompt).toContain("aria-label");
+    expect(diagramPrompt).toContain("矢量图");
+    expect(diagramPrompt).toContain('design_create(archetype="diagram", bindCurrentSpace=true)');
+    expect(diagramPrompt).toContain("authoringGuide");
+    expect(diagramPrompt).not.toContain("【自动判型");
+    expect(diagramPrompt).not.toContain("≥48px");
 
     const fullSpec = inferDesignIntent("设计完整的跨服务订单结算技术方案（含表结构和 API）");
     expect(fullSpec.archetype).toBe("spec");
     expect(fullSpec.focus).toBe("full-spec");
     expect(fullSpec.maxArtboards).toBe(4);
-    expect(buildDesignLaunchPrompt("订单结算方案", fullSpec)).toContain("严禁在各画板顶部自造 01~06 页签导航条");
+    const fullSpecPrompt = buildDesignLaunchPrompt("订单结算方案", fullSpec);
+    expect(fullSpecPrompt).toContain("纯内容");
+    expect(fullSpecPrompt).toContain("不硬凑 4 板");
+    expect(fullSpecPrompt).not.toContain("01 业务流程时序");
 
     const motion = inferDesignIntent("设计一套按钮微交互和弹窗转场动效");
     expect(motion.archetype).toBe("ui");
     expect(motion.focus).toBe("motion-lab");
     const motionPrompt = buildDesignLaunchPrompt("微交互动效", motion, "obsidian-dark");
     expect(motionPrompt).toContain("--dc-motion-scale");
+    expect(motionPrompt).toContain("dc:replay");
     expect(motionPrompt).toContain('theme="obsidian-dark"');
     expect(motionPrompt).not.toContain("design/references/");
 
     const spatial = inferDesignIntent("做一个无限横屏连线讲解画板，讲清整个订单履约架构");
     expect(spatial.archetype).toBe("diagram");
     expect(spatial.focus).toBe("spatial-flow");
-    expect(buildDesignLaunchPrompt("订单履约讲解", spatial)).toContain("connections");
+    const spatialPrompt = buildDesignLaunchPrompt("订单履约讲解", spatial);
+    expect(spatialPrompt).toContain("connections");
+    expect(spatialPrompt).toContain("storyOrder");
 
     const demo = inferDesignIntent("帮我设计一个订单管理后台");
     expect(demo.archetype).toBe("ui");
     expect(demo.focus).toBe("app-demo");
-    expect(buildDesignLaunchPrompt("订单管理后台", demo)).toContain("app.html");
+    const demoPrompt = buildDesignLaunchPrompt("订单管理后台", demo);
+    expect(demoPrompt).toContain("app.html");
+    expect(demoPrompt).toContain("window.__dcState");
   });
 
   it("honors explicit user overrides without silent misrouting", () => {
@@ -103,6 +115,10 @@ describe("design guide refresh", () => {
     expect(guide).toContain(">= 80px");
     expect(guide).toContain("unlabeled-control");
     expect(guide).toContain('include=["diff"]');
+    expect(guide).toContain('include=["guide"]');
+    expect(guide).not.toContain("links.json");
+    expect(guide).not.toContain("comments.json");
+    expect(guide).not.toContain("defaults to the 电脑 view");
   });
 });
 

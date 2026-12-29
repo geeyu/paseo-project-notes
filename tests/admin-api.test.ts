@@ -88,6 +88,8 @@ describe("AdminService & Management API CLI", () => {
     expect(design.key).toMatch(/^dsn-[a-f0-9]{8}$/);
     expect(design.archetype).toBe("diagram");
     expect(design.links.workspaceIds).toEqual(["wks_live"]);
+    expect(design.authoringGuide).toContain(design.designId);
+    expect(design.authoringGuide).toContain("当前形态创作指南（diagram）");
 
     // Project cannot be deleted while linked to a design
     await expect(service.mutateProject({ action: "delete", id: projectId })).rejects.toThrow(/PROJECT_IN_USE/);
@@ -95,6 +97,8 @@ describe("AdminService & Management API CLI", () => {
     // Check placeholder HTML passes cleanly
     const check = await service.checkDesign({ designId: design.designId });
     expect(check.errors).toBe(0);
+    expect(check.fixSummary).toEqual([]);
+    expect(check.nextStep).toContain("submit_review");
 
     // Overview immediately shows the design in currentSpace even before any task exists
     const ovBefore = await service.overview({ scope: "context" }, { workspaceId: "wks_live" });
@@ -409,6 +413,8 @@ describe("AdminService & Management API CLI", () => {
       const checked = await svc.checkDesign({ designId: dsn.designId });
       expect(checked.errors).toBeGreaterThanOrEqual(1);
       expect(checked.findings.some(f => f.rule === "missing-file" && f.file === "home.html")).toBe(true);
+      expect(checked.fixSummary.some(s => s.rule === "missing-file" && s.level === "error" && s.count === 1)).toBe(true);
+      expect(checked.nextStep).toContain("missing-file×1");
     } finally {
       svc.boards.close();
     }

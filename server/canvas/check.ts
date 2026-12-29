@@ -378,7 +378,7 @@ const MESSAGES = {
   networkResource: "loads a resource from the network; the canvas strips remote scripts, styles, fonts and images, so bundle it locally",
   networkCss: "references a remote URL from CSS; the canvas blocks it, so use a local asset",
   networkFetch: "calls fetch/XHR; the canvas blocks network requests, so prototype the result in memory",
-  webStorage: "uses localStorage/sessionStorage; a sandboxed artboard has an opaque origin and throws SecurityError — keep state in memory or hand it to the canvas",
+  webStorage: "uses localStorage/sessionStorage; a sandboxed artboard has an opaque origin and throws SecurityError — keep local state in memory or share cross-artboard state via window.__dcState",
   dcStateOverwrite: "directly overwrites window.__dcState, breaking the canvas shared state bridge; call window.__dcState.set() or window.__dcState.patch() instead",
   unlabeledControl: "interactive button control has no accessible label; add visible text, aria-label, title, aria-labelledby, <img alt>, or <svg><title>",
   imageAlt: "<img> has no alt attribute; use alt=\"\" for decoration or write the description",

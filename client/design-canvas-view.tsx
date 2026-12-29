@@ -1,4 +1,5 @@
 import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
+import * as ReactNative from "react-native";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -13,7 +14,7 @@ import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk
 import { currentTextSource } from "./i18n-client";
 import type { CallRpc } from "./canvas/types";
 import { toneColor } from "./kit";
-import { isWeb } from "./platform/capabilities";
+import { getWebViewportSize, isWeb } from "./platform/capabilities";
 import { createRpcDispatcher } from "./primitives/host-bridge";
 
 addDefaults({ kitLazy });
@@ -45,9 +46,35 @@ export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "l
 
 export type DesignChunkVariant = "desktop" | "mobile";
 
-/** Selects the desktop workbench chunk on wide web layouts and the lightweight mobile viewer chunk elsewhere. */
-export function designChunkVariant(compact?: boolean): DesignChunkVariant {
-  return !isWeb() || compact ? "mobile" : "desktop";
+/** Web viewport widths strictly narrower than this load the mobile canvas viewer when `compact` is not explicitly `false`. */
+export const MOBILE_VIEWPORT_BREAKPOINT = 840;
+
+const rawUseWindowDimensions: (() => { width: number; height: number }) | null = (() => {
+  try {
+    const fn = (ReactNative as Record<string, unknown>).useWindowDimensions;
+    return typeof fn === "function" ? (fn as () => { width: number; height: number }) : null;
+  } catch {
+    return null;
+  }
+})();
+
+function useSafeWindowWidth(): number | undefined {
+  return rawUseWindowDimensions ? rawUseWindowDimensions().width : undefined;
+}
+
+/**
+ * Selects the desktop workbench chunk on wide web layouts and the lightweight mobile viewer chunk
+ * on native platforms, explicit `compact` callers, or narrow mobile web viewports (`< 840px`).
+ */
+export function designChunkVariant(compact?: boolean, viewportWidth?: number): DesignChunkVariant {
+  if (!isWeb() || compact === true) return "mobile";
+  if (compact === false) return "desktop";
+  const width =
+    typeof viewportWidth === "number"
+      ? viewportWidth
+      : getWebViewportSize({ width: 0, height: 0 }).width;
+  if (width > 0 && width < MOBILE_VIEWPORT_BREAKPOINT) return "mobile";
+  return "desktop";
 }
 
 function manifestFor(variant: DesignChunkVariant): ClientChunkManifest {
@@ -160,7 +187,8 @@ export function registerDesignCanvasPrefetch(): void {
 
 function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc }) {
   const { chunkRpc, ...viewProps } = props;
-  const variant = designChunkVariant(props.compact);
+  const windowWidth = useSafeWindowWidth();
+  const variant = designChunkVariant(props.compact, windowWidth);
   const manifest = manifestFor(variant);
   const [state, setState] = useState<{ variant: DesignChunkVariant; Component?: DesignViewComponent; error?: string }>(() => ({
     variant,

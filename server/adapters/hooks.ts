@@ -370,6 +370,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
               '3. When completing a task or subtask, call pm_task(action="transition", id, status="done", autoSummary="<1 concise factual sentence of what you did & verified>", snapshot={ completed, verified, authorityRefs, nextSteps }).',
               '4. If this Space belongs to a different project or a new product/repo without a project pool yet, call pm_project(action="ensure_space", name/poolId, confidence="high"|"low", reason) (high auto-applies with 1-click undo card; low emits a 1-click confirmation card when already bound elsewhere).',
               "5. Never fabricate verification results and never overwrite user-locked fields or user-resolved design decisions.",
+              '6. When visual diagrams, architecture/API specs, or interactive UI prototypes help explain or align on a task, call design_create(archetype="diagram"|"spec"|"ui", bindCurrentSpace=true) and follow its returned authoringGuide (tailor board count & layout to the problem — no rigid boilerplate); run design_check to 0 errors before design_transition(action="submit_review").',
             ];
             if (isBotManagedWorker(request.labels)) {
               protocolLines.push(

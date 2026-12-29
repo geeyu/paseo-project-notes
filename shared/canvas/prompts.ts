@@ -25,45 +25,56 @@ export function formatComment(comment: Comment, manifest: Manifest | null): stri
   return lines.join("\n");
 }
 
+function formatDesignLocation(directory: string, slug: string): string {
+  const dir = directory.trim().replace(/\/+$/, "");
+  return dir ? `（目录：${dir}/${slug}/）` : `（slug：${slug}）`;
+}
+
 /** The message the canvas sends when the user hands over a batch of comments. */
 export function commentsPrompt(slug: string, manifest: Manifest | null, comments: readonly Comment[], directory: string): string {
-  const title = manifest ? `"${manifest.title}" ` : "";
+  const title = manifest ? `「${manifest.title}」` : `「${slug}」`;
+  const location = formatDesignLocation(directory, slug);
   return [
-    `Please revise the design ${title}in ${directory}/${slug}/ for these ${comments.length === 1 ? "comment" : `${comments.length} comments`} from the Design canvas:`,
+    `请根据 Design Canvas 上的以下 ${comments.length} 条批注修订设计稿${title}${location}：`,
     "",
     comments.map((comment) => formatComment(comment, manifest)).join("\n\n"),
     "",
-    `Keep existing data-dc-id attributes, keep every clickable element's data-dc-id, and keep every interaction path working in Run mode; the sandbox blocks localStorage and network calls, so keep state in memory. Artboards without a fixed height reflow to ~390px on a phone — keep them responsive with no horizontal overflow (run design_check: it flags a reflowing page without a narrow-screen media query). When done, call design_mutate (op="resolve_comments") for "${slug}" with each comment you handled and one line on what you changed for it. Without that tool, mark them resolved in ${directory}/${slug}/comments.json as ${directory}/README.md describes. Run design_check before replying and fix any error it reports.`,
+    `修订要求：保留既有 data-dc-id 以及所有可点击控件的 data-dc-id；沙箱禁用 localStorage 与网络请求，跨板状态统一用 window.__dcState；无固定 height 的画板保持 390px 手机单列回流且零横向溢出。完成后调用 design_mutate(op="resolve_comments") 为 "${slug}" 逐条记录简洁处理说明，并运行 design_check 清零全部错误后再回复。`,
   ].join("\n");
 }
 
 const KIND_NAMES: Record<DesignKind, string> = {
-  prototype: "high-fidelity prototype",
-  wireframe: "low-fidelity wireframe",
-  "one-pager": "one-pager",
-  slides: "slide deck, one artboard per slide",
-  other: "design",
-  report: "report",
+  prototype: "高保真可交互原型",
+  wireframe: "低保真线框图",
+  "one-pager": "单页图解或技术方案",
+  slides: "演示幻灯片（一页一画板）",
+  other: "设计稿",
+  report: "方案报告",
 };
 
-/** The message that starts a new design; `directory` is the workspace's absolute design folder. */
+/** The message that starts a new design; `directory` may be empty when triggered from a view without a resolved path. */
 export function newDesignPrompt(brief: string, directory: string, kind?: DesignKind): string {
-  return [
-    "Create a new design on the Design canvas:",
+  const dir = directory.trim().replace(/\/+$/, "");
+  const lines = [
+    "请在 Paseo Design Canvas 上根据下方需求新建一份设计稿：",
     "",
     brief.trim(),
-    ...(kind ? ["", `Make it a ${KIND_NAMES[kind]} (kind "${kind}" in design_create).`] : []),
+  ];
+  if (kind) {
+    lines.push("", `建议类型：${KIND_NAMES[kind]}（在 design_create 中设置 kind="${kind}"）。`);
+  }
+  if (dir) {
+    lines.push("", `工作区设计根目录参考：${dir}（实际落点以 design_create 返回的 directory 为准）。`);
+  }
+  lines.push(
     "",
-    `Use design_create to set it up (read ${directory}/README.md for the canvas conventions), then write each artboard as a complete, self-contained HTML page with local CSS and assets only, under ${directory}/<slug>/. Give every clickable or reviewable element a stable data-dc-id. Produce 1 recommended direction by default; only add 2–3 variant artboards in one group when the user explicitly asks to compare options.`,
+    `请先调用 design_create（根据需求选择 archetype="diagram" | "spec" | "ui"，并严格按返回的 authoringGuide 编写）。按问题本质自主决定最清晰的画板数量、版式与叙事顺序，不要套固定模板或硬凑空章节；默认产出 1 个推荐方向，仅在明确要求多方案对比时再在同一 group 下增加备选变体。`,
     "",
-    `The user also opens designs on a phone. The phone viewer defaults to the 电脑 view (each page at its designed width, panned and zoomed) and has a 手机 view where an artboard without a fixed height (leave height out of design.json) reflows to ~390px wide; so every page without a height needs responsive CSS (a narrow-screen media query around 820px: grids stack to one column, sidebars become a top bar, tables scroll inside their card, no horizontal body overflow) and the viewport meta tag. Use a fixed height only for phone frames (390x844) or slides.`,
+    `每个画板保持离线自包含与真实可交互：关键区块和可交互控件加稳定 data-dc-id、按钮必带可见文案或 aria-label；跨画板状态统一通过 window.__dcState 共享（沙箱禁用 localStorage 与网络请求）；无固定 height 的页面补齐 viewport meta 与窄屏媒体查询以支持 390px 手机单列回流（无横向溢出）。`,
     "",
-    `Make it an interactive prototype, not a picture: link the pages to each other with <a href="<file>.html"> (or data-dc-link="<artboard id>" to jump to an artboard by id), write what happens inside a page as inline scripts, and give every clickable element a data-dc-id. It must hold up in the canvas's Run mode (P), where pages are clicked through: the sandbox has an opaque origin, so no localStorage, sessionStorage or network calls — keep state in memory.`,
-    "",
-    `Choose design mode and depth by task scope (never force heavy boilerplate onto a small request, and never mix UI prototype rules with backend tech-spec rules): for UI/UX screens use kind "prototype"/"wireframe" (1–2 artboards for light tweaks, or staged flow/screens with full visual states for full features); for technical architecture / DB / API specs use kind "one-pager"/"report" without a "screens" stage, read the target repo's AGENTS.md and existing sibling implementations first (no invented parallel concepts), and split orthogonally across flowchart/sequence, system architecture/isolation, ER+interactive DDL, and interactive API Explorer. Record blocking open questions via design_mutate (op="add_decision") and attach structured reviews or reports via design_mutate (op="add_report") so the user can decide on "00 总览与决策".`,
-    "",
-    `Follow the canvas quality floor: real fields and values (use — instead of a fake 0), text ≥12px and body ≥14px, contrast, focus-visible rings, reduced-motion fallback, no transition: all, 44px touch targets on phone artboards, data-dc-id on every clickable element, phone readability at 390px (no horizontal overflow), and all required states designed. Run design_check before calling design_transition (action="submit_review"), fix every error, and list the interaction paths you built.`,
-  ].join("\n");
+    `需要人拍板的取舍用 design_mutate(op="add_decision") 登记，核验/对比报告可用 design_mutate(op="add_report") 挂载；完成后运行 design_check 清零全部错误，再调用 design_transition(action="submit_review") 提交评审。`,
+  );
+  return lines.join("\n");
 }
 
 /** The block appended to a launch prompt when 新建设计 supplied a requirement; empty for a blank brief. */
@@ -122,7 +133,9 @@ function isTechnicalSpecDesign(manifest: Manifest | null): boolean {
 export function handoffPrompt(input: HandoffDesign): string {
   const { slug, manifest, directory, workflow } = input;
   const title = manifest ? `"${manifest.title}"` : `"${slug}"`;
-  const lines = [`设计稿 ${title} 已确认，请按确认稿进入开发实施。`, "", `设计目录：${directory}/${slug}/`];
+  const dir = directory.trim().replace(/\/+$/, "");
+  const locationLine = dir ? `设计目录：${dir}/${slug}/` : `设计标识：${slug}`;
+  const lines = [`设计稿 ${title} 已确认，请按确认稿进入开发实施。`, "", locationLine];
   if (workflow?.activeBaseline) lines.push(`确认基线：${workflow.activeBaseline}`);
   const resolved = (workflow?.decisions ?? []).filter((decision) => decision.status === "resolved");
   if (resolved.length > 0) {
@@ -193,23 +206,25 @@ export function applyTweaksPrompt(slug: string, manifest: Manifest, values: Twea
   const changed = prune(tweaks, values);
   const lines = tweaks
     .filter((tweak) => tweak.id in changed)
-    .map((tweak) => `- ${tweak.id} "${tweak.label}": ${tweak.var} = ${cssValue(tweak, changed[tweak.id]!)} (now ${cssValue(tweak, tweak.default)})`);
+    .map((tweak) => `- ${tweak.id}「${tweak.label}」：${tweak.var} = ${cssValue(tweak, changed[tweak.id]!)}（原默认值 ${cssValue(tweak, tweak.default)}）`);
+  const location = formatDesignLocation(directory, slug);
   return [
-    `Please make these tweak values from the Design canvas part of the design "${manifest.title}" in ${directory}/${slug}/:`,
+    `请把画布中调整好的以下参数固化到设计稿「${manifest.title}」${location}：`,
     "",
     lines.join("\n"),
     "",
-    `Set each variable to its new value in the pages' CSS and make it that tweak's default with design_mutate (op="set_tweaks", or in design.json), so the design looks the same without ${TWEAKS_CSS}. Change nothing else.`,
+    `将页面 CSS 中的对应变量更新为上述新值，并通过 design_mutate(op="set_tweaks") 同步更新各参数的默认值，使页面不依赖 ${TWEAKS_CSS} 也保持完全一致的外观，不要改动其他无关部分；完成后运行 design_check 确认无错误。`,
   ].join("\n");
 }
 
 /** Asks the agent to pick what is worth tuning in a design and expose it as tweaks. */
 export function tweaksPrompt(slug: string, manifest: Manifest | null, directory: string): string {
-  const title = manifest ? `"${manifest.title}" ` : "";
-  const existing = manifest?.tweaks?.length ? ` It already has ${manifest.tweaks.map((tweak) => tweak.id).join(", ")}; keep those and add what is missing.` : "";
+  const title = manifest ? `「${manifest.title}」` : `「${slug}」`;
+  const location = formatDesignLocation(directory, slug);
+  const existing = manifest?.tweaks?.length ? `当前已有 ${manifest.tweaks.map((tweak) => tweak.id).join("、")}，请保留它们并补齐其余值得手调的参数。` : "";
   return [
-    `Please add tweaks to the design ${title}in ${directory}/${slug}/: the 3 to 6 values most worth tuning by hand, such as the accent color, spacing, corner radius, type scale or a layout switch.${existing}`,
+    `请为设计稿${title}${location}补充 3–6 个最值得实时手调的参数（例如主强调色、间距、圆角、字号比例或布局密度）。${existing}`,
     "",
-    `Make the pages read each one from a CSS custom property on :root, declare them with design_mutate (op="set_tweaks", or in the "tweaks" list of design.json, as ${directory}/README.md describes), keep each default equal to the value in the CSS, and link ${TWEAKS_CSS} last in each page's <head>. Don't change how the design looks at the defaults.`,
+    `将对应样式抽成 :root CSS 自定义变量，调用 design_mutate(op="set_tweaks") 声明参数并保持默认值与页面 CSS 一致，同时在每个画板的 <head> 末尾引入 <link rel="stylesheet" href="${TWEAKS_CSS}">；不要改变默认状态下的视觉效果，完成后运行 design_check 确认无错误。`,
   ].join("\n");
 }

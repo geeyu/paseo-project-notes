@@ -15,7 +15,7 @@ import {
 } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { atomicWriteFile } from "../atomic-io";
-import { designGuide } from "./guide";
+import { designGuide, GUIDE_START, LEGACY_GUIDE_START } from "./guide";
 import { inlineHtml, type InlineAssetMemo } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
@@ -66,10 +66,7 @@ export async function initCanvas(
   return design;
 }
 
-/** How every version of the guide starts, so an older copy of it can be told from a file the user wrote. */
-const GUIDE_START = "# Designs\n\nThis folder holds designs shown on the Design canvas in Paseo.";
-
-/** Writes design/README.md when it is missing or an older version of the guide; a README of the user's stays. */
+/** Writes design/README.md when it is missing or an older auto-generated version of the guide; a README of the user's stays. */
 export async function refreshGuide(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
   const readme = path.join(designRoot(root, designKey, env), README_FILE);
   let current: string | null = null;
@@ -79,7 +76,8 @@ export async function refreshGuide(root: string, designKey?: string, env?: Recor
     if (!isMissing(error)) throw error;
   }
   const guide = designGuide();
-  if (current === guide || (current !== null && !current.startsWith(GUIDE_START))) return;
+  const isManagedGuide = current === null || current.startsWith(GUIDE_START) || current.startsWith(LEGACY_GUIDE_START);
+  if (current === guide || !isManagedGuide) return;
   await writeFileAtomic(readme, guide);
 }
 

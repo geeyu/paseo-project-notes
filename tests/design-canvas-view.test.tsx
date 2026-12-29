@@ -370,7 +370,8 @@ describe("DesignCanvasView implementation handoff", () => {
     await act(async () => { await host.api!.startDesign("做一个登录页"); });
     expect(host.send).toHaveBeenCalledTimes(1);
     expect(host.send).toHaveBeenCalledWith(expect.stringContaining("做一个登录页"));
-    expect(host.send).toHaveBeenCalledWith(expect.stringContaining("Create a new design"));
+    expect(host.send).toHaveBeenCalledWith(expect.stringContaining("design_create"));
+    expect(host.send).toHaveBeenCalledWith(expect.stringContaining("authoringGuide"));
   });
 
   it("explains why a desktop empty-state brief cannot start without an active conversation", async () => {

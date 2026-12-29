@@ -2,10 +2,11 @@
 name: project-notes
 description: >-
   Generic operational guide for the Paseo Project Notes plugin (`paseo-project-notes` v0.24):
-  unified infinite-depth WorkNode tasks & Rollup, decoupled PromptStore (`prompts.json`),
-  Project auto-affiliation (`ensure_space` + `project-action` timeline cards), Space Cockpit,
-  native `page-peek` Side Peek, optional `project-tree` sidebar, 4-view Workbench, Design Canvas,
-  StateReconciler, CLI (`bin/notes.mjs`), and Stdio MCP.
+  SQLite v2 WAL unified storage (`boards/boards.sqlite`), infinite-depth WorkNode tasks & Rollup,
+  decoupled PromptStore, Project auto-affiliation (`ensure_space` + `project-action` timeline cards),
+  Space Cockpit, native `page-peek` Side Peek, optional `project-tree` sidebar, 4-view Workbench,
+  Design Canvas with archetype-scoped `authoringGuide`, StateReconciler, CLI (`bin/notes.mjs`),
+  and Stdio MCP.
 ---
 
 # Project Notes — v0.24 "Notion × Paseo" Agent & Canvas Guide
@@ -14,12 +15,13 @@ description: >-
 
 ## 1. Core Entities & v0.24 Architecture
 
+- **Unified SQLite v2 WAL Storage (`boards/boards.sqlite`)**: Tasks, projects (taxonomy), M:N links graph, Spaces, global PromptStore, and plugin metadata live cleanly in `$PASEO_HOME/plugin-data/paseo-project-notes/boards/boards.sqlite` (WAL mode, cross-process safe, zero legacy JSON metadata drift).
 - **WorkNode (Unified Task & Inbox)**: Single hierarchical entity (`status`: `inbox | todo | doing | done`, `workType`: `requirement | bug | chore`) with arbitrary-depth `parentId` nesting & live **Rollup** progress (`doneDescendants / totalDescendants`), `origin` (`user | auto`), human field locks (`lockedFields`), concise `autoSummary`, and pointer-only handover `snapshot` (<=20 lines; never overwrites `body`). Legacy ideas project directly into `inbox`.
 - **Project (Pool) & Tiered Auto-Affiliation**: Logical project grouping WorkNodes, Designs, and Spaces (`0..N` bound Git repos). `pm_project(action="ensure_space", name/poolId, confidence, reason)` automates project creation/binding:
   - `confidence="high"` (unbound Space or matching repo): auto-creates/binds the pool, migrates Space tasks, and emits an undoable `project-action` timeline card (`mode: "applied"` — Undo / Switch Project).
   - `confidence="low"` or already bound to another pool: emits a non-destructive 1-click confirmation card (`mode: "proposal"` — Confirm / Dismiss).
-- **PromptStore (Decoupled Prompt Library)**: Independent global reusable `{{variable}}` template store persisted in `prompts.json` (cross-process locked, atomic rename), completely decoupled from WorkNode boards.
-- **Design**: First-class visual artifact (`diagram | spec | ui`) stored in `dsn-<8hex>/<slug>` — never write `design/` inside a business repo. Full 6-state lifecycle (`drafting → in_review → approved → implementing → delivered` + `revising`), 4-state decisions (`open | resolved | converged | dropped`) with `actor` / `evidence` / `stateHistory` / `delivery`, and 1-click undo (`userLockedState`).
+- **PromptStore (Decoupled Prompt Library)**: Independent global reusable `{{variable}}` template store persisted in SQLite v2 WAL (`boards/boards.sqlite`), completely decoupled from WorkNode boards and project filters.
+- **Design**: First-class visual artifact (`diagram | spec | ui`) stored in `dsn-<8hex>/<slug>` — never write `design/` inside a business repo. `design_create` returns an archetype-scoped `authoringGuide` and writes `README.md` plus valid 0-error starter artboards; existing designs can fetch the tailored guide anytime via `pm_get(entity="design", id, include=["guide"])`. Full 6-state lifecycle (`drafting → in_review → approved → implementing → delivered` + `revising`), 4-state decisions (`open | resolved | converged | dropped`) with `actor` / `evidence` / `stateHistory` / `delivery`, and 1-click undo (`userLockedState`).
 - **Native Paseo Surfaces & Commands**:
   - **Right-Split Space Cockpit (`project-notes`)**: Isomorphic 2-tab panel (`Current Space | Global`) featuring project affiliation bar, Space designs, infinite-depth task tree, AI Organize, dismissible `NeedsYouStrip`, and embedded live `<AgentChat />`.
   - **Native Single-Slot Side Peek (`page-peek`)**: Reuses one workspace tab in place with ancestor breadcrumbs, pinned properties, AI live telemetry, subtask Rollup tree, and Design/Space backlinks.
@@ -38,14 +40,14 @@ description: >-
 | --- | --- | --- |
 | Read current Space, projects, tasks & designs | `pm_overview` | `notes overview [--scope context\|all] --json` |
 | Search / list entities | `pm_query` | `notes <project\|task\|idea\|prompt\|design\|space> ls --json` |
-| Read full details, artboards & diff (`include: ["diff"]`) | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
+| Read full details, artboards, diff (`include: ["diff"]`) & authoring guide (`include: ["guide"]`) | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
 | Create/update/delete pools & tiered Space affiliation (`ensure_space`) | `pm_project` | `notes project <ls\|create\|update\|delete>` |
 | Create (auto-binds current Space; supports `parentId`/`autoSummary`), atomic `transition` (status + `autoSummary` + `snapshot`), & `reparent` (`set_parent`\|`promote`\|`demote`) | `pm_task` | `notes task <create\|update\|status\|done\|reparent\|delete\|restore>` |
-| Manage Inbox captures & decoupled `PromptStore` (`prompts.json`) | `pm_idea_prompt` | `notes idea ...` / `notes prompt <ls\|show\|create\|update\|render\|delete>` |
-| Maintain `links.json` graph & sync Space designs | `pm_link` | `notes link <ls\|add\|rm>` / `notes space sync-designs` |
-| Create a design (`diagram \| spec \| ui`) | `design_create` | `notes design create --slug <s> --title <t> [--archetype ...] [--theme ...]` |
+| Manage Inbox captures & decoupled `PromptStore` (SQLite v2 WAL `boards/boards.sqlite`) | `pm_idea_prompt` | `notes idea ...` / `notes prompt <ls\|show\|create\|update\|render\|delete>` |
+| Maintain SQLite v2 WAL M:N relation graph & sync Space designs | `pm_link` | `notes link <ls\|add\|rm>` / `notes space sync-designs` |
+| Create a design (`diagram \| spec \| ui`), auto-write `README.md` + starter HTML & return archetype-scoped `authoringGuide` | `design_create` | `notes design create --slug <s> --title <t> [--archetype ...] [--theme ...]` |
 | Decisions (add/converge), reports, tweaks, comments, refs | `design_mutate` | *(Tool / MCP)* |
-| Built-in AST / APCA / WCAG / OKLCH + SVG geometry & a11y gate | `design_check` | `notes design check <designId> --json` |
+| Built-in AST / APCA / WCAG / OKLCH + SVG geometry & a11y gate with `fixSummary` & `nextStep` | `design_check` | `notes design check <designId> --json` |
 | Review / revise / implementing / delivered / archive | `design_transition` | `notes design <submit-review\|start-revision\|implementing\|delivered\|archive>` |
 | Publish read-only share (`index.html` + `demo.html`) | `design_share` | `notes design share <designId> [--local] --json` |
 | Reconcile workspace or stock task/design states | `/summary` or "AI Organize" | `notes reconcile --all --dry-run\|--apply --json` |
@@ -55,6 +57,7 @@ description: >-
 - **Hierarchy & Subtasks**: `pm_task(action="create", title, parentId, autoSummary)` binds the current Space by default (pass `bindCurrentSpace: false` for detached backlog items). Restructure freely via `pm_task(action="reparent", id, mode="set_parent"|"promote"|"demote")` or `notes task reparent <id> --parent <pid>|--promote|--demote --json`.
 - **Atomic Completion**: Call `pm_task(action="transition", id, status="done", autoSummary="<1 concise factual sentence>", snapshot={ completed, verified, authorityRefs, nextSteps })` in one call.
 - **Project Auto-Bind**: Call `pm_project(action="ensure_space", name, confidence="high"|"low", reason)` whenever a Space belongs to a new or different project.
+- **Progressive Canvas Authoring**: Call `design_create(...)` and follow the returned `authoringGuide` directly (or fetch it for any existing design via `pm_get(entity="design", id, include=["guide"])`). After editing, run `design_check` and use its `fixSummary` + `nextStep` to clear all errors before `design_transition(action="submit_review")`.
 
 ## 4. Orchestrator-Only Tools & `paseo-bot` Coordination
 
@@ -71,18 +74,20 @@ description: >-
   - **Reconciler coordination**: `StateReconciler` skips automatic background runs on bot control sessions and `im/subagent` sessions, and never auto-transitions tasks to `done` for `paseo-bot` / `trigger-bus` workers so TriggerBus remains sole owner of final completion and notifications.
   - **Worker outcome markers**: `[PASEO_DONE]` (task completed and verified), `[PASEO_NEED_HUMAN]` (requires human approval, decision, or input), `[PASEO_BLOCKED]` (blocked by error or external dependency).
 
-## 5. Choosing Design Shape & Verified Themes
+## 5. Choosing Design Shape, Creative Freedom & Mobile Viewer
 
-- **Diagrams / Flows**: `archetype: "diagram"`, 1–2 interactive SVG boards; add `x, y`, `connections`, `storyOrder` for infinite storytelling boards.
-- **Specs**: `archetype: "spec"`, 1 board (single API/DDL) or up to 4 orthogonal boards (flow, architecture, ER/DDL, API).
-- **UI & Motion**: `archetype: "ui"` + preset `theme`; prefer cohesive App Shell (`app.html`) or `data-dc-link` + `window.__dcState`; scale durations by `var(--dc-motion-scale, 1)`, listen for `dc:replay`, and honor `prefers-reduced-motion`.
+- **Creative freedom over fixed templates**: Tailor artboard count, layout, and narrative order to the real problem—never pad empty chapters or force a rigid 4-chapter template when 1–2 crisp boards explain the design better.
+- **Diagrams / Flows (`archetype: "diagram"`)**: Interactive inline `<svg viewBox>` + `<g data-dc-id>` click-highlight and linked detail panel; add `x, y`, `connections`, `storyOrder` for infinite storytelling boards.
+- **Specs (`archetype: "spec"`)**: Read the target repository's real code and sibling conventions first; split organically by complexity (1 board for a single API/DDL, orthogonal views for complex systems without forcing 4 boards); register open trade-offs via `design_mutate(op="add_decision")`.
+- **UI & Motion (`archetype: "ui"`)**: Prefer a cohesive single-entry App Shell (`app.html`) or multi-board `data-dc-link` + `window.__dcState`; use real domain data and cover key interactive states; scale durations by `var(--dc-motion-scale, 1)`, listen for `dc:replay`, and honor `prefers-reduced-motion`.
 - **Preset `theme` options** (writes calibrated `tokens.css`): `minimal-tool`, `tactile-playful`, `obsidian-dark`, `editorial-paper`, `glass-ios`, `high-contrast-pro`.
+- **Mobile & Desktop Viewer**: Reflowing artboards (omit `height`) must include `<meta name="viewport">` and `@media (max-width: 820px)` 390px single-column reflow; reserve fixed `height` for phone frames (`390×844`) or slide decks. The mobile viewer supports automatic adaptation as well as manually locking Phone or Desktop view without resetting across artboard switches.
 - **Presentation keys**: `S` progressive story reveal, `L` fading laser pointer, `D` drawing ink; `window.__dcState` (`get/set/patch/remove/reset/subscribe`) bridges cross-board demo state.
 
 ## 6. Hard Guardrails
 
 1. **Human owns approval & locks**: Never mark a design `approved`, overwrite a human-resolved decision, or bypass `lockedFields` / `userLockedState` (never pass `force: true` without explicit user instruction). Subagents are strictly read-only.
-2. **Quality gate before review**: Run `design_check` and clear all errors before `design_transition(action="submit_review")`.
+2. **Quality gate before review**: Run `design_check` and clear all errors using `fixSummary` / `nextStep` before `design_transition(action="submit_review")`.
 3. **Offline & accessible**: Zero external CDN fonts/scripts/images; label interactive controls with `data-dc-id`; no hardcoded colors outside `:root`; no `transition: all`; clean reflow at `390px` width.
 4. **Content-only artboards**: Never build top `01`–`06` navigation bars or standalone replay/theme headers inside `diagram`/`spec` artboards—leave navigation and stage chrome to the canvas shell.
 5. **SVG geometry hygiene**: Always set `viewBox`; keep font size `>= 10px`, node spacing `>= 48px`, and labeled channels `>= 80px`; route connectors around nodes without crossing text or overlapping boxes.

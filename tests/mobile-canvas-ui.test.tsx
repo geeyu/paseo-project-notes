@@ -132,9 +132,14 @@ describe("native mobile canvas viewer", () => {
     expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
     const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
     await act(async () => { more.props.onPress(); });
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop ✓", "menuHistory", "menuPublish"]));
-    const activeDesktop = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewDesktop ✓");
-    expect(Boolean(activeDesktop.props.disabled)).toBe(false);
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone ✓", "menuViewDesktop", "menuHistory", "menuPublish"]));
+    const activePhone = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewPhone ✓");
+    expect(Boolean(activePhone.props.disabled)).toBe(false);
+    // Floating reading capsule exposes 1-tap mode toggle and zoom − / % / + directly on the artboard.
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-view-mode-toggle")).toHaveLength(1);
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-zoom-out")).toHaveLength(1);
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-zoom-toggle")).toHaveLength(1);
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-zoom-in")).toHaveLength(1);
   });
 
   it("renders the back button only with an onClose callback and exposes rename in the overflow menu", async () => {
@@ -212,7 +217,7 @@ describe("native mobile canvas viewer", () => {
 
       const more = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "more");
       await act(async () => { more.props.onPress(); });
-      expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop ✓"]));
+      expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone ✓", "menuViewDesktop"]));
       expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
       await act(async () => renderer.unmount());
     } finally {

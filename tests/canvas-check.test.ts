@@ -141,4 +141,21 @@ describe("CHECK_RULES pre-filtered registry", () => {
     expect(empty).toEqual([]);
     expect(neverRun).not.toHaveBeenCalled();
   });
+
+  it("recommends window.__dcState in both message and hint for web-storage violations", () => {
+    const html = `<!doctype html>
+<html>
+<head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+  <main data-dc-id="root"><script>localStorage.setItem("k", "v");</script></main>
+</body>
+</html>`;
+    const findings = checkPages([{ file: "app.html", html }], { categories: ["html"] });
+    const webStorage = findings.find((f) => f.rule === "web-storage");
+    expect(webStorage).toBeDefined();
+    expect(webStorage!.level).toBe("error");
+    expect(webStorage!.message).toContain("window.__dcState");
+    expect(webStorage!.message).not.toContain("hand it to the canvas");
+    expect(webStorage!.hint).toContain("window.__dcState");
+  });
 });
