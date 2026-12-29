@@ -1,3 +1,4 @@
+import * as nodeFs from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,8 +37,31 @@ export async function acquireFileLock(lock: string, options: FileLockOptions = {
 
   const deadline = Date.now() + waitMs;
   let compromised = false;
+  let skipRmdir = false;
   let released = false;
   let releaseLock!: () => Promise<void>;
+
+  // Guarded fs wrapper so calling `releaseLock()` after a foreign takeover still clears proper-lockfile's
+  // internal heartbeat timer & registry entry without removing the foreign process's lock directory.
+  const guardedFs = {
+    ...nodeFs,
+    rmdir: ((target: nodeFs.PathLike, cbOrOpts: unknown, maybeCb?: unknown) => {
+      const cb = (typeof cbOrOpts === "function" ? cbOrOpts : maybeCb) as ((err: NodeJS.ErrnoException | null) => void) | undefined;
+      if (skipRmdir) {
+        cb?.(null);
+        return;
+      }
+      if (typeof cbOrOpts === "function") {
+        nodeFs.rmdir(target, cbOrOpts as (err: NodeJS.ErrnoException | null) => void);
+      } else {
+        nodeFs.rmdir(target, cbOrOpts as nodeFs.RmDirOptions, maybeCb as (err: NodeJS.ErrnoException | null) => void);
+      }
+    }) as typeof nodeFs.rmdir,
+    rmdirSync: ((target: nodeFs.PathLike, opts?: nodeFs.RmDirOptions) => {
+      if (skipRmdir || compromised) return;
+      nodeFs.rmdirSync(target, opts);
+    }) as typeof nodeFs.rmdirSync,
+  };
 
   for (;;) {
     try {
@@ -46,6 +70,7 @@ export async function acquireFileLock(lock: string, options: FileLockOptions = {
         realpath: false,
         stale,
         retries: 0,
+        fs: guardedFs as never,
         onCompromised: () => {
           compromised = true;
         },
@@ -88,6 +113,12 @@ export async function acquireFileLock(lock: string, options: FileLockOptions = {
     released = true;
     if (!(await isStillOurs())) {
       compromised = true;
+      skipRmdir = true;
+      try {
+        await releaseLock();
+      } catch {
+        // Lock was already released or marked compromised.
+      }
       return;
     }
     try {

@@ -1,36 +1,12 @@
 import { Lexer, type Token, type Tokens } from "marked";
-import { z } from "zod";
+import {
+  markdownBlockSchema,
+  markdownInlineSchema,
+  type MarkdownBlock,
+  type MarkdownInline,
+} from "./markdown-schema";
 
-/** Inline span inside a Markdown block: plain text, emphasis, inline code, strikethrough or link. */
-export const markdownInlineSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: z.string() }),
-  z.object({ type: z.literal("strong"), text: z.string() }),
-  z.object({ type: z.literal("em"), text: z.string() }),
-  z.object({ type: z.literal("code"), text: z.string() }),
-  z.object({ type: z.literal("del"), text: z.string() }),
-  z.object({ type: z.literal("link"), text: z.string(), href: z.string() }),
-]);
-export type MarkdownInline = z.infer<typeof markdownInlineSchema>;
-
-export const markdownBlockSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("heading"), level: z.number().int().min(1).max(6), text: z.string(), inlines: z.array(markdownInlineSchema).optional() }),
-  z.object({ type: z.literal("paragraph"), text: z.string(), inlines: z.array(markdownInlineSchema).optional() }),
-  z.object({ type: z.literal("quote"), text: z.string(), inlines: z.array(markdownInlineSchema).optional() }),
-  z.object({ type: z.literal("code"), text: z.string(), lang: z.string().optional() }),
-  z.object({ type: z.literal("rule") }),
-  z.object({
-    type: z.literal("list"),
-    ordered: z.boolean(),
-    items: z.array(z.string()),
-    itemInlines: z.array(z.array(markdownInlineSchema)).optional(),
-  }),
-  z.object({
-    type: z.literal("table"),
-    headers: z.array(z.string()),
-    rows: z.array(z.array(z.string())),
-  }),
-]);
-export type MarkdownBlock = z.infer<typeof markdownBlockSchema>;
+export { markdownBlockSchema, markdownInlineSchema, type MarkdownBlock, type MarkdownInline };
 
 function flattenInlines(tokens: readonly Token[] | undefined, fallback: string): MarkdownInline[] {
   if (!tokens?.length) return fallback ? [{ type: "text", text: fallback }] : [];
@@ -164,10 +140,19 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       }
       case "table": {
         const table = token as Tokens.Table;
+        const parseCell = (cell: Tokens.TableCell): { text: string; inlines: MarkdownInline[] } => {
+          const text = cell.text.trim();
+          const inlines = flattenInlines(cell.tokens?.length ? cell.tokens : Lexer.lexInline(text, { gfm: true }), text);
+          return { text, inlines };
+        };
+        const parsedHeaders = table.header.map(parseCell);
+        const parsedRows = table.rows.map((row) => row.map(parseCell));
         blocks.push({
           type: "table",
-          headers: table.header.map((cell) => cell.text.trim()),
-          rows: table.rows.map((row) => row.map((cell) => cell.text.trim())),
+          headers: parsedHeaders.map((cell) => cell.text),
+          rows: parsedRows.map((row) => row.map((cell) => cell.text)),
+          headerInlines: parsedHeaders.map((cell) => cell.inlines),
+          rowInlines: parsedRows.map((row) => row.map((cell) => cell.inlines)),
         });
         break;
       }

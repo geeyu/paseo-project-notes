@@ -728,10 +728,14 @@ describe("lightbox zoom math, quick palette filtering, theme, and mobile/embed s
     expect(htmlZh).toContain('html[data-theme="dark"]');
 
     // Mobile single-row topbar, board-bar collapse, mobile zoom tools, spatial 4-breakpoint fixes
-    expect(htmlZh).toContain("--topbar-h: calc(46px + env(safe-area-inset-top, 0px));");
+    expect(htmlZh).toContain("--topbar-h: calc(50px + env(safe-area-inset-top, 0px));");
+    expect(htmlZh).toContain("html.kw-embed { --topbar-h: 46px; }");
     expect(htmlZh).toContain(".board-bar { display: none; }");
     expect(htmlZh).toContain('id="mobile-board-tools"');
-    expect(htmlZh).toContain('body[data-view="spatial"] .mobile-bar { display: none !important; }');
+    expect(htmlZh).not.toContain('body[data-view="spatial"] .mobile-bar { display: none !important; }');
+    expect(htmlZh).toContain('body[data-view="spatial"] .mobile-bar { padding: 4px 6px; border-radius: 9999px; }');
+    expect(htmlZh).toContain('body[data-view="spatial"] .mobile-bar-pager { display: none; }');
+    expect(htmlZh).toContain('body[data-view="spatial"]:not([data-spatial-immersive="true"]) .spatial-bar-wrap { bottom: calc(64px + max(10px, env(safe-area-inset-bottom, 0px))); }');
     expect(htmlZh).toContain(".spatial-node iframe { pointer-events: none; }");
     expect(htmlZh).toContain('id="demo-more-btn"');
     expect(htmlZh).toContain('id="demo-secondary"');

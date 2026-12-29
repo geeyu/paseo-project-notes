@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, open, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   adminDesignCheckInputSchema,
@@ -31,12 +31,14 @@ import {
 import { inferDesignIntent } from "../../shared/canvas/intent";
 import { escapeHtml } from "../../shared/html-utils";
 import { designRef } from "../../shared/links";
+import { t } from "../../shared/text";
 import { checkPages, summarizeFindingsByCategory, type FindingCategory } from "../canvas/check";
 import { collectDesignCheckSources, missingFilesToFindings } from "../canvas/check-sources";
 import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "../canvas/color-gate";
 import { compressToWebp } from "../canvas/compress";
 import * as canvasStore from "../canvas/store";
 import { renameLibraryDesign, updateDesignMeta } from "../design-library";
+import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
 import { generateDesignKey } from "../links";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "../report";
 import {
@@ -395,16 +397,26 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
   }
 
   // add_reference
-  if (!path.isAbsolute(input.source)) throw new AdminError("VALIDATION_ERROR", `source must be an absolute path: ${input.source}`);
+  if (!path.isAbsolute(input.source) || input.source.includes("\0")) {
+    throw new AdminError("VALIDATION_ERROR", `source must be an absolute path: ${input.source}`);
+  }
+  if (isSensitivePath(input.source, runtime.env)) {
+    throw new AdminError("VALIDATION_ERROR", t("serverFiles.sensitive", { name: path.basename(input.source) || input.source }));
+  }
   const ext = path.extname(input.source).toLowerCase();
   if (![".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"].includes(ext)) {
     throw new AdminError("VALIDATION_ERROR", `Unsupported image extension: ${ext || "(none)"}`);
   }
-  const info = await stat(input.source).catch(() => null);
+  const realSource = await realpath(input.source).catch(() => null);
+  if (!realSource) throw new AdminError("NOT_FOUND", `Reference file not found: ${input.source}`);
+  if (await isSensitiveRealPath(realSource, runtime.env)) {
+    throw new AdminError("VALIDATION_ERROR", t("serverFiles.sensitive", { name: path.basename(input.source) || input.source }));
+  }
+  const info = await stat(realSource).catch(() => null);
   if (!info?.isFile()) throw new AdminError("NOT_FOUND", `Reference file not found: ${input.source}`);
   if (info.size > 25 * 1024 * 1024) throw new AdminError("VALIDATION_ERROR", `Reference image exceeds 25 MB limit (${info.size} bytes)`);
   const magic = Buffer.alloc(16);
-  const fh = await open(input.source, "r").catch(() => null);
+  const fh = await open(realSource, "r").catch(() => null);
   if (!fh) throw new AdminError("NOT_FOUND", `Reference file unreadable: ${input.source}`);
   try {
     const { bytesRead } = await fh.read(magic, 0, 16, 0);
@@ -423,7 +435,7 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
   for (let n = 2; existingIds.has(id); n++) id = `${referenceArtboardId(input.title)}-${n}`;
   const pluginDirs = await runtime.resolvePluginDirs().catch(() => []);
   const outFile = path.join(resolved.dir, "references", `${id}.webp`);
-  const compressed = await compressToWebp(input.source, outFile, { pluginDirs, allowOriginalFallback: true });
+  const compressed = await compressToWebp(realSource, outFile, { pluginDirs, allowOriginalFallback: true });
   if (compressed.width < 160 || compressed.width > 4096 || compressed.height < 120 || compressed.height > 8192) {
     await rm(outFile, { force: true }).catch(() => undefined);
     throw new AdminError(

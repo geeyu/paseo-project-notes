@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { artboardConnectionSchema } from "../../shared/canvas/design";
@@ -65,6 +65,11 @@ const manifestSchema = z.looseObject({
 });
 
 const SUMMARY_MAX_CHARS = 240;
+
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
 
 /** The first readable one-line summary of a design: goal, overview summary, description, then its first stage. */
 function manifestSummary(manifest: z.infer<typeof manifestSchema>): string | undefined {
@@ -198,20 +203,30 @@ export async function readDesignShareExtras(designDir: string): Promise<{ workfl
       };
     }),
   };
+  const realDesignDir = await realpath(designDir).catch(() => null);
   const reports: ReportAttachedReport[] = [];
-  for (const report of state.reports) {
-    if (!isSafeRelativeFile(report.file) || !report.file.startsWith("reports/")) continue;
-    const content = await readFile(path.join(designDir, ...report.file.split("/")), "utf8").catch(() => null);
-    if (content === null) continue;
-    reports.push({
-      id: report.id,
-      title: report.title,
-      kind: report.kind,
-      format: report.format,
-      file: report.file,
-      ...(report.summary ? { summary: report.summary } : {}),
-      content,
-    });
+  if (realDesignDir) {
+    const realReportsRoot = path.join(realDesignDir, "reports");
+    for (const report of state.reports) {
+      if (!isSafeRelativeFile(report.file) || !report.file.startsWith("reports/")) continue;
+      const candidate = path.resolve(realDesignDir, ...report.file.split("/"));
+      if (!isInside(realDesignDir, candidate)) continue;
+      const realReportFile = await realpath(candidate).catch(() => null);
+      if (!realReportFile || !isInside(realDesignDir, realReportFile) || !isInside(realReportsRoot, realReportFile)) continue;
+      const info = await stat(realReportFile).catch(() => null);
+      if (!info?.isFile()) continue;
+      const content = await readFile(realReportFile, "utf8").catch(() => null);
+      if (content === null) continue;
+      reports.push({
+        id: report.id,
+        title: report.title,
+        kind: report.kind,
+        format: report.format,
+        file: report.file,
+        ...(report.summary ? { summary: report.summary } : {}),
+        content,
+      });
+    }
   }
   return { workflow, reports };
 }

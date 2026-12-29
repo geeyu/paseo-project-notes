@@ -5,7 +5,10 @@ import path from "node:path";
 import { isBinaryFileSync } from "isbinaryfile";
 import mime from "mime";
 import { basename, FILE_IMAGE_MAX_BYTES, FILE_TEXT_PREVIEW_BYTES, type FilePreview } from "../shared/files";
-import { paseoHome, pluginDataRoot } from "./store";
+import { isSameOrInside, isSensitivePath, isSensitiveRealPath } from "./sensitive-path";
+import { pluginDataRoot } from "./store";
+
+export { isSameOrInside, isSensitivePath, isSensitiveRealPath };
 
 /**
  * Overrides for developer dotfiles and code extensions that IANA/`mime` either lacks or maps to a non-text
@@ -59,63 +62,6 @@ export interface FilePreviewOptions {
   env?: Record<string, string | undefined>;
 }
 
-const SENSITIVE_SEGMENTS: Record<string, true> = { ".ssh": true, ".aws": true, ".gnupg": true, ".kube": true };
-const SENSITIVE_NAMES: Record<string, true> = {
-  ".netrc": true,
-  id_rsa: true,
-  id_dsa: true,
-  id_ecdsa: true,
-  id_ed25519: true,
-  authorized_keys: true,
-  "daemon-keypair.json": true,
-};
-const SENSITIVE_PASEO_FILES: Record<string, true> = {
-  "config.json": true,
-  "daemon-keypair.json": true,
-  "cli-password": true,
-};
-const SENSITIVE_SUFFIXES = [".pem", ".key", ".p12", ".pfx"];
-const DENIED_SYSTEM_DIRS = [
-  "/etc", "/private/etc",
-  "/root", "/private/root",
-  "/proc", "/private/proc",
-  "/sys", "/private/sys",
-  "/dev", "/private/dev",
-  "/var/run", "/private/var/run",
-];
-
-function isSameOrInside(parent: string, target: string): boolean {
-  const normParent = path.resolve(parent).replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
-  const normTarget = path.resolve(target).replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
-  return normTarget === normParent || normTarget.startsWith(`${normParent}/`);
-}
-
-/** Credential files and system directories file previews and media pickers must never read, even via symlinks. */
-export function isSensitivePath(file: string, env?: Record<string, string | undefined>): boolean {
-  const expanded = file === "~"
-    ? homedir()
-    : file.startsWith("~/")
-      ? path.join(homedir(), file.slice(2))
-      : file;
-  const resolved = path.resolve(expanded);
-  const lowerBase = path.basename(resolved).toLowerCase();
-  if (lowerBase === ".env" || lowerBase.startsWith(".env.")) return true;
-  if (SENSITIVE_NAMES[lowerBase] === true) return true;
-  if (SENSITIVE_SUFFIXES.some(suffix => lowerBase.endsWith(suffix))) return true;
-  const segments = resolved.replace(/\\/g, "/").toLowerCase().split("/").filter(Boolean);
-  if (segments.some(segment => SENSITIVE_SEGMENTS[segment] === true)) return true;
-  if (DENIED_SYSTEM_DIRS.some(dir => isSameOrInside(dir, resolved))) return true;
-  if (SENSITIVE_PASEO_FILES[lowerBase] === true) {
-    const home = path.resolve(homedir());
-    if (isSameOrInside(path.join(home, ".paseo"), resolved) || isSameOrInside(path.resolve(paseoHome(env)), resolved)) {
-      return true;
-    }
-    const paseoIdx = segments.lastIndexOf(".paseo");
-    if (paseoIdx >= 0 && paseoIdx === segments.length - 2) return true;
-  }
-  return false;
-}
-
 /** Metadata for a file a note points at, or null when it is gone or not a regular file. */
 export async function fileMeta(raw: string): Promise<{ path: string; name: string; mime: string; size: number } | null> {
   const file = absolute(raw);
@@ -150,15 +96,7 @@ export async function readFilePreview(raw: string, options: FilePreviewOptions =
     if (error.code === "ENOENT") throw new Error(t("serverFiles.missing"));
     throw error;
   });
-  if (isSensitivePath(real, options.env)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
-  const paseoHomesReal = await Promise.all(
-    [path.join(homedir(), ".paseo"), paseoHome(options.env)]
-      .map(dir => realpath(dir).catch(() => path.resolve(dir))),
-  );
-  const realBase = path.basename(real).toLowerCase();
-  if (SENSITIVE_PASEO_FILES[realBase] === true && paseoHomesReal.some(dir => isSameOrInside(dir, real))) {
-    throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
-  }
+  if (await isSensitiveRealPath(real, options.env)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   if (resolvedBaseDir) {
     const realBaseDir = await realpath(resolvedBaseDir).catch(() => resolvedBaseDir);
     const realRel = path.relative(realBaseDir, real);

@@ -6,7 +6,10 @@ import { useMemo, useState } from "react";
 import { Image, Platform, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { fileReferences, readFileRpc, type FileReference } from "../shared/files";
+import type { CallRpc } from "./canvas/types";
 import { Button, IconButton, fontSize, hairline, hoverable, radius, space, toneColor } from "./kit";
+import { createRpcDispatcher } from "./primitives/host-bridge";
+import { queryKeys } from "./queries/keys";
 
 const SIZE_UNITS = ["B", "KB", "MB", "GB"];
 export function fileSize(bytes: number): string {
@@ -16,7 +19,7 @@ export function fileSize(bytes: number): string {
 }
 
 /** One row per file link in a note body; pressing it opens the read-only preview. */
-export function NoteFiles({ theme, body, hostId, projectId }: { theme: PluginTheme; body: string; hostId: string; projectId?: string | null }) {
+export function NoteFiles({ theme, body, hostId, projectId, rpc }: { theme: PluginTheme; body: string; hostId: string; projectId?: string | null; rpc?: CallRpc }) {
   const files = useMemo(() => fileReferences(body), [body]);
   const [open, setOpen] = useState<FileReference | null>(null);
   const toast = useToast();
@@ -40,25 +43,47 @@ export function NoteFiles({ theme, body, hostId, projectId }: { theme: PluginThe
         <IconButton theme={theme} icon="Copy" size="sm" label={t("files.copyPath")} onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" }), () => undefined); }} />
       </View>
     </View>)}
-    <FilePreviewDialog theme={theme} hostId={hostId} file={open} projectId={projectId} onClose={() => setOpen(null)} />
+    <FilePreviewDialog theme={theme} hostId={hostId} file={open} projectId={projectId} rpc={rpc} onClose={() => setOpen(null)} />
   </View>;
 }
 
+export interface FilePreviewDialogProps {
+  theme: PluginTheme;
+  hostId: string;
+  file: FileReference | null;
+  projectId?: string | null;
+  /** Optional external RPC caller for surfaces mounted outside contributed plugin hooks (e.g. chat footer). */
+  rpc?: CallRpc;
+  onClose: () => void;
+}
+
 /** Read-only file view: text and Markdown as text, pictures inline, anything else as its metadata and path. */
-export function FilePreviewDialog({ theme, hostId, file, projectId, onClose }: { theme: PluginTheme; hostId: string; file: FileReference | null; projectId?: string | null; onClose: () => void }) {
+export function FilePreviewDialog(props: FilePreviewDialogProps) {
+  if (props.rpc) return <FilePreviewDialogBody {...props} callRpc={props.rpc} />;
+  return <FilePreviewDialogWithHostRpc {...props} />;
+}
+
+function FilePreviewDialogWithHostRpc(props: FilePreviewDialogProps) {
   const read = useRpc(readFileRpc);
+  const callRpc = useMemo<CallRpc>(
+    () => createRpcDispatcher<CallRpc>([[readFileRpc, read]]),
+    [read],
+  );
+  return <FilePreviewDialogBody {...props} callRpc={callRpc} />;
+}
+
+function FilePreviewDialogBody({ theme, hostId, file, projectId, callRpc, onClose }: FilePreviewDialogProps & { callRpc: CallRpc }) {
   const toast = useToast();
   const { colors } = theme;
   const resolvedProjectId = projectId?.trim() || undefined;
-  type ReadFileInput = Parameters<typeof read>[0] & { projectId?: string };
   const query = useQuery({
-    queryKey: ["project-notes", "file", hostId, file?.path ?? "", resolvedProjectId ?? ""],
+    queryKey: queryKeys.file(hostId, file?.path ?? "", resolvedProjectId ?? ""),
     queryFn: () => {
-      const input: ReadFileInput = {
+      const input: { path: string; projectId?: string } = {
         path: file!.path,
         ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
       };
-      return read(input);
+      return callRpc(readFileRpc, input);
     },
     enabled: file !== null, retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
   });
@@ -67,7 +92,7 @@ export function FilePreviewDialog({ theme, hostId, file, projectId, onClose }: {
     <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.md }}>
       {file ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Text selectable numberOfLines={2} style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{file.path}</Text>
-        <Button theme={theme} label={t("files.copyPath")} icon="Copy" size="sm" variant="ghost" onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" })); }} />
+        <Button theme={theme} label={t("files.copyPath")} icon="Copy" size="sm" variant="ghost" onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" }), () => undefined); }} />
       </View> : null}
       {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("files.loading")}</Text> : null}
       {query.isError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.body }}>{query.error instanceof Error ? query.error.message : t("files.failed")}</Text> : null}

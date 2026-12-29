@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/board";
@@ -106,8 +107,8 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
  */
 export class TaskLifecycle {
   private queues = new Map<string, PQueue>();
-  /** Non-bot tasks whose `done` auto-archive was deferred because their agent was mid-turn. */
-  private deferredDoneByAgent = new Map<string, Set<string>>();
+  /** Bounded cache of non-bot tasks whose `done` auto-archive was deferred because their agent was mid-turn. */
+  private deferredDoneByAgent = new LRUCache<string, Set<string>>({ max: 512 });
   constructor(
     private readonly launches: LaunchService,
     private readonly settings: () => Promise<LifecycleSettings>,
@@ -151,7 +152,7 @@ export class TaskLifecycle {
   }
 
   private clearDeferredItem(itemId: string): void {
-    for (const [agentId, items] of this.deferredDoneByAgent) {
+    for (const [agentId, items] of this.deferredDoneByAgent.entries()) {
       items.delete(itemId);
       if (items.size === 0) this.deferredDoneByAgent.delete(agentId);
     }
@@ -193,6 +194,7 @@ export class TaskLifecycle {
 
   /** Finishes scheduled archive/restore work, so a plugin reload or a test teardown leaves no writer behind. */
   async stop(): Promise<void> {
+    this.deferredDoneByAgent.clear();
     await Promise.allSettled([...this.queues.values()].map(queue => queue.onIdle()));
   }
 

@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type {
   ArtboardChangeKind,
-  DecisionStatus,
   DesignBaseline,
   DesignDecision,
 } from "../../shared/canvas/design";
@@ -102,34 +101,6 @@ export function CanvasChangeMarkBadge({
     >
       <Text style={{ ...WEB_NOWRAP_TEXT, color: toneColor(theme, tone, "text"), fontSize: CANVAS_FONT.meta, fontWeight: "600" }}>
         {t(changeMarkKey(kind))}
-      </Text>
-    </View>
-  );
-}
-
-export function CanvasDecisionStatusBadge({
-  theme,
-  t,
-  status,
-}: {
-  theme: PluginTheme;
-  t: CanvasTranslate;
-  status: DecisionStatus;
-}) {
-  const settled = status !== "open";
-  const label =
-    status === "converged"
-      ? t("overviewDecisionConverged")
-      : status === "dropped"
-        ? t("overviewDecisionDropped")
-        : status === "resolved"
-          ? t("overviewDecisionResolved")
-          : t("overviewDecisionOpen");
-  const color = settled ? (theme.colors.statusSuccess ?? toneColor(theme, "success", "text")) : theme.colors.foregroundMuted;
-  return (
-    <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999, backgroundColor: theme.colors.surface2 }}>
-      <Text style={{ ...WEB_NOWRAP_TEXT, color, fontSize: CANVAS_FONT.meta, fontWeight: "600" }}>
-        {label}
       </Text>
     </View>
   );
@@ -340,7 +311,7 @@ export function CanvasGateIssueRow({
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: isMobile ? "nowrap" : "wrap" }}>
         <View style={{ paddingHorizontal: isMobile ? 6 : 5, paddingVertical: isMobile ? 2 : 1, borderRadius: 6, backgroundColor: toneColor(theme, issueTone, "soft") }}>
           <Text style={{ color: severityColor, fontSize: CANVAS_FONT.meta, fontWeight: "700" }}>
-            {isError ? "ERR" : "WARN"}
+            {isError ? t("gateSeverityError") : t("gateSeverityWarn")}
           </Text>
         </View>
         {isMobile ? (

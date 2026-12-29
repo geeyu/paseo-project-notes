@@ -72,24 +72,26 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
   const sectionReview = t("mobileSectionReview");
   const sectionManage = t("mobileSectionManage");
 
+  const isInteractiveArtboard = mode?.kind === "artboard" && activeBoard?.kind !== "image";
+
   if (mode?.kind === "artboard") {
-    actions.push({
-      key: "view-phone",
-      section: sectionView,
-      label: t("menuViewPhone"),
-      hint: activeBoard?.height != null ? t("mobileFixedWidthHint") : undefined,
-      icon: "Smartphone",
-      disabled: viewMode === "phone",
-      onPress: () => params.onSwitchViewMode("phone"),
-    });
-    actions.push({
-      key: "view-desktop",
-      section: sectionView,
-      label: t("menuViewDesktop"),
-      icon: "Layers",
-      disabled: viewMode === "desktop",
-      onPress: () => params.onSwitchViewMode("desktop"),
-    });
+    if (isInteractiveArtboard) {
+      actions.push({
+        key: "view-phone",
+        section: sectionView,
+        label: viewMode === "phone" ? `${t("menuViewPhone")} ✓` : t("menuViewPhone"),
+        hint: activeBoard?.height != null ? t("mobileFixedWidthHint") : undefined,
+        icon: "Smartphone",
+        onPress: () => params.onSwitchViewMode("phone"),
+      });
+      actions.push({
+        key: "view-desktop",
+        section: sectionView,
+        label: viewMode === "desktop" ? `${t("menuViewDesktop")} ✓` : t("menuViewDesktop"),
+        icon: "Layers",
+        onPress: () => params.onSwitchViewMode("desktop"),
+      });
+    }
     actions.push({
       key: "toggle-grayscale",
       section: sectionView,
@@ -97,20 +99,22 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
       icon: "Contrast",
       onPress: params.onToggleGrayscale,
     });
-    actions.push({
-      key: "toggle-motion-slow",
-      section: sectionView,
-      label: motionSlow ? `${t("motionReplay")} · 1×` : `${t("motionReplay")} · 0.25×`,
-      icon: "Play",
-      onPress: params.onToggleMotionSlow,
-    });
-    actions.push({
-      key: "toggle-motion-reduced",
-      section: sectionView,
-      label: motionReduced ? `${t("motionReduced")} ✓` : t("motionReduced"),
-      icon: "EyeOff",
-      onPress: params.onToggleMotionReduced,
-    });
+    if (isInteractiveArtboard) {
+      actions.push({
+        key: "toggle-motion-slow",
+        section: sectionView,
+        label: motionSlow ? `${t("motionSlowRate")} · 0.25× ✓` : `${t("motionSlowRate")} · 0.25×`,
+        icon: "Play",
+        onPress: params.onToggleMotionSlow,
+      });
+      actions.push({
+        key: "toggle-motion-reduced",
+        section: sectionView,
+        label: motionReduced ? `${t("motionReduced")} ✓` : t("motionReduced"),
+        icon: "EyeOff",
+        onPress: params.onToggleMotionReduced,
+      });
+    }
   }
 
   actions.push({
@@ -123,21 +127,12 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
   actions.push({
     key: "run-gate",
     section: sectionReview,
-    label: gateBusy ? t("gateRunning") : t("desktopGateShort"),
-    icon: "ShieldCheck",
+    label: gateBusy ? t("gateRunning") : gateResult ? t("gateViewResult") : t("desktopGateShort"),
+    hint: gateResult ? (gateResult.summary || t("gateCleanSummary")) : undefined,
+    icon: gateResult ? "FileCheck2" : "ShieldCheck",
     disabled: gateBusy || !hasManifest,
-    onPress: params.onRunGate,
+    onPress: gateResult ? params.onOpenGateResult : params.onRunGate,
   });
-  if (gateResult) {
-    actions.push({
-      key: "view-gate-result",
-      section: sectionReview,
-      label: t("gateViewResult"),
-      hint: gateResult.summary || t("gateCleanSummary"),
-      icon: "FileCheck2",
-      onPress: params.onOpenGateResult,
-    });
-  }
   actions.push({
     key: "history",
     section: sectionReview,
@@ -177,22 +172,27 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
     });
   }
 
-  actions.push({
-    key: "publish-demo",
-    section: sectionManage,
-    label: t("demoCopyLink"),
-    icon: "Play",
-    disabled: publishing || !hasManifest,
-    onPress: params.onDeliverDemo,
-  });
-  actions.push({
-    key: "publish",
-    section: sectionManage,
-    label: t("menuPublish"),
-    icon: "Link",
-    disabled: publishing || !hasManifest,
-    onPress: params.onDeliver,
-  });
+  const bottomBarIsShare = mode?.kind === "report" || isReadOnly || workflow?.state === "delivered";
+  if (hasManifest && mode?.kind !== "report") {
+    actions.push({
+      key: "publish-demo",
+      section: sectionManage,
+      label: t("demoCopyLink"),
+      icon: "Play",
+      disabled: publishing,
+      onPress: params.onDeliverDemo,
+    });
+  }
+  if (!bottomBarIsShare) {
+    actions.push({
+      key: "publish",
+      section: sectionManage,
+      label: t("menuPublish"),
+      icon: "Link",
+      disabled: publishing || !hasManifest,
+      onPress: params.onDeliver,
+    });
+  }
   if (params.onSwitchDesign) {
     actions.push({ key: "switch-design", section: sectionManage, label: t("menuSwitchDesign"), icon: "Layers", onPress: params.onSwitchDesign });
   }

@@ -279,38 +279,49 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
       </View> : null}
-      <FormField theme={theme} compact={compact} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
+      <FormField theme={theme} compact={compact} autoFocus={creating && !compact} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
       {bodyField}
       {fields.kind === "task" ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Icon name="FolderTree" size={iconSize.md} color={colors.foregroundMuted} />
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.filing")}</Text>
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-              {poolLabel}
-            </Text>
-            {canChangeFiling ? <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
-          </View>
-          {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
-          {filingOpen && canChangeFiling ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
-            {pools.length > 0 || resolvedPoolId !== null ? <Pressable key="__unassigned__" testID="editor-filing-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
-              onPress={() => { setExplicitUnassigned(true); onFiling?.(null); update({ poolId: null }); setFilingOpen(false); }}
-              style={state => {
-                const { pressed, hovered } = hoverable(state);
-                return { flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: rowMinHeight, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: resolvedPoolId === null ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
-              }}>
-              <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
-              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{t("boot.moveToUnassigned")}</Text>
-            </Pressable> : null}
-            {pools.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} onPress={() => { setExplicitUnassigned(false); onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
-              style={state => {
-                const { pressed, hovered } = hoverable(state);
-                return { justifyContent: "center", minHeight: rowMinHeight, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === resolvedPoolId ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
-              }}>
-              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{value.name}</Text>
-            </Pressable>)}
-            {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={onManage} /> : null}
-          </View> : null}
+          {(() => {
+            const unassignedOptionLabel = creating || resolvedPoolId === null ? t("board.inbox") : t("boot.moveToUnassigned");
+            return <>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("editor.changeFiling")} aria-expanded={filingOpen} disabled={busy || !canChangeFiling}
+                onPress={() => { if (!busy && canChangeFiling) setFilingOpen(value => !value); }}
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? control.compactLg : 30 }}>
+                <Icon name="FolderTree" size={iconSize.md} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.filing")}</Text>
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
+                  {poolLabel}
+                </Text>
+                {canChangeFiling ? <Icon name={filingOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} /> : null}
+              </Pressable>
+              {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
+              {filingOpen && canChangeFiling ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface0, padding: space.xs }}>
+                {pools.length > 0 || resolvedPoolId !== null ? <Pressable key="__unassigned__" testID="editor-filing-unassigned" accessibilityRole="button" accessibilityLabel={unassignedOptionLabel} aria-selected={resolvedPoolId === null}
+                  onPress={() => { setExplicitUnassigned(true); onFiling?.(null); update({ poolId: null }); setFilingOpen(false); }}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    return { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowMinHeight, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: resolvedPoolId === null ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
+                  }}>
+                  <Icon name={resolvedPoolId === null ? "Check" : "Inbox"} size={iconSize.md} color={resolvedPoolId === null ? accentMark : colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: resolvedPoolId === null ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: resolvedPoolId === null ? "600" : "400" }}>{unassignedOptionLabel}</Text>
+                </Pressable> : null}
+                {pools.map(value => {
+                  const selected = value.id === resolvedPoolId;
+                  return <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} aria-selected={selected} onPress={() => { setExplicitUnassigned(false); onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
+                    style={state => {
+                      const { pressed, hovered } = hoverable(state);
+                      return { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowMinHeight, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : "transparent" };
+                    }}>
+                    <Icon name={selected ? "Check" : "Folder"} size={iconSize.md} color={selected ? accentMark : colors.foregroundMuted} />
+                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{value.name}</Text>
+                  </Pressable>;
+                })}
+                {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={onManage} /> : null}
+              </View> : null}
+            </>;
+          })()}
         </View>
         <View style={{ height: hairline, backgroundColor: colors.border }} />
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
@@ -333,7 +344,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{current.name}</Text>
                 {allRepoChoices.length > 1 ? <Icon name={repoOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} /> : null}
               </Pressable>
-              {repoOpen && allRepoChoices.length > 1 ? <View style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.xs }}>
+              {repoOpen && allRepoChoices.length > 1 ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface0, padding: space.xs }}>
                 {allRepoChoices.map(repo => {
                   const selected = repo.id === current.id;
                   const noneChoice = repo.id === NO_REPO_ID;
@@ -355,16 +366,21 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         {showParentRow ? <>
           <View style={{ height: hairline, backgroundColor: colors.border }} />
           <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Pressable
+              testID={allItems !== undefined ? "editor-parent-picker-trigger" : undefined}
+              accessibilityRole="button"
+              accessibilityLabel={t("editor.parentTaskLabel")}
+              disabled={busy || allItems === undefined}
+              onPress={() => { if (!busy && allItems !== undefined) setParentPickerOpen(true); }}
+              style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? control.compactLg : 30 }}
+            >
               <Icon name="GitBranch" size={iconSize.md} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.parentTaskLabel")}</Text>
               <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: resolvedParentLabel ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: resolvedParentLabel ? "500" : "400" }}>
                 {resolvedParentLabel ?? t("reparent.topLevel")}
               </Text>
-              {allItems !== undefined ? (
-                <Button theme={theme} testID="editor-parent-picker-trigger" label={t("editor.changeFiling")} icon="GitBranch" size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => setParentPickerOpen(true)} />
-              ) : null}
-            </View>
+              {allItems !== undefined ? <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} /> : null}
+            </Pressable>
           </View>
         </> : null}
         {creating && fields.kind === "task" ? <>

@@ -319,8 +319,8 @@ export function ExportPanel({ theme, hostId = "default", compact = false, open, 
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, textAlign: "center", lineHeight: 17 }}>{t("reportExport.footerHint")}</Text>
         </>;
 
-  const addressSettings = reportsQuery.data && single ? <View style={{ gap: space.xs }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("reportExport.shareAddressSettings")} accessibilityState={{ expanded: showAddressConfig }}
+  const addressSettings = reportsQuery.data ? <View style={{ gap: space.xs }}>
+    <Pressable testID="share-address-settings-toggle" accessibilityRole="button" accessibilityLabel={t("reportExport.shareAddressSettings")} accessibilityState={{ expanded: showAddressConfig }}
       onPress={() => setShowAddressConfig(value => !value)}
       style={state => {
         const { pressed, hovered } = hoverable(state);
@@ -338,7 +338,7 @@ export function ExportPanel({ theme, hostId = "default", compact = false, open, 
       <View style={Platform.OS === "web" ? { maxHeight: "85vh" as never } : { maxHeight: Math.max(320, Math.round(windowHeight * 0.85)) }}>
         {error ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
         <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-          {single ? <>{singleBody}{addressSettings}</> : <>{configBar}{activeBody}</>}
+          {single ? <>{singleBody}{addressSettings}</> : <>{activeBody}{addressSettings}</>}
         </ScrollView>
       </View>
     </Modal.Content>

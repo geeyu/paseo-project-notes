@@ -30,6 +30,8 @@ export interface MobileOverviewProps {
   onOpenArtboard(id: string): void;
   onOpenStage(stageId: string): void;
   onOpenReport(id: string): void;
+  onOpenCompare?(version?: string): void;
+  onOpenChanges?(): void;
   onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
   onReopenDecision?(decisionId: string): Promise<void>;
   onUndoReconcile?(): Promise<void>;
@@ -46,6 +48,8 @@ export function MobileOverview({
   onOpenArtboard,
   onOpenStage,
   onOpenReport,
+  onOpenCompare,
+  onOpenChanges,
   onResolveDecision,
   onReopenDecision,
   onUndoReconcile,
@@ -114,7 +118,10 @@ export function MobileOverview({
       };
     }
     if (workflow.state === "delivered") {
-      const summary = [workflow.delivery?.commit ? `commit ${workflow.delivery.commit.slice(0, 7)}` : null, workflow.delivery?.summary ?? null].filter(Boolean).join(" · ");
+      const summary = [
+        workflow.delivery?.commit ? t("desktopCommit", { commit: workflow.delivery.commit.slice(0, 7) }) : null,
+        workflow.delivery?.summary ?? null,
+      ].filter(Boolean).join(" · ");
       return {
         title: t("overviewDelivered", { version: baseline ?? version }),
         text: summary ? t("overviewDeliveredBody", { summary }) : "",
@@ -161,6 +168,20 @@ export function MobileOverview({
     } else if (view.artboards[0]) {
       onOpenArtboard(view.artboards[0].id);
     }
+  };
+
+  const handleViewChanges = () => {
+    if (onOpenCompare) {
+      onOpenCompare(baseline ?? undefined);
+      return;
+    }
+    if (onOpenChanges) {
+      onOpenChanges();
+      return;
+    }
+    const firstChange = pending[0];
+    if (firstChange) openPendingChange(firstChange);
+    else if (view.artboards[0]) onOpenArtboard(view.artboards[0].id);
   };
 
   const stageRow = (title: string, boards: ArtboardView[], key: string, onOpen: () => void, stageId?: string) => {
@@ -249,7 +270,27 @@ export function MobileOverview({
                   <Text numberOfLines={2} style={muted}>{change.summary}</Text>
                 </Pressable>
               ))}
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.small }}>{t("viewChanges")}</Text>
+              <Pressable
+                testID="mobile-overview-view-changes"
+                accessibilityRole="button"
+                accessibilityLabel={t("viewChanges")}
+                onPress={handleViewChanges}
+                style={({ pressed }) => ({
+                  minHeight: 44,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  alignSelf: "flex-start",
+                  gap: 4,
+                  paddingHorizontal: space.sm,
+                  borderRadius: radius.sm,
+                  backgroundColor: pressed ? colors.surface1 : "transparent",
+                })}
+              >
+                <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.small, fontWeight: "600" }}>
+                  {t("viewChanges")}
+                </Text>
+                <Icon name="ChevronRight" size={14} color={toneColor(theme, "accent", "mark")} />
+              </Pressable>
             </View>
           ) : null}
         </View>

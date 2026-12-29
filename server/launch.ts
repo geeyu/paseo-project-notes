@@ -165,12 +165,26 @@ export class LaunchService {
   private readQueuedInput(id: string): Promise<LaunchInput | null> { return this.launchStore.readQueuedInput(id); }
   private clearQueuedInput(id: string): Promise<void> { return this.launchStore.clearQueuedInput(id); }
 
-  private advanceStage(record: Journal, next: LaunchJournalStage): void {
-    if (record.stage !== next && canTransitionLaunchStage(record.stage, next)) {
-      record.stage = next;
-    } else if (record.stage !== next) {
-      record.stage = next;
+  private advanceStage(
+    record: Journal,
+    next: LaunchJournalStage,
+    options: { allowErrorFallback?: boolean } = {},
+  ): void {
+    if (record.stage === next) return;
+    if (!canTransitionLaunchStage(record.stage, next)) {
+      if (options.allowErrorFallback && next === "uncertain") {
+        console.warn(
+          `[project-notes] downgrading launch ${record.launchId} from ${record.stage} to uncertain after persistence/runtime failure`,
+        );
+        record.stage = next;
+        return;
+      }
+      console.warn(
+        `[project-notes] ignoring illegal launch stage transition for ${record.launchId}: ${record.stage} -> ${next}`,
+      );
+      return;
     }
+    record.stage = next;
   }
 
   private effectiveStage(record: Pick<LaunchRecord, "launchId" | "stage">): LaunchJournalStage {
@@ -430,7 +444,7 @@ export class LaunchService {
       }
     } catch (e) {
       const noMutation = record.stage === "prepared" || record.stage === "queued";
-      this.advanceStage(record, noMutation ? "rejected" : "uncertain");
+      this.advanceStage(record, noMutation ? "rejected" : "uncertain", { allowErrorFallback: !noMutation });
       const failure = noMutation ? "serverLaunch.failedBeforeCreate" : "serverLaunch.failedUncertain";
       const guidanceLength = Array.from(t(failure, { cause: "" })).length;
       const cause = clip(message(e), Math.max(1, Math.min(MAX_ERROR_CHARS, MAX_ERROR_CHARS + 100 - guidanceLength)));
@@ -729,20 +743,22 @@ export class LaunchService {
 
   /** Resume queued launches in FIFO order when their Space has a free concurrent slot; called from reads and agent events. */
   async reclaimQueued(paseo: Paseo): Promise<void> {
+    if (this.stopping) return;
     if (this.reclaiming) { this.reclaimPending = true; return this.reclaiming; }
     let run!: Promise<void>;
     run = (async () => {
       try {
         for (;;) {
           this.reclaimPending = false;
+          if (this.stopping) return;
           await this.doReclaim(paseo);
-          if (this.reclaimPending) continue;
+          if (this.reclaimPending && !this.stopping) continue;
           if (this.reclaiming === run) this.reclaiming = null;
           return;
         }
       } finally {
         if (this.reclaiming === run) this.reclaiming = null;
-        if (this.reclaimPending) {
+        if (this.reclaimPending && !this.stopping) {
           this.reclaimPending = false;
           void this.reclaimQueued(paseo).catch(error => console.warn(`[project-notes] woken queue failed: ${message(error)}`));
         }
@@ -884,17 +900,30 @@ export class LaunchService {
   }
 
   async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {
-    const { revision, records } = await this.launchStore.buildUnifiedLedger(this.links, record => this.effectiveStage(record));
-    if (!options.itemId) return { revision, records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS) };
+    if (!options.itemId) {
+      const { revision, records } = await this.launchStore.buildUnifiedLedger(this.links, record => this.effectiveStage(record));
+      return { revision, records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS) };
+    }
+    const { records } = await this.launchStore.buildItemLedger(
+      options.itemId,
+      this.links,
+      record => this.effectiveStage(record),
+    );
     const agents = options.paseo
       ? await listItemAgents(options.paseo, options.itemId, records, { launchLabel: LAUNCH_LABEL, itemLabel: ITEM_LABEL })
       : [];
-    const launched = new Set(agents.flatMap(agent => (agent.launchId ? [agent.launchId] : [])));
-    return {
-      revision,
-      records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))),
-      agents,
-    };
+    const seenIds = new Set(records.map(record => record.launchId));
+    const missingLaunchIds = [...new Set(agents.flatMap(agent => (agent.launchId && !seenIds.has(agent.launchId) ? [agent.launchId] : [])))];
+    let merged = records;
+    if (missingLaunchIds.length > 0) {
+      const extras = (await Promise.all(missingLaunchIds.map(id => this.getRecordByLaunchId(id).catch(() => null))))
+        .filter((rec): rec is LaunchRecord => Boolean(rec && (rec.itemId === null || rec.itemId === options.itemId)));
+      if (extras.length > 0) {
+        merged = [...records, ...extras].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
+      }
+    }
+    const revision = createHash("sha256").update(JSON.stringify(merged)).digest("hex").slice(0, 16);
+    return { revision, records: merged, agents };
   }
 
   async getRecordByLaunchId(launchId: string): Promise<LaunchRecord | null> {
@@ -936,8 +965,19 @@ export class LaunchService {
 
   async stop() {
     this.stopping = true;
+    this.reclaimPending = false;
     clearProviderCatalogs();
-    await Promise.allSettled([...this.accepting.values()]);
+    await Promise.allSettled([
+      ...this.accepting.values(),
+      ...(this.reclaiming ? [this.reclaiming] : []),
+    ]);
     await Promise.allSettled([...this.active.values()].map(run => run.done));
+    while (this.spaceGates.size > 0) {
+      await Promise.allSettled([...this.spaceGates.values()].map(gate => gate.onIdle()));
+      if ([...this.spaceGates.values()].every(gate => gate.size === 0 && gate.pending === 0)) break;
+    }
+    if (this.reclaiming) {
+      await Promise.allSettled([this.reclaiming]);
+    }
   }
 }

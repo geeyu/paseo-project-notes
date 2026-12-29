@@ -8,6 +8,7 @@ import {
   migrateJsonDocumentIfNeeded,
   openUnifiedDb,
   readStateDocument,
+  readStateDocumentVersion,
   unifiedDbPath,
   withUnifiedTx,
   writeStateDocument,
@@ -85,6 +86,7 @@ export class WorkspaceTitleCache {
   private readonly maxEntries: number;
   private readonly entries = new Map<string, StoredTitleEntry>();
   private loaded = false;
+  private loadedDbKey: string | null = null;
   private loadPromise: Promise<boolean> | null = null;
   private dirty = false;
   private dirtyVersion = 0;
@@ -166,7 +168,7 @@ export class WorkspaceTitleCache {
           await migrateJsonDocumentIfNeeded(db, NAMESPACE, this.file, sanitizeTitlesDocument, { backupLegacy: true })
             .catch(() => undefined);
         }
-        withUnifiedTx(db, () => {
+        const written = withUnifiedTx(db, () => {
           const persisted = readStateDocument<unknown>(db, NAMESPACE);
           const diskEntries = persisted ? parseTitleEntries(persisted.payload) : new Map<string, StoredTitleEntry>();
           this.loaded = true;
@@ -176,8 +178,9 @@ export class WorkspaceTitleCache {
             version: 1,
             entries: Object.fromEntries(this.entries.entries()),
           };
-          writeStateDocument(db, NAMESPACE, payload);
+          return writeStateDocument(db, NAMESPACE, payload);
         });
+        this.loadedDbKey = `v${written.version}:${written.updatedAt}`;
         if (this.dirtyVersion === snapshotVersion) {
           this.dirty = false;
         }
@@ -227,7 +230,22 @@ export class WorkspaceTitleCache {
   }
 
   private ensureLoaded(): Promise<boolean> {
-    if (this.loaded) return Promise.resolve(true);
+    const hasLegacy = existsSync(this.file);
+    const hasDb = existsSync(unifiedDbPath(this.root, this.env));
+    if (this.loaded && !hasLegacy) {
+      if (!hasDb) {
+        if (this.loadedDbKey === null) return Promise.resolve(true);
+      } else {
+        try {
+          const db = openUnifiedDb(this.root, this.env);
+          const ver = readStateDocumentVersion(db, NAMESPACE);
+          const currentKey = ver ? `v${ver.version}:${ver.updatedAt}` : null;
+          if (currentKey === this.loadedDbKey) return Promise.resolve(true);
+        } catch {
+          return Promise.resolve(true);
+        }
+      }
+    }
     if (!this.loadPromise) {
       this.loadPromise = this.loadFromStorage()
         .then(() => {
@@ -257,7 +275,10 @@ export class WorkspaceTitleCache {
   private async loadFromStorage(): Promise<void> {
     const hasLegacy = existsSync(this.file);
     const hasDb = existsSync(unifiedDbPath(this.root, this.env));
-    if (!hasLegacy && !hasDb) return;
+    if (!hasLegacy && !hasDb) {
+      this.loadedDbKey = null;
+      return;
+    }
 
     const db = openUnifiedDb(this.root, this.env);
     if (hasLegacy) {
@@ -265,9 +286,13 @@ export class WorkspaceTitleCache {
         .catch(() => undefined);
     }
     const stored = readStateDocument<unknown>(db, NAMESPACE);
-    if (!stored) return;
+    if (!stored) {
+      this.loadedDbKey = null;
+      return;
+    }
     this.mergeEntries(parseTitleEntries(stored.payload));
     this.prune();
+    this.loadedDbKey = `v${stored.version}:${stored.updatedAt}`;
   }
 }
 

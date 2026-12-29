@@ -1,16 +1,16 @@
 import type { PluginHostProps, PluginOpenScreenInput, PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Image, Platform, Pressable, Text, View } from "react-native";
-import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { isRawInternalId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem } from "../shared/board";
-import { basename, fileReferences, readFileRpc, type FileReference } from "../shared/files";
+import { basename, fileReferences, type FileReference } from "../shared/files";
 import { ancestorChain } from "../shared/tree";
-import { FilePreviewDialog, NoteFiles, fileSize } from "./files";
+import { FilePreviewDialog, NoteFiles } from "./files";
 import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
@@ -20,8 +20,8 @@ import { Banner, Button, IconButton, Spacer, control, errorMessage, fontSize, ha
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
 import { StatusSegmented, type Status } from "./primitives/task-status";
-import { queryKeys } from "./queries/keys";
-import { openTaskAuthorityRef, openTaskCommitDiff, resolveHostId } from "./primitives/host-bridge";
+import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
+import { createRpcDispatcher, openTaskAuthorityRef, openTaskCommitDiff, resolveHostId } from "./primitives/host-bridge";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
 
@@ -123,10 +123,10 @@ export function DesignPopover(props: DesignPopoverProps) {
 
 function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   const load = useRpc(designLibraryListRpc);
-  const callRpc = useMemo<CallRpc>(() => ((contract, input) => {
-    if (contract.name !== designLibraryListRpc.name) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-    return load(input as never) as Promise<never>;
-  }) as CallRpc, [load]);
+  const callRpc = useMemo<CallRpc>(
+    () => createRpcDispatcher<CallRpc>([[designLibraryListRpc, load]]),
+    [load],
+  );
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
 
@@ -456,88 +456,15 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
   const readContext = useRpc(readTaskContextRpc);
   const readDash = useRpc(readDashboardRpc);
   const write = useRpc(writeBoardRpc);
-  const callRpc = useMemo<CallRpc>(() => ((contract, input) => {
-    if (contract.name === readTaskContextRpc.name) return readContext(input as never) as Promise<never>;
-    if (contract.name === readDashboardRpc.name) return readDash(input as never) as Promise<never>;
-    if (contract.name === writeBoardRpc.name) return write(input as never) as Promise<never>;
-    return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-  }) as CallRpc, [readContext, readDash, write]);
-  return <TaskDialogBody {...props} callRpc={callRpc} />;
-}
-
-function TaskRpcFilePreviewModal({
-  theme,
-  hostId,
-  file,
-  projectId,
-  callRpc,
-  onClose,
-}: {
-  theme: TaskDialogProps["theme"];
-  hostId: string;
-  file: FileReference;
-  projectId?: string | null;
-  callRpc: CallRpc;
-  onClose: () => void;
-}) {
-  const { colors } = theme;
-  const resolvedProjectId = projectId?.trim() || undefined;
-  const query = useQuery({
-    queryKey: ["project-notes", "file", hostId, file.path, resolvedProjectId ?? ""],
-    queryFn: () => {
-      const input: { path: string; projectId?: string } = {
-        path: file.path,
-        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
-      };
-      return callRpc(readFileRpc, input);
-    },
-    retry: false,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
-  });
-  const data = query.data;
-  return (
-    <Modal title={file.label || t("files.preview")} open onOpenChange={open => { if (!open) onClose(); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.md }}>
-        <Text selectable numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
-          {file.path}
-        </Text>
-        {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("files.loading")}</Text> : null}
-        {query.isError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.body }}>{query.error instanceof Error ? query.error.message : t("files.failed")}</Text> : null}
-        {data ? (
-          <View style={{ gap: space.sm }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{data.mime} · {fileSize(data.size)}</Text>
-            {data.kind === "text" ? (
-              <>
-                <ScrollView
-                  style={{ maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
-                  contentContainerStyle={{ padding: space.md }}
-                >
-                  <Text
-                    selectable
-                    style={{
-                      color: colors.foreground,
-                      fontSize: fontSize.meta,
-                      lineHeight: 19,
-                      fontFamily: typeof Platform?.select === "function"
-                        ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" })
-                        : "Menlo, monospace",
-                    }}
-                  >
-                    {data.text}
-                  </Text>
-                </ScrollView>
-                {data.truncated ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
-              </>
-            ) : null}
-            {data.kind === "image" ? <Image source={{ uri: data.dataUrl }} resizeMode="contain" style={{ width: "100%", height: 380, borderRadius: radius.md, backgroundColor: colors.surface2 }} /> : null}
-            {data.kind === "binary" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 21 }}>{t("files.binary")}</Text> : null}
-            <Button theme={theme} label={t("files.close")} onPress={onClose} />
-          </View>
-        ) : null}
-      </Modal.Content>
-    </Modal>
+  const callRpc = useMemo<CallRpc>(
+    () => createRpcDispatcher<CallRpc>([
+      [readTaskContextRpc, readContext],
+      [readDashboardRpc, readDash],
+      [writeBoardRpc, write],
+    ]),
+    [readContext, readDash, write],
   );
+  return <TaskDialogBody {...props} callRpc={callRpc} />;
 }
 
 function TaskDialogBody({
@@ -558,6 +485,7 @@ function TaskDialogBody({
   useI18n({ full: true });
   const colors = theme.colors;
   const toast = useToast();
+  const queryClient = useQueryClient();
   const closeDialog = onClose ?? closeDesignDialog;
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
   const hostId = resolveHostId(host);
@@ -632,7 +560,7 @@ function TaskDialogBody({
         requestId: `dialog-${item.id}-${Date.now()}`,
         operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch },
       });
-      await query.refetch();
+      await invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
       if (!mountedRef.current) return;
       const updated = result?.board?.items?.find(entry => entry.id === item.id);
       onTaskUpdated?.(updated ?? { ...item, ...patch });
@@ -662,7 +590,8 @@ function TaskDialogBody({
   const headerActions = openScreen ? (
     <Button
       theme={theme}
-      label={t("boot.backToNotesLabel")}
+      label={t("boot.openNotes")}
+      accessibilityLabel={t("boot.backToNotesLabel")}
       icon="ArrowUpRight"
       size="sm"
       variant="ghost"
@@ -728,7 +657,8 @@ function TaskDialogBody({
                 icon="Flag"
                 size="sm"
                 compact={singleLayer}
-                variant={item.priority === "high" ? "primary" : "secondary"}
+                variant="secondary"
+                tone={item.priority === "high" ? "danger" : undefined}
                 disabled={busy}
                 onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })}
               />
@@ -853,11 +783,9 @@ function TaskDialogBody({
             </Text>
           ) : null}
 
-          {item.body?.trim() && fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} projectId={item.repoId ?? item.projectId} /> : null}
+          {item.body?.trim() && fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} projectId={item.repoId ?? item.projectId} rpc={rpc} /> : null}
           {filePreview ? (
-            rpc
-              ? <TaskRpcFilePreviewModal theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} callRpc={callRpc} onClose={() => setFilePreview(null)} />
-              : <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} onClose={() => setFilePreview(null)} />
+            <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} rpc={rpc} onClose={() => setFilePreview(null)} />
           ) : null}
         </View>
       )}

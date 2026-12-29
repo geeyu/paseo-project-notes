@@ -3,12 +3,14 @@ import { readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
+import PQueue from "p-queue";
 import { statKey } from "./atomic-io";
 import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, isBusyError, pluginDataRoot } from "./store/schema";
 
 /** Single unified SQLite WAL database shared with `BoardStore` (`boards.sqlite`). */
 export const UNIFIED_DB_FILENAME = DB_FILENAME;
 export const LEGACY_UNIFIED_DB_FILENAME = "unified-state.sqlite";
+export const UNIFIED_BUSY_TIMEOUT_MS = 5000;
 
 const UNIFIED_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS state_documents (
@@ -57,27 +59,68 @@ CREATE INDEX IF NOT EXISTS idx_outbox_events_pending ON outbox_events(status, ne
 CREATE INDEX IF NOT EXISTS idx_outbox_events_dedupe ON outbox_events(kind, dedupe_key, status);
 `;
 
-interface UnifiedDbEntry {
+export interface UnifiedDbEntry {
   db: DatabaseSync;
   dbPath: string;
   ino: bigint;
+  holders: number;
+  pinnedByUnified: boolean;
+  boardSchemaReady: boolean;
+  unifiedSchemaReady: boolean;
   pendingLegacyPaths: Set<string>;
 }
 
 const MAX_OPEN_UNIFIED_DBS = 128;
 
+/** Active shared SQLite handles keyed by resolved `boards.sqlite` path. */
+const sharedDbs = new Map<string, UnifiedDbEntry>();
+/** Reverse lookup so `releaseUnifiedDb(db)` always releases the exact entry even after inode rotation. */
+const entryByDb = new WeakMap<DatabaseSync, UnifiedDbEntry>();
+/** Global per-DB-file serial write queue (`concurrency: 1`) preventing in-process write contention & stampedes. */
+const dbWriteQueues = new Map<string, PQueue>();
+
+function maybeCloseEntry(entry: UnifiedDbEntry): void {
+  if (entry.holders > 0 || entry.pinnedByUnified) return;
+  if (sharedDbs.get(entry.dbPath) === entry) {
+    sharedDbs.delete(entry.dbPath);
+  }
+  try {
+    entry.db.close();
+  } catch {
+    /* already closed */
+  }
+}
+
 const dbCache = new LRUCache<string, UnifiedDbEntry>({
   max: MAX_OPEN_UNIFIED_DBS,
   dispose: entry => {
-    try {
-      entry.db.close();
-    } catch {
-      /* already closed */
-    }
+    entry.pinnedByUnified = false;
+    maybeCloseEntry(entry);
   },
 });
 
 const txDepthByDb = new WeakMap<DatabaseSync, number>();
+
+/** Serializes async write operations targeting the same `boards.sqlite` file across all stores in this process. */
+export function enqueueUnifiedDbWrite<T>(dbPath: string, fn: () => Promise<T>): Promise<T> {
+  const key = path.resolve(dbPath);
+  let queue = dbWriteQueues.get(key);
+  if (!queue) {
+    queue = new PQueue({ concurrency: 1 });
+    dbWriteQueues.set(key, queue);
+  }
+  return queue.add(fn).finally(() => {
+    if (queue!.size === 0 && queue!.pending === 0 && dbWriteQueues.get(key) === queue) {
+      dbWriteQueues.delete(key);
+    }
+  });
+}
+
+/** Waits for any queued writes on `dbPath` to settle. */
+export function waitUnifiedDbWriteIdle(dbPath: string): Promise<void> {
+  const queue = dbWriteQueues.get(path.resolve(dbPath));
+  return queue ? queue.onIdle() : Promise.resolve();
+}
 
 function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
@@ -247,10 +290,104 @@ function retryPendingLegacyMerges(db: DatabaseSync, pendingLegacyPaths: Set<stri
   }
 }
 
+function initUnifiedSchemaAndLegacyMerges(
+  entry: UnifiedDbEntry,
+  resolvedRoot: string,
+  env: Record<string, string | undefined>,
+): void {
+  const dbDir = path.dirname(entry.dbPath);
+  if (!isInUnifiedTx(entry.db)) {
+    entry.db.exec(`PRAGMA busy_timeout = ${UNIFIED_BUSY_TIMEOUT_MS};`);
+  }
+  entry.db.exec("PRAGMA journal_mode = WAL;");
+  entry.db.exec("PRAGMA synchronous = NORMAL;");
+  entry.db.exec("PRAGMA foreign_keys = ON;");
+  entry.db.exec(UNIFIED_SCHEMA_SQL);
+
+  const legacyCandidates = new Set<string>([
+    path.join(resolvedRoot, LEGACY_UNIFIED_DB_FILENAME),
+    path.join(dbDir, LEGACY_UNIFIED_DB_FILENAME),
+  ]);
+  if (resolvedRoot === path.resolve(defaultStorageRoot(env))) {
+    legacyCandidates.add(path.join(path.resolve(pluginDataRoot(env)), LEGACY_UNIFIED_DB_FILENAME));
+  }
+  if (path.basename(resolvedRoot) === "boards") {
+    const parentDir = path.dirname(resolvedRoot);
+    if (path.basename(parentDir) === PLUGIN_ID || parentDir === path.resolve(pluginDataRoot(env))) {
+      legacyCandidates.add(path.join(parentDir, LEGACY_UNIFIED_DB_FILENAME));
+    }
+  }
+  for (const legacyPath of legacyCandidates) {
+    if (path.resolve(legacyPath) !== path.resolve(entry.dbPath)) {
+      if (mergeLegacyUnifiedDbIfPresent(entry.db, legacyPath) === "retry") {
+        entry.pendingLegacyPaths.add(legacyPath);
+      }
+    }
+  }
+  entry.unifiedSchemaReady = true;
+}
+
+/**
+ * Acquires a ref-counted handle to the shared `DatabaseSync` instance for `dbPath` (used by `BoardStore`).
+ * Shares the exact same underlying SQLite connection with `openUnifiedDb` so same-process writes can never
+ * self-lock across dual connections; the handle closes only when all acquirers release and `closeUnifiedDb` unpins it.
+ */
+export function acquireUnifiedDb(
+  dbPath: string,
+  options: { timeout?: number } = {},
+): UnifiedDbEntry {
+  const resolved = path.resolve(dbPath);
+  const currentIno = statInodeSync(resolved);
+  const existing = sharedDbs.get(resolved);
+  if (existing) {
+    if (currentIno !== null && currentIno === existing.ino) {
+      existing.holders += 1;
+      return existing;
+    }
+    sharedDbs.delete(resolved);
+    if (dbCache.get(resolved) === existing) {
+      dbCache.delete(resolved);
+    }
+  }
+
+  const db = new DatabaseSync(resolved, { timeout: options.timeout ?? 0 });
+  const ino = statInodeSync(resolved) ?? currentIno ?? 0n;
+  const entry: UnifiedDbEntry = {
+    db,
+    dbPath: resolved,
+    ino,
+    holders: 1,
+    pinnedByUnified: false,
+    boardSchemaReady: false,
+    unifiedSchemaReady: false,
+    pendingLegacyPaths: new Set<string>(),
+  };
+  sharedDbs.set(resolved, entry);
+  entryByDb.set(db, entry);
+  return entry;
+}
+
+/** Releases one `acquireUnifiedDb` reference; closes the underlying SQLite handle once unreferenced and unpinned. */
+export function releaseUnifiedDb(db: DatabaseSync | null | undefined): void {
+  if (!db) return;
+  const entry = entryByDb.get(db);
+  if (!entry) {
+    try {
+      db.close();
+    } catch {
+      /* already closed */
+    }
+    return;
+  }
+  entry.holders = Math.max(0, entry.holders - 1);
+  maybeCloseEntry(entry);
+}
+
 /**
  * Opens (or returns the cached singleton for) the single unified SQLite WAL database (`boards.sqlite`).
  * Verifies the underlying inode so deleted/recreated directories in tests never use a stale handle,
- * and auto-merges any legacy `unified-state.sqlite` in the same data root on first open.
+ * shares the live `DatabaseSync` handle with `BoardStore`, and auto-merges any legacy `unified-state.sqlite`
+ * in the same data root on first open.
  */
 export function openUnifiedDb(
   rootDir?: string,
@@ -259,52 +396,49 @@ export function openUnifiedDb(
   const resolvedRoot = path.resolve(rootDir ?? pluginDataRoot(env));
   const dbPath = unifiedDbPath(rootDir, env);
   const dbDir = path.dirname(dbPath);
-  const existing = dbCache.get(dbPath);
+  const existing = sharedDbs.get(dbPath);
   if (existing) {
     const currentIno = statInodeSync(dbPath);
     if (currentIno !== null && currentIno === existing.ino) {
-      retryPendingLegacyMerges(existing.db, existing.pendingLegacyPaths);
+      if (!existing.unifiedSchemaReady) {
+        initUnifiedSchemaAndLegacyMerges(existing, resolvedRoot, env);
+      } else {
+        retryPendingLegacyMerges(existing.db, existing.pendingLegacyPaths);
+      }
+      existing.pinnedByUnified = true;
+      if (dbCache.get(dbPath) !== existing) {
+        dbCache.set(dbPath, existing);
+      }
       return existing.db;
     }
-    dbCache.delete(dbPath);
+    sharedDbs.delete(dbPath);
+    if (dbCache.get(dbPath) === existing) {
+      dbCache.delete(dbPath);
+    }
   }
 
   mkdirSync(dbDir, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(dbPath, { timeout: 5000 });
+  const db = new DatabaseSync(dbPath, { timeout: UNIFIED_BUSY_TIMEOUT_MS });
   try {
     chmodSync(dbPath, 0o600);
   } catch {
     /* best-effort restrictive mode */
   }
 
-  const pendingLegacyPaths = new Set<string>();
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    db.exec("PRAGMA journal_mode = WAL;");
-    db.exec("PRAGMA synchronous = NORMAL;");
-    db.exec("PRAGMA foreign_keys = ON;");
-    db.exec(UNIFIED_SCHEMA_SQL);
+  const ino = statInodeSync(dbPath) ?? 0n;
+  const entry: UnifiedDbEntry = {
+    db,
+    dbPath,
+    ino,
+    holders: 0,
+    pinnedByUnified: true,
+    boardSchemaReady: false,
+    unifiedSchemaReady: false,
+    pendingLegacyPaths: new Set<string>(),
+  };
 
-    const legacyCandidates = new Set<string>([
-      path.join(resolvedRoot, LEGACY_UNIFIED_DB_FILENAME),
-      path.join(dbDir, LEGACY_UNIFIED_DB_FILENAME),
-    ]);
-    if (resolvedRoot === path.resolve(defaultStorageRoot(env))) {
-      legacyCandidates.add(path.join(path.resolve(pluginDataRoot(env)), LEGACY_UNIFIED_DB_FILENAME));
-    }
-    if (path.basename(resolvedRoot) === "boards") {
-      const parentDir = path.dirname(resolvedRoot);
-      if (path.basename(parentDir) === PLUGIN_ID || parentDir === path.resolve(pluginDataRoot(env))) {
-        legacyCandidates.add(path.join(parentDir, LEGACY_UNIFIED_DB_FILENAME));
-      }
-    }
-    for (const legacyPath of legacyCandidates) {
-      if (path.resolve(legacyPath) !== path.resolve(dbPath)) {
-        if (mergeLegacyUnifiedDbIfPresent(db, legacyPath) === "retry") {
-          pendingLegacyPaths.add(legacyPath);
-        }
-      }
-    }
+  try {
+    initUnifiedSchemaAndLegacyMerges(entry, resolvedRoot, env);
   } catch (error) {
     try {
       db.close();
@@ -314,12 +448,14 @@ export function openUnifiedDb(
     throw error;
   }
 
-  const ino = statInodeSync(dbPath) ?? 0n;
-  dbCache.set(dbPath, { db, dbPath, ino, pendingLegacyPaths });
+  entry.ino = statInodeSync(dbPath) ?? entry.ino;
+  sharedDbs.set(dbPath, entry);
+  entryByDb.set(db, entry);
+  dbCache.set(dbPath, entry);
   return db;
 }
 
-/** Closes one cached unified database handle by `rootDir`, or all cached handles when omitted. */
+/** Unpins one cached unified database handle by `rootDir` (or all when omitted), closing it when no `BoardStore` holds a reference. */
 export function closeUnifiedDb(
   rootDir?: string,
   env: Record<string, string | undefined> = process.env,

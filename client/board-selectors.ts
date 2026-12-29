@@ -232,19 +232,6 @@ export function filterBoardHierarchy(items: readonly BoardItem[], flatMode: bool
   return items.filter(item => !item.parentId || !visibleIds.has(item.parentId));
 }
 
-/** Builds a map from child item UUID to its direct parent's title for flattened board breadcrumbs. */
-export function parentTitleMap(allItems: readonly BoardItem[]): Map<string, string> {
-  const byId = new Map<string, BoardItem>();
-  for (const item of allItems) byId.set(item.id, item);
-  const map = new Map<string, string>();
-  for (const item of allItems) {
-    if (!item.parentId || item.parentId === item.id) continue;
-    const parent = byId.get(item.parentId);
-    if (parent) map.set(item.id, parent.title);
-  }
-  return map;
-}
-
 export interface SearchIndexInput {
   spaceOf?: (item: BoardItem) => SpacePanelSpace | undefined;
   spaceEntries?: readonly SpacePanelSpace[];

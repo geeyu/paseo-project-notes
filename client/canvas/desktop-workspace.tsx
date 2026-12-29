@@ -228,13 +228,13 @@ export function DesktopWorkspace({
     if (selectedArtboard && !view.artboards.some(a => a.id === selectedArtboard)) setSelectedArtboard(null);
   }, [view, mode, selectedArtboard]);
 
-  const refreshCaches = useCallback(() => { void session.invalidate({ includeLibrary: true, includeReports: true }); }, [session.invalidate]);
+  const refreshCaches = useCallback(() => session.invalidate({ includeLibrary: true, includeReports: true }), [session.invalidate]);
   const updateCachedWorkflow = useCallback((slug: string, workflowNext: DesignWorkflowFile) => { session.updateWorkflow(workflowNext, slug); }, [session.updateWorkflow]);
 
   const runAction = useCallback(async (key: string, work: () => Promise<void>) => {
     if (actionBusy) return;
     setActionBusy(key); setActionError(null); setNotice(null); setPublishedUrl(null);
-    try { await work(); refreshCaches(); }
+    try { await work(); await refreshCaches(); }
     catch (failure) { setActionError(t("actionFailed", { error: describeError(failure) })); }
     finally { setActionBusy(null); }
   }, [actionBusy, refreshCaches, t]);
@@ -250,18 +250,16 @@ export function DesktopWorkspace({
     if (!entry.slug) return;
     await runAction(`reopen:${decisionId}`, async () => {
       await reopenDesignDecision(callRpc, workspaceId, entry.slug, decisionId);
-      await session.refetch();
     });
-  }, [callRpc, entry.slug, session.refetch, workspaceId, runAction]);
+  }, [callRpc, entry.slug, workspaceId, runAction]);
 
   const undoReconcileAction = useCallback(async () => {
     if (!entry.slug) return;
     await runAction("undo-reconcile", async () => {
       const res = await undoDesignReconcile(callRpc, workspaceId, entry.slug);
-      await session.refetch();
       toast?.show(t("overviewUndoSuccess", { state: res.restoredState }), { variant: "success" });
     });
-  }, [callRpc, entry.slug, session.refetch, workspaceId, runAction, toast, t]);
+  }, [callRpc, entry.slug, workspaceId, runAction, toast, t]);
 
   const approveAction = useCallback(async (acceptRecommended: boolean) => {
     if (!entry.slug) return;
@@ -347,11 +345,10 @@ export function DesktopWorkspace({
       const result = await callRpc(runDesignGate, { workspaceId, slug: entry.slug, includeExternalUiGate: true, attachReport }) as RunDesignGateOutput;
       setGateResult(result);
       if (attachReport && result.reportId) {
-        await session.refetch();
         toast?.show(t("gateReportAttached"), { variant: "success" });
       }
     });
-  }, [callRpc, entry.slug, manifest, session.refetch, runAction, t, toast, workspaceId]);
+  }, [callRpc, entry.slug, manifest, runAction, t, toast, workspaceId]);
 
   const startImplementationAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
@@ -499,7 +496,7 @@ export function DesktopWorkspace({
     onPublish: () => void publishAction(), onAskAgentDraft: () => void askAgentDraft(),
     onOpenConfirm: kind => { setActionError(null); setConfirm(kind); },
     onStartImplementation: () => void startImplementationAction(), onOpenDevPage: openDevPage,
-    onRefresh: () => { refreshCaches(); void session.refetch(); },
+    onRefresh: () => { void refreshCaches(); },
     onExportZip: () => void exportZipAction(), onStartRevision: () => void startRevisionAction(),
   });
 

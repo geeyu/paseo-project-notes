@@ -637,7 +637,7 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
     const laneBody = col.items.length > 0
       ? col.items.map(design => renderCard(design, { dense: true }))
       : <View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", gap: 6, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: dashedColor, padding: space.md }}>
-        <Icon name={col.id === "approved" ? "CheckCircle2" : col.id === "in_review" ? "Sparkles" : "LayoutGrid"} size={iconSize.lg} color={colors.foregroundMuted} />
+        <Icon name={col.id === "approved" ? "CheckCircle2" : col.id === "in_review" ? "Sparkles" : "Palette"} size={iconSize.lg} color={colors.foregroundMuted} />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.columnEmpty")}</Text>
       </View>;
     return <View key={col.id} testID={`design-column-${col.id}`} style={{
@@ -740,7 +740,7 @@ export function DesignGallery({ theme, hostId = "default", designs, attachedRepo
         </View>
       : <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xxl, flexGrow: 1 }}>
       {allDesigns.length === 0 && legacyReports.length === 0
-        ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="LayoutGrid" tone="accent" title={t("designGallery.emptyTitle")}
+        ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Palette" tone="accent" title={t("designGallery.emptyTitle")}
             message={t("designGallery.emptyMessage")} action={{ label: t("designGallery.emptyCreate"), icon: "Plus", onPress: onCreate }} /></View>
         : reportEmpty
           ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="FileText" tone="accent"

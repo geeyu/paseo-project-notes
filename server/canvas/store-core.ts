@@ -22,6 +22,9 @@ import { ensureDesign, type EnsureDesignOptions } from "./repo";
 /** A design folder holds a few dozen files; this bounds a runaway one. */
 export const MAX_VERSIONED_FILES = 2000;
 
+/** Maximum image artboard size buffered and base64-encoded for canvas rendering (16 MiB). */
+export const MAX_ARTBOARD_IMAGE_BYTES = 16 * 1024 * 1024;
+
 export function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -177,8 +180,21 @@ export async function renderArtboardFromDir(dir: string, artboard: Artboard): Pr
   if (artboardKind(artboard) === "image") {
     try {
       const file = await resolveInside(dir, dir, artboard.file);
-      const bytes = await readFile(file);
       const info = await stat(file);
+      if (!info.isFile()) {
+        return { ...artboard, html: null, image: null, error: `${artboard.file} is not a file`, version: "missing", source: "missing" };
+      }
+      if (info.size > MAX_ARTBOARD_IMAGE_BYTES) {
+        return {
+          ...artboard,
+          html: null,
+          image: null,
+          error: `${artboard.file} exceeds ${MAX_ARTBOARD_IMAGE_BYTES / 1024 / 1024} MB image artboard limit (${info.size} bytes)`,
+          version: hash([`${file}:${info.size}:${info.mtimeMs}`]),
+          source: "too-large",
+        };
+      }
+      const bytes = await readFile(file);
       return {
         ...artboard,
         html: null,

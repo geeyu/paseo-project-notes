@@ -122,7 +122,7 @@ describe("DesignGallery", () => {
     expect(labels(renderer)).toContain("打开设计白板：核心链路架构");
     expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
     expect(labels(renderer)).not.toContain("打开设计白板：历史报告");
-    expect(JSON.stringify(renderer.toJSON())).toContain("未分类");
+    expect(JSON.stringify(renderer.toJSON())).toContain("未归属项目");
 
     await press(renderer, "待确认 1");
     expect(labels(renderer)).toContain("打开设计白板：首页改版");
@@ -159,7 +159,7 @@ describe("DesignGallery", () => {
     const renderer = await render(createElement(DesignGallery, { theme, designs: [], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
       onOpen: () => undefined, onMore: more, onShare: () => undefined, onCreate: create, onClearFilters: () => undefined }));
     expect(JSON.stringify(renderer.toJSON())).toContain("当前项目还没有设计");
-    await press(renderer, "+ 新建第一份设计");
+    await press(renderer, "新建第一份设计");
     expect(create).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
 

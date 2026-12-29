@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { t } from "../../shared/text";
-import type { AnalyzeAgentRequest } from "../analyze";
+import { cleanupBackgroundAgent, type AnalyzeAgentHandle, type AnalyzeAgentRequest } from "../agent-cleanup";
 import { pluginDataRoot } from "../store";
 import { withTimeout } from "../timeout";
 import {
@@ -157,20 +157,36 @@ export class LlmPlanner {
       outputSchema: RECONCILE_OUTPUT_SCHEMA,
       prompt: buildReconcilePrompt(probe, pools, isManual),
     };
+    let handle: AnalyzeAgentHandle | null = null;
+    let createTimedOut = false;
     try {
       const create = this.deps.createBackgroundAgent ?? ((p, r) => {
         const runtime = p as unknown as ReconcilerPaseoRuntime;
         return runtime.agents?.create ? runtime.agents.create(r) : Promise.resolve(null);
       });
-      const handle = await withTimeout(create(paseo, req), timeoutMs, t("analyze.timeout"));
+      const createPromise = create(paseo, req);
+      void createPromise.then(lateHandle => {
+        if (createTimedOut && lateHandle) void cleanupBackgroundAgent(lateHandle);
+      }).catch(() => undefined);
+
+      try {
+        handle = await withTimeout(createPromise, timeoutMs, t("analyze.timeout"));
+      } catch (error) {
+        createTimedOut = true;
+        throw error;
+      }
       if (!handle) {
         return { status: "unavailable", error: t("serverLaunch.ompUnavailable") };
       }
       const outcome = await handle.waitForFinish(timeoutMs);
       if (outcome.status === "timeout") {
+        await withTimeout(cleanupBackgroundAgent(handle), 1_000).catch(() => undefined);
         return { status: "failed", error: t("analyze.timeout") };
       }
       if (outcome.status === "error" || outcome.status === "permission") {
+        if (outcome.status === "permission") {
+          await withTimeout(cleanupBackgroundAgent(handle), 1_000).catch(() => undefined);
+        }
         return { status: "failed", error: clipError(outcome.error || t("analyze.failed")) };
       }
       if (!outcome.lastMessage) {
@@ -179,6 +195,9 @@ export class LlmPlanner {
       const plan = reconcilePlanSchema.parse(parseJsonResponse(outcome.lastMessage));
       return { status: "applied", plan };
     } catch (error) {
+      if (handle) {
+        await withTimeout(cleanupBackgroundAgent(handle), 1_000).catch(() => undefined);
+      }
       return { status: "failed", error: clipError(error) };
     }
   }

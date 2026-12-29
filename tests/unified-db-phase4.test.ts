@@ -1201,3 +1201,261 @@ describe("Phase 4.4: Explicit Harel Statecharts (TaskLifecycle & LaunchLifecycle
     expect(isLifecycleManagedLaunch({ stage: "queued", bound: false })).toBe(false);
   });
 });
+
+describe("Slice F1: SQLite single-connection self-lock prevention, cross-process cache truth, & outbox resilience", () => {
+  it("handles 20-way concurrent BoardStore(prj_a/prj_b) + withUnifiedTx(outbox/links) in <500ms without self-lock or nested-tx error", async () => {
+    const dir = await makeTemp("pn-f1-concurrent-");
+    const boardStore = new BoardStore(dir);
+    const unified = openUnifiedDb(dir);
+    const links = new LinkStore({ file: path.join(dir, "links.json") });
+    const outbox = new TransactionalOutbox({ db: unified });
+
+    try {
+      // Seed once so BoardStore acquires the shared connection, then assert exact handle sharing.
+      await boardStore.write({
+        projectId: "prj_a",
+        requestId: "f1-seed-0",
+        operation: {
+          type: "create",
+          fields: { kind: "task", title: "seed", body: "", status: "todo", priority: "normal", pinned: false },
+        },
+      });
+      expect((boardStore as unknown as { db: DatabaseSync }).db).toBe(unified);
+
+      // Verify expression index `idx_items_parent_id` is chosen by SQLite for parentId descendant lookups.
+      const parentPlan = (
+        unified
+          .prepare("EXPLAIN QUERY PLAN SELECT item_json FROM items WHERE deleted_at IS NULL AND json_extract(item_json, '$.parentId') = ?")
+          .all("00000000-0000-4000-8000-000000000001") as Array<{ detail: string }>
+      ).map(r => r.detail).join(" ");
+      expect(parentPlan).toContain("idx_items_parent_id");
+
+      const startedAt = Date.now();
+      const tasks: Promise<unknown>[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const projectId = i % 2 === 0 ? "prj_a" : "prj_b";
+        tasks.push(
+          boardStore.write({
+            projectId,
+            requestId: `f1-conc-${projectId}-${i}`,
+            operation: {
+              type: "create",
+              fields: { kind: "task", title: `并发任务 ${i}`, body: "", status: "todo", priority: "normal", pinned: false },
+            },
+          }),
+        );
+        if (i % 3 === 0) {
+          tasks.push(
+            links.link({
+              relation: "space_project",
+              fromType: "space",
+              fromId: `wks_conc_${i}`,
+              toType: "project",
+              toId: `pool:conc-${i}`,
+            }),
+          );
+        }
+        if (i % 2 === 0) {
+          tasks.push(
+            Promise.resolve().then(() =>
+              withUnifiedTx(unified, () => {
+                outbox.enqueue("f1.concurrent", { index: i }, { dedupeKey: `conc:${i}`, db: unified });
+              }),
+            ),
+          );
+        }
+      }
+
+      await Promise.all(tasks);
+      const elapsedMs = Date.now() - startedAt;
+      expect(elapsedMs).toBeLessThan(500);
+
+      expect((await boardStore.read("prj_a")).items).toHaveLength(11);
+      expect((await boardStore.read("prj_b")).items).toHaveLength(10);
+      expect(outbox.listEvents({ kind: "f1.concurrent" })).toHaveLength(10);
+    } finally {
+      await outbox.stop();
+      boardStore.close();
+      closeUnifiedDb(dir);
+    }
+  });
+
+  it("invalidates TaxonomyStore, SpaceStore, and WorkspaceTitleCache from SQLite version without stale JSON overwriting SQLite", async () => {
+    const dir = await makeTemp("pn-f1-xproc-cache-");
+    const taxonomy = new TaxonomyStore(dir);
+    const spaces = new SpaceStore(dir);
+    const titles = new WorkspaceTitleCache({ root: dir });
+
+    try {
+      // Seed initial docs via stores (writes both JSON mirror and SQLite).
+      const initialTax = await taxonomy.write(0, cur => applyTaxonomyOperation(cur, { type: "pool.create", name: "初始池" }));
+      await spaces.update(cur => {
+        cur.entries["pool:a"] = {
+          key: "pool:a", workspaceId: "wks_v1", title: "空间 V1", projectId: "prj_1", poolId: "pool:a",
+          isolation: "local", state: "active", createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:00.000Z",
+        };
+      });
+      titles.remember("wks_v1", "初始标题");
+      await titles.flush();
+      expect(await titles.get("wks_v1")).toBe("初始标题");
+
+      // Simulate another process updating SQLite directly (newer timestamp & version) while leaving older JSON files untouched!
+      const db = openUnifiedDb(dir);
+      const futureIso = new Date(Date.now() + 10_000).toISOString();
+      const updatedTax = {
+        ...initialTax,
+        revision: initialTax.revision + 1,
+        pools: [...initialTax.pools, { id: "pool:remote", name: "跨进程新池", color: "green", order: 1, createdAt: futureIso, repoIds: [] }],
+      };
+      writeStateDocument(db, "taxonomy", updatedTax, { updatedAt: futureIso });
+      writeStateDocument(db, "spaces", {
+        version: 1,
+        entries: {
+          "pool:a": {
+            key: "pool:a", workspaceId: "wks_v2", title: "空间 V2", projectId: "prj_1", poolId: "pool:a",
+            isolation: "local", state: "active", createdAt: "2026-12-28T00:00:00.000Z", updatedAt: futureIso,
+          },
+        },
+        log: [],
+      }, { updatedAt: futureIso });
+      writeStateDocument(db, "workspace_titles", {
+        version: 1,
+        entries: {
+          wks_v1: { title: "跨进程更新标题", updatedAt: futureIso },
+          wks_v2: { title: "跨进程新增标题", updatedAt: futureIso },
+        },
+      }, { updatedAt: futureIso });
+
+      // All three stores must immediately read the newer SQLite state (NOT stale cache and NOT overwritten by older JSON!).
+      expect((await taxonomy.read()).pools.map(p => p.name)).toEqual(["初始池", "跨进程新池"]);
+      expect((await spaces.read()).entries["pool:a"]?.workspaceId).toBe("wks_v2");
+      expect(await titles.get("wks_v1")).toBe("跨进程更新标题");
+      expect(await titles.get("wks_v2")).toBe("跨进程新增标题");
+
+      // Verify SQLite was NOT overwritten by the older JSON mirror on disk.
+      expect(readStateDocument<{ pools: Array<{ name: string }> }>(db, "taxonomy")?.payload.pools.map(p => p.name)).toEqual([
+        "初始池",
+        "跨进程新池",
+      ]);
+    } finally {
+      titles.dispose();
+      closeUnifiedDb(dir);
+    }
+  });
+
+  it("preserves SQLite-only LaunchStore rows from another process and blocks stale JSON overwrites", async () => {
+    const dir = await makeTemp("pn-f1-launch-sync-");
+    const launchesDir = path.join(dir, "launches");
+    const writerSqliteOnly = new LaunchStore(launchesDir, { mirrorJson: false });
+    const readerMirrored = new LaunchStore(launchesDir, { mirrorJson: true });
+
+    await mkdir(launchesDir, { recursive: true });
+    // Process A writes a SQLite-only launch record (no JSON file on disk).
+    await writerSqliteOnly.upsert({
+      inputHash: "h-sql",
+      launchId: "launch-sqlite-only-1",
+      stage: "started",
+      workspaceId: "wks_sql",
+      agentId: "ag_sql",
+      error: null,
+      itemId: "00000000-0000-4000-8000-000000000201",
+      sourceProjectId: "prj_1",
+      projectId: "prj_1",
+      isolation: "local",
+      createdAt: "2026-12-28T10:00:00.000Z",
+    });
+
+    // Process B (mirrorJson: true) scans disk and queries — MUST NOT batch-delete Process A's SQLite-only row!
+    expect((await readerMirrored.listByItemId("00000000-0000-4000-8000-000000000201")).map(r => r.launchId)).toEqual([
+      "launch-sqlite-only-1",
+    ]);
+    expect((await readerMirrored.scanRecords()).map(r => r.launchId)).toContain("launch-sqlite-only-1");
+  });
+
+  it("unifies PromptStore writes across different root paths via SQLite transactions without .lock split", async () => {
+    const dir = await makeTemp("pn-f1-prompt-tx-");
+    const boardsDir = path.join(dir, "boards");
+    await mkdir(boardsDir, { recursive: true });
+    const storeA = new PromptStore(dir);
+    const storeB = new PromptStore(boardsDir);
+
+    const results = await Promise.all([
+      storeA.write({ requestId: "prompt-a-001", operation: { type: "create", fields: { title: "A1", body: "b", tags: [], pinned: false } } }),
+      storeB.write({ requestId: "prompt-b-001", operation: { type: "create", fields: { title: "B1", body: "b", tags: [], pinned: false } } }),
+      storeA.write({ requestId: "prompt-a-002", operation: { type: "create", fields: { title: "A2", body: "b", tags: [], pinned: false } } }),
+    ]);
+    expect(results).toHaveLength(3);
+    const readFromB = await storeB.read();
+    expect(readFromB.prompts.map(p => p.title).sort()).toEqual(["A1", "A2", "B1"]);
+    // No `.lock` files left in either root!
+    await expect(stat(path.join(dir, "prompts.json.lock"))).rejects.toThrow();
+    await expect(stat(path.join(boardsDir, "prompts.json.lock"))).rejects.toThrow();
+  });
+
+  it("recovers stale >60s outbox processing rows without hijacking fresh sibling rows and reschedules after SQLITE_BUSY", async () => {
+    const dir = await makeTemp("pn-f1-outbox-lease-");
+    const db = openUnifiedDb(dir);
+    let nowMs = 1_700_000_100_000;
+    const outbox = new TransactionalOutbox({
+      db,
+      baseBackoffMs: 50,
+      processingLeaseMs: 60_000,
+      now: () => nowMs,
+    });
+
+    try {
+      const staleIso = new Date(nowMs - 90_000).toISOString();
+      const freshIso = new Date(nowMs - 5_000).toISOString();
+      db.prepare(
+        `INSERT INTO outbox_events (id, kind, dedupe_key, payload_json, status, attempts, last_error, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, 'processing', 0, NULL, ?, ?, ?)`,
+      ).run("evt-stale-lease", "lease.work", JSON.stringify({ who: "stale" }), nowMs - 90_000, staleIso, staleIso);
+      db.prepare(
+        `INSERT INTO outbox_events (id, kind, dedupe_key, payload_json, status, attempts, last_error, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, 'processing', 0, NULL, ?, ?, ?)`,
+      ).run("evt-fresh-sibling", "lease.work", JSON.stringify({ who: "fresh" }), nowMs - 5_000, freshIso, freshIso);
+
+      const handled: string[] = [];
+      outbox.registerHandler<{ who: string }>("lease.work", async payload => {
+        handled.push(payload.who);
+      });
+
+      // start() reclaims only the stale (>60s) row and leaves the 5s-old sibling row untouched!
+      outbox.start();
+      await vi.waitFor(() => {
+        expect(handled).toEqual(["stale"]);
+      });
+      expect(outbox.getEvent("evt-stale-lease")?.status).toBe("completed");
+      expect(outbox.getEvent("evt-fresh-sibling")?.status).toBe("processing");
+
+      // Advance past the 60s lease and drain -> now the orphaned sibling row is recovered too!
+      nowMs += 65_000;
+      await outbox.drain();
+      expect(handled).toEqual(["stale", "fresh"]);
+      expect(outbox.getEvent("evt-fresh-sibling")?.status).toBe("completed");
+
+      // Transient SQLITE_BUSY during drainSerial must reschedule wake timer instead of stalling.
+      const busyEvt = outbox.enqueue("lease.work", { who: "after-busy" }, { delayMs: 10 });
+      nowMs += 10;
+      const origPrepare = db.prepare.bind(db);
+      let failOnce = true;
+      vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+        if (failOnce && sql.includes("FROM outbox_events") && sql.includes("next_attempt_at <= ?")) {
+          failOnce = false;
+          throw new Error("SQLITE_BUSY: database is locked");
+        }
+        return origPrepare(sql);
+      });
+      await outbox.drain();
+      expect(failOnce).toBe(false);
+      expect(outbox.getEvent(busyEvt.id)?.status).toBe("pending");
+      expect(outbox.hasPendingTimer()).toBe(true);
+      await vi.waitFor(() => {
+        expect(outbox.getEvent(busyEvt.id)?.status).toBe("completed");
+      });
+    } finally {
+      vi.restoreAllMocks();
+      await outbox.stop();
+    }
+  });
+});

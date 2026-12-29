@@ -8,6 +8,7 @@ import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import type { WorkTreeRollup } from "../shared/tree";
 import {
+  ActionMenu,
   Button,
   EmptyState,
   IconButton,
@@ -22,6 +23,7 @@ import {
   relativeTime,
   space,
   toneColor,
+  type MenuAction,
 } from "./kit";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph } from "./primitives/task-status";
@@ -113,9 +115,10 @@ export function InboxView({
   const [draft, setDraft] = useState("");
   const [poolPickerItem, setPoolPickerItem] = useState<BoardItem | null>(null);
   const [parentPickerItem, setParentPickerItem] = useState<BoardItem | null>(null);
+  const [compactMenuItem, setCompactMenuItem] = useState<BoardItem | null>(null);
   const inputRef = useRef<NativeTextInput>(null);
   const poolPickerOpen = poolPickerItem !== null && (pools.length > 0 || effectiveItemPoolId(poolPickerItem) !== null);
-  const internalOverlayOpen = poolPickerOpen || parentPickerItem !== null;
+  const internalOverlayOpen = poolPickerOpen || parentPickerItem !== null || compactMenuItem !== null;
 
   useEffect(() => {
     onOverlayOpenChange?.(internalOverlayOpen);
@@ -303,6 +306,14 @@ export function InboxView({
                         </Text>
                       ) : null}
                       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+                        {compact ? (
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, maxWidth: 160 }}>
+                            <ScopeMark theme={theme} project={project} size={13} />
+                            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+                              {project.name}
+                            </Text>
+                          </View>
+                        ) : null}
                         {rollup && rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={rollup} compact={compact} /> : null}
                         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
                           {relativeTime(item.updatedAt)}
@@ -311,101 +322,144 @@ export function InboxView({
                     </View>
                   </Pressable>
                   {!selectable ? (
-                    <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={() => onMore(item)} />
+                    <IconButton
+                      theme={theme}
+                      icon="Ellipsis"
+                      size="sm"
+                      compact={compact}
+                      label={t("ui.moreTitle", { title: item.title })}
+                      onPress={() => (compact ? setCompactMenuItem(item) : onMore(item))}
+                    />
                   ) : null}
                 </View>
 
-                {/* Triage bar: inline Project selector pill + Attach under parent + 1-tap actions (zero nested Pressables) */}
+                {/* Triage bar: 2 focused actions on compact phones; full inline controls on desktop */}
                 {!selectable ? (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      gap: space.xs + 2,
-                      paddingHorizontal: space.md,
-                      paddingVertical: space.xs + 2,
-                      borderTopWidth: hairline,
-                      borderTopColor: colors.border,
-                      backgroundColor: colors.surface1,
-                    }}
-                  >
-                    {pools.length > 0 || effectiveItemPoolId(item) !== null ? (
-                      <Pressable
-                        testID={`inbox-project-${item.id}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={t("inboxView.pickProjectTitle", { name: project.name })}
+                  compact ? (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: space.sm,
+                        paddingHorizontal: space.md,
+                        paddingVertical: space.xs + 2,
+                        borderTopWidth: hairline,
+                        borderTopColor: colors.border,
+                        backgroundColor: colors.surface1,
+                      }}
+                    >
+                      <Button
+                        theme={theme}
+                        testID={`inbox-to-todo-${item.id}`}
+                        label={t("inboxView.moveToTodo")}
+                        icon="CheckSquare"
+                        size="sm"
+                        compact
+                        grow
+                        variant="primary"
                         disabled={busy}
-                        onPress={() => setPoolPickerItem(item)}
-                        hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 4}
-                        style={state => ({
-                          flexDirection: "row",
-                          alignItems: "center",
-                          flexShrink: 0,
-                          gap: 4,
-                          minHeight: compact ? control.compactSm : control.sm,
-                          maxWidth: "100%",
-                          paddingHorizontal: 9,
-                          borderRadius: radius.full,
-                          borderWidth: hairline,
-                          borderColor: colors.border,
-                          backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface0,
-                          opacity: busy ? 0.5 : 1,
-                        })}
-                      >
-                        <ScopeMark theme={theme} project={project} size={13} />
-                        <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(160), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
-                          {project.name}
-                        </Text>
-                        <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
-                      </Pressable>
-                    ) : null}
+                        onPress={() => onMoveToTodo(item)}
+                      />
+                      <Button
+                        theme={theme}
+                        testID={`inbox-start-now-${item.id}`}
+                        label={t("inboxView.startNow")}
+                        icon="Play"
+                        size="sm"
+                        compact
+                        grow
+                        variant="secondary"
+                        disabled={busy}
+                        onPress={() => onStartNow(item)}
+                      />
+                    </View>
+                  ) : (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                        gap: space.xs + 2,
+                        paddingHorizontal: space.md,
+                        paddingVertical: space.xs + 2,
+                        borderTopWidth: hairline,
+                        borderTopColor: colors.border,
+                        backgroundColor: colors.surface1,
+                      }}
+                    >
+                      {pools.length > 0 || effectiveItemPoolId(item) !== null ? (
+                        <Pressable
+                          testID={`inbox-project-${item.id}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t("inboxView.pickProjectTitle", { name: project.name })}
+                          disabled={busy}
+                          onPress={() => setPoolPickerItem(item)}
+                          hitSlop={4}
+                          style={state => ({
+                            flexDirection: "row",
+                            alignItems: "center",
+                            flexShrink: 0,
+                            gap: 4,
+                            minHeight: control.sm,
+                            maxWidth: "100%",
+                            paddingHorizontal: 9,
+                            borderRadius: radius.full,
+                            borderWidth: hairline,
+                            borderColor: colors.border,
+                            backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface0,
+                            opacity: busy ? 0.5 : 1,
+                          })}
+                        >
+                          <ScopeMark theme={theme} project={project} size={13} />
+                          <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(160), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+                            {project.name}
+                          </Text>
+                          <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
+                        </Pressable>
+                      ) : null}
 
-                    <Button
-                      theme={theme}
-                      testID={`inbox-attach-parent-${item.id}`}
-                      label={t("inboxView.attachParent")}
-                      icon="CornerDownRight"
-                      size="sm"
-                      compact={compact}
-                      variant="secondary"
-                      disabled={busy}
-                      onPress={() => setParentPickerItem(item)}
-                    />
-                    <Button
-                      theme={theme}
-                      testID={`inbox-to-todo-${item.id}`}
-                      label={t("inboxView.moveToTodo")}
-                      icon="CheckSquare"
-                      size="sm"
-                      compact={compact}
-                      variant="primary"
-                      disabled={busy}
-                      onPress={() => onMoveToTodo(item)}
-                    />
-                    <Button
-                      theme={theme}
-                      testID={`inbox-start-now-${item.id}`}
-                      label={t("inboxView.startNow")}
-                      icon="Play"
-                      size="sm"
-                      compact={compact}
-                      variant="secondary"
-                      disabled={busy}
-                      onPress={() => onStartNow(item)}
-                    />
-                    <Button
-                      theme={theme}
-                      testID={`inbox-to-design-${item.id}`}
-                      label={t("inboxView.toDesign")}
-                      icon="Palette"
-                      size="sm"
-                      compact={compact}
-                      variant="ghost"
-                      disabled={busy}
-                      onPress={() => onToDesign(item)}
-                    />
-                  </View>
+                      <Button
+                        theme={theme}
+                        testID={`inbox-attach-parent-${item.id}`}
+                        label={t("inboxView.attachParent")}
+                        icon="CornerDownRight"
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onPress={() => setParentPickerItem(item)}
+                      />
+                      <Button
+                        theme={theme}
+                        testID={`inbox-to-todo-${item.id}`}
+                        label={t("inboxView.moveToTodo")}
+                        icon="CheckSquare"
+                        size="sm"
+                        variant="primary"
+                        disabled={busy}
+                        onPress={() => onMoveToTodo(item)}
+                      />
+                      <Button
+                        theme={theme}
+                        testID={`inbox-start-now-${item.id}`}
+                        label={t("inboxView.startNow")}
+                        icon="Play"
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onPress={() => onStartNow(item)}
+                      />
+                      <Button
+                        theme={theme}
+                        testID={`inbox-to-design-${item.id}`}
+                        label={t("inboxView.toDesign")}
+                        icon="Palette"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onPress={() => onToDesign(item)}
+                      />
+                    </View>
+                  )
                 ) : null}
               </View>
             );
@@ -425,6 +479,47 @@ export function InboxView({
           if (target) void onChangePool(target, poolId);
         }}
       />
+
+      {compact && compactMenuItem ? (() => {
+        const target = compactMenuItem;
+        const targetProject = asProject(target);
+        const menuActions: MenuAction[] = [
+          ...(pools.length > 0 || effectiveItemPoolId(target) !== null ? [{
+            key: "project",
+            label: t("inboxView.pickProjectTitle", { name: targetProject.name }),
+            icon: "Folder",
+            onPress: () => setPoolPickerItem(target),
+          }] : []),
+          {
+            key: "attach-parent",
+            label: t("inboxView.attachParent"),
+            icon: "CornerDownRight",
+            onPress: () => setParentPickerItem(target),
+          },
+          {
+            key: "to-design",
+            label: t("inboxView.toDesign"),
+            icon: "Palette",
+            onPress: () => onToDesign(target),
+          },
+          {
+            key: "more",
+            label: t("board.more"),
+            icon: "Ellipsis",
+            divider: true,
+            onPress: () => onMore(target),
+          },
+        ];
+        return (
+          <ActionMenu
+            theme={theme}
+            title={target.title}
+            open={true}
+            onClose={() => setCompactMenuItem(null)}
+            actions={menuActions}
+          />
+        );
+      })() : null}
 
       {parentPickerItem ? (
         <ReparentPicker

@@ -3,6 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "r
 import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import { getDesign, getDesignVersion, type DesignView } from "../../shared/canvas/rpc";
 import { queryKeys } from "../queries/keys";
+import { useForeground } from "../use-foreground";
 import type { CallRpc } from "./types";
 
 const DEFAULT_POLL_INTERVAL_MS = 4000;
@@ -202,9 +203,10 @@ export function useDesignSession({
     [resolvedHostId, workspaceId, activeSlug, activeVersion],
   );
 
+  const foreground = useForeground();
   const liveEnabled = Boolean(enabled && includeLive && activeSlug);
   const versionEnabled = Boolean(enabled && activeSlug && activeVersion);
-  const pollEnabled = Boolean(liveEnabled && poll);
+  const pollEnabled = Boolean(liveEnabled && poll && foreground);
 
   const onRemoteUpdateRef = useRef(onRemoteUpdate);
   onRemoteUpdateRef.current = onRemoteUpdate;
@@ -224,13 +226,30 @@ export function useDesignSession({
     queryClient,
   );
 
+  // Defer the first background version poll by one interval so mounting does not fire
+  // a redundant `getDesignVersion` concurrently with the initial `getDesign` at t=0.
+  const hasLiveData = Boolean(liveQuery.data);
+  const [pollArmed, setPollArmed] = useState(false);
+  useEffect(() => {
+    setPollArmed(false);
+    if (!useTanStack || !pollEnabled || !hasLiveData) return;
+    const timer = setTimeout(() => {
+      setPollArmed(true);
+    }, pollIntervalMs);
+    return () => clearTimeout(timer);
+  }, [useTanStack, pollEnabled, hasLiveData, resolvedHostId, workspaceId, activeSlug, pollIntervalMs]);
+
+  const pollQueryActive = useTanStack && pollEnabled && hasLiveData && pollArmed;
+
   const pollQuery = useQuery<{ version: string }>(
     {
       queryKey: pollKey,
       queryFn: () => callRpc(getDesignVersion, { workspaceId, slug: activeSlug! }),
-      enabled: useTanStack && pollEnabled,
+      enabled: pollQueryActive,
       retry: false,
-      refetchInterval: useTanStack && pollEnabled ? pollIntervalMs : false,
+      refetchOnMount: false,
+      refetchInterval: pollQueryActive ? pollIntervalMs : false,
+      refetchIntervalInBackground: false,
       refetchOnWindowFocus: false,
     },
     queryClient,
@@ -249,6 +268,11 @@ export function useDesignSession({
     queryClient,
   );
 
+  const liveRefetchRef = useRef(liveQuery.refetch);
+  liveRefetchRef.current = liveQuery.refetch;
+  const versionRefetchRef = useRef(versionQuery.refetch);
+  versionRefetchRef.current = versionQuery.refetch;
+
   const appliedVersionRef = useRef<string | null>(null);
   useEffect(() => {
     if (!useTanStack || !liveEnabled || !activeSlug) return;
@@ -263,7 +287,7 @@ export function useDesignSession({
     if (appliedVersionRef.current === token && !liveQuery.isError) return;
     const hadLoaded = Boolean(liveQuery.data);
     appliedVersionRef.current = token;
-    void liveQuery.refetch().then((result) => {
+    void liveRefetchRef.current().then((result) => {
       if (result.isError) {
         if (appliedVersionRef.current === token) appliedVersionRef.current = null;
       } else if (hadLoaded && result.data) {
@@ -282,7 +306,6 @@ export function useDesignSession({
     liveQuery.isPending,
     liveQuery.isFetching,
     liveQuery.isError,
-    liveQuery.refetch,
   ]);
 
   // --- Lightweight standalone fallback (only active when no QueryClientProvider exists) ---
@@ -422,11 +445,11 @@ export function useDesignSession({
   const refetch = useCallback(async (): Promise<DesignView | null> => {
     if (!activeSlug) return null;
     if (useTanStack) {
-      const result = await liveQuery.refetch();
+      const result = await liveRefetchRef.current();
       return result.data ?? null;
     }
     return fetchFallbackLive(activeSlug, { force: true });
-  }, [activeSlug, useTanStack, liveQuery, fetchFallbackLive]);
+  }, [activeSlug, useTanStack, fetchFallbackLive]);
 
   const refreshLive = useCallback(
     async (options?: { force?: boolean; slug?: string }): Promise<DesignView | null> => {
@@ -443,24 +466,24 @@ export function useDesignSession({
         if (remoteVersion === cached.version) return cached;
       }
       if (targetSlug === activeSlugRef.current) {
-        const result = await liveQuery.refetch();
+        const result = await liveRefetchRef.current();
         return result.data ?? null;
       }
       const next = await callRpc(getDesign, { workspaceId, slug: targetSlug });
       queryClient.setQueryData<DesignView>(key, next);
       return next;
     },
-    [useTanStack, fetchFallbackLive, resolvedHostId, workspaceId, queryClient, callRpc, liveQuery],
+    [useTanStack, fetchFallbackLive, resolvedHostId, workspaceId, queryClient, callRpc],
   );
 
   const refetchVersion = useCallback(async (): Promise<DesignView | null> => {
     if (!activeSlug || !activeVersion) return null;
     if (useTanStack) {
-      const result = await versionQuery.refetch();
+      const result = await versionRefetchRef.current();
       return result.data ?? null;
     }
     return fetchFallbackVersion(activeSlug, activeVersion);
-  }, [activeSlug, activeVersion, useTanStack, versionQuery, fetchFallbackVersion]);
+  }, [activeSlug, activeVersion, useTanStack, fetchFallbackVersion]);
 
   const setLiveData = useCallback(
     (updater: (previous: DesignView | null) => DesignView | null, targetSlug?: string) => {
@@ -520,25 +543,55 @@ export function useDesignSession({
     [useTanStack, queryClient, resolvedHostId, workspaceId],
   );
 
-  return {
-    hostId: resolvedHostId,
-    designKey,
-    versionKey,
-    view: liveView,
-    versionView,
-    displayedView,
-    isPending: useTanStack ? (liveEnabled && liveQuery.isPending) : fallbackLiveLoading,
-    isError: useTanStack ? (liveEnabled && liveQuery.isError) : fallbackLiveError !== null,
-    error: useTanStack ? (liveEnabled ? liveQuery.error : null) : fallbackLiveError,
-    isVersionPending: useTanStack ? (versionEnabled && versionQuery.isPending) : fallbackVersionLoading,
-    isVersionError: useTanStack ? (versionEnabled && versionQuery.isError) : fallbackVersionError !== null,
-    versionError: useTanStack ? (versionEnabled ? versionQuery.error : null) : fallbackVersionError,
-    refetch,
-    refreshLive,
-    refetchVersion,
-    setLiveData,
-    updateComments,
-    updateWorkflow,
-    invalidate,
-  };
+  const isPending = useTanStack ? (liveEnabled && liveQuery.isPending) : fallbackLiveLoading;
+  const isError = useTanStack ? (liveEnabled && liveQuery.isError) : fallbackLiveError !== null;
+  const error = useTanStack ? (liveEnabled ? liveQuery.error : null) : fallbackLiveError;
+  const isVersionPending = useTanStack ? (versionEnabled && versionQuery.isPending) : fallbackVersionLoading;
+  const isVersionError = useTanStack ? (versionEnabled && versionQuery.isError) : fallbackVersionError !== null;
+  const versionError = useTanStack ? (versionEnabled ? versionQuery.error : null) : fallbackVersionError;
+
+  return useMemo<DesignSessionResult>(
+    () => ({
+      hostId: resolvedHostId,
+      designKey,
+      versionKey,
+      view: liveView,
+      versionView,
+      displayedView,
+      isPending,
+      isError,
+      error,
+      isVersionPending,
+      isVersionError,
+      versionError,
+      refetch,
+      refreshLive,
+      refetchVersion,
+      setLiveData,
+      updateComments,
+      updateWorkflow,
+      invalidate,
+    }),
+    [
+      resolvedHostId,
+      designKey,
+      versionKey,
+      liveView,
+      versionView,
+      displayedView,
+      isPending,
+      isError,
+      error,
+      isVersionPending,
+      isVersionError,
+      versionError,
+      refetch,
+      refreshLive,
+      refetchVersion,
+      setLiveData,
+      updateComments,
+      updateWorkflow,
+      invalidate,
+    ],
+  );
 }

@@ -131,7 +131,7 @@ describe("board card design pill and detail design list", () => {
     expect(tree).toContain("项目插件重设计");
     expect(tree).toContain("修订中 v1.1");
     expect(tree).toContain("2 张画板");
-    expect(tree).toContain("基线：v1.0");
+    expect(tree).toContain("正式版：v1.0");
     expect(tree).toContain("工作版 v1.1");
     expect(tree).toContain("2 项待拍板");
     expect(tree).toContain("3 条未解决批注");

@@ -1,4 +1,4 @@
-import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import { readPref, writePref } from "./prefs";
 
@@ -353,10 +353,18 @@ export function WorkbenchStateProvider({ hostId, store, children }: { hostId?: s
   return createElement(WorkbenchContext.Provider, { value }, children);
 }
 
-export function useWorkbenchState(hostId: string) {
+/** Resolves the active `WorkbenchStateStore` for `hostId` without subscribing to state changes. */
+export function useWorkbenchStore(hostId: string): WorkbenchStateStore {
   const provided = useContext(WorkbenchContext);
-  const store = useMemo(() => (provided && (!hostId || provided.hostId === hostId) ? provided : getWorkbenchStore(hostId)), [provided, hostId]);
-  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  return useMemo(
+    () => (provided && (!hostId || provided.hostId === hostId) ? provided : getWorkbenchStore(hostId)),
+    [provided, hostId],
+  );
+}
+
+/** Returns referentially stable workbench store actions without subscribing to state updates. */
+export function useWorkbenchActions(hostId: string) {
+  const store = useWorkbenchStore(hostId);
   const patch = useCallback((partial: Partial<WorkbenchState>) => store.patch(partial), [store]);
   const switchView = useCallback((view: WorkbenchView) => store.switchView(view), [store]);
   const setSearch = useCallback((value: string) => store.setSearch(value), [store]);
@@ -366,7 +374,6 @@ export function useWorkbenchState(hostId: string) {
   const toggleCollapsedGroup = useCallback((groupId: string) => store.toggleCollapsedGroup(groupId), [store]);
   const setCollapsedGroups = useCallback((ids: readonly string[]) => store.setCollapsedGroups(ids), [store]);
   return useMemo(() => ({
-    state,
     store,
     patch,
     switchView,
@@ -376,5 +383,47 @@ export function useWorkbenchState(hostId: string) {
     setCollapsedNodes,
     toggleCollapsedGroup,
     setCollapsedGroups,
-  }), [state, store, patch, switchView, setSearch, resetFilters, toggleCollapsedNode, setCollapsedNodes, toggleCollapsedGroup, setCollapsedGroups]);
+  }), [store, patch, switchView, setSearch, resetFilters, toggleCollapsedNode, setCollapsedNodes, toggleCollapsedGroup, setCollapsedGroups]);
+}
+
+/** Subscribes to a fine-grained slice of `WorkbenchState`, preventing unrelated fields (like `search`) from causing re-renders. */
+export function useWorkbenchSelector<T>(
+  hostId: string,
+  selector: (state: WorkbenchState) => T,
+  equalityFn: (a: T, b: T) => boolean = Object.is,
+): T {
+  const store = useWorkbenchStore(hostId);
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const equalityRef = useRef(equalityFn);
+  equalityRef.current = equalityFn;
+  const cacheRef = useRef<{ has: boolean; state: WorkbenchState | null; value: T }>({
+    has: false,
+    state: null,
+    value: undefined as T,
+  });
+  const getSnapshot = useCallback(() => {
+    const nextState = store.getState();
+    const cache = cacheRef.current;
+    if (cache.has && cache.state === nextState) return cache.value;
+    const nextValue = selectorRef.current(nextState);
+    if (cache.has && equalityRef.current(cache.value, nextValue)) {
+      cache.state = nextState;
+      return cache.value;
+    }
+    cache.has = true;
+    cache.state = nextState;
+    cache.value = nextValue;
+    return nextValue;
+  }, [store]);
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+export function useWorkbenchState(hostId: string) {
+  const actions = useWorkbenchActions(hostId);
+  const state = useSyncExternalStore(actions.store.subscribe, actions.store.getState, actions.store.getState);
+  return useMemo(() => ({
+    state,
+    ...actions,
+  }), [state, actions]);
 }

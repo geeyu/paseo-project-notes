@@ -13,7 +13,7 @@ const WEB_NOWRAP_TEXT = Platform?.OS === "web" ? ({ whiteSpace: "nowrap" } as ob
 export interface DesktopMoreItem {
   key: string;
   label: string;
-  icon: "RefreshCw" | "Download" | "Pencil" | "GitBranch" | "RotateCcw" | "CheckCircle2";
+  icon: "RefreshCw" | "Download" | "Pencil" | "GitBranch" | "RotateCcw" | "CheckCircle2" | "Search" | "ShieldCheck";
   danger: boolean;
   disabled: boolean;
   onPress(): void;
@@ -131,7 +131,7 @@ export function DesktopTopbar({
   const topBarPadding = needsMacTrafficLightPadding(fullscreen)
     ? { paddingLeft: 80, paddingRight: 14 }
     : { paddingHorizontal: 14 };
-  const menuOpen = baselineMenuOpen || (moreOpen && moreItems.length > 0);
+  const menuOpen = baselineMenuOpen || moreOpen;
   const dropdownShadow = { boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.18)" } as object;
   const compactBaselineLabel = baselineLabel.split(" · ")[0] ?? baselineLabel;
 
@@ -477,113 +477,8 @@ export function DesktopTopbar({
 
         <View style={{ flex: 1, minWidth: 4 }} />
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
         {actionBusy ? <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
-        <Pressable
-          testID="topbar-command-palette-trigger"
-          accessibilityRole="button"
-          accessibilityLabel={t("commandPaletteOpen")}
-          onPress={() => {
-            onCloseMenus();
-            onOpenCommandPalette();
-          }}
-          style={({ pressed }) => ({
-            flexShrink: 0,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 3,
-            minHeight: 30,
-            paddingHorizontal: 7,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: pressed ? colors.surface2 : colors.surface0,
-          })}
-        >
-          <Icon name="Search" size={13} color={muted} />
-          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: muted, fontSize: 12, fontWeight: "600" }}>⌘K</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("desktopGateShort")}
-          disabled={!hasManifest || actionBusy !== null}
-          onPress={onToggleGate}
-          style={{
-            flexShrink: 0,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            minHeight: 30,
-            paddingHorizontal: 7,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: drawerGateActive
-              ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "line")
-              : colors.border,
-            backgroundColor: drawerGateActive
-              ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "soft")
-              : colors.surface1,
-            opacity: !hasManifest || actionBusy !== null ? 0.5 : 1,
-          }}
-        >
-          <Icon name="ShieldCheck" size={14} color={gateResult ? (gateResult.passed ? success : danger) : colors.foregroundMuted} />
-          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-            {t("desktopGateShort")}
-          </Text>
-          {gateResult ? (
-            <View
-              style={{
-                flexShrink: 0,
-                minWidth: 18,
-                height: 18,
-                paddingHorizontal: 5,
-                borderRadius: 999,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
-              }}
-            >
-              {gateResult.passed && gateResult.warnings === 0 ? (
-                <Icon name="Check" size={12} color={success} />
-              ) : (
-                <Text
-                  style={{
-                    ...WEB_NOWRAP_TEXT,
-                    flexShrink: 0,
-                    color: gateResult.passed ? success : danger,
-                    fontSize: FONT.meta,
-                    fontWeight: "700",
-                    fontVariant: ["tabular-nums"],
-                  }}
-                >
-                  {gateResult.passed ? String(gateResult.warnings) : String(gateResult.errors)}
-                </Text>
-              )}
-            </View>
-          ) : null}
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("desktopDrawerToggle")}
-          onPress={onToggleDrawer}
-          style={{
-            flexShrink: 0,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            minHeight: 30,
-            paddingHorizontal: 7,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: drawerOpen ? colors.accent : colors.border,
-            backgroundColor: drawerOpen ? colors.surface2 : colors.surface1,
-          }}
-        >
-          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-            {t("desktopDrawerToggle")}
-          </Text>
-          {countBadge}
-        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={primary.label}
@@ -596,13 +491,35 @@ export function DesktopTopbar({
             flexShrink: 0,
             minHeight: 30,
             justifyContent: "center",
-            paddingHorizontal: 10,
+            paddingHorizontal: 11,
             borderRadius: 8,
             backgroundColor: colors.accent,
             opacity: primary.disabled || !workflow ? 0.5 : 1,
           }}
         >
           <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("desktopDrawerToggle")}
+          onPress={onToggleDrawer}
+          style={{
+            flexShrink: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            minHeight: 30,
+            paddingHorizontal: 8,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: drawerOpen ? colors.accent : colors.border,
+            backgroundColor: drawerOpen ? colors.surface2 : colors.surface1,
+          }}
+        >
+          <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+            {t("desktopDrawerToggle")}
+          </Text>
+          {countBadge}
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -625,75 +542,173 @@ export function DesktopTopbar({
         >
           <Icon name="Share2" size={14} color={accentText} />
         </Pressable>
-        {moreItems.length > 0 ? (
-          <View style={{ position: "relative" as never, flexShrink: 0, zIndex: moreOpen ? 60 : 1 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("more")}
-              onPress={onToggleMore}
-              style={{
-                flexShrink: 0,
-                minHeight: 30,
-                minWidth: 30,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: moreOpen ? colors.accent : colors.border,
-                backgroundColor: colors.surface1,
-              }}
-            >
-              <Icon name="MoreHorizontal" size={16} color={colors.foregroundMuted} />
-            </Pressable>
-            {moreOpen ? (
+        <View style={{ position: "relative" as never, flexShrink: 0, zIndex: moreOpen ? 60 : 1 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("more")}
+            onPress={onToggleMore}
+            style={{
+              position: "relative" as never,
+              flexShrink: 0,
+              minHeight: 30,
+              minWidth: 30,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: moreOpen ? colors.accent : colors.border,
+              backgroundColor: colors.surface1,
+            }}
+          >
+            <Icon name="MoreHorizontal" size={16} color={colors.foregroundMuted} />
+            {gateResult && !gateResult.passed ? (
               <View
-                testID="more-dropdown"
                 style={{
                   position: "absolute" as never,
-                  top: 36,
-                  right: 0,
-                  minWidth: 192,
-                  padding: 6,
-                  gap: 2,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface1,
-                  zIndex: 60,
-                  ...dropdownShadow,
+                  top: 4,
+                  right: 4,
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: danger,
                 }}
-              >
-                {moreItems.map((item) => (
-                  <Pressable
-                    key={item.key}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.label}
-                    disabled={item.disabled}
-                    onPress={() => {
-                      onCloseMenus();
-                      item.onPress();
-                    }}
-                    style={({ pressed }) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 8,
-                      paddingHorizontal: 10,
-                      minHeight: 34,
-                      borderRadius: 6,
-                      backgroundColor: pressed ? colors.surface2 : "transparent",
-                      opacity: item.disabled ? 0.5 : 1,
-                    })}
-                  >
-                    <Icon name={item.icon} size={14} color={item.danger ? danger : muted} />
-                    <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: item.danger ? danger : colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>
-                      {item.label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
+              />
             ) : null}
-          </View>
-        ) : null}
+          </Pressable>
+          {moreOpen ? (
+            <View
+              testID="more-dropdown"
+              style={{
+                position: "absolute" as never,
+                top: 36,
+                right: 0,
+                minWidth: 212,
+                padding: 6,
+                gap: 2,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.surface1,
+                zIndex: 60,
+                ...dropdownShadow,
+              }}
+            >
+              <Pressable
+                testID="more-command-palette-item"
+                accessibilityRole="button"
+                accessibilityLabel={t("commandPaletteOpen")}
+                onPress={() => {
+                  onCloseMenus();
+                  onOpenCommandPalette();
+                }}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 10,
+                  minHeight: 34,
+                  borderRadius: 6,
+                  backgroundColor: pressed ? colors.surface2 : "transparent",
+                })}
+              >
+                <Icon name="Search" size={14} color={muted} />
+                <Text style={{ ...WEB_NOWRAP_TEXT, flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>
+                  {t("commandPaletteOpen")}
+                </Text>
+              </Pressable>
+              <Pressable
+                testID="more-gate-item"
+                accessibilityRole="button"
+                accessibilityLabel={t("desktopGateShort")}
+                disabled={!hasManifest || actionBusy !== null}
+                onPress={() => {
+                  onCloseMenus();
+                  onToggleGate();
+                }}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 10,
+                  minHeight: 34,
+                  borderRadius: 6,
+                  backgroundColor: drawerGateActive
+                    ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "soft")
+                    : pressed
+                      ? colors.surface2
+                      : "transparent",
+                  opacity: !hasManifest || actionBusy !== null ? 0.5 : 1,
+                })}
+              >
+                <Icon name="ShieldCheck" size={14} color={gateResult ? (gateResult.passed ? success : danger) : muted} />
+                <Text style={{ ...WEB_NOWRAP_TEXT, flex: 1, color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>
+                  {t("desktopGateShort")}
+                </Text>
+                {gateResult ? (
+                  <View
+                    style={{
+                      flexShrink: 0,
+                      minWidth: 18,
+                      height: 18,
+                      paddingHorizontal: 5,
+                      borderRadius: 999,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
+                    }}
+                  >
+                    {gateResult.passed && gateResult.warnings === 0 ? (
+                      <Icon name="Check" size={12} color={success} />
+                    ) : (
+                      <Text
+                        style={{
+                          ...WEB_NOWRAP_TEXT,
+                          flexShrink: 0,
+                          color: gateResult.passed ? success : danger,
+                          fontSize: FONT.meta,
+                          fontWeight: "700",
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {gateResult.passed ? String(gateResult.warnings) : String(gateResult.errors)}
+                      </Text>
+                    )}
+                  </View>
+                ) : null}
+              </Pressable>
+              {moreItems.length > 0 ? (
+                <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4, marginHorizontal: 6 }} />
+              ) : null}
+              {moreItems.map((item) => (
+                <Pressable
+                  key={item.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  disabled={item.disabled}
+                  onPress={() => {
+                    onCloseMenus();
+                    item.onPress();
+                  }}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingHorizontal: 10,
+                    minHeight: 34,
+                    borderRadius: 6,
+                    backgroundColor: pressed ? colors.surface2 : "transparent",
+                    opacity: item.disabled ? 0.5 : 1,
+                  })}
+                >
+                  <Icon name={item.icon} size={14} color={item.danger ? danger : muted} />
+                  <Text style={{ ...WEB_NOWRAP_TEXT, flexShrink: 0, color: item.danger ? danger : colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </View>
         {onToggleFullscreen || onClose ? (
           <>
             <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />

@@ -895,7 +895,7 @@ describe("4. 手机 390px 看板默认折叠筛选条 + 点击展开 + 底部双
 
     // INBOX_PROJECT_ID pool filter is never dropped by activeFilterList and remains clearable.
     expect(activeFilterList({ poolId: INBOX_PROJECT_ID, workType: "all", priority: "all" }, pools)).toEqual([
-      { key: "pool", label: "归属项目：未分类", clear: { poolId: null } },
+      { key: "pool", label: "归属项目：未归属项目", clear: { poolId: null } },
     ]);
   });
 

@@ -320,12 +320,6 @@ export function ProjectMark({ theme, name, size = 18 }: { theme: PluginTheme; na
   </View>;
 }
 
-/** "a · b · c" secondary line; falsy parts are skipped. */
-export function MetaLine({ theme, parts, numberOfLines = 1, selectable = false }: { theme: PluginTheme; parts: readonly (string | number | null | undefined | false)[]; numberOfLines?: number; selectable?: boolean }) {
-  const text = parts.filter(part => part !== null && part !== undefined && part !== false && part !== "").join(t("kitUi.metaSeparator"));
-  return text ? <Text selectable={selectable} numberOfLines={numberOfLines} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{text}</Text> : null;
-}
-
 /** Group header inside a list. Collapsible when `open`/`onToggle` are given. */
 export function SectionHeader({ theme, title, count, action, open, onToggle, icon, tone }: { theme: PluginTheme; title: string; count?: number; action?: ReactNode; open?: boolean; onToggle?: () => void; icon?: string; tone?: Tone }) {
   const { colors } = theme;

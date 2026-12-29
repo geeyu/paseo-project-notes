@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_project_pos ON items(project_id, position);
 CREATE INDEX IF NOT EXISTS idx_items_item_id ON items(item_id);
 CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_items_parent_id ON items(json_extract(item_json, '$.parentId')) WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS item_history (
   project_id TEXT NOT NULL,
   item_id TEXT NOT NULL,

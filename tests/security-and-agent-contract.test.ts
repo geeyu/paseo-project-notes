@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +27,7 @@ import { runDesignQualityGate } from "../server/canvas/gate-runner";
 import { registerHandlers } from "../server/canvas/handlers";
 import { designDir, designRoot, PathError, resolveInside } from "../server/canvas/paths";
 import * as canvasStore from "../server/canvas/store";
+import { MAX_ARTBOARD_IMAGE_BYTES, renderArtboardFromDir } from "../server/canvas/store-core";
 import { createDesignTools } from "../server/canvas/tools";
 import { readZip, writeZip } from "../server/canvas/zip";
 import { parseArgs, runCli, type CliDeps } from "../server/cli";
@@ -34,6 +35,7 @@ import { DesignLibrary, designLibraryRoot } from "../server/design-library";
 import { LinkStore } from "../server/links";
 import { handleMcpMessage, runMcpStdio } from "../server/mcp-stdio";
 import { buildExport, upsertExportRecord } from "../server/report";
+import { readDesignShareExtras } from "../server/report/manifest";
 import {
   createReportHubServer,
   createReportServer,
@@ -41,7 +43,7 @@ import {
   writeShareConfig,
 } from "../server/report-server";
 import { BoardStore, defaultStorageRoot, pluginDataRoot } from "../server/store";
-import { getDesign, approveDesign as approveDesignRpc, submitReview as submitReviewRpc, syncRevisionToDev as syncRevisionToDevRpc } from "../shared/canvas/rpc";
+import { getDesign, approveDesign as approveDesignRpc, handoffDesign as handoffDesignRpc, submitReview as submitReviewRpc, syncRevisionToDev as syncRevisionToDevRpc } from "../shared/canvas/rpc";
 import { newDesignPrompt, taskDesignPrompt } from "../shared/canvas/prompts";
 import { UI_TOKEN_THEMES } from "../shared/canvas/themes";
 import { starterDraftPrompt } from "../shared/canvas/view";
@@ -816,5 +818,186 @@ describe("color-gate.ts core perceptual contrast & token checks", () => {
     expect(auditRuleContrast("#cccccc", "#ffffff", vars, "a.css", 10)).toMatchObject({ rule: "token-contrast", level: "error" });
     expect(auditRuleContrast("var(--a)", "#ffffff", vars, "a.css", 11)).toBeNull();
     expect(auditRuleContrast("rgba(0,0,0,0.4)", "#ffffff", vars, "a.css", 12)).toBeNull();
+  });
+});
+
+describe("Slice F2 P0/P2 security boundaries (symlinks, sensitive paths, zip-exchange atomicity, image size cap)", () => {
+  it("blocks sensitive paths and symlinks in design_mutate(add_reference)", async () => {
+    const home = await makeTemp("pn-addref-sec-");
+    const env = { PASEO_HOME: home };
+    await mkdir(pluginDataRoot(env), { recursive: true });
+    const service = new AdminService({ env });
+    try {
+      const dsn = await service.createDesign({
+        slug: "ref-sec",
+        title: "Ref Sec",
+        archetype: "ui",
+        artboards: [{ id: "home", title: "Home" }],
+      });
+      const validPng = await sharp({
+        create: { width: 320, height: 240, channels: 4, background: { r: 29, g: 78, b: 216, alpha: 1 } },
+      }).png().toBuffer();
+
+      // Direct sensitive path
+      await expect(
+        service.mutateDesign({ op: "add_reference", designId: dsn.designId, title: "SSH", source: path.join(home, ".ssh", "secret.png") }),
+      ).rejects.toThrow(/敏感/);
+
+      // Symlink disguised as .png pointing to a sensitive credential path
+      await mkdir(path.join(home, ".config", "gh"), { recursive: true });
+      const ghFile = path.join(home, ".config", "gh", "hosts.png");
+      await writeFile(ghFile, validPng);
+      const linkFile = path.join(home, "innocent.png");
+      await symlink(ghFile, linkFile);
+      await expect(
+        service.mutateDesign({ op: "add_reference", designId: dsn.designId, title: "Linked", source: linkFile }),
+      ).rejects.toThrow(/敏感/);
+    } finally {
+      service.boards.close();
+    }
+  });
+
+  it("blocks external symlinks in handoffDesign and readDesignShareExtras", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const home = await makeTemp("pn-symlink-sec-");
+    process.env.PASEO_HOME = home;
+    try {
+      const outsideHtml = path.join(home, "outside.html");
+      const outsideSecret = path.join(home, "outside-secret.md");
+      await writeFile(outsideHtml, '<a href="leaked-target.html">Leak</a>', "utf8");
+      await writeFile(outsideSecret, "TOP_SECRET_REPORT_BODY", "utf8");
+
+      const key = "dsn-symsec01";
+      const ws = `pn:key:${key}`;
+      const dir = designDir(ws, "sym-board", key);
+      await mkdir(path.join(dir, "reports"), { recursive: true });
+      await writeFile(path.join(designRoot(ws, key), "canvas.json"), JSON.stringify({ version: 1 }));
+      await writeFile(path.join(dir, "design.json"), JSON.stringify({
+        version: 1,
+        title: "Sym Board",
+        kind: "prototype",
+        artboards: [
+          { id: "ok", title: "OK", file: "ok.html", width: 1200 },
+          { id: "evil", title: "Evil", file: "evil.html", width: 1200 },
+        ],
+      }));
+      await writeFile(path.join(dir, "ok.html"), '<a href="next.html">Next</a>', "utf8");
+      await symlink(outsideHtml, path.join(dir, "evil.html"));
+
+      // 1. handoffDesign must read ok.html links but ignore symlinked evil.html pointing outside designDir
+      const handlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
+      const controller = new AbortController();
+      const resetGuided = registerHandlers(
+        { handle: (rpc: { name: string }, fn: (input: unknown, context: unknown) => Promise<unknown>) => handlers.set(rpc.name, fn) } as never,
+        () => 1_700_000_000_000,
+        { signal: controller.signal },
+      );
+      const handoff = await handlers.get(handoffDesignRpc.name)!(
+        handoffDesignRpc.input.parse({ workspaceId: ws, slug: "sym-board" }),
+        { paseo: {} },
+      ) as { prompt: string };
+      expect(handoff.prompt).toContain("next.html");
+      expect(handoff.prompt).not.toContain("leaked-target.html");
+      resetGuided();
+      controller.abort();
+
+      // 2. readDesignShareExtras must reject report files symlinked outside designDir or outside reports/
+      await writeFile(path.join(dir, "comments.json"), '{"comments":[{"body":"PRIVATE_COMMENT"}]}', "utf8");
+      await writeFile(path.join(dir, "reports", "valid.md"), "SAFE_REPORT_BODY", "utf8");
+      await symlink(outsideSecret, path.join(dir, "reports", "escape.md"));
+      await symlink(path.join(dir, "comments.json"), path.join(dir, "reports", "comments-link.md"));
+      await writeFile(path.join(dir, "reports.json"), JSON.stringify({
+        version: 1,
+        reports: [
+          { id: "r-valid01", title: "Valid", kind: "review", format: "markdown", file: "reports/valid.md", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+          { id: "r-escape1", title: "Escape", kind: "review", format: "markdown", file: "reports/escape.md", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+          { id: "r-cmtlink", title: "Comments", kind: "review", format: "markdown", file: "reports/comments-link.md", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+        ],
+      }));
+      const extras = await readDesignShareExtras(dir);
+      expect(extras.reports.map(r => r.id)).toEqual(["r-valid01"]);
+      expect(extras.reports[0]?.content).toBe("SAFE_REPORT_BODY");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("hardens zip-exchange against dotfiles, governance overwrites, invalid JSON, uninitialized designKey, and partial writes", async () => {
+    const home = await makeTemp("pn-zip-hardening-");
+    const env = { PASEO_HOME: home };
+    const mtime = Date.UTC(2026, 0, 2);
+    const validManifest = Buffer.from(JSON.stringify({
+      version: 1,
+      title: "Clean Design",
+      kind: "prototype",
+      artboards: [{ id: "a", title: "A", file: "a.html", width: 1200 }],
+    }));
+
+    // 1. Fresh designKey whose base directory does not exist yet succeeds without ENOENT
+    const freshKey = "dsn-fresh001";
+    const okZip = writeZip([
+      { name: "demo/design.json", data: validManifest, mtime },
+      { name: "demo/a.html", data: Buffer.from("<h1>Fresh</h1>"), mtime },
+    ]);
+    const imported = await canvasStore.importDesign(`pn:key:${freshKey}`, okZip, freshKey, env);
+    expect(imported.slug).toBe("demo");
+    expect(await readFile(path.join(designDir(`pn:key:${freshKey}`, "demo", freshKey, env), "a.html"), "utf8")).toContain("Fresh");
+
+    // 2. Rejects dotfiles at any nesting depth
+    for (const dotEntry of ["demo/.env", "demo/sub/.git/config", "shared/.hidden/a.css"]) {
+      const badZip = writeZip([
+        { name: "demo/design.json", data: validManifest, mtime },
+        { name: "demo/a.html", data: Buffer.from("<h1>ok</h1>"), mtime },
+        { name: dotEntry, data: Buffer.from("secret"), mtime },
+      ]);
+      await expect(canvasStore.importDesign(`pn:key:${freshKey}`, badZip, freshKey, env), dotEntry).rejects.toThrow(/dotfile/i);
+    }
+
+    // 3. Rejects own entries trying to overwrite internal governance metadata
+    for (const govEntry of ["demo/workflow.json", "demo/comments.json", "demo/baselines/v1.0/a.html", "demo/revisions/rev-1/a.html"]) {
+      const govZip = writeZip([
+        { name: "demo/design.json", data: validManifest, mtime },
+        { name: "demo/a.html", data: Buffer.from("<h1>ok</h1>"), mtime },
+        { name: govEntry, data: Buffer.from("{}"), mtime },
+      ]);
+      await expect(canvasStore.importDesign(`pn:key:${freshKey}`, govZip, freshKey, env), govEntry).rejects.toThrow(/governance metadata/i);
+    }
+
+    // 4. Wraps corrupted design.json JSON.parse error with clear business error
+    const brokenJsonZip = writeZip([
+      { name: "broken/design.json", data: Buffer.from("{not-json"), mtime },
+      { name: "broken/a.html", data: Buffer.from("<h1>ok</h1>"), mtime },
+    ]);
+    await expect(canvasStore.importDesign(`pn:key:${freshKey}`, brokenJsonZip, freshKey, env)).rejects.toThrow(/broken\/design\.json is not valid JSON/);
+
+    // 5. Pre-validates all entries before writing anything (no partial shared file left behind when a later entry fails)
+    const partialZip = writeZip([
+      { name: "incoming/design.json", data: validManifest, mtime },
+      { name: "incoming/a.html", data: Buffer.from("<h1>ok</h1>"), mtime },
+      { name: "assets/first.css", data: Buffer.from("body{}"), mtime },
+      { name: "demo/evil.html", data: Buffer.from("<h1>sibling</h1>"), mtime },
+    ]);
+    await expect(canvasStore.importDesign(`pn:key:${freshKey}`, partialZip, freshKey, env)).rejects.toThrow(/sibling design/);
+    await expect(stat(path.join(designRoot(`pn:key:${freshKey}`, freshKey, env), "assets", "first.css"))).rejects.toThrow();
+  });
+
+  it("refuses oversized (>16MB) image artboards in renderArtboardFromDir before reading into memory", async () => {
+    const dir = await makeTemp("pn-artboard-imgcap-");
+    await mkdir(path.join(dir, "references"), { recursive: true });
+    const hugeImg = path.join(dir, "references", "huge.webp");
+    await writeFile(hugeImg, "");
+    await truncate(hugeImg, MAX_ARTBOARD_IMAGE_BYTES + 1);
+
+    const view = await renderArtboardFromDir(dir, {
+      id: "huge-ref",
+      title: "Huge Ref",
+      kind: "image",
+      file: "references/huge.webp",
+      width: 1440,
+    });
+    expect(view.image).toBeNull();
+    expect(view.error).toMatch(/16 MB/);
+    expect(view.source).toBe("too-large");
   });
 });

@@ -118,7 +118,7 @@ describe("composer library", () => {
     const hangingPaseo = { projects: { list: vi.fn(() => new Promise(() => {})), subscribe: () => () => {} } } as unknown as PaseoApi;
     const inboxOnly = await library.search(hangingPaseo, "", true);
     expect(inboxOnly.items.map(item => item.title)).toEqual(["随手指令"]);
-    expect(inboxOnly.items[0]!.projectName).toBe("未分类");
+    expect(inboxOnly.items[0]!.projectName).toBe("未归属项目");
 
     // Once project names have been cached once, an invalidation refreshes in the background without stalling search.
     await store.write({ projectId: "p1", requestId: "proj-prompt-1", operation: { type: "create", fields: { ...fields, title: "项目指令" } } });

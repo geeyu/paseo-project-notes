@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { readFile, rename } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -46,8 +46,7 @@ export class WorkflowStore {
       const { revision, ...patch } = parsed;
       return { patch, revision };
     } catch {
-      // A hand-edited broken file is kept aside; the defaults still let the person start work.
-      await rename(this.file, `${this.file}.broken-${Date.now()}`).catch(() => undefined);
+      // Never destructively rename on a lock-free read path; fall back safely to shipped defaults.
       return { patch: {}, revision: 0 };
     }
   }

@@ -16,7 +16,7 @@ import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
 import { notePagePill } from "./space-page-helpers";
 import { AutoFlowUndoPill, GroupHeader, MARK_HUES, PagePill, RollupPill, ScopeMark, WorkTypeBadge, itemKey, touch, type NoteActions } from "./ui";
-import { useWorkbenchState } from "./workbench-state";
+import { useWorkbenchActions, useWorkbenchSelector } from "./workbench-state";
 
 export interface WorkTreeViewProps {
   theme: PluginTheme;
@@ -438,13 +438,27 @@ export function WorkTreeView({
   onToggleSelect,
 }: WorkTreeViewProps) {
   const { colors } = theme;
-  const wb = useWorkbenchState(hostId);
+  const wbActions = useWorkbenchActions(hostId);
+  const treePrefs = useWorkbenchSelector(
+    hostId,
+    state => ({
+      treeIncludeInbox: state.treeIncludeInbox,
+      treeGroupByPool: state.treeGroupByPool,
+      treeCollapsedIds: state.treeCollapsedIds,
+      treeCollapsedGroupIds: state.treeCollapsedGroupIds,
+    }),
+    (a, b) =>
+      a.treeIncludeInbox === b.treeIncludeInbox
+      && a.treeGroupByPool === b.treeGroupByPool
+      && a.treeCollapsedIds === b.treeCollapsedIds
+      && a.treeCollapsedGroupIds === b.treeCollapsedGroupIds,
+  );
   const [reparentTarget, setReparentTarget] = useState<BoardItem | null>(null);
 
-  const includeInbox = includeInboxProp ?? wb.state.treeIncludeInbox;
-  const groupByPool = wb.state.treeGroupByPool;
-  const collapsedIds = useMemo(() => new Set(wb.state.treeCollapsedIds), [wb.state.treeCollapsedIds]);
-  const collapsedGroups = useMemo(() => new Set(wb.state.treeCollapsedGroupIds), [wb.state.treeCollapsedGroupIds]);
+  const includeInbox = includeInboxProp ?? treePrefs.treeIncludeInbox;
+  const groupByPool = treePrefs.treeGroupByPool;
+  const collapsedIds = useMemo(() => new Set(treePrefs.treeCollapsedIds), [treePrefs.treeCollapsedIds]);
+  const collapsedGroups = useMemo(() => new Set(treePrefs.treeCollapsedGroupIds), [treePrefs.treeCollapsedGroupIds]);
 
   const effectiveGrouped = allowGroupByPool && groupByPool;
 
@@ -453,20 +467,20 @@ export function WorkTreeView({
       onToggleIncludeInboxProp();
       return;
     }
-    wb.patch({ treeIncludeInbox: !wb.store.getState().treeIncludeInbox });
-  }, [onToggleIncludeInboxProp, wb]);
+    wbActions.patch({ treeIncludeInbox: !wbActions.store.getState().treeIncludeInbox });
+  }, [onToggleIncludeInboxProp, wbActions]);
 
   const toggleGroupByPool = useCallback(() => {
-    wb.patch({ treeGroupByPool: !wb.store.getState().treeGroupByPool });
-  }, [wb]);
+    wbActions.patch({ treeGroupByPool: !wbActions.store.getState().treeGroupByPool });
+  }, [wbActions]);
 
   const toggleNode = useCallback((id: string) => {
-    wb.toggleCollapsedNode(id);
-  }, [wb]);
+    wbActions.toggleCollapsedNode(id);
+  }, [wbActions]);
 
   const toggleGroup = useCallback((poolId: string) => {
-    wb.toggleCollapsedGroup(poolId);
-  }, [wb]);
+    wbActions.toggleCollapsedGroup(poolId);
+  }, [wbActions]);
 
   const handleOpenReparent = useCallback((item: BoardItem) => {
     setReparentTarget(item);
@@ -568,16 +582,16 @@ export function WorkTreeView({
   }, [items, pools, poolOf, poolLabel, effectiveGrouped, allowGroupByPool, collapsedIds, collapsedGroups]);
 
   const expandAll = useCallback(() => {
-    wb.setCollapsedNodes([]);
-    wb.setCollapsedGroups([]);
-  }, [wb]);
+    wbActions.setCollapsedNodes([]);
+    wbActions.setCollapsedGroups([]);
+  }, [wbActions]);
 
   const collapseAll = useCallback(() => {
-    wb.setCollapsedNodes(allParentIds);
+    wbActions.setCollapsedNodes(allParentIds);
     if (effectiveGrouped && groupPoolIds.length > 1) {
-      wb.setCollapsedGroups(groupPoolIds);
+      wbActions.setCollapsedGroups(groupPoolIds);
     }
-  }, [wb, allParentIds, effectiveGrouped, groupPoolIds]);
+  }, [wbActions, allParentIds, effectiveGrouped, groupPoolIds]);
 
   const hasExpandable = allParentIds.length > 0 || (effectiveGrouped && groupPoolIds.length > 0);
   const anyCollapsed = collapsedIds.size > 0 || collapsedGroups.size > 0;
@@ -675,7 +689,8 @@ export function WorkTreeView({
           flexDirection: "row",
           flexWrap: "wrap",
           alignItems: "center",
-          gap: space.xs + 2,
+          columnGap: space.sm,
+          rowGap: space.xs + 2,
           paddingHorizontal: space.md,
           paddingVertical: space.xs + 2,
           borderBottomWidth: hairline,
@@ -687,39 +702,41 @@ export function WorkTreeView({
           {t("treeView.nodeCount", { count: items.length })}
         </Text>
         <Spacer />
-        <Chip
-          theme={theme}
-          testID="tree-include-inbox"
-          icon="Inbox"
-          label={t("treeView.includeInbox")}
-          selected={includeInbox}
-          tone={includeInbox ? "accent" : undefined}
-          compact={compact}
-          onPress={toggleIncludeInbox}
-        />
-        {allowGroupByPool ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
           <Chip
             theme={theme}
-            testID="tree-group-toggle"
-            icon={groupByPool ? "FolderTree" : "ListTree"}
-            label={groupByPool ? t("treeView.groupByProject") : t("treeView.flatOutline")}
-            selected={groupByPool}
+            testID="tree-include-inbox"
+            icon="Inbox"
+            label={t("treeView.includeInbox")}
+            selected={includeInbox}
+            tone={includeInbox ? "accent" : undefined}
             compact={compact}
-            onPress={toggleGroupByPool}
+            onPress={toggleIncludeInbox}
           />
-        ) : null}
-        {hasExpandable ? (
-          <Button
-            theme={theme}
-            testID="tree-expand-collapse"
-            label={anyCollapsed ? t("treeView.expandAll") : t("treeView.collapseAll")}
-            icon={anyCollapsed ? "ChevronsUpDown" : "ChevronsDownUp"}
-            size="sm"
-            compact={compact}
-            variant="ghost"
-            onPress={anyCollapsed ? expandAll : collapseAll}
-          />
-        ) : null}
+          {allowGroupByPool ? (
+            <Chip
+              theme={theme}
+              testID="tree-group-toggle"
+              icon={groupByPool ? "FolderTree" : "ListTree"}
+              label={groupByPool ? t("treeView.groupByProject") : t("treeView.flatOutline")}
+              selected={groupByPool}
+              compact={compact}
+              onPress={toggleGroupByPool}
+            />
+          ) : null}
+          {hasExpandable ? (
+            <Button
+              theme={theme}
+              testID="tree-expand-collapse"
+              label={anyCollapsed ? t("treeView.expandAll") : t("treeView.collapseAll")}
+              icon={anyCollapsed ? "ChevronsUpDown" : "ChevronsDownUp"}
+              size="sm"
+              compact={compact}
+              variant="ghost"
+              onPress={anyCollapsed ? expandAll : collapseAll}
+            />
+          ) : null}
+        </View>
       </View>
 
       {items.length === 0 ? (

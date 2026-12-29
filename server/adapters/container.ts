@@ -53,6 +53,7 @@ import { WorkflowStore } from "../workflows";
 import {
   clearPendingActionFlushCache,
   syncWorkspaceTaskStatsMetadata,
+  waitAllWorkspaceOpsIdle,
   type PaseoWorkspaceSyncHost,
 } from "../workspace-sync";
 import { getDefaultWorkspaceTitleCache, type WorkspaceTitleCache } from "../workspace-titles";
@@ -585,8 +586,17 @@ export function createPluginContainer(
     activeAgents.list(paseo, candidateIds);
 
   // Local optimistic fallback cache when host `agents.list` omits live entries; authoritative truth is recomputeWorkspaceNeedsYou.
-  const pendingPermissionRequestsByAgent = new LRUCache<string, Set<string>>({ max: MAX_PENDING_PERMISSION_AGENTS });
   const pendingPermissionAgentsByWorkspace = new Map<string, Set<string>>();
+  const pendingPermissionRequestsByAgent = new LRUCache<string, Set<string>>({
+    max: MAX_PENDING_PERMISSION_AGENTS,
+    dispose: (_reqs, agentId) => {
+      for (const [wsId, wsAgents] of pendingPermissionAgentsByWorkspace.entries()) {
+        if (wsAgents.delete(agentId) && wsAgents.size === 0) {
+          pendingPermissionAgentsByWorkspace.delete(wsId);
+        }
+      }
+    },
+  });
 
   // Bounded LRU cache populated in `agent.open.before` (where `request.labels` is always present) because
   // Paseo's `PluginHookAgent` payloads in `agent.{create,turn,permission,close,archive}` omit `labels` and carry `metadata`.
@@ -621,7 +631,15 @@ export function createPluginContainer(
     const agents = pendingPermissionAgentsByWorkspace.get(workspaceId);
     if (!agents || agents.size === 0) return 0;
     let total = 0;
-    for (const id of agents) total += Math.max(1, pendingPermissionRequestsByAgent.get(id)?.size ?? 0);
+    for (const id of [...agents]) {
+      const reqs = pendingPermissionRequestsByAgent.get(id);
+      if (!reqs || reqs.size === 0) {
+        agents.delete(id);
+        continue;
+      }
+      total += reqs.size;
+    }
+    if (agents.size === 0) pendingPermissionAgentsByWorkspace.delete(workspaceId);
     return total;
   };
 
@@ -683,32 +701,44 @@ export function createPluginContainer(
 
   const dispose = async (): Promise<void> => {
     unloading = true;
+    // 1. Stop hooks, event subscriptions, and filesystem watchers first so no new work enters the pipeline.
     for (const off of stopHooks.splice(0)) {
       try { off(); } catch { /* already released */ }
     }
-    pendingPermissionRequestsByAgent.clear();
-    pendingPermissionAgentsByWorkspace.clear();
-    agentIdentityByAgentId.clear();
-    trackedWorkspaces.clear();
-    clearPendingActionFlushCache();
     wake.stop();
-    await reconciler.stop();
-    await Promise.allSettled([...pendingBackgroundOps]);
-    stateBus.clear();
+    activeAgents.stop();
+    projects.stop();
     await closeAllWatchers();
+
+    // 2. Drain background services and tracked async jobs before flushing caches or closing SQLite.
+    await reconciler.stop();
+    await lifecycle.stop();
+    await organizer.stop();
+    await launches.stop();
+    await deferred.stop();
+    await outbox.stop();
+    await Promise.allSettled([...pendingBackgroundOps]);
+
+    // 3. Wait for all per-workspace serialized operations to finish before closing stores.
+    await waitAllWorkspaceOpsIdle();
+
+    // 4. Flush and dispose workspace title & locale caches while SQLite is still open.
     await workspaceTitles.flush().catch(() => undefined);
     workspaceTitles.dispose();
     await locales.ready.catch(() => undefined);
     locales.dispose();
-    activeAgents.stop();
-    await lifecycle.stop();
-    await deferred.stop();
-    await organizer.stop();
-    await launches.stop();
-    await outbox.stop();
+
+    // 5. Clear in-memory caches and subscriber registries.
+    pendingPermissionRequestsByAgent.clear();
+    pendingPermissionAgentsByWorkspace.clear();
+    agentIdentityByAgentId.clear();
+    trackedWorkspaces.clear();
     paseoByWorkspace.clear();
     latestPaseo = null;
-    projects.stop();
+    clearPendingActionFlushCache();
+    stateBus.clear();
+
+    // 6. Release BoardStore & unpin unified SQLite handle last.
     store.close();
     closeUnifiedDb(dataRoot);
     await stopReportHubIfIdle();

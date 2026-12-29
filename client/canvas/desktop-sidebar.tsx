@@ -27,8 +27,8 @@ export interface DesktopSidebarProps {
   openByArtboard: ReadonlyMap<string, number>;
   onToggleLeft(): void;
   onOpenOverview(): void;
-  onOpenPresent(): void;
-  onOpenAllBoards(): void;
+  onOpenPresent?(): void;
+  onOpenAllBoards?(): void;
   onSelectArtboard(artboardId: string): void;
   onOpenReport(reportId: string): void;
 }
@@ -51,7 +51,6 @@ export function DesktopSidebar({
   openByArtboard,
   onToggleLeft,
   onOpenOverview,
-  onOpenPresent,
   onOpenAllBoards,
   onSelectArtboard,
   onOpenReport,
@@ -313,30 +312,6 @@ export function DesktopSidebar({
             ),
             trailing: countBadge(openDecisionCount, "warning"),
           })}
-          {navRow("present", t("desktopPresentMode"), modeKind === "present" && !baselineVersion, onOpenPresent, {
-            leading: (
-              <Icon
-                name="Presentation"
-                size={14}
-                color={modeKind === "present" && !baselineVersion ? accentMark : muted}
-              />
-            ),
-          })}
-          {navRow(
-            "all",
-            t("desktopAllArtboards"),
-            modeKind === "board" && !baselineVersion && selectedArtboard === null,
-            onOpenAllBoards,
-            {
-              leading: (
-                <Icon
-                  name="LayoutGrid"
-                  size={14}
-                  color={modeKind === "board" && !baselineVersion && selectedArtboard === null ? accentMark : muted}
-                />
-              ),
-            },
-          )}
 
           {noSearchMatches ? (
             <View style={{ paddingHorizontal: 10, paddingVertical: 14 }}>
@@ -403,7 +378,7 @@ export function DesktopSidebar({
                   onPress={() => {
                     const first = artboards[0]?.id;
                     if (first) onSelectArtboard(first);
-                    else onOpenAllBoards();
+                    else onOpenAllBoards?.();
                   }}
                   style={({ pressed }) => ({
                     flexDirection: "row",
@@ -507,22 +482,6 @@ export function DesktopSidebar({
               active: modeKind === "overview" && !baselineVersion,
               dot: openDecisionCount > 0,
               onPress: onOpenOverview,
-            },
-            {
-              key: "rail-present",
-              label: t("desktopPresentMode"),
-              icon: "Presentation" as const,
-              active: modeKind === "present" && !baselineVersion,
-              dot: false,
-              onPress: onOpenPresent,
-            },
-            {
-              key: "rail-all",
-              label: t("desktopAllArtboards"),
-              icon: "LayoutGrid" as const,
-              active: modeKind === "board" && !baselineVersion && selectedArtboard === null,
-              dot: false,
-              onPress: onOpenAllBoards,
             },
           ].map((item) => (
             <Pressable

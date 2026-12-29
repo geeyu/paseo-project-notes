@@ -961,3 +961,209 @@ describe("DeferredSend scheduled timer ordering and CLI -- value parsing", () =>
     expect(() => parseArgs(["task", "create", "--title", "--json"])).toThrow();
   });
 });
+
+describe("Slice F1 hardening: ghost needsYou LRU sync, lock-free reads, NO_REPO_ID migration, sensitive launch refs, & timeout agent cleanup", () => {
+  it("synchronously removes evicted agentIds from pendingPermissionAgentsByWorkspace (zero ghost needsYou)", async () => {
+    const { createPluginContainer } = await import("../server/adapters/container");
+    const home = await makeTemp("pn-f1-ghost-needs-");
+    vi.stubEnv("PASEO_HOME", home);
+    const mockServer = {
+      handle: vi.fn(),
+      addHook: vi.fn(() => () => {}),
+      registerSettings: vi.fn(() => ({
+        read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+        subscribe: () => () => {},
+      })),
+    };
+    const container = createPluginContainer(mockServer as never);
+    try {
+      // Insert 300 agents (> MAX_PENDING_PERMISSION_AGENTS=256) so earliest agents are evicted by LRU.
+      for (let i = 0; i < 300; i += 1) {
+        const agentId = `ag-perm-${i}`;
+        const wsId = `wks-perm-${i}`;
+        container.pendingPermissionRequestsByAgent.set(agentId, new Set([`req-${i}`]));
+        container.pendingPermissionAgentsByWorkspace.set(wsId, new Set([agentId]));
+      }
+      // Evicted agent 0 must NOT leave a ghost needsYou = 1 on wks-perm-0!
+      expect(container.pendingPermissionRequestsByAgent.has("ag-perm-0")).toBe(false);
+      expect(container.pendingPermissionAgentsByWorkspace.has("wks-perm-0")).toBe(false);
+      expect(container.countWorkspacePendingPermissions("wks-perm-0")).toBe(0);
+      // Most recent agent 299 remains tracked accurately.
+      expect(container.countWorkspacePendingPermissions("wks-perm-299")).toBe(1);
+    } finally {
+      await container.dispose();
+    }
+  });
+
+  it("never renames corrupt deferred-send.json or workflows.json on lock-free read()", async () => {
+    const { WorkflowStore } = await import("../server/workflows");
+    const root = await makeTemp("pn-f1-lockfree-read-");
+    const deferredFile = path.join(root, "deferred-send.json");
+    const workflowsFile = path.join(root, "workflows.json");
+    await writeFile(deferredFile, "{ broken deferred");
+    await writeFile(workflowsFile, "{ broken workflows");
+
+    const ledger = new DeferredLedger(deferredFile, () => 1_700_000_000_000, () => undefined, () => "too many");
+    const wfStore = new WorkflowStore(root);
+
+    expect((await ledger.read()).messages).toEqual([]);
+    expect((await wfStore.read()).revision).toBe(0);
+    // Neither file was destructively renamed on lock-free read!
+    expect(await readFile(deferredFile, "utf8")).toBe("{ broken deferred");
+    expect(await readFile(workflowsFile, "utf8")).toBe("{ broken workflows");
+    expect((await readdir(root)).some(name => name.includes(".corrupt-") || name.includes(".broken-"))).toBe(false);
+
+    // Locked change() quarantines the corrupt deferred file safely.
+    await ledger.change(store => {
+      store.sends.push({ agentId: "ag-1", messageId: "m-1", recordedAt: 1_700_000_000_000 });
+    });
+    expect((await readdir(root)).some(name => name.startsWith("deferred-send.json.corrupt-"))).toBe(true);
+  });
+
+  it("migrateSpaceEntitiesToPool preserves NO_REPO_ID and migrates both tasks and standalone designs", async () => {
+    const { migrateSpaceEntitiesToPool } = await import("../server/auto-project");
+    const { NO_REPO_ID } = await import("../shared/launch");
+    const root = await makeTemp("pn-f1-migrate-");
+    vi.stubEnv("PASEO_HOME", root);
+    const boards = new BoardStore(path.join(root, "boards"));
+    stores.push(boards);
+    const links = new LinkStore({ file: path.join(root, "links.json") });
+
+    const created = await boards.write({
+      projectId: "__inbox__",
+      requestId: "f1-mig-create-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "无仓库任务",
+          body: "",
+          status: "doing",
+          priority: "normal",
+          pinned: false,
+          poolId: "pool:old",
+          repoId: NO_REPO_ID,
+        },
+      },
+    });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_mig", toType: "task", toId: created.itemId });
+    await links.bindDesignToSpace("dsn-solo/demo", "wks_mig");
+    await links.setDesignProject("dsn-solo/demo", "pool:old");
+
+    const targetPool = {
+      id: "pool:new",
+      name: "纯文档项目",
+      color: "blue" as const,
+      order: 0,
+      createdAt: "2026-12-29T00:00:00.000Z",
+      repoIds: [],
+    };
+    const res = await migrateSpaceEntitiesToPool(
+      { boards, links, env: { PASEO_HOME: root } },
+      "wks_mig",
+      targetPool,
+      { onlyFromPoolIds: new Set<string | null>(["pool:old", null]) },
+    );
+    expect(res).toEqual({ migratedTasks: 1, migratedDesigns: 1 });
+    const updatedTask = (await boards.getItem(created.itemId))!.item;
+    expect(updatedTask.poolId).toBe("pool:new");
+    // Explicit NO_REPO_ID MUST be preserved rather than wiped to null!
+    expect(updatedTask.repoId).toBe(NO_REPO_ID);
+    const idx = await links.snapshotIndex();
+    expect(idx.projectByDesign.get("dsn-solo/demo")).toBe("pool:new");
+  });
+
+  it("validateLaunchInput blocks sensitive fileReferences (and symlinks) from becoming uploaded_file attachments", async () => {
+    const { validateLaunchInput } = await import("../server/launch-store/ledger");
+    const { ProjectDirectory } = await import("../server/dashboard");
+    const root = await makeTemp("pn-f1-launch-sens-");
+    const boards = new BoardStore(path.join(root, "boards"));
+    stores.push(boards);
+
+    const envFile = path.join(root, ".env");
+    const safeFile = path.join(root, "spec.md");
+    const symToEnv = path.join(root, "harmless.md");
+    await writeFile(envFile, "SECRET=123");
+    await writeFile(safeFile, "# spec");
+    await symlink(envFile, symToEnv);
+
+    const created = await boards.write({
+      projectId: "prj_1",
+      requestId: "f1-sens-note-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "测试附件过滤",
+          body: `Check [env](file://${envFile}) and [sym](file://${symToEnv}) and [ok](file://${safeFile})`,
+          status: "todo",
+          priority: "normal",
+          pinned: false,
+        },
+      },
+    });
+
+    const fakePaseo = {
+      projects: {
+        list: async () => ({ projects: [{ projectId: "prj_1", projectDisplayName: "P1", projectRootPath: root, projectKind: "non_git" }] }),
+        subscribe: () => () => undefined,
+      },
+      providers: {
+        snapshot: async () => ({ entries: [{ provider: "example", status: "ready", models: [{ id: "default", label: "默认", thinkingOptions: [] }], modes: [] }] }),
+        waitForReady: async () => ({ entries: [] }),
+        subscribe: () => () => undefined,
+      },
+      config: { get: async () => ({ config: { agentProfiles: [] } }) },
+    } as unknown as PluginHandlerContext["paseo"];
+
+    const prepared = await validateLaunchInput(
+      {
+        launchId: "launch-sens-01",
+        sourceProjectId: "prj_1",
+        itemId: created.itemId,
+        projectId: "prj_1",
+        title: "t",
+        prompt: "p",
+        isolation: "local",
+        provider: "example",
+        model: "default",
+      },
+      fakePaseo,
+      boards,
+      new ProjectDirectory(),
+    );
+    const uploadedPaths = prepared.attachments
+      .filter((a): a is Extract<typeof a, { type: "uploaded_file" }> => a.type === "uploaded_file")
+      .map(a => a.path);
+    expect(uploadedPaths).toEqual([safeFile]);
+  });
+
+  it("analyzeWithDeps cancels/archives background analysis agent on timeout", async () => {
+    const { analyzeWithDeps } = await import("../server/analyze");
+    const cancel = vi.fn(async () => undefined);
+    const archive = vi.fn(async () => undefined);
+    const res = await analyzeWithDeps(
+      {
+        projectId: "__inbox__",
+        kind: "task",
+        title: "超时的分析任务",
+        body: "这是一段足够长的正文内容用于触发后台分析模型并验证超时清理",
+        pools: [],
+        knownTags: [],
+        agent: { provider: "example", model: "default" },
+      },
+      {
+        cwd: "/tmp",
+        timeoutMs: 500,
+        createAgent: async () => ({
+          waitForFinish: async () => ({ status: "timeout" }),
+          cancel,
+          archive,
+        }),
+      },
+    );
+    expect(res.source).toBe("local");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(archive).toHaveBeenCalledTimes(1);
+  });
+});

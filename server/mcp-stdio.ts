@@ -28,6 +28,11 @@ interface JsonRpcRequest {
 
 const PROTOCOL_VERSION = "2024-11-05";
 
+/** Maximum NDJSON frame size accepted on stdin or buffered from stdout (16 MiB). */
+export const MCP_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+/** Maximum wait time for a single JSON-RPC request reply before failing safe (60s). */
+export const MCP_REPLY_TIMEOUT_MS = 60_000;
+
 /** Executes one management tool by name against AdminService. Shared by MCP Stdio and tests. */
 export async function dispatchAdminTool(
   service: AdminService,
@@ -131,6 +136,7 @@ export async function handleMcpMessage(
   request: JsonRpcRequest,
   service: AdminService,
   ctx: AdminContext = {},
+  options: { replyTimeoutMs?: number } = {},
 ): Promise<Record<string, unknown> | null> {
   if (request.method === "tools/call" && (typeof request.params?.name !== "string" || !request.params.name)) {
     return {
@@ -155,10 +161,27 @@ export async function handleMcpMessage(
     };
   }
 
+  const replyTimeoutMs = options.replyTimeoutMs ?? MCP_REPLY_TIMEOUT_MS;
   let resolveReply: ((message: Record<string, unknown>) => void) | null = null;
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
   const replyPromise = expectsReply
     ? new Promise<Record<string, unknown>>((resolve) => {
-        resolveReply = resolve;
+        resolveReply = (message) => {
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+            timeoutHandle = null;
+          }
+          resolve(message);
+        };
+        timeoutHandle = setTimeout(() => {
+          timeoutHandle = null;
+          resolve({
+            jsonrpc: "2.0",
+            id: typeof rawId === "string" || typeof rawId === "number" ? rawId : null,
+            error: { code: ErrorCode.InternalError, message: `Request timed out after ${replyTimeoutMs}ms` },
+          });
+        }, replyTimeoutMs);
+        (timeoutHandle as unknown as { unref?: () => void }).unref?.();
       })
     : null;
 
@@ -188,6 +211,10 @@ export async function handleMcpMessage(
     }
     return await replyPromise;
   } finally {
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+      timeoutHandle = null;
+    }
     await server.close();
   }
 }
@@ -197,6 +224,10 @@ export interface RunMcpStdioOptions {
   output?: (line: string) => void;
   stdout?: Writable;
   ctx?: AdminContext;
+  /** Maximum buffered NDJSON frame size in bytes (defaults to 16 MiB). */
+  maxFrameBytes?: number;
+  /** Safety timeout in milliseconds per JSON-RPC request reply (defaults to 60s). */
+  replyTimeoutMs?: number;
 }
 
 /** Runs an official `@modelcontextprotocol/sdk` Stdio MCP server over NDJSON stdin/stdout. */
@@ -205,11 +236,18 @@ export async function runMcpStdio(
   options: RunMcpStdioOptions = {},
 ): Promise<void> {
   const input = (options.input ?? process.stdin) as Readable;
+  const maxFrameBytes = options.maxFrameBytes ?? MCP_MAX_FRAME_BYTES;
+  const replyTimeoutMs = options.replyTimeoutMs ?? MCP_REPLY_TIMEOUT_MS;
   const server = createMcpServer(service, options.ctx);
 
   const protocolIn = new PassThrough();
   const pendingReplies = new Map<string, () => void>();
+  const timedOutKeys = new Set<string>();
+  let activePendingKey: string | null = null;
+  let activePendingId: string | number | null = null;
   let outRemainder = "";
+  let outRemainderBytes = 0;
+  let outDroppingOverflow = false;
 
   const emitLine = (line: string) => {
     if (options.output) {
@@ -220,30 +258,95 @@ export async function runMcpStdio(
     }
   };
 
+  const failActivePending = (message: string, code: ErrorCode = ErrorCode.InvalidRequest) => {
+    if (activePendingKey !== null) {
+      const key = activePendingKey;
+      const id = activePendingId;
+      activePendingKey = null;
+      activePendingId = null;
+      const done = pendingReplies.get(key);
+      if (done) {
+        pendingReplies.delete(key);
+        emitLine(JSON.stringify({
+          jsonrpc: "2.0",
+          id: id ?? null,
+          error: { code, message },
+        }));
+        done();
+      }
+      return;
+    }
+    emitLine(JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code, message },
+    }));
+  };
+
+  const handleProtocolOutLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, "");
+    if (line.length === 0) return;
+    let parsedId: string | number | null | undefined;
+    try {
+      const parsed = JSON.parse(line) as { id?: string | number | null };
+      if (parsed && parsed.id !== undefined) parsedId = parsed.id;
+    } catch {
+      // Non-JSON line should not occur from StdioServerTransport; emit as-is.
+    }
+    if (parsedId !== undefined && parsedId !== null) {
+      const key = String(parsedId);
+      if (timedOutKeys.delete(key)) {
+        // Suppress stale reply for a request that already timed out.
+        return;
+      }
+      emitLine(line);
+      const done = pendingReplies.get(key);
+      if (done) {
+        pendingReplies.delete(key);
+        done();
+      }
+      return;
+    }
+    emitLine(line);
+  };
+
   const protocolOut = new Writable({
     write(chunk, _encoding, callback) {
-      outRemainder += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      let nl = outRemainder.indexOf("\n");
-      while (nl !== -1) {
-        const line = outRemainder.slice(0, nl).replace(/\r$/, "");
-        outRemainder = outRemainder.slice(nl + 1);
-        if (line.length > 0) {
-          emitLine(line);
-          try {
-            const parsed = JSON.parse(line) as { id?: string | number | null };
-            if (parsed && parsed.id !== undefined) {
-              const key = String(parsed.id);
-              const done = pendingReplies.get(key);
-              if (done) {
-                pendingReplies.delete(key);
-                done();
-              }
-            }
-          } catch {
-            // Non-JSON line should not occur from StdioServerTransport; ignore.
-          }
+      let text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      while (text.length > 0) {
+        const nl = text.indexOf("\n");
+        if (outDroppingOverflow) {
+          if (nl === -1) break;
+          outDroppingOverflow = false;
+          text = text.slice(nl + 1);
+          continue;
         }
-        nl = outRemainder.indexOf("\n");
+        if (nl === -1) {
+          const chunkBytes = Buffer.byteLength(text, "utf8");
+          if (outRemainderBytes + chunkBytes > maxFrameBytes) {
+            outRemainder = "";
+            outRemainderBytes = 0;
+            outDroppingOverflow = true;
+            failActivePending(`Response frame exceeds ${maxFrameBytes} byte limit`, ErrorCode.InvalidRequest);
+            break;
+          }
+          outRemainder += text;
+          outRemainderBytes += chunkBytes;
+          break;
+        }
+        const segment = text.slice(0, nl);
+        text = text.slice(nl + 1);
+        const segBytes = Buffer.byteLength(segment, "utf8");
+        if (outRemainderBytes + segBytes > maxFrameBytes) {
+          outRemainder = "";
+          outRemainderBytes = 0;
+          failActivePending(`Response frame exceeds ${maxFrameBytes} byte limit`, ErrorCode.InvalidRequest);
+          continue;
+        }
+        const line = outRemainder + segment;
+        outRemainder = "";
+        outRemainderBytes = 0;
+        handleProtocolOutLine(line);
       }
       callback();
     },
@@ -251,21 +354,9 @@ export async function runMcpStdio(
 
   const transport = new StdioServerTransport(protocolIn, protocolOut);
   await server.connect(transport);
-  let activePendingKey: string | null = null;
   const releaseOnTransportError = (error: Error) => {
     if (activePendingKey !== null) {
-      const key = activePendingKey;
-      activePendingKey = null;
-      const done = pendingReplies.get(key);
-      if (done) {
-        pendingReplies.delete(key);
-        emitLine(JSON.stringify({
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: ErrorCode.InvalidRequest, message: error.message || "Invalid Request" },
-        }));
-        done();
-      }
+      failActivePending(error.message || "Invalid Request", ErrorCode.InvalidRequest);
       return;
     }
     if (pendingReplies.size > 0) {
@@ -318,15 +409,49 @@ export async function runMcpStdio(
     }
 
     const normalized = normalizeIncomingMessage(req);
-    if (req.id !== undefined) {
+    if (req.id !== undefined && req.id !== null) {
       const key = String(req.id);
+      const reqId = req.id;
+      timedOutKeys.delete(key);
+      let timer: ReturnType<typeof setTimeout> | null = null;
       const waitReply = new Promise<void>((resolve) => {
-        pendingReplies.set(key, resolve);
+        const finish = () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          resolve();
+        };
+        pendingReplies.set(key, finish);
+        timer = setTimeout(() => {
+          timer = null;
+          if (pendingReplies.delete(key)) {
+            if (activePendingKey === key) {
+              activePendingKey = null;
+              activePendingId = null;
+            }
+            if (timedOutKeys.size >= 1024) timedOutKeys.clear();
+            timedOutKeys.add(key);
+            emitLine(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: reqId,
+                error: { code: ErrorCode.InternalError, message: `Request timed out after ${replyTimeoutMs}ms` },
+              }),
+            );
+            resolve();
+          }
+        }, replyTimeoutMs);
+        (timer as unknown as { unref?: () => void }).unref?.();
       });
       activePendingKey = key;
+      activePendingId = reqId;
       protocolIn.write(`${JSON.stringify(normalized)}\n`);
       await waitReply;
-      if (activePendingKey === key) activePendingKey = null;
+      if (activePendingKey === key) {
+        activePendingKey = null;
+        activePendingId = null;
+      }
     } else {
       protocolIn.write(`${JSON.stringify(normalized)}\n`);
       await Promise.resolve();
@@ -334,25 +459,72 @@ export async function runMcpStdio(
   };
 
   let inRemainder = "";
+  let inRemainderBytes = 0;
+  let inDroppingOverflow = false;
   let chain = Promise.resolve();
+
+  const enqueueFrameTooLarge = () => {
+    chain = chain.then(() => {
+      emitLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: ErrorCode.InvalidRequest, message: `Request frame exceeds ${maxFrameBytes} byte limit` },
+        }),
+      );
+    });
+  };
 
   try {
     await new Promise<void>((resolve, reject) => {
       const onData = (chunk: Buffer | string) => {
-        inRemainder += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-        let nl = inRemainder.indexOf("\n");
-        while (nl !== -1) {
-          const line = inRemainder.slice(0, nl);
-          inRemainder = inRemainder.slice(nl + 1);
+        let text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+        while (text.length > 0) {
+          const nl = text.indexOf("\n");
+          if (inDroppingOverflow) {
+            if (nl === -1) return;
+            inDroppingOverflow = false;
+            text = text.slice(nl + 1);
+            continue;
+          }
+          if (nl === -1) {
+            const chunkBytes = Buffer.byteLength(text, "utf8");
+            if (inRemainderBytes + chunkBytes > maxFrameBytes) {
+              inRemainder = "";
+              inRemainderBytes = 0;
+              inDroppingOverflow = true;
+              enqueueFrameTooLarge();
+              return;
+            }
+            inRemainder += text;
+            inRemainderBytes += chunkBytes;
+            return;
+          }
+          const segment = text.slice(0, nl);
+          text = text.slice(nl + 1);
+          const segBytes = Buffer.byteLength(segment, "utf8");
+          if (inRemainderBytes + segBytes > maxFrameBytes) {
+            inRemainder = "";
+            inRemainderBytes = 0;
+            enqueueFrameTooLarge();
+            continue;
+          }
+          const line = inRemainder + segment;
+          inRemainder = "";
+          inRemainderBytes = 0;
           chain = chain.then(() => processLine(line));
-          nl = inRemainder.indexOf("\n");
         }
       };
       const onEnd = () => {
-        if (inRemainder.length > 0) {
+        if (!inDroppingOverflow && inRemainder.length > 0) {
           const tail = inRemainder;
           inRemainder = "";
+          inRemainderBytes = 0;
           chain = chain.then(() => processLine(tail));
+        } else {
+          inRemainder = "";
+          inRemainderBytes = 0;
+          inDroppingOverflow = false;
         }
         chain.then(resolve, reject);
       };
@@ -364,6 +536,12 @@ export async function runMcpStdio(
       input.once("error", onError);
     });
   } finally {
+    for (const [key, done] of [...pendingReplies.entries()]) {
+      pendingReplies.delete(key);
+      done();
+    }
+    activePendingKey = null;
+    activePendingId = null;
     protocolIn.end();
     await server.close();
   }

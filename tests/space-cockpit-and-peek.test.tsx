@@ -559,8 +559,9 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect(tree.root.findByProps({ testID: `cockpit-task-node-${ID_DEEP}` }).props.style.paddingLeft).toBe(42);
 
     const shown = collectText(tree.root);
-    // Depth badge L4, Rollup progress pill (ID_ROOT has 3 descendants: 1 done -> 1/3 · 33%; ID_CHILD has 2 descendants: 1 done -> 1/2 · 50%).
-    expect(shown).toContain("L4");
+    // Deep L4 node renders with indentation guides instead of engineering L4 badges; Rollup progress pills still render accurately.
+    expect(shown).toContain("四级任务：补充零冗余回归门禁");
+    expect(shown).not.toContain("L4");
     expect(shown).toContain("1/3 · 33%");
     expect(shown).toContain("1/2 · 50%");
     // Highlighted autoSummary on task nodes.

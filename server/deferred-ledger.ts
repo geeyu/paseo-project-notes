@@ -314,6 +314,10 @@ export class DeferredLedger {
   ) {}
 
   async read(): Promise<DeferredStore> {
+    return this.readInternal(false);
+  }
+
+  private async readInternal(quarantineCorrupt: boolean, owned?: () => Promise<void>): Promise<DeferredStore> {
     await (this.pruning ??= this.prune());
     let text: string;
     try {
@@ -328,10 +332,15 @@ export class DeferredLedger {
       this.hasMessages = store.messages.length > 0;
       return store;
     } catch (error) {
-      // Keep the unreadable file for a look and start over rather than block every send.
-      const aside = `${this.file}.corrupt-${this.now()}`;
-      await rename(this.file, aside).catch(() => undefined);
-      this.log(`unreadable queue moved to ${aside}`, error instanceof Error ? error.name : "unreadable");
+      // Never perform a destructive rename on the lock-free read path; quarantine only while holding the write lock.
+      if (quarantineCorrupt) {
+        await owned?.();
+        const aside = `${this.file}.corrupt-${this.now()}`;
+        await rename(this.file, aside).catch(() => undefined);
+        this.log(`unreadable queue moved to ${aside}`, error instanceof Error ? error.name : "unreadable");
+      } else {
+        this.log("unreadable queue encountered on read; deferring recovery to locked write path", error instanceof Error ? error.name : "unreadable");
+      }
       this.hasMessages = false;
       return empty();
     }
@@ -341,7 +350,7 @@ export class DeferredLedger {
     const run = this.chain.then(async () => {
       await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
       return withFileLock(`${this.file}.lock`, async (owned) => {
-        const store = await this.read();
+        const store = await this.readInternal(true, owned);
         const result = update(store);
         const cutoff = this.now() - RECEIPT_MS;
         store.receipts = store.receipts.filter((entry) => entry.at >= cutoff).slice(-MAX_RECEIPTS);

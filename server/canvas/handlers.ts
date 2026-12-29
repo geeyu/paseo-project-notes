@@ -1,5 +1,6 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -81,6 +82,13 @@ export interface CanvasHandlerOptions {
   deferredSend?: Pick<DeferredSend, "enqueue">;
   /** Reads the active workflow config so design handoff carries configured implement-stage skill pointers. */
   readWorkflowConfig?: () => Promise<WorkflowConfig>;
+  /** Optional abort signal to reset handler-scoped caches on plugin shutdown/cleanup. */
+  signal?: AbortSignal;
+}
+
+function isInside(parent: string, target: string): boolean {
+  const relative = path.relative(parent, target);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 async function hydrateAgentById(paseo: unknown, agentId: string): Promise<TaskAgentEntry["agent"] | null> {
@@ -379,9 +387,16 @@ function linksOf(html: string): string[] {
   return found;
 }
 
-export function registerHandlers(server: PluginServerContext, now: () => number = Date.now, options: CanvasHandlerOptions = {}): void {
-  /** Workspaces whose guide has been brought up to date during this plugin run. */
-  const guided = new Set<string>();
+export function registerHandlers(server: PluginServerContext, now: () => number = Date.now, options: CanvasHandlerOptions = {}): () => void {
+  /** Bounded cache of workspaces whose guide has been brought up to date during this plugin run. */
+  const guided = new LRUCache<string, true>({ max: 256 });
+  const resetGuided = () => {
+    guided.clear();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) resetGuided();
+    else options.signal.addEventListener("abort", resetGuided, { once: true });
+  }
   const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords()).catch(() => []);
   const deferredSend: Pick<DeferredSend, "enqueue"> = options.deferredSend ?? new DeferredSend({
     file: path.join(pluginDataRoot(), "deferred-send.json"),
@@ -403,7 +418,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     // Agents read the guide; keep it current when the plugin is updated, once per workspace that has one.
     if (!guided.has(root) && (await store.isInitialized(root))) {
-      guided.add(root);
+      guided.set(root, true);
       await store.refreshGuide(root).catch(() => {});
     }
     if (baselineVersion) {
@@ -584,6 +599,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDelete"));
     const affectedTargets = await collectDesignWorkspaces(root, workspaceId, slug);
     const result = await trashLibraryDesign(key, slug, now());
+    guided.delete(root);
     const ref = designRef(key, slug);
     if (typeof options.links?.unlinkAllForEntity === "function") {
       await options.links.unlinkAllForEntity("design", ref).catch(() => undefined);
@@ -654,11 +670,23 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       .then((file) => file.comments)
       .catch(() => []);
     const directory = designDir(root, slug);
+    const realDesignDir = await realpath(directory).catch(() => null);
     const links = await Promise.all(
-      (read.manifest?.artboards ?? []).filter((artboard) => artboardKind(artboard) === "html").map(async (artboard) => ({
-        file: artboard.file,
-        targets: linksOf(await readFile(path.join(directory, artboard.file), "utf8").catch(() => "")),
-      })),
+      (read.manifest?.artboards ?? []).filter((artboard) => artboardKind(artboard) === "html").map(async (artboard) => {
+        if (!realDesignDir || path.isAbsolute(artboard.file)) {
+          return { file: artboard.file, targets: [] };
+        }
+        const candidate = path.resolve(realDesignDir, artboard.file);
+        if (!isInside(realDesignDir, candidate)) {
+          return { file: artboard.file, targets: [] };
+        }
+        const realFile = await realpath(candidate).catch(() => null);
+        if (!realFile || !isInside(realDesignDir, realFile)) {
+          return { file: artboard.file, targets: [] };
+        }
+        const html = await readFile(realFile, "utf8").catch(() => "");
+        return { file: artboard.file, targets: linksOf(html) };
+      }),
     );
     const workflowConfig = options.readWorkflowConfig
       ? await options.readWorkflowConfig().catch(() => DEFAULT_WORKFLOW_CONFIG)
@@ -826,4 +854,6 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     return store.readReportContent(root, slug, reportId);
   });
+
+  return resetGuided;
 }

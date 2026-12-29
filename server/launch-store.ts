@@ -9,6 +9,7 @@ import type { LaunchJournalStage } from "./statechart";
 import type { BoardStore } from "./store";
 import { LaunchDiskSync } from "./launch-store/disk-sync";
 import {
+  buildItemLedgerProjection,
   buildUnifiedLedgerProjection,
   inspectWorkspaceOwnershipProjection,
   loadNotesForWorkspaceProjection,
@@ -187,27 +188,27 @@ export class LaunchStore {
     return this.diskSync.clearQueuedInput(id, this.queuedFile(id));
   }
 
-  syncDiskToSqlite(): Promise<void> {
-    return this.diskSync.syncDiskToSqlite();
+  syncDiskToSqlite(options?: { mode?: "indexed" | "scan"; force?: boolean }): Promise<void> {
+    return this.diskSync.syncDiskToSqlite(options);
   }
 
   async scanRecords(): Promise<LaunchRecord[]> {
-    await this.syncDiskToSqlite();
+    await this.syncDiskToSqlite({ mode: "scan" });
     return this.repo.queryRecordsSql("SELECT * FROM launch_records ORDER BY updated_at DESC, launch_id ASC");
   }
 
   async listByItemId(itemId: string): Promise<LaunchRecord[]> {
-    await this.syncDiskToSqlite();
+    await this.syncDiskToSqlite({ mode: "indexed" });
     return this.repo.queryRecordsSql("SELECT * FROM launch_records WHERE item_id = ? ORDER BY updated_at DESC, launch_id ASC", itemId);
   }
 
   async listByWorkspaceId(workspaceId: string): Promise<LaunchRecord[]> {
-    await this.syncDiskToSqlite();
+    await this.syncDiskToSqlite({ mode: "indexed" });
     return this.repo.queryRecordsSql("SELECT * FROM launch_records WHERE workspace_id = ? ORDER BY updated_at DESC, launch_id ASC", workspaceId);
   }
 
   async listByStatus(status: LaunchRecord["stage"]): Promise<LaunchRecord[]> {
-    await this.syncDiskToSqlite();
+    await this.syncDiskToSqlite({ mode: "indexed" });
     return this.repo.queryRecordsSql("SELECT * FROM launch_records WHERE status = ? ORDER BY updated_at ASC, launch_id ASC", status);
   }
 
@@ -219,6 +220,14 @@ export class LaunchStore {
 
   buildUnifiedLedger(links: LinkStore, resolveStage: (record: LaunchRecord) => LaunchJournalStage): Promise<{ revision: string; records: LaunchRecord[] }> {
     return buildUnifiedLedgerProjection(() => this.scanRecords(), links, resolveStage);
+  }
+
+  buildItemLedger(
+    itemId: string,
+    links: LinkStore,
+    resolveStage: (record: LaunchRecord) => LaunchJournalStage,
+  ): Promise<{ revision: string; records: LaunchRecord[] }> {
+    return buildItemLedgerProjection(itemId, id => this.listByItemId(id), links, resolveStage);
   }
 
   inspectWorkspaceOwnership(workspaceId: string, links: LinkStore, spaces: SpacesService, resolveStage: (record: LaunchRecord) => LaunchJournalStage): Promise<WorkspaceOwnershipInfo> {

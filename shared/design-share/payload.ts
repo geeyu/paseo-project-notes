@@ -281,7 +281,7 @@ export const LABELS_ZH = {
   verdictPass: "通过", // i18n-ignore
   verdictNotes: "通过但有备注", // i18n-ignore
   verdictBlocked: "阻塞", // i18n-ignore
-  baselinePrefix: "基线 ", // i18n-ignore
+  baselinePrefix: "正式版 ", // i18n-ignore
   pairsTitle: "画板对照", // i18n-ignore
   checklistTitle: "检查清单", // i18n-ignore
   deliveryRecord: "交付记录", // i18n-ignore
@@ -296,7 +296,7 @@ export const LABELS_ZH = {
   evidenceReport: "关联报告", // i18n-ignore
   actorUser: "人工确认", // i18n-ignore
   actorReconciler: "自动校验", // i18n-ignore
-  actorAgent: "代理记录", // i18n-ignore
+  actorAgent: "执行记录", // i18n-ignore
   lightboxOpen: "放大精读 (Z)", // i18n-ignore
   lightboxClose: "关闭灯箱 (Esc)", // i18n-ignore
   lightboxZoomIn: "放大 (+)", // i18n-ignore
@@ -552,10 +552,16 @@ export function isNearDuplicateSubtitle(stageTitle: string, boardTitle: string):
   return prefix >= 4 && a.slice(0, prefix) === b.slice(0, prefix);
 }
 
-export function formatShareDate(value: string | undefined | null): string {
+export function formatShareDate(value: string | undefined | null, lang: ShareHtmlLang = "zh-CN"): string {
   if (!value) return "";
   const ts = Date.parse(value);
-  return Number.isFinite(ts) ? `${new Date(ts).toISOString().replace("T", " ").slice(0, 16)} UTC` : value;
+  if (!Number.isFinite(ts)) return value;
+  if (lang === "en") {
+    return `${new Date(ts).toISOString().replace("T", " ").slice(0, 16)} UTC`;
+  }
+  const local = new Date(ts + 8 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())} (+08:00)`;
 }
 
 export function actorLabelKey(actor: string | undefined): "actorUser" | "actorReconciler" | "actorAgent" | null {

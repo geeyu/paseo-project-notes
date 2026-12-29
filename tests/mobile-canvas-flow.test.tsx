@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import type { PluginRpcContract } from "@getpaseo/plugin";
@@ -237,6 +237,8 @@ const labels = (renderer: ReactTestRenderer): string[] =>
   renderer.root.findAll((node) => typeof node.props.accessibilityLabel === "string" && isPressable(node)).map((node) => node.props.accessibilityLabel as string);
 const treeText = (renderer: ReactTestRenderer): string => JSON.stringify(renderer.toJSON());
 
+const trackedRenderers = new Set<ReactTestRenderer>();
+
 async function mountPanel(overrides: Record<string, unknown> = {}) {
   const openAgent = vi.fn();
   const onStartImplementation = vi.fn(async () => "agent" as const);
@@ -258,6 +260,7 @@ async function mountPanel(overrides: Record<string, unknown> = {}) {
       { unstable_isConcurrent: true } as never,
     );
   });
+  trackedRenderers.add(renderer);
   await flush();
   return { renderer, openAgent, onStartImplementation };
 }
@@ -278,6 +281,13 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
+afterEach(async () => {
+  for (const renderer of [...trackedRenderers]) {
+    trackedRenderers.delete(renderer);
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
 describe("mobile canvas flow", () => {
   it("lands on overview for in-review designs and on the first artboard for plain drafts", async () => {
     current = makeDesign({ workflow: { state: "in_review", workingVersion: "v1.0", decisions: [] } });
@@ -289,7 +299,13 @@ describe("mobile canvas flow", () => {
     expect(overviewText).toContain("01 概念与边界");
     expect(overviewText).toContain("前期调研");
     expect(overviewText).toContain("statusInReview");
-    expect(labels(first.renderer)).toEqual(expect.arrayContaining(["actionConfirmDesign", "catalog", "annotate"]));
+    expect(labels(first.renderer)).toEqual(expect.arrayContaining(["actionConfirmDesign", "catalog", "mobileStartReading"]));
+    expect(labels(first.renderer)).not.toContain("annotate");
+    // Tapping "开始看图" opens the first artboard in normal reading mode (annotate = false).
+    await pressLabel(first.renderer, "mobileStartReading");
+    expect(treeText(first.renderer)).toContain("概念图");
+    expect(labels(first.renderer)).toContain("annotate");
+    expect(treeText(first.renderer)).not.toContain("annotateDone");
     await act(async () => first.renderer.unmount());
 
     current = makeDesign({ workflow: { state: "drafting" } });
@@ -352,12 +368,18 @@ describe("mobile canvas flow", () => {
     expect(treeText(renderer)).not.toContain("03 完整流程 · 1/1");
 
     await pressLabel(renderer, "more");
-    const desktop = renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewDesktop")[0]!;
+    const desktop = renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewDesktop ✓")[0]!;
     const phone = renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewPhone")[0]!;
-    expect(desktop.props.disabled).toBe(true);
-    expect(phone.props.disabled).toBe(false);
+    expect(desktop).toBeTruthy();
+    expect(phone).toBeTruthy();
+    expect(Boolean(desktop.props.disabled)).toBe(false);
+    expect(Boolean(phone.props.disabled)).toBe(false);
     await act(async () => { await phone.props.onPress(); });
     await flush();
+
+    await pressLabel(renderer, "more");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone ✓", "menuViewDesktop"]));
+    await pressLabel(renderer, "close");
 
     await pressLabel(renderer, "catalog");
     await press(renderer, (label) => label === "前期调研");

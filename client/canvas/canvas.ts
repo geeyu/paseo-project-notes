@@ -9,7 +9,7 @@ import {
   type Board,
   type CanvasApi,
   type CanvasHandle,
-  type CanvasOptions,
+  type CanvasOptions as BaseCanvasOptions,
   type DesignList,
   type Translate,
 } from "./canvas-dom";
@@ -25,14 +25,25 @@ import { createCanvasMinimap, type CanvasMinimapController } from "./canvas-mini
 import { createCanvasPopover } from "./canvas-popover";
 import { createCanvasStory } from "./canvas-story";
 import { createCanvasViewport } from "./canvas-viewport";
+import { injectHead } from "./csp";
 import { icon } from "./icons";
 import { DEFAULT_PAGE_HEIGHT, MAX_PAGE_HEIGHT } from "./layout";
 import { createPresentationInk } from "./presentation-ink";
-import { buildSrcdoc } from "./runtime";
+import type { BuildSrcdoc } from "./runtime";
 import { applyTheme, CANVAS_CSS } from "./styles";
 import { describeError } from "./types";
 
-export type { AgentStatus, CanvasApi, CanvasHandle, CanvasOptions, DesignList, Translate };
+export interface CanvasOptions extends BaseCanvasOptions {
+  /**
+   * Builds the sandboxed iframe `srcdoc` document (CSP + runtime script + page HTML).
+   * Injected by the desktop host chunk so the lazy canvas chunk avoids duplicating the desktop iframe runtime.
+   */
+  buildSrcdoc?: BuildSrcdoc;
+}
+
+export type MountCanvasOptions = CanvasOptions;
+
+export type { AgentStatus, CanvasApi, CanvasHandle, DesignList, Translate };
 
 function isDarkColor(color: string | undefined): boolean {
   if (!color) return false;
@@ -45,8 +56,9 @@ function isDarkColor(color: string | undefined): boolean {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
 }
 
-export function mountCanvas(options: CanvasOptions): CanvasHandle {
+export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   const { host, t, api } = options;
+  const buildFrameSrcdoc: BuildSrcdoc = options.buildSrcdoc ?? ((html) => injectHead(html, ""));
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   if (!win) throw new Error("The canvas needs a window");
@@ -328,7 +340,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       board.wrap.append(frame);
     }
     board.ready = false;
-    board.frame.srcdoc = buildSrcdoc(artboard.html);
+    board.frame.srcdoc = buildFrameSrcdoc(artboard.html);
   }
 
   function createBoard(artboard: ArtboardView): Board {

@@ -21,13 +21,6 @@ export function pickZip(): Promise<File | null> {
   });
 }
 
-export async function fileToBase64(file: Blob): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-}
-
 /** Triggers a browser download for a base64-encoded zip payload. */
 export function downloadZipBase64(fileName: string, base64: string): boolean {
   if (!canPickFiles || typeof atob !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return false;

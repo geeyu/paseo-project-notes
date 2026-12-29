@@ -203,7 +203,7 @@ describe("one-click quality gate RPC & demo.html export bundle", () => {
     expect(gate.byCategory).toEqual({ html: 0, css: 0, color: 0, svg: 0, a11y: 0 });
     expect(gate.reportId).toBe("r-quality-gate");
     const savedReport = await store.readReportContent(root, slug, "r-quality-gate");
-    expect(savedReport.html).toContain("质量门禁报告");
+    expect(savedReport.html).toContain("设计体检报告");
 
     const exportRoot = await tempDir("notes-export-");
     const built = await buildExport(

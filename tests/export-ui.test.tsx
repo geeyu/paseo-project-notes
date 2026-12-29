@@ -136,9 +136,9 @@ describe("displayShareUrl", () => {
     host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
     const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
     let tree = textOf(renderer);
-    expect(tree).toContain("访问地址设置");
+    expect(tree).toContain("局域网访问设置");
     expect(tree).not.toContain("局域网 (192.168.1.2)");
-    await press(renderer, "访问地址设置");
+    await press(renderer, "局域网访问设置");
     await flush();
     tree = textOf(renderer);
     expect(tree).toContain("访问地址");
@@ -269,13 +269,13 @@ describe("share manager", () => {
     host.handlers.set("project-notes.report.share-config", async input => { config = input as Record<string, unknown>; return config; });
     const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
     const tree = () => textOf(renderer);
-    expect(tree().indexOf("首页改版")).toBeLessThan(tree().indexOf("访问地址设置"));
+    expect(tree().indexOf("首页改版")).toBeLessThan(tree().indexOf("局域网访问设置"));
     expect(tree()).toContain("分享页为只读视图，不含密钥与 Agent 配置");
     expect(tree()).not.toContain("当前监听：192.168.1.2");
-    await press(renderer, "访问地址设置");
+    await press(renderer, "局域网访问设置");
     await flush();
     expect(tree()).toContain("当前监听：192.168.1.2");
-    const toggle = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "允许跨网卡监听 (0.0.0.0)")[0]!;
+    const toggle = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "允许局域网内其他设备访问")[0]!;
     expect(toggle().props.accessibilityState).toMatchObject({ checked: false });
     await act(async () => { await toggle().props.onPress(); });
     await flush();

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { View } from "react-native";
 import { readDashboardRpc, readTaskContextRpc } from "../shared/board";
 import { designStatusRpc, workspaceNoteRpc, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
-import { watchWorkspaceStateSub } from "../shared/reconcile";
+import { watchWorkspaceStateSub } from "../shared/workspace-state-sub";
 import type { AgentDirectory } from "./agent-directory";
 import type { CallRpc } from "./canvas/types";
 import { BindPicker } from "./chat-footer/bind-modal";
@@ -39,7 +39,19 @@ export function ChatNoteFooter({
   directory,
 }: ChatFooterProps & { client: PluginClientContext; directory: AgentDirectory; services?: FooterServices }) {
   useI18n();
-  useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
+  const subscribeDirectory = useCallback(
+    (listener: () => void) => directory.subscribe(changed => {
+      if (changed === null || changed.has(agentId)) listener();
+    }),
+    [directory, agentId],
+  );
+  const getAgentSnapshot = useCallback(() => {
+    if (!directory.ready()) return "";
+    const current = directory.get(agentId);
+    if (!current) return "none";
+    return `${current.workspaceId ?? ""}\u0000${current.itemId ?? ""}\u0000${current.status ?? ""}`;
+  }, [directory, agentId]);
+  useSyncExternalStore(subscribeDirectory, getAgentSnapshot, getAgentSnapshot);
   const agent = directory.ready() ? directory.get(agentId) : undefined;
   const workspaceId = agent?.workspaceId ?? null;
   const itemId = agent?.itemId ?? null;
@@ -101,19 +113,41 @@ export function ChatNoteFooter({
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
 
-  // Live subscription: push-driven refresh on any task/link/design state change in this workspace.
+  // Live subscription: push-driven refresh with 250ms burst coalescing on any state change in this workspace.
   useEffect(() => {
     if (!workspaceId || typeof client.subscribe !== "function") return;
     let active = true;
-    const handle: unknown = client.subscribe(watchWorkspaceStateSub, { workspaceId }, () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let trailing = false;
+    const bump = () => {
       if (active) setStateRevision(value => value + 1);
-    });
+    };
+    const onWorkspaceState = () => {
+      if (!active) return;
+      if (timer === null) {
+        bump();
+        timer = setTimeout(() => {
+          timer = null;
+          if (trailing) {
+            trailing = false;
+            bump();
+          }
+        }, 250);
+      } else {
+        trailing = true;
+      }
+    };
+    const handle: unknown = client.subscribe(watchWorkspaceStateSub, { workspaceId }, onWorkspaceState);
     const maybeReady = handle && typeof handle === "object" ? (handle as { ready?: unknown }).ready : undefined;
     if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
       (maybeReady as Promise<unknown>).catch(() => undefined);
     }
     return () => {
       active = false;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       try {
         if (typeof handle === "function") (handle as () => void)();
         else if (handle && typeof handle === "object" && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function") {

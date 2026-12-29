@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
+import pLimit from "p-limit";
 import type { AdminErrorCode } from "../../../shared/admin-contract";
 import {
   effectiveDesignArchetype,
@@ -11,6 +12,7 @@ import { resolvePoolDisplayName } from "../../../shared/display-labels";
 import { designRef, parseDesignRef } from "../../../shared/links";
 import type { PromptItem } from "../../../shared/prompts-schema";
 import type { BoardItem, BoardProject } from "../../../shared/schema";
+import type { Taxonomy } from "../../../shared/taxonomy-schema";
 import type { WorkTreeRollup } from "../../../shared/tree";
 import { keyFromDirectory, resolveInside } from "../../canvas/paths";
 import {
@@ -245,36 +247,50 @@ export function assertWritableActor(ctx: AdminContext, domain = "project state")
   }
 }
 
-export async function listEnrichedDesigns(runtime: AdminRuntime): Promise<EnrichedDesignRecord[]> {
+export interface ListEnrichedDesignsPrefetched {
+  items?: readonly BoardItem[];
+  taxonomy?: Taxonomy;
+  linkIndex?: LinkSnapshotIndex;
+}
+
+export async function listEnrichedDesigns(
+  runtime: AdminRuntime,
+  prefetched?: ListEnrichedDesignsPrefetched,
+): Promise<EnrichedDesignRecord[]> {
   const root = designsRoot(runtime);
-  const [entries, tax, meta, linkFile] = await Promise.all([
+  const [entries, tax, meta, linkIndex, items] = await Promise.all([
     listDesigns({ root }).catch(() => [] as DesignLibraryEntry[]),
-    runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
+    prefetched?.taxonomy
+      ? Promise.resolve(prefetched.taxonomy)
+      : runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
     readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({})),
-    runtime.links.read().catch(() => ({ version: 1 as const, revision: 0, edges: [], updatedAt: "" })),
+    prefetched?.linkIndex
+      ? Promise.resolve(prefetched.linkIndex)
+      : runtime.links.read().then(buildLinkIndex, () => buildLinkIndex({ version: 1 as const, revision: 0, edges: [], updatedAt: "" })),
+    prefetched?.items
+      ? Promise.resolve(prefetched.items)
+      : allItems(runtime),
   ]);
   const poolNames = new Map(tax.pools.map(pool => [pool.id, pool.name]));
-  const index = buildLinkIndex(linkFile);
-  const items = await allItems(runtime);
   const itemById = new Map(items.map(item => [item.id, item]));
 
-  const records: EnrichedDesignRecord[] = [];
-  for (const entry of entries) {
-    if (entry.key === REPORT_LIBRARY_KEY) continue;
+  const limit = pLimit(10);
+  const resolved = await Promise.all(entries.map(entry => limit(async (): Promise<EnrichedDesignRecord | null> => {
+    if (entry.key === REPORT_LIBRARY_KEY) return null;
     const dir = path.join(root, entry.key, entry.slug);
     const ref = designRef(entry.key, entry.slug);
     const [manifest, state] = await Promise.all([
       readDesignManifest(dir).catch(() => null),
       readDesignState(dir).catch(() => null),
     ]);
-    if (manifest?.kind === "report") continue;
+    if (manifest?.kind === "report") return null;
 
     const entryMeta = meta[ref];
     const folderPool = meta[entry.key]?.poolId;
     const folderNoteId = /^note-(.+)$/.exec(entry.key)?.[1];
-    const linkedTasks = index.tasksByDesign.get(ref) ?? [];
-    const linkedSpaces = index.spacesByDesign.get(ref) ?? [];
-    const linkedProject = index.projectByDesign.get(ref);
+    const linkedTasks = linkIndex.tasksByDesign.get(ref) ?? [];
+    const linkedSpaces = linkIndex.spacesByDesign.get(ref) ?? [];
+    const linkedProject = linkIndex.projectByDesign.get(ref);
 
     const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
     const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(fallbackNoteId ? [fallbackNoteId] : [])])];
@@ -291,7 +307,7 @@ export async function listEnrichedDesigns(runtime: AdminRuntime): Promise<Enrich
       artboards: manifest.artboards.map(a => ({ id: a.id, title: a.title, file: a.file, width: a.width ?? 1440 })),
     } : null);
 
-    records.push({
+    return {
       designId: ref,
       key: entry.key,
       slug: entry.slug,
@@ -313,9 +329,9 @@ export async function listEnrichedDesigns(runtime: AdminRuntime): Promise<Enrich
       artboardCount: manifest?.artboards.length ?? 0,
       archived: Boolean(entryMeta?.archived),
       updatedAt: entry.updatedAt,
-    });
-  }
-  return records;
+    };
+  })));
+  return resolved.filter((record): record is EnrichedDesignRecord => record !== null);
 }
 
 /** Resolves `<key>/<slug>` or unique `<slug>` against the design library with symlink/traversal guards. */

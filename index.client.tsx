@@ -27,7 +27,7 @@ import { disposeDesignCanvasViewSlots } from "./client/design-canvas-view";
 import { disposeCanvasChunkCache } from "./client/canvas/load-canvas-chunk";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
-import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
+import { createElement, useCallback, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import { fontSize, toneColor } from "./client/kit";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
@@ -64,7 +64,9 @@ function Dot({ color, ring, spin, count, label }: { color: string; ring?: boolea
 /** Sidebar row with the work that is moving and the work that is done, so the tab reports without opening it. */
 function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSidebarItemProps & { directory: AgentDirectory }) {
   useI18n();
-  useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
+  const subscribeDirectory = useCallback((listener: () => void) => directory.subscribe(listener), [directory]);
+  const getDirectoryVersion = useCallback(() => directory.version(), [directory]);
+  useSyncExternalStore(subscribeDirectory, getDirectoryVersion, getDirectoryVersion);
   const agents = directory.ready() ? directory.list() : [];
   const count = (match: (agent: (typeof agents)[number]) => boolean) => new Set(agents.filter(agent => agent.itemId && match(agent)).map(agent => agent.itemId)).size;
   const running = count(agent => agent.status === "running" || agent.status === "initializing" || agent.status === "waiting");
@@ -128,7 +130,19 @@ export default function contribute(client: PluginClientContext) {
   };
 
   const NotesSurface = withServices(lazy("notes"));
-  const PromptScreen = lazyPrompt("prompts");
+  const LazyPromptScreen = lazyPrompt("prompts");
+  const PromptScreen = withServices(function ConnectedPromptScreen(props: Record<string, unknown> & { services?: ResidentServices; host?: { id?: string } }) {
+    const svc = props.services ?? services;
+    const hostId = props.host?.id;
+    const onPromptCountChange = useCallback((count: number) => {
+      svc.setPromptCount?.(count, hostId);
+    }, [svc, hostId]);
+    return createElement(LazyPromptScreen, {
+      ...props,
+      quickStore: svc.quick,
+      onPromptCountChange,
+    });
+  });
   const NotesWorkspacePanel = withServices(lazy("project-notes"));
 
   const removers: (() => void)[] = [];

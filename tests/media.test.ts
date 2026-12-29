@@ -1,5 +1,5 @@
-import { mkdtemp, readdir, rm, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bodyMediaRefs, MEDIA_MAX_BYTES, parseMediaRef, removeMediaRef, splitBody } from "../shared/media";
@@ -126,5 +126,49 @@ describe("media store", () => {
     await expect(saveMedia(root, "image/svg+xml", Buffer.from("<svg/>").toString("base64"))).rejects.toThrow("不支持的图片类型");
     await expect(saveMedia(root, "image/png", "")).rejects.toThrow("图片内容为空");
     await expect(saveMedia(root, "image/png", Buffer.from("not a png").toString("base64"))).rejects.toThrow("文件内容不是");
+  });
+
+  it("blocks ~/.paseo internals, expanded credential paths, and enforces optional allowedRoots via realpath", async () => {
+    root = await mkdtemp(join(tmpdir(), "project-notes-media-sec-"));
+    const storage = join(root, "storage");
+    const fakePaseo = join(root, "fake-paseo");
+    const allowedDir = join(root, "allowed");
+    const outsideDir = join(root, "outside");
+    await mkdir(join(fakePaseo, "internal"), { recursive: true });
+    await mkdir(allowedDir, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+
+    const env = { PASEO_HOME: fakePaseo };
+
+    // 1. Files inside PASEO_HOME / ~/.paseo (even real PNGs) are blocked directly and via symlink
+    const paseoPng = join(fakePaseo, "internal", "avatar.png");
+    await writeFile(paseoPng, png(16, 16));
+    await expect(saveMediaFromPath(storage, paseoPng, { env })).rejects.toThrow(/敏感/);
+
+    const paseoLink = join(allowedDir, "sneaky-paseo.png");
+    await symlink(paseoPng, paseoLink);
+    await expect(saveMediaFromPath(storage, paseoLink, { env, allowedRoots: [allowedDir] })).rejects.toThrow(/敏感/);
+    await expect(saveMediaFromPath(storage, join(homedir(), ".paseo", "plugin-data", "x.png"), { env })).rejects.toThrow(/敏感/);
+
+    // 2. Expanded credential paths from shared isSensitivePath are blocked via realpath
+    await mkdir(join(allowedDir, ".config", "gcloud"), { recursive: true });
+    const gcloudPng = join(allowedDir, ".config", "gcloud", "token.png");
+    await writeFile(gcloudPng, png(16, 16));
+    const gcloudLink = join(allowedDir, "ok-name.png");
+    await symlink(gcloudPng, gcloudLink);
+    await expect(saveMediaFromPath(storage, gcloudLink, { env, allowedRoots: [allowedDir] })).rejects.toThrow(/敏感/);
+
+    // 3. Optional allowedRoots confines both direct paths and symlink targets
+    const okInAllowed = join(allowedDir, "good.png");
+    const outsidePng = join(outsideDir, "outside.png");
+    const escapeLink = join(allowedDir, "escape.png");
+    await writeFile(okInAllowed, png(20, 10));
+    await writeFile(outsidePng, png(20, 10));
+    await symlink(outsidePng, escapeLink);
+
+    const saved = await saveMediaFromPath(storage, okInAllowed, { env, allowedRoots: [allowedDir] });
+    expect(saved).toMatch(/^media\/[a-f0-9]{64}\.png$/);
+    await expect(saveMediaFromPath(storage, outsidePng, { env, allowedRoots: [allowedDir] })).rejects.toThrow(/允许范围/);
+    await expect(saveMediaFromPath(storage, escapeLink, { env, allowedRoots: [allowedDir] })).rejects.toThrow(/允许范围/);
   });
 });

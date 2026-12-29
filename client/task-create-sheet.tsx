@@ -377,6 +377,7 @@ export function TaskCreateSheet({
       }
 
       const shouldBindCurrentSpace = (mode === "create" || mode === "subtask") && Boolean(workspaceId);
+      let bindFailed = false;
       if (shouldBindCurrentSpace && workspaceId) {
         try {
           await bindWorkspace({
@@ -386,7 +387,7 @@ export function TaskCreateSheet({
             ...(agentId ? { agentId } : {}),
           });
         } catch {
-          // Task was still created cleanly; avoid discarding the created result.
+          bindFailed = true;
         }
       }
 
@@ -394,6 +395,8 @@ export function TaskCreateSheet({
       invalidateAfterMutation(createdItem.itemId);
       if (mode === "spinoff") {
         toast.show(t("cockpit.spinoffCreated"), { variant: "success" });
+      } else if (shouldBindCurrentSpace && bindFailed) {
+        toast.show(t("cockpit.taskCreatedBindFailed"), { variant: "warning" });
       } else if (shouldBindCurrentSpace) {
         toast.show(t("cockpit.taskCreatedAndBound"), { variant: "success" });
       } else {
@@ -501,7 +504,7 @@ export function TaskCreateSheet({
     const text = [fields.title.trim(), fields.body.trim()].filter(Boolean).join("\n\n");
     if (!text) return;
     void copyText(text).then(
-      () => toast.show(t("editor.copyDraft"), { variant: "info" }),
+      () => toast.show(t("board.copied"), { variant: "success" }),
       () => undefined,
     );
   };
@@ -612,7 +615,6 @@ export function TaskCreateSheet({
                 repos={validRepos}
                 defaultRepo={defaultRepo}
                 submitLabel={mode === "edit" ? t("editor.save") : t("editor.create")}
-                startLabel={mode === "edit" ? undefined : t("cockpit.createAndLaunchNewSpace")}
                 onCancel={onClose}
                 onSave={fields => { void handleSave(fields); }}
                 onStart={mode === "edit" ? undefined : (fields, workflowId, profileId) => { void handleStart(fields, workflowId, profileId); }}

@@ -1,10 +1,11 @@
-import { readFile, unlink } from "node:fs/promises";
+import { readFile, stat, unlink } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import getPort, { clearLockedPorts, portNumbers } from "get-port";
 import ipaddr from "ipaddr.js";
+import { LRUCache } from "lru-cache";
 import { z } from "zod";
-import { shareHostConfigSchema, type ShareHostCandidate, type ShareHostConfig } from "../../shared/report";
+import { exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../../shared/report";
 import { t } from "../../shared/text";
 import { atomicWriteJson } from "../atomic-io";
 
@@ -80,7 +81,32 @@ export function selectReportHost(options: HostSelectionOptions = {}): string {
 
 export function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+/** True when an IP literal (IPv4, IPv6, or IPv4-mapped IPv6 like ::ffff:127.0.0.1) is loopback. */
+export function isLoopbackAddress(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!trimmed) return false;
+  try {
+    return ipaddr.process(trimmed).range() === "loopback";
+  } catch {
+    return false;
+  }
+}
+
+/** True when a validated Host header hostname refers to local loopback (127.0.0.1 / ::1 / localhost). */
+export function isLoopbackHost(hostname: string | undefined): boolean {
+  if (!hostname) return false;
+  const normalized = hostname.trim().toLowerCase();
+  if (normalized === "localhost") return true;
+  return isLoopbackAddress(normalized);
+}
+
+/** True only when BOTH the validated Host header and TCP remoteAddress are loopback. */
+export function isLoopbackRequest(hostname: string | undefined, remoteAddress: string | undefined): boolean {
+  return isLoopbackHost(hostname) && isLoopbackAddress(remoteAddress);
 }
 
 /** Parses and validates an HTTP Host header, rejecting whitespace, path/userinfo characters, or invalid ports. */
@@ -262,4 +288,86 @@ export async function clearReportServerState(root: string, onlyPid?: number): Pr
   if (!state) { await unlink(reportServerStateFile(root)).catch(() => undefined); return; }
   if (onlyPid !== undefined && state.pid !== onlyPid) return;
   await unlink(reportServerStateFile(root)).catch(() => undefined);
+}
+
+const recordsFileSchema = z.union([
+  z.array(exportRecordSchema),
+  z.looseObject({ exports: z.array(exportRecordSchema) }),
+]);
+
+interface ServingRecordsCacheEntry {
+  mtimeMs: number;
+  size: number;
+  ino: number;
+  ctimeMs: number;
+  records: readonly ExportRecord[];
+  dirByShareId: ReadonlyMap<string, string>;
+}
+
+const servingRecordsCache = new LRUCache<string, ServingRecordsCacheEntry>({ max: 64 });
+
+export function clearServingRecordsCache(root?: string): void {
+  if (root) servingRecordsCache.delete(path.join(path.resolve(root), "exports.json"));
+  else servingRecordsCache.clear();
+}
+
+async function loadServingRecordsEntry(root: string): Promise<ServingRecordsCacheEntry | null> {
+  const file = path.join(path.resolve(root), "exports.json");
+  const info = await stat(file).catch(() => null);
+  if (!info?.isFile()) {
+    servingRecordsCache.delete(file);
+    return null;
+  }
+  const cached = servingRecordsCache.get(file);
+  if (
+    cached &&
+    cached.mtimeMs === info.mtimeMs &&
+    cached.size === info.size &&
+    cached.ino === info.ino &&
+    cached.ctimeMs === info.ctimeMs
+  ) {
+    return cached;
+  }
+  const raw = await readFile(file, "utf8").catch(() => null);
+  if (raw === null) {
+    servingRecordsCache.delete(file);
+    return null;
+  }
+  let records: ExportRecord[] = [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const checked = recordsFileSchema.safeParse(parsed);
+    if (checked.success) {
+      const rows = Array.isArray(checked.data) ? checked.data : checked.data.exports;
+      records = rows.filter(item => item.status === "serving");
+    }
+  } catch {
+    records = [];
+  }
+  const dirByShareId = new Map<string, string>();
+  for (const item of records) {
+    if (!dirByShareId.has(item.shareId)) dirByShareId.set(item.shareId, item.dir);
+  }
+  const entry: ServingRecordsCacheEntry = {
+    mtimeMs: info.mtimeMs,
+    size: info.size,
+    ino: info.ino,
+    ctimeMs: info.ctimeMs,
+    records,
+    dirByShareId,
+  };
+  servingRecordsCache.set(file, entry);
+  return entry;
+}
+
+/** Reads `serving` records from `exports.json` with lightweight `mtimeMs + size` memoization. */
+export async function readServingRecordsCached(root: string): Promise<ExportRecord[]> {
+  const entry = await loadServingRecordsEntry(root);
+  return entry ? [...entry.records] : [];
+}
+
+/** Resolves a serving share directory by `shareId` using the `exports.json` metadata cache. */
+export async function resolveServingDirCached(root: string, shareId: string): Promise<string | null> {
+  const entry = await loadServingRecordsEntry(root);
+  return entry?.dirByShareId.get(shareId) ?? null;
 }

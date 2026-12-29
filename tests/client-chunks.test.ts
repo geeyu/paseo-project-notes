@@ -11,8 +11,9 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
-import { HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
 import { BOOT_RESOURCES } from "../client/boot-translations";
+import canvasEn from "../client/canvas/locales/en.json";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
@@ -41,6 +42,16 @@ const manifests: Record<string, { name: string; hash: string; api: number; bytes
   quick: QUICK_CHUNK,
   canvas: CANVAS_CHUNK,
 };
+/** Per-chunk byte budgets (~11-19% headroom above measured sizes; tight enough to catch any regression in mangle, marked isolation, runtime dedup, or locale pruning). */
+const CHUNK_BYTE_BUDGETS: Record<string, number> = {
+  ui: 750_000,
+  "design-desktop": 450_000,
+  "design-mobile": 310_000,
+  canvas: 120_000,
+  prompt: 118_000,
+  quick: 15_000,
+};
+
 const chunks: { name: string; entry: string; manifest: string; api: number }[] = JSON.parse(await readFile(join(root, "client-chunks.json"), "utf8"));
 
 function hasAsyncKeyword(source: string): boolean {
@@ -120,7 +131,7 @@ describe("client chunks", () => {
     it(`${chunk.name}: lowers async-await and binds __copyProps loop getters safely for Hermes eval`, async () => {
       const committed = await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8");
       expect(hasAsyncKeyword(committed)).toBe(false);
-      expect(committed).not.toMatch(/for\(let (\w+) of [^)]+\)[^;]*get:\(\)=>\w+\[\1\]/);
+      expect(committed).not.toMatch(/for\((?:let|var) (\w+) of [^)]+\)[^;]*get:\(\)=>\w+\[\1\]/);
 
       // Simulate Hermes's eval loop-scoping bug where `for (let k of ...)` shares a single function-scoped binding.
       const hermesSimulated = committed.replace(/for\(let /g, "for(var ");
@@ -190,9 +201,79 @@ describe("client chunks", () => {
     expect(desktopInputs).not.toContain("client/canvas/generated/preview-source.ts");
     expect(desktopCode).not.toContain("MobileCanvasPanel");
 
-    // Legacy monolithic design-chunk was ~538 KB; split mobile chunk (including marked for report parsing) stays well below 400 KB and ~120 KB leaner than desktop.
-    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(400_000);
+    // Both design chunks stay free of `marked`, and mobile stays well leaner than desktop.
+    expect(mobileInputs).not.toContain("shared/canvas/markdown.ts");
+    expect(mobileInputs.some(input => input.includes("node_modules/marked/"))).toBe(false);
+    expect(desktopInputs).not.toContain("shared/canvas/markdown.ts");
+    expect(desktopInputs.some(input => input.includes("node_modules/marked/"))).toBe(false);
     expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(DESIGN_DESKTOP_CHUNK.bytes);
+  });
+
+  it("keeps RUNTIME_SOURCE out of the lazy canvas chunk and keeps shared/workspace-state-sub.ts canvas-free", async () => {
+    const canvasCode = await readFile(join(root, "server", "generated", "canvas-chunk.txt"), "utf8");
+    const canvasInputs = await bundleInputs("canvas-chunk.client.tsx");
+    expect(canvasInputs).not.toContain("client/canvas/runtime.ts");
+    expect(canvasInputs).not.toContain("client/canvas/generated/runtime-source.ts");
+    const runtimeProbe = RUNTIME_SOURCE.slice(0, 48);
+    const escapedRuntimeProbe = JSON.stringify(runtimeProbe).slice(1, -1);
+    expect(canvasCode).not.toContain(runtimeProbe);
+    expect(canvasCode).not.toContain(escapedRuntimeProbe);
+
+    const subInputs = await bundleInputs("shared/workspace-state-sub.ts");
+    expect(subInputs.some(input => input.startsWith("shared/canvas/"))).toBe(false);
+  });
+
+  it("enforces per-chunk byte budgets across all 6 client chunks", () => {
+    for (const chunk of chunks) {
+      const manifest = manifests[chunk.name]!;
+      const budget = CHUNK_BYTE_BUDGETS[chunk.name];
+      expect(budget, `Missing byte budget for chunk "${chunk.name}"`).toBeTypeOf("number");
+      expect(
+        manifest.bytes,
+        `Chunk "${chunk.name}" (${manifest.bytes} bytes) exceeded budget (${budget} bytes)`,
+      ).toBeLessThan(budget!);
+    }
+  });
+
+  it("prunes cross-platform canvas locale keys while retaining dynamic prefixes and lazy canvas-chunk keys", async () => {
+    const prunedCanvas = pruneCanvasLocaleCatalogForChunk(
+      canvasEn,
+      new Set(["panelTitle", "zoomIn"]),
+      new Set(["change"]),
+    ) as Record<string, string>;
+    expect(prunedCanvas.panelTitle).toBe(canvasEn.panelTitle);
+    expect(prunedCanvas.zoomIn).toBe(canvasEn.zoomIn);
+    expect(prunedCanvas.changeAdded).toBe(canvasEn.changeAdded);
+    for (const prefix of CANVAS_DYNAMIC_LOCALE_PREFIXES as string[]) {
+      for (const [key, value] of Object.entries(canvasEn)) {
+        if (key.startsWith(prefix)) expect(prunedCanvas[key]).toBe(value);
+      }
+    }
+    expect(prunedCanvas.mobileStartReading).toBeUndefined();
+    expect(prunedCanvas.desktopAllArtboards).toBeUndefined();
+
+    const desktopChunk = chunks.find(c => c.name === "design-desktop")!;
+    const mobileChunk = chunks.find(c => c.name === "design-mobile")!;
+    const [{ code: desktopCode }, { code: mobileCode }] = await Promise.all([
+      renderChunk(desktopChunk),
+      renderChunk(mobileChunk),
+    ]);
+
+    // Mobile strips desktop whiteboard/demo copy while keeping mobile and dynamic status/report keys.
+    expect(mobileCode).not.toContain(canvasEn.desktopAllArtboards);
+    expect(mobileCode).not.toContain(canvasEn.shortcutSnapNamed);
+    expect(mobileCode).toContain(canvasEn.mobileStartReading);
+    expect(mobileCode).toContain(canvasEn.reportKind_review);
+    expect(mobileCode).toContain(canvasEn.reportFormat_compare);
+    expect(mobileCode).toContain(canvasEn.status_pending);
+
+    // Desktop strips mobile-only copy while keeping keys used by the lazily mounted canvas chunk.
+    expect(desktopCode).not.toContain(canvasEn.mobileStartReading);
+    expect(desktopCode).not.toContain(canvasEn.mobileImmersiveEnter);
+    expect(desktopCode).toContain(canvasEn.desktopAllArtboards);
+    expect(desktopCode).toContain(canvasEn.shortcutSnapNamed);
+    expect(desktopCode).toContain(canvasEn.status_pending);
+    expect(desktopCode).toContain(canvasEn.reportKind_review);
   });
 
   it("keeps design-share-html.ts and HTML report renderers out of ui-chunk and index.client.tsx", async () => {

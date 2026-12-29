@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,16 @@ import {
   listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, reportServerStateFile, selectReportHost, shareConfigFile,
   stopHubProcess, verifyReportServer, writeReportServerState, writeShareConfig,
 } from "../server/report-server";
+import { clearServingRecordsCache, readServingRecordsCached } from "../server/report-server/config";
+import {
+  ACTIVE_NON_HTML_CSP,
+  applySecurityHeaders,
+  inlineLocalStylesheets,
+  MAX_HTML_INLINE_BYTES,
+  MAX_INLINE_CSS_FILE_BYTES,
+  MAX_INLINE_CSS_FILES,
+  MAX_INLINE_CSS_TOTAL_BYTES,
+} from "../server/report-server/html-shell";
 
 const directories: string[] = [];
 
@@ -18,9 +28,15 @@ afterEach(async () => {
 
 interface Reply { status: number; headers: http.IncomingHttpHeaders; body: string }
 
-function request(port: number, requestPath: string, method = "GET", host = "127.0.0.1"): Promise<Reply> {
+function request(
+  port: number,
+  requestPath: string,
+  method = "GET",
+  host = "127.0.0.1",
+  headers: http.OutgoingHttpHeaders = {},
+): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host, port, path: requestPath, method }, res => {
+    const req = http.request({ host, port, path: requestPath, method, headers }, res => {
       const chunks: Buffer[] = [];
       res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
@@ -389,5 +405,199 @@ describe("share address configuration", () => {
     ]);
     expect(candidates[0]?.label).toContain("en0");
     expect(candidates[2]?.label).toBe("本机");
+  });
+});
+
+describe("report-server P0 hardening (active non-HTML CSP, DoS caps, exports cache, LAN index protection)", () => {
+  it("enforces strict sandboxed CSP on SVG, XHTML, and XML documents and fallback headers in applySecurityHeaders", async () => {
+    const { dir } = await exportFixture();
+    await writeFile(path.join(dir, "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
+    await writeFile(path.join(dir, "doc.xhtml"), '<html xmlns="http://www.w3.org/1999/xhtml"><body>hi</body></html>', "utf8");
+    await writeFile(path.join(dir, "feed.xml"), '<?xml version="1.0"?><root/>', "utf8");
+
+    const shareId = randomBytes(16).toString("hex");
+    const handle = await createReportServer({ dir, host: "127.0.0.1", port: 0, shareId });
+    try {
+      for (const fileName of ["icon.svg", "doc.xhtml", "feed.xml"]) {
+        const res = await request(handle.port, `/s/${shareId}/${fileName}`);
+        expect(res.status, fileName).toBe(200);
+        expect(res.headers["content-security-policy"], fileName).toBe(ACTIVE_NON_HTML_CSP);
+        expect(res.headers["x-content-type-options"], fileName).toBe("nosniff");
+        expect(res.headers["referrer-policy"], fileName).toBe("no-referrer");
+      }
+    } finally {
+      await handle.close();
+    }
+
+    const fallbackHeaders = new Headers({ "Content-Type": "text/xml; charset=utf-8" });
+    applySecurityHeaders(fallbackHeaders);
+    expect(fallbackHeaders.get("Content-Security-Policy")).toBe(ACTIVE_NON_HTML_CSP);
+    expect(fallbackHeaders.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(fallbackHeaders.get("Referrer-Policy")).toBe("no-referrer");
+  });
+
+  it("caps HTML buffering (10MB) and local stylesheet inlining (24 files / 2MB per CSS / 6MB total)", async () => {
+    const { dir } = await exportFixture();
+    const designFolder = path.join(dir, "designs", "dos");
+    await mkdir(designFolder, { recursive: true });
+
+    // 1. > 24 local CSS files: only first 24 are inlined
+    const links: string[] = [];
+    for (let i = 1; i <= 26; i += 1) {
+      await writeFile(path.join(designFolder, `s${i}.css`), `.c${i}{color:#111;}`, "utf8");
+      links.push(`<link rel="stylesheet" href="s${i}.css">`);
+    }
+    const html26 = `<!doctype html><head>${links.join("")}</head><body>ok</body>`;
+    const htmlPath = path.join(designFolder, "many.html");
+    const inlined26 = await inlineLocalStylesheets(html26, htmlPath, dir);
+    expect(MAX_INLINE_CSS_FILES).toBe(24);
+    expect(inlined26).toContain(".c24{color:#111;}");
+    expect(inlined26).not.toContain(".c25{color:#111;}");
+    expect(inlined26).toContain('href="s25.css"');
+    expect(inlined26).toContain('href="s26.css"');
+
+    // 2. Single CSS > 2MB skipped, and cumulative > 6MB stops further inlining
+    expect(MAX_INLINE_CSS_FILE_BYTES).toBe(2 * 1024 * 1024);
+    expect(MAX_INLINE_CSS_TOTAL_BYTES).toBe(6 * 1024 * 1024);
+    await writeFile(path.join(designFolder, "oversized.css"), "a".repeat(2048), "utf8");
+    await writeFile(path.join(designFolder, "chunk1.css"), "b".repeat(800), "utf8");
+    await writeFile(path.join(designFolder, "chunk2.css"), "c".repeat(800), "utf8");
+    const htmlSized = '<!doctype html><head><link rel="stylesheet" href="oversized.css"><link rel="stylesheet" href="chunk1.css"><link rel="stylesheet" href="chunk2.css"></head>';
+    const inlinedSized = await inlineLocalStylesheets(htmlSized, htmlPath, dir, {
+      maxCssFileBytes: 1024,
+      maxCssTotalBytes: 1200,
+    });
+    expect(inlinedSized).toContain('href="oversized.css"');
+    expect(inlinedSized).toContain(`<style>${"b".repeat(800)}</style>`);
+    expect(inlinedSized).toContain('href="chunk2.css"');
+
+    // 3. Oversized HTML (> 10MB) bypasses readFile buffering/inlining and streams safely with CSP
+    expect(MAX_HTML_INLINE_BYTES).toBe(10 * 1024 * 1024);
+    const bigHtml = path.join(designFolder, "huge.html");
+    await writeFile(bigHtml, '<!doctype html><head><link rel="stylesheet" href="s1.css"></head>', "utf8");
+    await truncate(bigHtml, MAX_HTML_INLINE_BYTES + 16);
+    const shareId = randomBytes(16).toString("hex");
+    const handle = await createReportServer({ dir, host: "127.0.0.1", port: 0, shareId });
+    try {
+      const head = await request(handle.port, `/s/${shareId}/designs/dos/huge.html`, "HEAD");
+      expect(head.status).toBe(200);
+      expect(head.headers["content-length"]).toBe(String(MAX_HTML_INLINE_BYTES + 16));
+      expect(String(head.headers["content-security-policy"])).toContain("sandbox allow-scripts");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("caches exports.json lookups by file mtimeMs+size and invalidates on update or removal", async () => {
+    const { root, dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    const recordsFile = path.join(root, "exports.json");
+    const record = {
+      id: "exp-cache-1",
+      dir,
+      title: "Cached Export",
+      scope: "design",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      snapshotAt: "2026-01-01T00:00:00.000Z",
+      shareId,
+      host: "127.0.0.1",
+      port: 0,
+      status: "serving",
+    };
+    clearServingRecordsCache(root);
+    await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    const first = await readServingRecordsCached(root);
+    const second = await readServingRecordsCached(root);
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(second[0]?.shareId).toBe(shareId);
+
+    // Updating exports.json invalidates the cache immediately
+    await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, title: "Updated Export Title", status: "stopped" }] }), "utf8");
+    expect(await readServingRecordsCached(root)).toEqual([]);
+
+    // Removing exports.json clears cache
+    await rm(recordsFile);
+    expect(await readServingRecordsCached(root)).toEqual([]);
+  });
+
+  it("blocks non-loopback Hub index enumeration by default while allowing loopback index, LAN /s/<shareId>/, and opt-in allowLanIndex", async () => {
+    const { root, dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    const record = {
+      id: "exp-lan-1",
+      dir,
+      title: "机密设计稿标题",
+      scope: "design",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      snapshotAt: "2026-01-01T00:00:00.000Z",
+      shareId,
+      host: "127.0.0.1",
+      port: 0,
+      status: "serving",
+    };
+    await writeFile(path.join(root, "exports.json"), JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    await writeShareConfig(root, { mode: "custom", customOrigin: "https://share.lan.example" });
+
+    // 1. Non-loopback Host header (e.g. reverse proxy or LAN hostname) is rejected on /, /index.html, /s/, /s/index.html
+    const localHub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
+    try {
+      for (const indexPath of ["/", "/index.html", "/s/", "/s/index.html", "/s"]) {
+        const lanRes = await request(localHub.port, indexPath, "GET", "127.0.0.1", { Host: "share.lan.example" });
+        expect(lanRes.status, `lan-host:${indexPath}`).toBe(403);
+        expect(lanRes.body, `no-shareId:${indexPath}`).not.toContain(shareId);
+        expect(lanRes.body, `no-title:${indexPath}`).not.toContain("机密设计稿标题");
+      }
+
+      // Known /s/<shareId>/ link works fine over non-loopback Host
+      const directShare = await request(localHub.port, `/s/${shareId}/`, "GET", "127.0.0.1", { Host: "share.lan.example" });
+      expect(directShare.status).toBe(200);
+      expect(directShare.body).toContain("离线首页");
+
+      // Loopback requests (127.0.0.1 & localhost) continue to see the full Hub index
+      for (const loopbackHost of [`127.0.0.1:${localHub.port}`, `localhost:${localHub.port}`]) {
+        const okIndex = await request(localHub.port, "/", "GET", "127.0.0.1", { Host: loopbackHost });
+        expect(okIndex.status, loopbackHost).toBe(200);
+        expect(okIndex.body).toContain(shareId);
+      }
+    } finally {
+      await localHub.close();
+    }
+
+    // 2. Explicit allowLanIndex: true opts in to showing the Hub index on non-loopback requests
+    const optInHub = await createReportHubServer({ root, host: "127.0.0.1", port: 0, allowLanIndex: true });
+    try {
+      const allowed = await request(optInHub.port, "/", "GET", "127.0.0.1", { Host: "share.lan.example" });
+      expect(allowed.status).toBe(200);
+      expect(allowed.body).toContain(shareId);
+    } finally {
+      await optInHub.close();
+    }
+
+    // 3. When a physical LAN IPv4 exists, verify real non-loopback remoteAddress is also blocked (even with spoofed Host: 127.0.0.1)
+    const lanHost = Object.entries(networkInterfaces())
+      .find(([name]) => !/^(utun|tun|tap|ppp|awdl|llw|bridge|vmnet|vboxnet|docker|veth|zt|wg)/i.test(name))?.[1]
+      ?.find(entry => entry && !entry.internal && entry.family === "IPv4" && !entry.address.startsWith("169.254."))?.address;
+    if (!lanHost) return;
+
+    const lanHub = await createReportHubServer({ root, host: lanHost, port: 0 });
+    try {
+      for (const indexPath of ["/", "/index.html", "/s/", "/s/index.html"]) {
+        const blocked = await request(lanHub.port, indexPath, "GET", lanHost);
+        expect(blocked.status, `lan-ip:${indexPath}`).toBe(403);
+        expect(blocked.body).not.toContain(shareId);
+      }
+      // Spoofing Host: 127.0.0.1 over a non-loopback remoteAddress MUST still be blocked!
+      const spoofed = await request(lanHub.port, "/", "GET", lanHost, { Host: `127.0.0.1:${lanHub.port}` });
+      expect(spoofed.status).toBe(403);
+      expect(spoofed.body).not.toContain(shareId);
+
+      // Direct share URL on LAN remains 100% accessible
+      const okShare = await request(lanHub.port, `/s/${shareId}/`, "GET", lanHost);
+      expect(okShare.status).toBe(200);
+      expect(okShare.body).toContain("离线首页");
+    } finally {
+      await lanHub.close();
+    }
   });
 });

@@ -5,6 +5,7 @@ import { orchestrateRpc } from "../shared/launch";
 import { t as sharedT } from "../shared/text";
 import type { LaunchLinks } from "./launch-ui";
 import { LIVE_PHASES, launchEntries } from "./launch-status";
+import { invalidateProjectNotesQueries } from "./queries/keys";
 
 type Translate = typeof sharedT;
 type Toast = { show(message: string, options?: { variant?: "success" | "warning" | "error" | "info" }): void };
@@ -89,8 +90,7 @@ export function createBoardActions(deps: BoardActionDeps) {
       closeSheet();
       const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
         sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}), ...(profileId ? { profileId } : {}) });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] });
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDashboard: false, includeLaunches: true });
       if (!mounted.current) return;
       if (result.error) deps.setOperationError(result.error);
       else {

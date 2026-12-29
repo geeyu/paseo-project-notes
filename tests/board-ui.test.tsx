@@ -441,8 +441,8 @@ describe("NotesSurface actions", () => {
     await press(root, "上线检查");
     await press(root, "更多"); await press(root, "移入回收站");
     expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: itemId, expectedRevision: 1 });
-    expect(host.toasts).toEqual(["已移到回收站"]);
-    expect(pressables(root, "删除")).toHaveLength(0);
+    expect(host.toasts).toEqual(["已移入回收站"]);
+    expect(pressables(root, "移入回收站")).toHaveLength(0);
     expect(pressables(root, "上线检查")).toHaveLength(0);
     await press(root, "已完成");
     await pressPrefix(root, "回收站");
@@ -482,8 +482,8 @@ describe("NotesSurface actions", () => {
     const bar = () => root.findAll(node => is(node, "ScrollView") && node.props.horizontal === true)
       .map(node => node.findAll(child => is(child, "Text")).flatMap(child => child.children).filter((child): child is string => typeof child === "string"))
       .find(list => list.some(text => text.startsWith("已选"))) ?? [];
-    expect(bar()).toEqual(expect.arrayContaining(["已选 1", "全选", "移动到…", "待办", "进行中", "标记完成", "删除", "取消选择"]));
-    await press(root, "删除");
+    expect(bar()).toEqual(expect.arrayContaining(["已选 1", "全选", "移动到…", "待办", "进行中", "标记完成", "移入回收站", "取消选择"]));
+    await press(root, "移入回收站");
     await advance(0);
     expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: secondId, expectedRevision: 1 });
     expect(texts(root)).not.toContain("已选 1");
@@ -518,7 +518,8 @@ describe("NotesSurface actions", () => {
     await press(root, "确认彻底删除"); await advance(0);
     expect(writes().at(-1)!.input.operation).toEqual({ type: "purge", id: itemId, expectedRevision: 2 });
     expect(texts(root)).toContain("回收站是空的");
-    await press(root, "关闭");
+    const archiveModal = root.find(node => is(node, "Modal") && typeof node.props.onOpenChange === "function");
+    await act(async () => { archiveModal.props.onOpenChange(false); });
     serverBoard = { ...board(4), items: [{ ...board(4).items[0]!, deletedAt: now }] }; serverRevision = "rev-4";
     await advance(8_000);
     await press(root, "已完成"); await pressPrefix(root, "回收站");

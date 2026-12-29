@@ -57,7 +57,6 @@ export function ConfigChecklist({ theme, hostId = "default", compact = false, on
         {
           ok: true,
           text: t("onboarding.checkPoolsMissing"),
-          ...(onManage ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onManage } } : {}),
         },
         {
           ok: true,
@@ -70,9 +69,9 @@ export function ConfigChecklist({ theme, hostId = "default", compact = false, on
     return [
       boundPools > 0
         ? { ok: true, text: t("onboarding.checkPoolsOk", { count: boundPools }) }
-        : { ok: false, text: t("onboarding.checkPoolsMissing"), ...(onManage ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onManage } } : {}) },
+        : { ok: false, text: t("onboarding.checkPoolsMissing") },
     ];
-  }, [taxonomyQuery.data, hasRepos, onManage, onStartSpace]);
+  }, [taxonomyQuery.data, hasRepos, onStartSpace]);
 
   return <View style={{ gap: space.xs }}>
     <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.checklistTitle")}</Text>
@@ -174,7 +173,6 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
       icon: "FolderTree",
       title: t("onboarding.v2Step1Title"),
       body: hasRepos ? t("onboarding.v2Step1Body") : t("library.repoNone"),
-      actions: [{ label: t("onboarding.step1Action"), onPress: manage }],
     },
     {
       icon: "ListTree",
@@ -207,10 +205,16 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} hostId={resolvedHostId} compact={compact} onManage={onManage ? manage : undefined} hasRepos={hasRepos} onStartSpace={startSpace} />
+      <ConfigChecklist theme={theme} hostId={resolvedHostId} compact={compact} hasRepos={hasRepos} onStartSpace={startSpace} />
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
-        <Button theme={theme} label={t("onboarding.finish")} variant="primary" compact={compact} grow onPress={onManage ? manage : dismiss} />
-        <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" compact={compact} onPress={dismiss} />
+        {onManage ? (
+          <>
+            <Button theme={theme} label={t("onboarding.step1Action")} variant="primary" compact={compact} grow onPress={manage} />
+            <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" compact={compact} onPress={dismiss} />
+          </>
+        ) : (
+          <Button theme={theme} label={t("onboarding.dismiss")} variant="primary" compact={compact} grow onPress={dismiss} />
+        )}
       </View>
     </Modal.Content>
   </Modal>;

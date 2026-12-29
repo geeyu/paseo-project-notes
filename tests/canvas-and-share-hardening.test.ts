@@ -23,6 +23,8 @@ const testState = vi.hoisted(() => ({
   toasts: [] as Array<{ message: string; variant?: string }>,
   sentMessages: [] as Array<{ agentId: string; text: string; options?: unknown }>,
   rpcCalls: [] as Array<{ name: string; input: unknown }>,
+  appState: "active" as "active" | "background" | "inactive",
+  appStateListeners: new Set<(state: "active" | "background" | "inactive") => void>(),
 }));
 
 vi.mock("react-native", () => ({
@@ -39,6 +41,19 @@ vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   useWindowDimensions: () => ({ width: 1440, height: 900 }),
+  AppState: {
+    get currentState() {
+      return testState.appState;
+    },
+    addEventListener(_type: string, listener: (state: "active" | "background" | "inactive") => void) {
+      testState.appStateListeners.add(listener);
+      return {
+        remove() {
+          testState.appStateListeners.delete(listener);
+        },
+      };
+    },
+  },
 }));
 
 vi.mock("@getpaseo/plugin/client/ui", () => {
@@ -82,13 +97,19 @@ vi.mock("@getpaseo/plugin/client", () => ({
 
 const { DesktopDemo } = await import("../client/canvas/desktop-demo");
 const { DesktopWorkspace } = await import("../client/canvas/desktop-workspace");
+const { DesktopTweaksTab } = await import("../client/canvas/desktop-drawer-history");
+const { DesktopCompare } = await import("../client/canvas/desktop-compare");
 const { PresentCommentPopover } = await import("../client/canvas/present-popover");
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
 const { MobileMoreMenu } = await import("../client/canvas/mobile-drawer");
-const { MobileCommentDialog } = await import("../client/canvas/mobile-dialogs");
+const { MobileCommentDialog, MobilePendingCommentsSheet } = await import("../client/canvas/mobile-dialogs");
 const { MobileBottomBar } = await import("../client/canvas/mobile-bottom-bar");
+const { MobileOverview } = await import("../client/canvas/mobile-overview");
+const { buildMobileMoreActions } = await import("../client/canvas/mobile-chrome");
 const { PageCanvas } = await import("../client/canvas/mobile-page-canvas");
 const { MarkdownTable } = await import("../client/canvas/markdown");
+const sharedViews = await import("../client/canvas/shared-views");
+const { formatShareDate, LABELS_ZH } = await import("../shared/design-share/payload");
 const { sendAgentQueued } = await import("../client/design-canvas-view-impl");
 
 environmentManager.setIsServer(() => false);
@@ -254,6 +275,8 @@ beforeEach(() => {
   testState.toasts.length = 0;
   testState.sentMessages.length = 0;
   testState.rpcCalls.length = 0;
+  testState.appState = "active";
+  for (const listener of testState.appStateListeners) listener("active");
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
@@ -1422,5 +1445,436 @@ describe("canvas floating popover collision-flip & viewport safe-area clamping",
       if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document;
       else (globalThis as Record<string, unknown>).document = prevDocument;
     }
+  });
+});
+
+describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, terminology/anchors, and useDesignSession perf", () => {
+  it("defaults MobileBottomBar on overview to 开始看图 (reading mode) instead of hijacking into annotate mode", async () => {
+    const view = makeDemoView();
+    const onOpenArtboard = vi.fn();
+    const onQuickAnnotate = vi.fn();
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(MobileBottomBar, {
+          theme,
+          t,
+          current: view,
+          workflow: view.workflow,
+          mode: { kind: "overview" },
+          activeBoard: null,
+          orderedArtboards: view.artboards,
+          activeOrder: -1,
+          directoryTitle: "directoryOverview",
+          showCatalogWord: false,
+          pagePosition: null,
+          openTotal: 0,
+          annotate: false,
+          isReadOnly: false,
+          agentId: "agent-1",
+          sendDisabledReason: null,
+          starter: false,
+          devAgents: [],
+          needsSync: false,
+          publishing: false,
+          actionBusy: null,
+          onOpenOverview: () => undefined,
+          onOpenDrawer: () => undefined,
+          onToggleAnnotate: () => undefined,
+          onOpenComments: () => undefined,
+          onDeliver: () => undefined,
+          onAskAgentDraft: () => undefined,
+          onConfirm: () => undefined,
+          onStartImplementation: () => undefined,
+          onOpenDevPage: () => undefined,
+          onOpenArtboard,
+          onQuickAnnotate,
+        }),
+      );
+    });
+    const middleBtn = renderer.root.find((n) => n.props?.testID === "canvas-annotate");
+    expect(middleBtn.props.accessibilityLabel).toBe("mobileStartReading");
+    await act(async () => { middleBtn.props.onPress(); });
+    expect(onOpenArtboard).toHaveBeenCalledWith("home");
+    expect(onQuickAnnotate).not.toHaveBeenCalled();
+    await act(async () => renderer.unmount());
+  });
+
+  it("wires MobileOverview revising banner viewChanges as a real Pressable with compare callback and artboard fallback", async () => {
+    const base = makeDemoView();
+    const revisingView: DesignView = {
+      ...base,
+      workflow: {
+        ...base.workflow,
+        state: "revising",
+        activeBaseline: "v1.0",
+        workingVersion: "v1.1",
+        pendingChanges: [{ artboardId: "detail", kind: "modified", summary: "优化详情页信息层级" }],
+      },
+    };
+    const onOpenCompare = vi.fn();
+    const onOpenArtboard = vi.fn();
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(MobileOverview, {
+          theme,
+          view: revisingView,
+          readOnly: false,
+          t,
+          onOpenArtboard,
+          onOpenStage: () => undefined,
+          onOpenReport: () => undefined,
+          onOpenCompare,
+          onResolveDecision: async () => undefined,
+        }),
+      );
+    });
+    const viewChangesBtn = renderer.root.find((n) => n.props?.testID === "mobile-overview-view-changes");
+    expect(isType(viewChangesBtn, "Pressable")).toBe(true);
+    expect(viewChangesBtn.props.accessibilityLabel).toBe("viewChanges");
+    await act(async () => { viewChangesBtn.props.onPress(); });
+    expect(onOpenCompare).toHaveBeenCalledWith("v1.0");
+    await act(async () => renderer.unmount());
+
+    // Without onOpenCompare, pressing viewChanges falls back to jumping straight to the changed artboard.
+    await act(async () => {
+      renderer = create(
+        createElement(MobileOverview, {
+          theme,
+          view: revisingView,
+          readOnly: false,
+          t,
+          onOpenArtboard,
+          onOpenStage: () => undefined,
+          onOpenReport: () => undefined,
+          onResolveDecision: async () => undefined,
+        }),
+      );
+    });
+    await act(async () => {
+      renderer.root.find((n) => n.props?.testID === "mobile-overview-view-changes").props.onPress();
+    });
+    expect(onOpenArtboard).toHaveBeenCalledWith("detail");
+    await act(async () => renderer.unmount());
+  });
+
+  it("fixes mobile overflow menu labels, checkmark selection without disabled graying, and merges duplicate gate items", () => {
+    const view = makeDemoView();
+    const onOpenGateResult = vi.fn();
+    const onRunGate = vi.fn();
+    const actions = buildMobileMoreActions({
+      t,
+      mode: { kind: "artboard", id: "home" },
+      activeBoard: view.artboards[0]!,
+      viewMode: "phone",
+      grayscale: false,
+      motionSlow: false,
+      motionReduced: true,
+      gateBusy: false,
+      gateResult: {
+        passed: true,
+        errors: 0,
+        warnings: 0,
+        artboardCount: 3,
+        summary: "全部通过",
+        checkedAt: "2026-12-25T00:00:00.000Z",
+        externalUiGate: { status: "skipped", message: "skipped" },
+        issues: [],
+      },
+      hasManifest: true,
+      isReadOnly: false,
+      workflow: view.workflow,
+      starter: false,
+      actionBusy: null,
+      publishing: false,
+      refreshing: false,
+      onSwitchViewMode: () => undefined,
+      onToggleGrayscale: () => undefined,
+      onToggleMotionSlow: () => undefined,
+      onToggleMotionReduced: () => undefined,
+      onOpenComments: () => undefined,
+      onRunGate,
+      onOpenGateResult,
+      onOpenHistory: () => undefined,
+      onConfirmApprove: () => undefined,
+      onStartRevision: () => undefined,
+      onConfirmDiscard: () => undefined,
+      onDeliverDemo: () => undefined,
+      onDeliver: () => undefined,
+      onRefresh: () => undefined,
+    });
+    const phoneItem = actions.find((a) => a.key === "view-phone")!;
+    const desktopItem = actions.find((a) => a.key === "view-desktop")!;
+    const slowItem = actions.find((a) => a.key === "toggle-motion-slow")!;
+    expect(phoneItem.label).toBe("menuViewPhone ✓");
+    expect(phoneItem.disabled).toBeUndefined();
+    expect(desktopItem.label).toBe("menuViewDesktop");
+    expect(desktopItem.disabled).toBeUndefined();
+    expect(slowItem.label).toBe("motionSlowRate · 0.25×");
+    expect(slowItem.label).not.toContain("motionReplay");
+    // Gate run and result items are merged into a single entry when gateResult exists.
+    expect(actions.filter((a) => a.key === "run-gate" || a.key === "view-gate-result")).toHaveLength(1);
+    actions.find((a) => a.key === "run-gate")!.onPress();
+    expect(onOpenGateResult).toHaveBeenCalledTimes(1);
+    expect(onRunGate).not.toHaveBeenCalled();
+  });
+
+  it("fixes share page mobile topbar/spatial bottom bar, Chinese +08:00 date formatting, and reader-friendly copy", () => {
+    expect(formatShareDate("2026-12-25T06:00:00.000Z", "zh-CN")).toBe("2026-12-25 14:00 (+08:00)");
+    expect(formatShareDate("2026-12-25T06:00:00.000Z", "zh-CN")).not.toContain("UTC");
+    expect(formatShareDate("2026-12-25T06:00:00.000Z", "en")).toBe("2026-12-25 06:00 UTC");
+    expect(LABELS_ZH.actorAgent).toBe("执行记录");
+    expect(LABELS_ZH.baselinePrefix).toBe("正式版 ");
+
+    const deliveredDesign: ReportDesign = {
+      key: "dsn-mobile-share",
+      slug: "mobile-share",
+      title: "移动外发分享测试长标题",
+      snapshotPath: "designs/mobile-share",
+      exportPath: "designs/mobile-share",
+      stages: [{ id: "s1", title: "01 主流程", order: 0 }],
+      artboards: [
+        { id: "home", title: "01 首页", file: "home.html", relPath: "designs/mobile-share/home.html", kind: "html", width: 1280, stageId: "s1" },
+      ],
+      workflow: {
+        state: "delivered",
+        activeBaseline: "v1.0",
+        decisions: [],
+        delivery: {
+          deliveredAt: "2026-12-25T06:00:00.000Z",
+          summary: "已上线",
+          actor: "agent",
+        },
+      },
+      comments: [{ id: "c1", number: 1, body: "微调边距", status: "pending", artboardId: "home" }],
+      reports: [],
+    };
+    const snap: ExportSnapshot = {
+      version: 1,
+      id: "exp-mobile-share",
+      scope: "design",
+      title: "移动外发分享测试长标题",
+      generatedAt: "2026-12-25T06:00:00.000Z",
+      snapshotAt: "2026-12-25T06:00:00.000Z",
+      include: { notes: false, designs: true, comments: true, spacePages: false, launches: false },
+      notes: [],
+      designs: [deliveredDesign],
+    };
+    const htmlZh = renderDesignShareHtml(snap, deliveredDesign, { lang: "zh-CN" });
+    expect(htmlZh).toContain("2026-12-25 14:00 (+08:00)");
+    expect(htmlZh).not.toContain("2026-12-25 06:00 UTC");
+    expect(htmlZh).toContain("执行记录");
+    expect(htmlZh).not.toContain("代理记录");
+    // Mobile topbar drops horizontal scroll clipping, enlarges touch targets >= 38px, and moves mode switcher to mobile-bar.
+    expect(htmlZh).toContain('class="segmented top-modes hide-mobile"');
+    expect(htmlZh).toContain('class="mobile-bar-nav"');
+    expect(htmlZh).toContain(".topbar .btn-sec { min-height: 38px; height: 38px;");
+    expect(htmlZh).toContain(".topbar .icon-btn { min-width: 38px; width: 38px; min-height: 38px; height: 38px; }");
+    expect(htmlZh).not.toContain('body[data-view="spatial"] .mobile-bar { display: none !important; }');
+    expect(htmlZh).toContain('body[data-view="spatial"] .mobile-bar-pager { display: none; }');
+    // Scripts parse cleanly.
+    for (const m of htmlZh.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)) {
+      expect(() => new Function(m[1]!)).not.toThrow();
+    }
+  });
+
+  it("removes dead exports, eliminates hardcoded English/jargon, and renders human-readable anchors", async () => {
+    expect("CanvasDecisionStatusBadge" in sharedViews).toBe(false);
+
+    // zh-CN catalog has zero legacy jargon or mixed comment terms.
+    const zhValues = Object.values(canvasZh).join("\n");
+    expect(zhValues).not.toMatch(/评论|标注|审阅流|质量门禁|质检|基线/);
+
+    // CanvasGateIssueRow uses i18n severity labels instead of hardcoded ERR/WARN.
+    let gateRowRenderer!: ReactTestRenderer;
+    await act(async () => {
+      gateRowRenderer = create(
+        createElement(sharedViews.CanvasGateIssueRow, {
+          theme,
+          t,
+          issue: { severity: "error", source: "design-check", code: "c1", message: "对比度不足" },
+          density: "desktop",
+        }),
+      );
+    });
+    const gateRowJson = JSON.stringify(gateRowRenderer.toJSON());
+    expect(gateRowJson).toContain("gateSeverityError");
+    expect(gateRowJson).not.toContain('"ERR"');
+    await act(async () => gateRowRenderer.unmount());
+
+    // DesktopTweaksTab uses i18n tweakToggleOn/tweakToggleOff instead of ON/OFF.
+    let tweaksRenderer!: ReactTestRenderer;
+    await act(async () => {
+      tweaksRenderer = create(
+        createElement(DesktopTweaksTab, {
+          theme,
+          t,
+          tweaks: [{ id: "dense", label: "紧凑模式", type: "toggle", var: "--dense", on: "1", off: "0", default: true }],
+          tweakDraft: {},
+          changedTweaks: 0,
+          isReadOnly: false,
+          actionBusy: null,
+          onChangeTweakDraft: () => undefined,
+          onCommitTweak: () => undefined,
+          onResetTweaks: () => undefined,
+        }),
+      );
+    });
+    const tweaksJson = JSON.stringify(tweaksRenderer.toJSON());
+    expect(tweaksJson).toContain("tweakToggleOn");
+    expect(tweaksJson).not.toContain('"ON"');
+    await act(async () => tweaksRenderer.unmount());
+
+    // MobilePendingCommentsSheet prefers human-readable text/selectedArea over raw dcId/DOM path.
+    let sheetRenderer!: ReactTestRenderer;
+    await act(async () => {
+      sheetRenderer = create(
+        createElement(MobilePendingCommentsSheet, {
+          open: true,
+          theme,
+          t,
+          pendingComments: [
+            {
+              id: "c-text",
+              number: 1,
+              body: "改大字号",
+              status: "pending",
+              createdAt: 1,
+              anchor: { artboardId: "home", dcId: "hero_cta_v2", path: "body > main > div > button", tag: "button", text: "立即开始", html: "<button>", rect: { x: 0, y: 0, width: 80, height: 32 } },
+            },
+            {
+              id: "c-empty",
+              number: 2,
+              body: "换张图",
+              status: "pending",
+              createdAt: 2,
+              anchor: { artboardId: "home", dcId: "icon_slot_03", path: "body > header > svg", tag: "svg", text: "", html: "<svg>", rect: { x: 0, y: 0, width: 24, height: 24 } },
+            },
+          ],
+          artboards: makeDemoView().artboards,
+          activeBoard: makeDemoView().artboards[0]!,
+          openTotal: 2,
+          agentId: "agent-1",
+          sendDisabledReason: null,
+          isReadOnly: false,
+          sending: false,
+          error: null,
+          onClose: () => undefined,
+          onLocate: () => undefined,
+          onAddAnother: () => undefined,
+          onSend: () => undefined,
+        }),
+      );
+    });
+    const sheetJson = JSON.stringify(sheetRenderer.toJSON());
+    expect(sheetJson).toContain("立即开始");
+    expect(sheetJson).toContain("selectedArea");
+    expect(sheetJson).not.toContain("hero_cta_v2");
+    expect(sheetJson).not.toContain("icon_slot_03");
+    expect(sheetJson).not.toContain("body > header > svg");
+    await act(async () => sheetRenderer.unmount());
+
+    // DesktopCompare overlay header uses i18n compareVs instead of hardcoded "vs".
+    const view = makeDemoView();
+    let compareRenderer!: ReactTestRenderer;
+    await act(async () => {
+      compareRenderer = create(
+        createElement(DesktopCompare, {
+          theme,
+          t,
+          workspaceId: "pn:key:note-1",
+          slug: "flow-app",
+          baselineVersion: "v1.0",
+          availableBaselines: ["v1.0"],
+          workingView: view,
+          callRpc: (async () => view) as never,
+          onChangeBaseline: () => undefined,
+          onExit: () => undefined,
+        }),
+      );
+    });
+    await act(async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); });
+    const overlayBtn = compareRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "compareOverlay");
+    await act(async () => { overlayBtn.props.onPress(); });
+    expect(JSON.stringify(compareRenderer.toJSON())).toContain("compareVs");
+    await act(async () => compareRenderer.unmount());
+  });
+
+  it("stabilizes useDesignSession return & callback identities, skips t=0 version poll, and pauses polling in background", async () => {
+    vi.useFakeTimers();
+    let designCalls = 0;
+    let versionCalls = 0;
+    const remote = makeDemoView();
+    const callRpc = (async (contract: { name: string }) => {
+      if (contract.name === "project-notes.canvas.get_design") {
+        designCalls += 1;
+        return remote;
+      }
+      if (contract.name === "project-notes.canvas.get_design_version") {
+        versionCalls += 1;
+        return { version: remote.version };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    }) as never;
+
+    const snapshots: Array<ReturnType<typeof useDesignSession>> = [];
+    function Probe({ tick }: { tick: number }) {
+      const session = useDesignSession({
+        hostId: "host-perf",
+        workspaceId: "pn:key:note-perf",
+        slug: "flow-app",
+        callRpc,
+        poll: true,
+        pollIntervalMs: 4000,
+      });
+      snapshots.push(session);
+      return createElement("View", { testID: `probe-${tick}` });
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client }, createElement(Probe, { tick: 0 })));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    // t=0 initial load must only fetch getDesign, not a concurrent redundant getDesignVersion.
+    expect(designCalls).toBe(1);
+    expect(versionCalls).toBe(0);
+
+    // Unrelated parent re-render preserves referential identity of the session object and callbacks.
+    const beforeRerender = snapshots.at(-1)!;
+    await act(async () => {
+      renderer.update(createElement(QueryClientProvider, { client }, createElement(Probe, { tick: 1 })));
+    });
+    const afterRerender = snapshots.at(-1)!;
+    expect(afterRerender).toBe(beforeRerender);
+    expect(afterRerender.refetch).toBe(beforeRerender.refetch);
+    expect(afterRerender.refreshLive).toBe(beforeRerender.refreshLive);
+    expect(afterRerender.refetchVersion).toBe(beforeRerender.refetchVersion);
+
+    // Advancing past one poll interval executes the first version poll.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(versionCalls).toBe(1);
+
+    // Moving app to background pauses polling completely.
+    await act(async () => {
+      testState.appState = "background";
+      for (const listener of testState.appStateListeners) listener("background");
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(versionCalls).toBe(1);
+
+    // Returning to foreground resumes interval polling without an immediate duplicate burst.
+    await act(async () => {
+      testState.appState = "active";
+      for (const listener of testState.appStateListeners) listener("active");
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(versionCalls).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(versionCalls).toBe(2);
+
+    await act(async () => renderer.unmount());
   });
 });

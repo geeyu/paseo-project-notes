@@ -24,6 +24,7 @@ import {
 } from "../shared/schema";
 import { addDays, localDay, normalizeTags } from "../shared/organize";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
+import { closeUnifiedDb } from "./unified-db";
 import { LinkStore } from "./links";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "./report";
 import {
@@ -583,6 +584,10 @@ async function locateItem(id: string, args: ParsedArgs, deps: CliDeps, projects:
     }
     throw new CliError(t("cli.noteNotFound", { id, hint: "" }));
   }
+  if (typeof deps.store.getItem === "function") {
+    const hit = await deps.store.getItem(id).catch(() => null);
+    if (hit) return { item: hit.item, project: nameOf(hit.projectId) };
+  }
   const { boards, unavailable } = await readEveryBoard(deps, projects);
   for (const board of boards) {
     const item = board.items.find(x => x.id === id);
@@ -944,6 +949,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     else fail((error as Error).message ?? String(error), 1);
   } finally {
     deps.store.close();
+    closeUnifiedDb();
   }
 }
 

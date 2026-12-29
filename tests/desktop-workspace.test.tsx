@@ -156,8 +156,13 @@ describe("desktop three-column design workspace", () => {
     expect(allText(renderer)).toContain("目标说明".slice(0, 2));
     expect(allText(renderer)).toContain("把设计稿流转打通");
 
-    // Left catalogue switches to the whiteboard: canvas mounts on demand with redundant polling disabled.
-    await press(renderer, "全部画板（白板鸟瞰）");
+    // Sidebar focuses on overview & artboard catalog (no duplicate whiteboard/present mode buttons).
+    const sidebar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.width === 268)[0]!;
+    const sidebarLabels = sidebar.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(sidebarLabels).not.toContain("全部画板（白板鸟瞰）");
+    expect(sidebarLabels).not.toContain("演讲模式（逐页连播）");
+    // Topbar mode segment switches to the whiteboard: canvas mounts on demand with redundant polling disabled.
+    await press(renderer, "白板");
     expect(host.mount).not.toBeNull();
     expect(allText(renderer)).not.toContain("设计目标与范围");
     expect(labels(renderer)).toContain("概念关系图");
@@ -168,15 +173,15 @@ describe("desktop three-column design workspace", () => {
     await waitFor(() => allText(renderer).includes("首屏已对齐"));
     expect(allText(renderer)).toContain("验收结论");
 
-    // Back to overview; baseline selector reads the historical snapshot read-only.
+    // Back to overview; version selector reads the historical snapshot read-only.
     await press(renderer, "00 总览与决策");
     expect(allText(renderer)).toContain("设计目标与范围");
-    await press(renderer, "基线版本");
-    await press(renderer, "查看历史基线 v1.0");
-    await waitFor(() => allText(renderer).includes("正在查看历史基线 v1.0 · 只读"));
+    await press(renderer, "版本切换");
+    await press(renderer, "查看历史正式版 v1.0");
+    await waitFor(() => allText(renderer).includes("正在查看历史正式版 v1.0 · 只读"));
     expect(host.calls.some(call => call.name === "project-notes.canvas.get_design" && (call.input as { baselineVersion?: string }).baselineVersion === "v1.0")).toBe(true);
     await press(renderer, "返回工作版");
-    expect(allText(renderer)).not.toContain("正在查看历史基线 v1.0 · 只读");
+    expect(allText(renderer)).not.toContain("正在查看历史正式版 v1.0 · 只读");
 
     // Right review panel: decision tab resolves one decision.
     await press(renderer, "评审面板");
@@ -231,10 +236,10 @@ describe("desktop three-column design workspace", () => {
     const renderer = await mount();
     expect(allText(renderer)).toContain("待确认");
     await press(renderer, "确认设计");
-    expect(allText(renderer)).toContain("确认并锁定基线 v1.0");
+    expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
     await press(renderer, "确认");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
-    await waitFor(() => allText(renderer).includes("已锁定基线 v1.0"));
+    await waitFor(() => allText(renderer).includes("已锁定正式版 v1.0"));
     await act(async () => renderer.unmount());
   });
 
@@ -251,10 +256,10 @@ describe("desktop three-column design workspace", () => {
     const renderer = await mount({ agentId: null });
     expect(allText(renderer)).not.toContain("已归档");
     await press(renderer, "确认设计");
-    expect(allText(renderer)).toContain("确认并锁定基线 v1.0");
+    expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
     await press(renderer, "确认");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
-    await waitFor(() => allText(renderer).includes("已锁定基线 v1.0"));
+    await waitFor(() => allText(renderer).includes("已锁定正式版 v1.0"));
     await act(async () => renderer.unmount());
   });
 
@@ -266,13 +271,15 @@ describe("desktop three-column design workspace", () => {
       createElement(DesignCanvasView, { theme, entry, onClose } as never)) as never, { createNodeMock: () => ({}) }));
     await waitFor(() => allText(renderer).includes("设计目标与范围"));
     expect(host.mount).toBeNull();
-    await press(renderer, "全部画板（白板鸟瞰）");
+    await press(renderer, "白板");
     expect(host.mount?.embedded).toBe(true);
     expect((host.mount as { embeddedWorkspace?: boolean; pollMs?: number } | null)?.embeddedWorkspace).toBe(true);
     expect((host.mount as { embeddedWorkspace?: boolean; pollMs?: number } | null)?.pollMs).toBe(0);
     const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
     expect(bar.props.style).toMatchObject({ minHeight: 50, paddingHorizontal: 14 });
     const barLabels = bar.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(barLabels).not.toContain("快速跳转 (⌘K)");
+    expect(barLabels).not.toContain("设计体检");
     expect(barLabels.at(-1)).toBe("关闭");
     expect(barLabels.indexOf(barLabels.at(-1)!)).toBeGreaterThan(barLabels.length - 1 - 1);
     expect(barLabels.indexOf("关闭")).toBeGreaterThan(barLabels.indexOf("确认设计"));
@@ -294,12 +301,12 @@ describe("desktop three-column design workspace", () => {
       await act(async () => { renderer = create(canvasElement(client) as never, { createNodeMock: () => ({}) }); });
       const flush = async () => { for (let i = 0; i < 20; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(10); }); };
       await flush();
+      // Mount must not fire a redundant get_design_version concurrently with initial get_design at t=0.
       expect(designCalls).toBe(1);
-      expect(versionCalls).toBeGreaterThanOrEqual(1);
-      const versionBefore = versionCalls;
+      expect(versionCalls).toBe(0);
       await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
       await flush();
-      expect(versionCalls).toBeGreaterThan(versionBefore);
+      expect(versionCalls).toBeGreaterThanOrEqual(1);
       expect(designCalls).toBe(1);
       remoteVersion = "v2";
       await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
@@ -393,11 +400,11 @@ describe("desktop three-column design workspace", () => {
     try {
       const renderer = await mount();
       await press(renderer, "确认设计");
-      expect(allText(renderer)).toContain("确认并锁定基线 v1.0");
+      expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
       // Backdrop press dismisses the card.
       const backdrop = renderer.root.find(node => node.props?.testID === "confirm-backdrop");
       await act(async () => { backdrop.props.onPress(); });
-      expect(allText(renderer)).not.toContain("确认并锁定基线 v1.0");
+      expect(allText(renderer)).not.toContain("确认并锁定正式版 v1.0");
       // Escape in capture phase dismisses the card and stops propagation to the dialog.
       await press(renderer, "确认设计");
       const handler = listeners.get("keydown");
@@ -407,7 +414,7 @@ describe("desktop three-column design workspace", () => {
       await act(async () => { handler!({ key: "Escape", preventDefault, stopPropagation }); });
       expect(preventDefault).toHaveBeenCalledTimes(1);
       expect(stopPropagation).toHaveBeenCalledTimes(1);
-      expect(allText(renderer)).not.toContain("确认并锁定基线 v1.0");
+      expect(allText(renderer)).not.toContain("确认并锁定正式版 v1.0");
       expect(allText(renderer)).toContain("设计目标与范围");
       await act(async () => renderer.unmount());
     } finally {
@@ -428,15 +435,15 @@ describe("desktop three-column design workspace", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const renderer = await act(async () => create(canvasElement(client) as never, { createNodeMock: () => ({}) }));
     await waitFor(() => allText(renderer).includes("把设计稿流转打通"));
-    await press(renderer, "基线版本");
-    await press(renderer, "查看历史基线 v1.0");
-    await waitFor(() => allText(renderer).includes("正在查看历史基线 v1.0 · 只读"));
+    await press(renderer, "版本切换");
+    await press(renderer, "查看历史正式版 v1.0");
+    await waitFor(() => allText(renderer).includes("正在查看历史正式版 v1.0 · 只读"));
     expect(host.calls.some(call => call.name === "project-notes.canvas.get_design" && typeof call.input === "object" && call.input !== null && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0")).toBe(true);
 
     const nextEntry: DesignLibraryEntryView = { ...entry, key: "note-00000000-0000-4000-8000-000000000002", slug: "other-ui", title: "另一个设计" };
     await act(async () => { renderer.update(canvasElement(client, nextEntry) as never); });
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.get_design" && typeof call.input === "object" && call.input !== null && "slug" in call.input && call.input.slug === "other-ui"));
-    await waitFor(() => !allText(renderer).includes("正在查看历史基线 v1.0 · 只读"));
+    await waitFor(() => !allText(renderer).includes("正在查看历史正式版 v1.0 · 只读"));
     expect(host.calls.some(call => {
       if (call.name !== "project-notes.canvas.get_design" || typeof call.input !== "object" || call.input === null) return false;
       return "slug" in call.input && call.input.slug === "other-ui" && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0";
@@ -554,7 +561,7 @@ describe("desktop three-column design workspace", () => {
     await waitFor(() => allText(renderer).includes("清晰目录"));
     expect(allText(renderer)).toContain("清晰目录");
     // Switch to whiteboard so overview stage cards are not counted alongside sidebar rows.
-    await press(renderer, "全部画板（白板鸟瞰）");
+    await press(renderer, "白板");
 
     // Single-artboard stage s1 renders only ONE clickable row (never duplicate stage + artboard rows) and one 改 badge.
     const s1Buttons = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "01 业务流程图与全角色交互");
@@ -588,35 +595,40 @@ describe("desktop three-column design workspace", () => {
     const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
     expect((bar.props.style as Record<string, unknown>).zIndex).toBeGreaterThanOrEqual(50);
 
-    // Opening the baseline dropdown mounts the click-away backdrop and clicking it closes the menu.
-    await press(renderer, "基线版本");
+    // Opening the version dropdown mounts the click-away backdrop and clicking it closes the menu.
+    await press(renderer, "版本切换");
     expect(renderer.root.findAll(node => node.props?.testID === "baseline-dropdown")).toHaveLength(1);
     const backdrop = renderer.root.find(node => node.props?.testID === "topbar-menu-backdrop");
     await act(async () => { backdrop.props.onPress(); });
     expect(renderer.root.findAll(node => node.props?.testID === "baseline-dropdown")).toHaveLength(0);
 
-    // Opening the More menu on an in_review design (without onRenameDesign) still populates concrete actions, never an empty pill.
+    // Opening the More menu houses low-frequency quick jump, design check, refresh and export actions cleanly.
     await press(renderer, "更多操作");
     const moreMenu = renderer.root.find(node => node.props?.testID === "more-dropdown");
     const moreLabels = moreMenu.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(moreLabels).toContain("快速跳转 (⌘K)");
+    expect(moreLabels).toContain("设计体检");
     expect(moreLabels).toContain("刷新");
     expect(moreLabels).toContain("导出 zip");
     await act(async () => { renderer.root.find(node => node.props?.testID === "topbar-menu-backdrop").props.onPress(); });
 
-    // Collapsing the left catalog displays the compact vertical icon & chapter rail instead of an empty bar.
+    // Collapsing the left catalog displays the compact vertical icon & chapter rail without duplicate mode shortcuts.
     await press(renderer, "收起目录");
-    expect(renderer.root.findAll(node => node.props?.testID === "collapsed-catalog-rail")).toHaveLength(1);
+    const rail = renderer.root.find(node => node.props?.testID === "collapsed-catalog-rail");
+    const railLabels = rail.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(railLabels).not.toContain("演讲模式（逐页连播）");
+    expect(railLabels).not.toContain("全部画板（白板鸟瞰）");
     await press(renderer, "展开目录");
 
-    // Switching to Presentation Mode renders every artboard sequentially as cards, exposes in-place 交互/标注 toggle, and allows jumping to canvas annotation.
-    await press(renderer, "演讲模式（逐页连播）");
+    // Switching to Presentation Mode renders every artboard sequentially as cards, exposes in-place 交互/批注 toggle, and allows jumping to canvas annotation.
+    await press(renderer, "演讲");
     expect(renderer.root.findAll(node => node.props?.testID === "present-card-concept-map")).toHaveLength(1);
     expect(renderer.root.findAll(node => node.props?.testID === "present-card-main-flow")).toHaveLength(1);
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["交互", "标注"]));
-    expect(allText(renderer)).toContain("按住 ⌘/Ctrl 点击或框选直接标注");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["交互", "批注"]));
+    expect(allText(renderer)).toContain("按住 ⌘/Ctrl 点击或框选直接批注");
     expect(allText(renderer)).toContain("01 / 02");
     expect(allText(renderer)).toContain("02 / 02");
-    await press(renderer, "去画布标注：端到端主线");
+    await press(renderer, "去画布批注：端到端主线");
     expect(renderer.root.findAll(node => node.props?.testID === "present-card-main-flow")).toHaveLength(0);
     await act(async () => renderer.unmount());
   });
@@ -729,23 +741,23 @@ describe("desktop three-column design workspace", () => {
     expect(destroys).toBe(0);
 
     // Entering whiteboard mounts once with redundant polling disabled (pollMs = 0).
-    await press(renderer, "全部画板（白板鸟瞰）");
+    await press(renderer, "白板");
     expect(mounts).toBe(1);
     expect(destroys).toBe(0);
     expect(lastPollMs).toBe(0);
 
     // Switching to presentation mode destroys the 2D whiteboard immediately (no dual iframe sets).
-    await press(renderer, "演讲模式（逐页连播）");
+    await press(renderer, "演讲");
     expect(destroys).toBe(1);
 
     // Returning to whiteboard remounts cleanly.
-    await press(renderer, "全部画板（白板鸟瞰）");
+    await press(renderer, "白板");
     expect(mounts).toBe(2);
     expect(destroys).toBe(1);
 
-    // Opening a historical baseline destroys the live whiteboard.
-    await press(renderer, "基线版本");
-    await press(renderer, "查看历史基线 v1.0");
+    // Opening a historical release destroys the live whiteboard.
+    await press(renderer, "版本切换");
+    await press(renderer, "查看历史正式版 v1.0");
     expect(destroys).toBe(2);
 
     // Returning to working version restores the whiteboard.

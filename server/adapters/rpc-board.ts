@@ -241,7 +241,12 @@ export function registerBoardRpcs(container: PluginContainer): void {
     }
     return { mode: "restarted" as const, agentId: settled.agentId ?? null, workspaceId: settled.workspaceId ?? null };
   });
-  handle(cancelQueuedRpc, async ({ launchId }) => { await launches.cancelQueued(launchId); return { ok: true as const }; });
+  handle(cancelQueuedRpc, async ({ launchId }) => {
+    const existing = await launches.getRecordByLaunchId(launchId).catch(() => null);
+    await launches.cancelQueued(launchId);
+    emitBoardState(existing?.workspaceId ? [existing.workspaceId, "*"] : "*", "launch");
+    return { ok: true as const };
+  });
 
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => {
     const [spacesFile, linkIdx, launchRes] = await Promise.all([
@@ -320,6 +325,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
     const explicit = new Set<string>();
     for (const board of boards) {
       for (const item of board.items) {
+        if (item.deletedAt !== null) continue;
         for (const reference of fileReferences(item.body)) explicit.add(reference.path);
       }
     }

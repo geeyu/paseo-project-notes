@@ -6,6 +6,7 @@ import type { AgentStatus, CanvasApi, CanvasHandle } from "./canvas/canvas";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
 import { pickZip } from "./canvas/files";
 import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
+import { buildSrcdoc } from "./canvas/runtime";
 import { useCanvasTranslate } from "./canvas/translations";
 import type { CallRpc } from "./canvas/types";
 import {
@@ -228,6 +229,7 @@ function DesignCanvasDesktopBody({
         host,
         t: (key, values) => latest.current.translate(key, values),
         api,
+        buildSrcdoc,
         theme: theme.colors as never,
         fontSizes: theme.fontSize,
         embedded: true,

@@ -31,7 +31,7 @@ import {
 } from "../../shared/canvas/design";
 import { prune } from "../../shared/canvas/tweaks";
 import type { DesignSummary, DesignView } from "../../shared/canvas/rpc";
-import type { MarkdownBlock } from "../../shared/canvas/markdown";
+import type { MarkdownBlock } from "../../shared/canvas/markdown-schema";
 import { t } from "../../shared/text";
 import { externalLockFile, withPathLock } from "../path-lock";
 import {

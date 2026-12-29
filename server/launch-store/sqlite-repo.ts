@@ -14,8 +14,10 @@ import type { SpaceEntry } from "../../shared/spaces";
 import { clip, MAX_ERROR_CHARS } from "../launch-presets";
 import {
   deleteStateDocument,
+  getStateDocumentMeta,
   openUnifiedDb,
   readStateDocument,
+  setStateDocumentMeta,
   withUnifiedTx,
   writeStateDocument,
 } from "../unified-db";
@@ -129,6 +131,16 @@ export function queuedDocNamespace(launchId: string): string {
   return `launch_queued:${launchId}`;
 }
 
+export function launchMirrorNamespace(launchId: string): string {
+  return `launch_mirror:${launchId}`;
+}
+
+export interface LaunchMirrorMetaInput {
+  legacyPath: string | null;
+  statKey: string | null;
+  writtenAtIso?: string;
+}
+
 /** SQLite repository encapsulating all `launch_records` and queued-input table operations. */
 export class LaunchSqliteRepo {
   constructor(readonly dbRoot: string) {}
@@ -137,9 +149,10 @@ export class LaunchSqliteRepo {
     return openUnifiedDb(this.dbRoot);
   }
 
-  upsertRow(record: Journal, fallbackAt?: string): void {
+  upsertRow(record: Journal, fallbackAt?: string, mirrorMeta?: LaunchMirrorMetaInput): void {
     const db = this.db();
     const updatedAt = record.createdAt ?? fallbackAt ?? new Date().toISOString();
+    const writtenAtIso = mirrorMeta?.writtenAtIso ?? new Date().toISOString();
     withUnifiedTx(db, () => {
       db.prepare(
         `INSERT INTO launch_records
@@ -161,13 +174,40 @@ export class LaunchSqliteRepo {
         updatedAt,
         JSON.stringify(record),
       );
+      setStateDocumentMeta(
+        db,
+        launchMirrorNamespace(record.launchId),
+        mirrorMeta ? mirrorMeta.legacyPath : null,
+        mirrorMeta ? mirrorMeta.statKey : null,
+        writtenAtIso,
+      );
     });
+  }
+
+  getMirrorMeta(launchId: string): { legacyPath: string | null; lastStatKey: string | null; migratedAt: string } | null {
+    return getStateDocumentMeta(this.db(), launchMirrorNamespace(launchId));
+  }
+
+  listMirroredEntries(): Array<{ launchId: string; legacyPath: string; migratedAt: string }> {
+    const rows = this.db()
+      .prepare(
+        `SELECT namespace, legacy_path, migrated_at
+         FROM state_document_meta
+         WHERE namespace LIKE 'launch_mirror:%' AND legacy_path IS NOT NULL`,
+      )
+      .all() as Array<{ namespace: string; legacy_path: string; migrated_at: string }>;
+    return rows.map(row => ({
+      launchId: row.namespace.slice("launch_mirror:".length),
+      legacyPath: row.legacy_path,
+      migratedAt: row.migrated_at,
+    }));
   }
 
   deleteRow(launchId: string): void {
     const db = this.db();
     withUnifiedTx(db, () => {
       db.prepare("DELETE FROM launch_records WHERE launch_id = ?").run(launchId);
+      db.prepare("DELETE FROM state_document_meta WHERE namespace = ?").run(launchMirrorNamespace(launchId));
     });
   }
 
@@ -176,8 +216,10 @@ export class LaunchSqliteRepo {
     const db = this.db();
     withUnifiedTx(db, () => {
       const stmt = db.prepare("DELETE FROM launch_records WHERE launch_id = ?");
+      const metaStmt = db.prepare("DELETE FROM state_document_meta WHERE namespace = ?");
       for (const launchId of launchIds) {
         stmt.run(launchId);
+        metaStmt.run(launchMirrorNamespace(launchId));
         onDeleted?.(launchId);
       }
     });

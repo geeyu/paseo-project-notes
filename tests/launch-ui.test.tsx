@@ -71,7 +71,7 @@ describe("minimal execution Agent picker", () => {
   it("shows the task summary, default option and every configured Paseo agent without the old form", async () => {
     await mount();
     expect(renderer.root.find(node => is(node, "Modal")).props.title).toBe("选择执行 Agent");
-    expect(texts()).toEqual(expect.arrayContaining(["原始标题", "执行 Agent", "默认（跟随 Paseo）", "自动使用 Paseo 默认配置", "实现", "审查", "nameless", "直接开始", "先出设计稿", "取消", "开始处理"]));
+    expect(texts()).toEqual(expect.arrayContaining(["原始标题", "执行 Agent", "默认（跟随 Paseo）", "自动使用 Paseo 默认配置", "实现", "审查", "nameless", "直接开始", "先出设计", "取消", "开始处理"]));
     expect(texts()).toContain("model-fast · Oh My Pi · Full access · Max");
     expect(texts()).toContain("用于写代码、改代码、修 bug");
     expect(texts()).toContain("composer-2.5 · Cursor · Agent · High");
@@ -83,7 +83,7 @@ describe("minimal execution Agent picker", () => {
   it("submits the picked agent and design-first workflow, then closes and opens the new conversation", async () => {
     await mount();
     await press("审查");
-    await press("先出设计稿");
+    await press("先出设计");
     await press("开始设计");
     await advance(0);
     expect(orchestrations()).toHaveLength(1);
@@ -129,7 +129,7 @@ describe("minimal execution Agent picker", () => {
     item = { ...item, kind: "prompt" };
     await mount();
     expect(texts()).not.toContain("直接开始");
-    expect(texts()).not.toContain("先出设计稿");
+    expect(texts()).not.toContain("先出设计");
   });
 
   it("keeps the dialog open with a retryable error banner when starting fails", async () => {
@@ -150,7 +150,7 @@ describe("minimal execution Agent picker", () => {
   it("resets design-first, repository and agent state when the task switches", async () => {
     await mount();
     await press("审查");
-    await press("先出设计稿");
+    await press("先出设计");
     await press("另一个仓库");
     expect(texts()).toContain("开始设计");
     item = { ...item, id: `00000000-0000-4000-8000-${(++sequence).toString().padStart(12, "0")}`, repoId: null };

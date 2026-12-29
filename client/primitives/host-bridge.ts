@@ -68,6 +68,36 @@ export function resolveHostId(host: unknown): string {
   return "default";
 }
 
+export interface RpcContractLike {
+  readonly name: string;
+}
+
+export type RpcHandlerEntry = readonly [
+  contract: RpcContractLike,
+  handler: (input: never) => Promise<unknown>,
+];
+
+/** Builds a unified RPC dispatcher matching contracts by object reference or name, eliminating ad-hoc `as never` casts. */
+export function createRpcDispatcher<
+  Caller extends (...args: never[]) => Promise<unknown> = <I, O>(
+    contract: RpcContractLike,
+    input: I,
+  ) => Promise<O>,
+>(entries: readonly RpcHandlerEntry[]): Caller {
+  const byContract = new Map<RpcContractLike, (input: never) => Promise<unknown>>();
+  const byName = new Map<string, (input: never) => Promise<unknown>>();
+  for (const [contract, handler] of entries) {
+    byContract.set(contract, handler);
+    byName.set(contract.name, handler);
+  }
+  const dispatch = (contract: RpcContractLike, input: unknown): Promise<unknown> => {
+    const handler = byContract.get(contract) ?? byName.get(contract.name);
+    if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
+    return handler(input as never);
+  };
+  return dispatch as unknown as Caller;
+}
+
 /**
  * Opens a task in the centered modal (`TaskDialog`) in the active conversation when available,
  * falling back cleanly to opening the task detail centered in the full-screen workbench.
@@ -105,8 +135,6 @@ export function openTaskPeek(
     });
   }
 }
-
-export const openTaskModal = openTaskPeek;
 
 /**
  * Opens the Global Workbench (`view: "spaces"`) when `tab === "global"`,

@@ -20,15 +20,15 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
     ? ["currentSpace", "projects", "boardSummary", "designs", "ideas", "prompts", "shares"]
     : ["currentSpace", "projects", "boardSummary", "designs"]));
 
-  const [items, promptsFile, tax, designs, linkFile, exportsList] = await Promise.all([
+  const [items, promptsFile, tax, linkFile, exportsList] = await Promise.all([
     allItems(runtime),
     runtime.prompts.read().catch(() => ({ version: 1 as const, revision: 0, prompts: [] })),
     runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
-    listEnrichedDesigns(runtime),
     runtime.links.read().catch(() => ({ version: 1 as const, revision: 0, edges: [], updatedAt: "" })),
     include.has("shares") ? listExportRecords({ root: reportRoot(runtime.env) }).catch(() => []) : Promise.resolve([]),
   ]);
   const index = buildLinkIndex(linkFile);
+  const designs = await listEnrichedDesigns(runtime, { items, taxonomy: tax, linkIndex: index });
   const activeItems = items.filter(item => item.deletedAt === null);
   const tasks = activeItems.filter(item => item.kind === "task");
   const ideas = activeItems.filter(isInboxIdeaNode);

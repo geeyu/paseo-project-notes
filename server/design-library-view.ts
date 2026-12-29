@@ -12,13 +12,12 @@ import {
   needsDevSyncFor,
   readDesignFolders,
   readDesignMeta,
-  readDesignState,
   REPORT_LIBRARY_KEY,
   type DesignStateSnapshot,
 } from "./design-library";
+import { readDesignManifestCached, readDesignStateWithComments } from "./design-library/meta";
 import { resolveTaskDevAgentIds } from "./dev-agents";
 import { LinkStore } from "./links";
-import { readDesignComments, readDesignManifest } from "./report";
 
 export interface DesignLibraryViewDeps {
   readBoards(): Promise<BoardSnapshot[]>;
@@ -157,11 +156,7 @@ export async function buildDesignLibraryView(
     artboards.map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file,
       ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}),
       ...(artboard.group ? { group: artboard.group } : {}) }));
-  const commentsOf = async (dir: string) => {
-    const comments = await readDesignComments(dir).catch(() => []);
-    return { ...(comments.length ? { comments } : {}), commentCount: comments.length };
-  };
-  const stateOf = async (dir: string) => readDesignState(dir).catch(() => null);
+  const stateOf = async (dir: string) => readDesignStateWithComments(dir).catch(() => null);
   const stateFields = (state: DesignStateSnapshot | null, noteId: string | undefined) => {
     if (!state) return {};
     return {
@@ -200,8 +195,11 @@ export async function buildDesignLibraryView(
     let coverArtboard: DesignLibraryEntryView["coverArtboard"] | undefined;
     let manifestKind: string | undefined;
     let archetype: DesignArchetype | undefined;
-    try {
-      const manifest = await readDesignManifest(designDir);
+    const [manifest, state] = await Promise.all([
+      readDesignManifestCached(designDir).catch(() => null),
+      stateOf(designDir),
+    ]);
+    if (manifest) {
       if (manifest.description) description = manifest.description;
       if (manifest.summary) summary = manifest.summary;
       if (manifest.kind) manifestKind = manifest.kind;
@@ -232,7 +230,7 @@ export async function buildDesignLibraryView(
         ...(typeof first.width === "number" && first.width > 0 ? { width: first.width } : {}),
         ...(typeof first.height === "number" && first.height > 0 ? { height: first.height } : {}),
       };
-    } catch { /* a folder without a readable manifest still lists by its slug */ }
+    }
     const ref = designRef(entry.key, entry.slug);
     const entryMeta = designMetas[ref];
     const folderPool = designMetas[entry.key]?.poolId;
@@ -244,7 +242,6 @@ export async function buildDesignLibraryView(
     const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
     const noteId = primaryLinkTask ?? fallbackNoteId;
     const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(noteId ? [noteId] : [])])];
-    const state = await stateOf(designDir);
     const note = noteId ? notes.get(noteId) : undefined;
     const poolId = linkedProject !== undefined
       ? linkedProject
@@ -259,6 +256,7 @@ export async function buildDesignLibraryView(
     const folderTitle = isReport
       ? t("designLibrary.reportsFolder")
       : note?.title?.trim() || folderMeta[entry.key]?.title || entry.title;
+    const comments = state?.comments ?? [];
     return {
       key: entry.key,
       slug: entry.slug,
@@ -282,7 +280,8 @@ export async function buildDesignLibraryView(
       ...(coverArtboard ? { coverArtboard } : {}),
       artboardCount: artboardRefs.length,
       ...stateFields(state, noteId),
-      ...(await commentsOf(designDir)),
+      ...(comments.length ? { comments } : {}),
+      commentCount: comments.length,
     };
   }))).then(list => list.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)));
   const designs = filter === "designs"

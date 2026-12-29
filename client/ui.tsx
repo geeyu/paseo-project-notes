@@ -119,15 +119,6 @@ export function PickerButton({ theme, icon, leading, label, onPress, disabled = 
   </Pressable>;
 }
 
-/** The compact form of the primary "新建" button: same accent fill, icon only. */
-export function PrimaryIconButton({ theme, icon, label, onPress, disabled = false, compact = false }: { theme: PluginTheme; icon: string; label: string; onPress: () => void; disabled?: boolean; compact?: boolean }) {
-  const edge = compact ? control.compactMd : control.md;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} aria-disabled={disabled} disabled={disabled} onPress={onPress} hitSlop={compact ? { top: 6, bottom: 6, left: 6, right: 6 } : { top: 8, bottom: 8, left: 6, right: 6 }}
-    style={state => ({ width: edge, height: edge, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: theme.colors.accent, opacity: disabled ? 0.45 : hoverable(state).pressed ? 0.8 : 1 })}>
-    <Icon name={icon} size={iconSize.lg} color={theme.colors.accentForeground} />
-  </Pressable>;
-}
-
 /** Notion-style Rollup progress pill with mini bar for tasks that have nested descendants. */
 export function RollupPill({ theme, rollup, showPercent = false, compact = false }: {
   theme: PluginTheme;
@@ -319,7 +310,7 @@ function CardMetaBadges({ theme, item, rollup, pagePill, launches, design, onOpe
  * title, a short excerpt and the colored meta, then what the agents it started are doing (pressing that opens the
  * agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false, rollup = null, parentTitle = null }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean; rollup?: WorkTreeRollup | null; parentTitle?: string | null }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false, rollup = null, parentTitle = null }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: (item: BoardItem) => void; selectable?: boolean; selected?: boolean; onSelect?: (id: string) => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean; rollup?: WorkTreeRollup | null; parentTitle?: string | null }) {
   const { colors } = theme, dark = isDarkTheme(theme), [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
   const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
   const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
@@ -337,11 +328,11 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
       active={item.priority === "high"} onPress={() => toggle({ priority: item.priority === "high" ? "normal" : "high" })} /> : null}
     {hovered ? <IconButton theme={theme} icon="Pin" size="sm" compact={compact} label={item.pinned ? t("ui.unpin", { title: item.title }) : t("ui.pinTitle", { title: item.title })}
       active={item.pinned} onPress={() => toggle({ pinned: !item.pinned })} /> : null}
-    {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
+    {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={() => onMore(item)} /> : null}
   </View> : null;
   return <View {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}>
-    <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={cardSurface} hovered={cardHoverSurface} style={[{ borderWidth: hairline, borderColor: cardBorder }, webShadow]}>
-      <View style={[touch.through, { paddingTop: space.md - 2, paddingLeft: space.md - 2 }]}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} />}</View>
+    <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.(item.id) : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={cardSurface} hovered={cardHoverSurface} style={[{ borderWidth: hairline, borderColor: cardBorder }, webShadow]}>
+      <View style={[touch.through, { paddingTop: space.md - 2, paddingLeft: space.md - 2 }]}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.(item.id)} /> : <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: onMore ? 40 : space.md }]}>
         <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} parentTitle={parentTitle} />
         {!trashed ? (
@@ -369,17 +360,17 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, onSelect, compact = false, rollup = null, parentTitle = null }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void; compact?: boolean; rollup?: WorkTreeRollup | null; parentTitle?: string | null }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, onSelect, compact = false, rollup = null, parentTitle = null }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: (item: BoardItem) => void; selectable?: boolean; onSelect?: (id: string) => void; compact?: boolean; rollup?: WorkTreeRollup | null; parentTitle?: string | null }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
   const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
   const showAutoUndo = !trashed && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
-  const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} /> : <KindIcon theme={theme} kind={item.kind} />;
+  const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.(item.id)} /> : task ? <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" compact={compact} tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
     : <View style={{ flexDirection: "row", alignItems: "center", marginVertical: -space.xs, marginRight: -space.xs }}>
       {task ? null : <IconButton theme={theme} icon="Copy" size="sm" compact={compact} label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} />}
-      {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
+      {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title: item.title })} onPress={() => onMore(item)} /> : null}
     </View>;
-  return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ paddingVertical: 10, paddingHorizontal: space.md, borderWidth: hairline, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
+  return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.(item.id) : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ paddingVertical: 10, paddingHorizontal: space.md, borderWidth: hairline, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} parentTitle={parentTitle} />

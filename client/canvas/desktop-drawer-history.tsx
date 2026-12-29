@@ -134,7 +134,7 @@ export function DesktopTweaksTab({
               >
                 <Text style={{ color: colors.foreground, fontSize: FONT.meta }}>{tweak.label}</Text>
                 <Text style={{ color: value === true ? accentText : muted, fontSize: FONT.meta, fontWeight: "600" }}>
-                  {value === true ? "ON" : "OFF"}
+                  {value === true ? t("tweakToggleOn") : t("tweakToggleOff")}
                 </Text>
               </Pressable>
             ) : (

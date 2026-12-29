@@ -122,6 +122,7 @@ function renderOverviewHtml(
   design: ReportDesign,
   groups: StageGroup[],
   L: ShareLabels,
+  lang: ShareHtmlLang,
   reportKindLabels: Record<string, string>,
   noteTitles: ReadonlyMap<string, string>,
 ): string {
@@ -138,7 +139,7 @@ function renderOverviewHtml(
     const actorKey = actorLabelKey(delivery.actor ?? design.workflow?.lastActor);
     const metaItems: string[] = [];
     if (delivery.deliveredAt) {
-      metaItems.push(`<span class="delivery-meta-item"><span class="delivery-meta-key" data-i18n="deliveryTime">${L.deliveryTime}</span><span class="mono">${escapeHtml(formatShareDate(delivery.deliveredAt))}</span></span>`);
+      metaItems.push(`<span class="delivery-meta-item"><span class="delivery-meta-key" data-i18n="deliveryTime">${L.deliveryTime}</span><span class="mono">${escapeHtml(formatShareDate(delivery.deliveredAt, lang))}</span></span>`);
     }
     if (delivery.commit) {
       metaItems.push(`<span class="delivery-meta-item"><span class="delivery-meta-key" data-i18n="deliveryCommit">${L.deliveryCommit}</span><code class="mono">${escapeHtml(delivery.commit.slice(0, 12))}</code></span>`);
@@ -405,8 +406,34 @@ const SHARE_BOOTSTRAP_GLUE = `(function () {
     }
   });
 
+  function syncMobileModes() {
+    var view = document.body.getAttribute("data-view") || state.view;
+    var btns = document.querySelectorAll(".m-mode-btn");
+    for (var i = 0; i < btns.length; i += 1) {
+      var btn = btns[i];
+      var goto = btn.getAttribute("data-goto");
+      var active = (goto === "overview" && view === "overview")
+        || (goto === "deck" && view === "deck")
+        || (goto === "single" && view === "board")
+        || (goto === "spatial" && view === "spatial")
+        || (btn.hasAttribute("data-mobile-demo") && view === "demo");
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    }
+  }
+  var mobileDemoBtn = document.querySelector("[data-mobile-demo]");
+  if (mobileDemoBtn) {
+    mobileDemoBtn.addEventListener("click", function () {
+      rt.selectDemo(state.boardId || null, true);
+    });
+  }
+  if (typeof MutationObserver === "function" && document.body) {
+    new MutationObserver(syncMobileModes).observe(document.body, { attributes: true, attributeFilter: ["data-view"] });
+  }
+
   rt.bindKeyHandler(handleKey);
   rt.bootInitialRoute();
+  syncMobileModes();
 })();`;
 
 /** Tiny zero-duplication offline entry (`demo.html`) that launches `index.html?mode=demo` immediately. */
@@ -488,7 +515,7 @@ ${SHARE_PAGE_CSS}
   </div>
 
   <div class="top-right">
-    <div class="segmented" role="tablist" data-i18n-aria="viewModeLabel" aria-label="${L.viewModeLabel}">
+    <div class="segmented top-modes hide-mobile" role="tablist" data-i18n-aria="viewModeLabel" aria-label="${L.viewModeLabel}">
       <button type="button" class="seg-btn" id="mode-overview" role="tab" data-goto="overview" data-i18n="modeOverview" data-i18n-title="modeOverview" data-i18n-title-suffix=" (1)" title="${L.modeOverview} (1)">${L.modeOverview}</button>
       ${allBoards.length ? `<button type="button" class="seg-btn active" id="mode-deck" role="tab" data-goto="deck" data-i18n="modeDeck" data-i18n-title="modeDeck" data-i18n-title-suffix=" (2)" title="${L.modeDeck} (2)">${L.modeDeck}</button><button type="button" class="seg-btn" id="mode-single" role="tab" data-goto="single" data-i18n="modeSingle" data-i18n-title="modeSingle" data-i18n-title-suffix=" (3)" title="${L.modeSingle} (3)">${L.modeSingle}</button><button type="button" class="seg-btn" id="mode-demo" role="tab" data-goto="demo" data-i18n="modeDemo" data-i18n-title="modeDemo" data-i18n-title-suffix=" (4)" title="${L.modeDemo} (4)">${L.modeDemo}</button><button type="button" class="seg-btn" id="mode-spatial" role="tab" data-goto="spatial" data-i18n="modeSpatial" data-i18n-title="modeSpatial" data-i18n-title-suffix=" (5)" title="${L.modeSpatial} (5)">${L.modeSpatial}</button>` : ""}
     </div>
@@ -497,7 +524,7 @@ ${SHARE_PAGE_CSS}
       <button type="button" class="seg-btn" id="zoom-actual" data-zoom="actual" data-i18n="zoomActual" data-i18n-title="zoomActual" data-i18n-title-suffix=" (f)" title="${L.zoomActual} (f)">${L.zoomActual}</button>
     </div>` : ""}
     ${commentsCount ? `<button type="button" class="btn-sec" id="comments-toggle" data-i18n-title="comments" data-i18n-title-suffix=" (c)" title="${L.comments} (c)"><span data-i18n="comments">${L.comments}</span> <span class="mono">${commentsCount}</span></button>` : ""}
-    <button type="button" class="icon-btn" id="palette-toggle" data-i18n-title="paletteOpen" data-i18n-aria="paletteOpen" title="${L.paletteOpen}" aria-label="${L.paletteOpen}">
+    <button type="button" class="icon-btn hide-mobile" id="palette-toggle" data-i18n-title="paletteOpen" data-i18n-aria="paletteOpen" title="${L.paletteOpen}" aria-label="${L.paletteOpen}">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
     </button>
     <button type="button" class="icon-btn" id="theme-toggle" aria-pressed="false" data-i18n-title="themeToggle" data-i18n-aria="themeToggle" title="${L.themeToggle}" aria-label="${L.themeToggle}">
@@ -523,7 +550,7 @@ ${SHARE_PAGE_CSS}
   </section>
 
   <section class="view" id="view-overview" data-view="overview">
-    <div class="overview-wrap">${renderOverviewHtml(design, groups, L, reportKindLabels, noteTitles)}</div>
+    <div class="overview-wrap">${renderOverviewHtml(design, groups, L, lang, reportKindLabels, noteTitles)}</div>
   </section>
 
   <section class="view" id="view-board" data-view="board">
@@ -629,9 +656,15 @@ ${commentsCount ? `<aside class="comments-drawer" id="comments-drawer" hidden>
 </div>
 
 <footer class="mobile-bar">
-  <button type="button" id="m-prev" data-i18n-aria="prevPage" aria-label="${L.prevPage}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span data-i18n="prevPage">${L.prevPage}</span></button>
-  <button type="button" id="m-dir">${L.dirDown}</button>
-  <button type="button" id="m-next" data-i18n-aria="nextPage" aria-label="${L.nextPage}"><span data-i18n="nextPage">${L.nextPage}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+  <div class="mobile-bar-pager">
+    <button type="button" id="m-prev" data-i18n-aria="prevPage" aria-label="${L.prevPage}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span data-i18n="prevPage">${L.prevPage}</span></button>
+    <button type="button" id="m-dir">${L.dirDown}</button>
+    <button type="button" id="m-next" data-i18n-aria="nextPage" aria-label="${L.nextPage}"><span data-i18n="nextPage">${L.nextPage}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+  </div>
+  <nav class="mobile-bar-nav" role="tablist" data-i18n-aria="viewModeLabel" aria-label="${L.viewModeLabel}">
+    <button type="button" class="m-mode-btn" role="tab" data-goto="overview" data-i18n="modeOverview">${L.modeOverview}</button>
+    ${allBoards.length ? `<button type="button" class="m-mode-btn active" role="tab" data-goto="deck" data-i18n="modeDeck">${L.modeDeck}</button><button type="button" class="m-mode-btn" role="tab" data-goto="single" data-i18n="modeSingle">${L.modeSingle}</button><button type="button" class="m-mode-btn" role="tab" data-mobile-demo data-i18n="modeDemo">${L.modeDemo}</button><button type="button" class="m-mode-btn" role="tab" data-goto="spatial" data-i18n="modeSpatial">${L.modeSpatial}</button>` : ""}
+  </nav>
 </footer>
 
 <script>window.__SHARE__ = ${safeJsonForScript(shareData)};</script>

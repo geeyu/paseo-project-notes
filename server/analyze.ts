@@ -12,6 +12,13 @@ import { budget, providerCatalog } from "./launch-presets";
 
 import { withTimeout } from "./timeout";
 import { t } from "../shared/text";
+import {
+  cleanupBackgroundAgent,
+  type AnalyzeAgentHandle,
+  type AnalyzeAgentRequest,
+} from "./agent-cleanup";
+
+export { cleanupBackgroundAgent, type AnalyzeAgentHandle, type AnalyzeAgentRequest };
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = NonNullable<Parameters<typeof loadLaunchOptions>[2]>;
@@ -45,24 +52,6 @@ const aiSuggestionSchema = z.object({
   priority: z.enum(priorities),
   poolName: z.string().nullable().optional(),
 });
-
-export interface AnalyzeAgentRequest {
-  cwd: string;
-  background: true;
-  autoArchive: true;
-  config: {
-    provider: string;
-    modeId?: string;
-    thinkingOptionId?: string;
-    toolPolicy?: { preapproved: never[]; unmatched: "deny" };
-  };
-  outputSchema: Record<string, unknown>;
-  prompt: string;
-}
-
-export interface AnalyzeAgentHandle {
-  waitForFinish(timeoutMs?: number): Promise<{ status?: string; lastMessage?: string | null; error?: string | null }>;
-}
 
 export interface AnalyzeDeps {
   /** Where the background agent runs. */
@@ -113,10 +102,18 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
   if (!input.agent || content.length < MIN_BODY_LENGTH) return { suggestion: local, source: "local" };
   const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
 
+  let handle: AnalyzeAgentHandle | null = null;
+  let createTimedOut = false;
+  let cleanedUp = false;
+  const cleanupOnce = async () => {
+    if (cleanedUp || !handle) return;
+    cleanedUp = true;
+    await withTimeout(cleanupBackgroundAgent(handle), 1_000).catch(() => undefined);
+  };
   try {
     await deps.prepare?.();
-    // A helper agent that never starts must not hold the dialog open; the caller falls back to local inference.
-    const handle = await withTimeout(deps.createAgent({
+    // A helper agent that never starts must not hold the dialog open; if it resolves late, clean it up immediately.
+    const createPromise = deps.createAgent({
       cwd: deps.cwd,
       background: true,
       autoArchive: true,
@@ -127,13 +124,29 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
       },
       outputSchema: OUTPUT_SCHEMA,
       prompt: promptFor(input, deps.template ?? DEFAULT_WORKFLOW_CONFIG.templates.analyze),
-    }), timeoutMs, t("analyze.timeout"));
+    });
+    void createPromise.then(lateHandle => {
+      if (createTimedOut && lateHandle) void cleanupBackgroundAgent(lateHandle);
+    }).catch(() => undefined);
+
+    try {
+      handle = await withTimeout(createPromise, timeoutMs, t("analyze.timeout"));
+    } catch (error) {
+      createTimedOut = true;
+      throw error;
+    }
     // No usable agent: the local answer is already complete.
     if (!handle) return { suggestion: local, source: "local" };
 
     const outcome = await handle.waitForFinish(timeoutMs);
-    if (outcome.status === "timeout") throw new Error(t("analyze.timeout"));
-    if (outcome.status === "error" || outcome.status === "permission") throw new Error(outcome.error || t("analyze.failed"));
+    if (outcome.status === "timeout") {
+      await cleanupOnce();
+      throw new Error(t("analyze.timeout"));
+    }
+    if (outcome.status === "error" || outcome.status === "permission") {
+      if (outcome.status === "permission") await cleanupOnce();
+      throw new Error(outcome.error || t("analyze.failed"));
+    }
     if (!outcome.lastMessage) throw new Error(t("analyze.empty"));
 
     const parsed = aiSuggestionSchema.parse(parseMessage(outcome.lastMessage));
@@ -149,6 +162,7 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
     };
     return { suggestion, source: "ai" };
   } catch (error) {
+    await cleanupOnce();
     const text = error instanceof Error ? error.message : String(error);
     const chars = Array.from(text);
     return { suggestion: local, source: "local", error: chars.length <= MAX_ERROR_CHARS ? text : `${chars.slice(0, MAX_ERROR_CHARS - 1).join("")}…` };

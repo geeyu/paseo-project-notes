@@ -29,7 +29,7 @@ import {
   space,
   toneColor,
 } from "../kit";
-import { openTaskPeek } from "../primitives/host-bridge";
+import { openDesignCanvas, openTaskPeek } from "../primitives/host-bridge";
 import { statusLabel } from "../primitives/task-status";
 import { designLifecycleLabel, safeUiExport, type ExtendedHookServices } from "./cockpit-bridge";
 
@@ -89,6 +89,7 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
     const data = item.data;
     const [undoneMap, setUndoneMap] = useState<Record<string, boolean>>({});
     const [busyKey, setBusyKey] = useState<string | null>(null);
+    const [undoError, setUndoError] = useState<string | null>(null);
     const mountedRef = useRef(true);
     useEffect(() => {
       mountedRef.current = true;
@@ -98,13 +99,17 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
     const runUndo = async (key: string, work: () => Promise<unknown>) => {
       if (busyKey) return;
       setBusyKey(key);
+      setUndoError(null);
       try {
         await work();
         if (!mountedRef.current) return;
         setUndoneMap(prev => ({ ...prev, [key]: true }));
         showComposerNotice(client.paseo, t("boot.digestUndone"));
-      } catch {
-        // Ignore transient undo failure; button remains retryable.
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg = errorMessage(err, t("board.operationFailed"));
+        setUndoError(msg);
+        showComposerNotice(client.paseo, msg);
       } finally {
         if (mountedRef.current) setBusyKey(null);
       }
@@ -115,6 +120,13 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
     };
     const handleOpenTask = (itemId: string, projectId: string) => {
       openTaskPeek({ services, openScreen: client.openScreen }, itemId, { agentId, projectId });
+    };
+    const handleOpenDesign = (workspaceId: string, slug: string) => {
+      openDesignCanvas(
+        { services, openScreen: client.openScreen },
+        slug,
+        { workspaceId, agentId, slug },
+      );
     };
 
     const commitChip = data.headCommit ? (
@@ -175,6 +187,8 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
           {data.summary}
         </Text>
 
+        {undoError ? <Banner theme={theme as PluginTheme} tone="danger" message={undoError} onDismiss={() => setUndoError(null)} /> : null}
+
         {data.taskTransitions.map(tr => {
           const key = `task:${tr.projectId}:${tr.itemId}`;
           const undone = Boolean(undoneMap[key]);
@@ -207,11 +221,20 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
         {data.designTransitions.map(tr => {
           const key = `design:${tr.workspaceId}:${tr.slug}`;
           const undone = Boolean(undoneMap[key]);
+          const designTitle = sanitizeDesignLabel({ title: tr.title, slug: tr.slug }, t("boot.designLabel"));
           return (
             <View key={key} style={rowBox}>
-              <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
-                {`${sanitizeDesignLabel({ title: tr.title, slug: tr.slug }, t("boot.designLabel"))} · ${designLifecycleLabel(tr.from)} → ${designLifecycleLabel(tr.to)}`}
-              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={designTitle}
+                onPress={() => handleOpenDesign(tr.workspaceId, tr.slug)}
+                hitSlop={6}
+                style={({ pressed }) => ({ flex: 1, minWidth: 0, opacity: pressed ? 0.7 : 1 })}
+              >
+                <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
+                  {`${designTitle} · ${designLifecycleLabel(tr.from)} → ${designLifecycleLabel(tr.to)}`}
+                </Text>
+              </Pressable>
               {undone ? (
                 <Badge theme={theme as PluginTheme} tone="neutral" label={t("boot.digestUndone")} />
               ) : tr.undoable ? (

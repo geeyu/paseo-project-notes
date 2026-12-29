@@ -4,13 +4,14 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/board";
 import { templateVariables } from "../shared/composer";
 import { promptsReadRpc, type PromptItem } from "../shared/prompts";
 import { QUICK_LIMIT, QUICK_PILL_LIMIT, pillLabel, quickEntries, quickRef, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
-import { Badge, Banner, Button, EmptyState, IconButton, NO_WRAP_LABEL, cardElevation, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
+import { Badge, Banner, Button, EmptyState, IconButton, cardElevation, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
+import { queryKeys } from "./queries/keys";
 
 /** Whether a prompt needs its {{variables}} filled before it can go out (the picker's own test). */
 export const isTemplate = (item: Pick<BoardItem | PromptItem, "title" | "body">) => templateVariables(item.body || item.title).length > 0;
@@ -149,30 +150,6 @@ function PillRow({ theme, shown }: { theme: PluginTheme; shown: readonly QuickEn
   return <>{shown.map(entry => <PillPreview key={quickRef(entry)} theme={theme} label={pillLabel(entry.label || t("quick.untitled"))} icon={entry.template ? "Braces" : "Zap"} />)}</>;
 }
 
-/**
- * Above the prompt list: what goes above every agent's composer, as the composer shows it. Pressing it opens the
- * manager. With nothing chosen it says how to choose.
- */
-export function QuickStrip({ theme, entries, compact, onManage }: { theme: PluginTheme; entries: readonly QuickEntry[]; compact: boolean; onManage: () => void }) {
-  const shown = entries.filter(entry => !entry.hidden), accent = toneColor(theme, "accent", "mark"), accentText = toneColor(theme, "accent", "text");
-  return <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
-    <Pressable testID="quick-strip" accessibilityRole="button" accessibilityLabel={t("quick.stripLabel", { count: shown.length })} onPress={onManage}
-      style={state => {
-        const { pressed, hovered } = hoverable(state);
-        return [{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: compact ? control.compactLg : 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.lg, borderWidth: hairline,
-          borderColor: hovered ? theme.colors.foregroundMuted : theme.colors.border, backgroundColor: pressed || hovered ? theme.colors.surface2 : theme.colors.surface1, opacity: pressed ? 0.85 : 1 }, cardElevation(theme, Boolean(hovered))];
-      }}>
-      <View style={{ flexShrink: 0 }}><Icon name="Zap" size={iconSize.lg} color={accent} /></View>
-      <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...NO_WRAP_LABEL, color: theme.colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("quick.stripTitle")}</Text>
-      {shown.length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-        {compact ? <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("quick.stripCount", { count: shown.length })}</Text> : <PillRow theme={theme} shown={shown} />}
-      </View> : <Text numberOfLines={compact ? 2 : 1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("quick.stripEmpty")}</Text>}
-      <Text style={{ ...NO_WRAP_LABEL, color: accentText, fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
-      <View style={{ flexShrink: 0 }}><Icon name="ChevronRight" size={iconSize.md} color={accent} /></View>
-    </Pressable>
-  </View>;
-}
-
 /** Why an entry shows no pill (or opens a form), resolved against the PromptStore first then legacy board copy. */
 function entryNotes(entry: QuickEntry, resolved: PromptItem | BoardItem | null | undefined): { label: string; tone: "accent" | "neutral" | "danger" }[] {
   const notes: { label: string; tone: "accent" | "neutral" | "danger" }[] = [];
@@ -203,7 +180,7 @@ export function QuickManager({ theme, hostId = "default", compact = false, open,
   const [notice, setNotice] = useState<string | null>(null);
   const readPrompts = useRpc(promptsReadRpc);
   const promptStoreQuery = useQuery({
-    queryKey: ["project-notes", "quick-manager", "prompts", resolvedHostId],
+    queryKey: queryKeys.quickManagerPrompts(resolvedHostId),
     enabled: open && !providedPrompts,
     retry: false,
     staleTime: 10_000,
@@ -265,7 +242,7 @@ export function QuickManager({ theme, hostId = "default", compact = false, open,
             <IconButton theme={theme} icon="ArrowDown" size="sm" compact={compact} label={t("quick.moveDown", { title })} disabled={busy || index === entries.length - 1} onPress={() => onMove(entry, 1)} />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingLeft: 18 + space.sm }}>
-            {(onEditPrompt || onEdit) ? <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" compact={compact} variant="primary" disabled={busy || isHidden} onPress={edit} /> : null}
+            {(onEditPrompt || onEdit) ? <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" compact={compact} variant="secondary" disabled={busy || isHidden} onPress={edit} /> : null}
             <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" compact={compact} tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
           </View>
         </View>;

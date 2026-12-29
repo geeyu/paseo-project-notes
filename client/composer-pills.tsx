@@ -22,13 +22,45 @@ interface PromptProbe {
   listeners: Set<() => void>;
 }
 const promptProbes = new WeakMap<object, PromptProbe>();
+const fallbackClientHostIds = new WeakMap<object, string>();
+let fallbackClientSeq = 0;
+
+function resolveClientHostId(client: PluginClientContext, explicitHostId?: string): string {
+  if (explicitHostId?.trim()) return explicitHostId.trim();
+  const raw = client as unknown as {
+    host?: { id?: unknown };
+    id?: unknown;
+    hostId?: unknown;
+    serverId?: unknown;
+    paseo?: { hostId?: unknown; serverId?: unknown; host?: { id?: unknown } };
+  };
+  for (const candidate of [
+    raw.host?.id,
+    raw.hostId,
+    raw.serverId,
+    raw.id,
+    raw.paseo?.host?.id,
+    raw.paseo?.hostId,
+    raw.paseo?.serverId,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  const key = client as unknown as object;
+  let fallback = fallbackClientHostIds.get(key);
+  if (!fallback) {
+    fallback = `client:${++fallbackClientSeq}`;
+    fallbackClientHostIds.set(key, fallback);
+  }
+  return fallback;
+}
 
 /**
  * Composer pills: 「指令」 (`note-prompts`) on every agent, then the quick prompts (`quick-*` / `quick-menu`).
  * Uses Paseo-native monochrome icons and folds quick prompts into a single compact menu pill on narrow viewports (< 1024px).
  */
-export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
+export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>, hostId?: string) {
   const { directory, quick: store } = services;
+  let activeHostId = resolveClientHostId(client, hostId);
   const activeToasts = new Set<(message: string) => void>();
   let stopNotice: (() => void) | null = null;
   function PromptIcon({ theme, size, color }: PluginButtonIconProps) {
@@ -101,7 +133,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     client.rpc(composerSearchRpc, { query: "", promptsOnly: true }).then(result => {
       if (sequence !== probeSequence) return;
       const items = typeof result === "object" && result !== null && "items" in result && Array.isArray(result.items) ? result.items : [];
-      writePromptCache(language, result);
+      writePromptCache(language, result, activeHostId);
       probe.count = items.length;
       probe.state = "ready";
       for (const listener of [...probe.listeners]) listener();
@@ -113,10 +145,11 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     });
   };
   /** The board's live prompt count: 0 → 1 registers the pill on every active agent at once, 1 → 0 removes it. */
-  function setPromptCount(count: number) {
+  function setPromptCount(count: number, nextHostId?: string) {
     if (stopped) return;
+    if (nextHostId?.trim()) activeHostId = nextHostId.trim();
     const next = Math.max(0, Math.floor(count));
-    if (next === 0) writePromptCache(currentLanguage(), { items: [], truncated: false, unavailable: 0 });
+    if (next === 0) writePromptCache(currentLanguage(), { items: [], truncated: false, unavailable: 0 }, activeHostId);
     if (probe.count === next && probe.state === "ready") return;
     probeSequence++;
     probe.count = next;

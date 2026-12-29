@@ -185,10 +185,12 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", compact = fa
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenAuthorityDesign, onOpenDesignArtboard, onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onRequestNewDesign, onOpenAuthorityDesign, onOpenDesignArtboard, onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
+  /** Opens the full NewDesignDialog when provided by the host workbench; falls back to the built-in lightweight modal otherwise. */
+  onRequestNewDesign?: () => void;
   /** Opens a design referenced in snapshot `authorityRefs` (including designs outside this task's direct status record). */
   onOpenAuthorityDesign?: (target: ResolvedDesignAuthorityRef) => void;
   /** Opens this task's design directly on one artboard (stage artboard deep link). */
@@ -550,6 +552,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
                 style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: hoverable(state).hovered || hoverable(state).pressed ? colors.surface2 : colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: hoverable(state).pressed ? 0.8 : 1 })}>
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
                 <Text numberOfLines={Platform?.OS === "web" ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
+                <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
               </Pressable>
             : <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
@@ -668,7 +671,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
         <Text style={{ flex: 1, minWidth: 140, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("detail.inboxBannerHint")}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" compact={compact} variant="primary" disabled={busy} onPress={moveFromInboxToTodo} />
+          <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={moveFromInboxToTodo} />
           {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
         </View>
       </View> : null}
@@ -692,7 +695,14 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
         <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
         <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
-        <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={() => { setDesignError(null); setNewDesignOpen(true); }} />
+        <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={() => {
+          if (onRequestNewDesign) {
+            onRequestNewDesign();
+            return;
+          }
+          setDesignError(null);
+          setNewDesignOpen(true);
+        }} />
       </View>
       {designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
         onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)}
@@ -741,8 +751,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <Icon name="ListTree" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
         <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.subtasksTitle")}</Text>
         {subRollup ? <RollupPill theme={theme} rollup={subRollup} showPercent compact={compact} /> : null}
-        <View style={{ flex: 1 }} />
-        {subNodes.length > 0 && triggerCreateSubtask ? <Button theme={theme} label={t("detail.addSubtask")} icon="Plus" size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => triggerCreateSubtask(item)} /> : null}
       </View>
       {subRollup && subRollup.totalDescendants > 0 ? <View style={{ height: 5, borderRadius: radius.full, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.1), overflow: "hidden" }}>
         <View style={{ width: `${Math.max(0, Math.min(100, subRollup.progressPct))}%`, height: "100%", borderRadius: radius.full, backgroundColor: subRollup.progressPct >= 100 ? toneColor(theme, "success", "mark") : toneColor(theme, "info", "mark") }} />
@@ -779,7 +787,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             {!compact ? <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 2 }}>
               {triggerPromote ? <IconButton theme={theme} icon="ArrowLeftToLine" size="sm" compact={compact} label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(child)} /> : null}
               {canDemote && triggerDemote ? <IconButton theme={theme} icon="ArrowRightToLine" size="sm" compact={compact} label={t("treeView.demote")} disabled={busy} onPress={() => triggerDemote(child, siblings)} /> : null}
-              <IconButton theme={theme} icon="ChevronRight" size="sm" compact={compact} label={STATUS_LABELS[child.status]} onPress={() => openSiblingOrChild(child)} />
+              <IconButton theme={theme} icon="ChevronRight" size="sm" compact={compact} label={t("boot.chatFooterOpen", { title: child.title })} onPress={() => openSiblingOrChild(child)} />
             </View> : <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />}
           </View>;
         })}

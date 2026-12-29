@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import pLimit from "p-limit";
@@ -21,7 +21,7 @@ import { WORKSPACE_META_KEYS } from "../../shared/space-checklist-schema";
 import type { SpaceEntry } from "../../shared/spaces";
 import { t } from "../../shared/text";
 import { withTimeout, type ProjectDirectory } from "../dashboard";
-import { fileMeta } from "../files";
+import { fileMeta, isSensitivePath } from "../files";
 import { syntheticLinkLaunchId } from "../launch-bind";
 import { agentPresets, loadLaunchOptions } from "../launch-presets";
 import type { LinkStore } from "../links";
@@ -171,9 +171,22 @@ export async function validateLaunchInput(
   const attachments: LaunchAttachment[] = [sourceAttachment(note, sourceProject)];
   const missing: string[] = [];
   const references = [...new Map(fileReferences(note.body).map(reference => [reference.path, reference])).values()];
-  const metas = await Promise.all(references.map(reference => fileMeta(reference.path)));
+  const metas = await Promise.all(
+    references.map(async reference => {
+      if (isSensitivePath(reference.path)) return { sensitive: true as const, meta: null };
+      const meta = await fileMeta(reference.path);
+      if (!meta) return { sensitive: false as const, meta: null };
+      const real = await realpath(meta.path).catch(() => meta.path);
+      if (isSensitivePath(meta.path) || isSensitivePath(real)) {
+        return { sensitive: true as const, meta: null };
+      }
+      return { sensitive: false as const, meta };
+    }),
+  );
   for (const [index, reference] of references.entries()) {
-    const meta = metas[index];
+    const entry = metas[index]!;
+    if (entry.sensitive) continue;
+    const meta = entry.meta;
     if (!meta) { missing.push(reference.path); continue; }
     attachments.push({
       type: "uploaded_file",
@@ -345,6 +358,49 @@ export async function listItemAgents(
     }
   }
   return listed;
+}
+
+/** Unifies SQLite `launch_records` (indexed by `item_id`) with `links` (`space_task`) for a single item. */
+export async function buildItemLedgerProjection(
+  itemId: string,
+  listByItemId: (id: string) => Promise<LaunchRecord[]>,
+  links: LinkStore,
+  resolveStage: (record: LaunchRecord) => LaunchJournalStage,
+): Promise<{ revision: string; records: LaunchRecord[] }> {
+  const [scanned, spaceTaskEdges] = await Promise.all([
+    listByItemId(itemId),
+    links.list({ relation: "space_task", toType: "task", toId: itemId }).catch(() => []),
+  ]);
+  const journalRecords = scanned.map(record => ({ ...record, stage: resolveStage(record) }));
+  const coveredPairs = new Set<string>();
+  for (const record of journalRecords) {
+    if (record.workspaceId && record.itemId) coveredPairs.add(`${record.workspaceId}\0${record.itemId}`);
+  }
+  const synthetic: LaunchRecord[] = [];
+  for (const edge of spaceTaskEdges) {
+    const workspaceId = edge.fromId;
+    const taskId = edge.toId;
+    if (!workspaceId || !taskId) continue;
+    const pairKey = `${workspaceId}\0${taskId}`;
+    if (coveredPairs.has(pairKey)) continue;
+    coveredPairs.add(pairKey);
+    synthetic.push({
+      launchId: syntheticLinkLaunchId(workspaceId, taskId),
+      itemId: taskId,
+      stage: "started",
+      workspaceId,
+      agentId: null,
+      error: null,
+      at: edge.createdAt,
+      archivedAt: null,
+      bound: true,
+    });
+  }
+  const records = synthetic.length > 0
+    ? [...journalRecords, ...synthetic].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId))
+    : journalRecords;
+  const revision = createHash("sha256").update(JSON.stringify(records)).digest("hex").slice(0, 16);
+  return { revision, records };
 }
 
 /** Unifies SQLite `launch_records` with `links` (`space_task`) into a sorted ledger with revision hash. */

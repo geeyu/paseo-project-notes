@@ -188,7 +188,7 @@ export function BoundTaskBar({
   const { colors } = theme;
   const accentText = toneColor(theme, "accent", "text");
   const type = activeNote.workType ?? "requirement";
-  const typeColor = type === "bug" ? toneColor(theme, "warning", "text") : type === "chore" ? colors.foregroundMuted : accentText;
+  const typeColor = type === "bug" ? toneColor(theme, "warning", "text") : type === "chore" ? colors.foregroundMuted : toneColor(theme, "info", "text");
   const statusDotColor = statusColorToken(activeNote.status, theme);
 
   return (

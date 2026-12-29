@@ -2,6 +2,9 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { designDeliverySchema, designLifecycleStateSchema, stateActorSchema } from "./canvas/design";
 import { statusSchema, taskOriginSchema, workTypeSchema } from "./schema";
+import { NO_REPO_ID } from "./taxonomy-schema";
+
+export { NO_REPO_ID };
 
 const optionSchema = z.object({ id: z.string(), label: z.string() });
 const modelSchema = optionSchema.extend({
@@ -23,8 +26,6 @@ export const launchOptionsRpc = defineRpc({
   input: z.object({ projectId: z.string().max(512).optional() }),
   output: z.object({ projects: z.array(launchProjectSchema), project: launchProjectSchema.nullable(), providers: z.array(providerSchema), agents: z.array(agentSchema) }),
 });
-/** Explicit repoId sentinel requesting a projectless Paseo managed workspace (`kind: "managed_directory"`). */
-export const NO_REPO_ID = "__none__";
 
 export const launchInputSchema = z.object({
   launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/),

@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
-import { designRef } from "../../shared/links";
+import { designRef, parseDesignRef } from "../../shared/links";
 import type { BoardItem } from "../../shared/schema";
 import { AGENT_META_KEYS, WORKSPACE_META_KEYS } from "../../shared/space-checklist-schema";
 import { keyFromDirectory } from "../canvas/paths";
 import {
   designLibraryRoot,
-  listDesigns,
+  listDesignsForKeys,
   readDesignMeta,
   readDesignState,
   type DesignMeta,
@@ -450,9 +450,19 @@ export class EvidenceCollector {
       for (const link of linkIndex.designsByTask.get(task.id) ?? []) designRefSet.add(link.designId);
     }
     const root = designLibraryRoot(this.env());
-    const allDesigns = await listDesigns({ root }).catch(() => []);
     const cwdKey = cwd && !cwd.startsWith("pn:") ? keyFromDirectory(cwd) : null;
-    const meta = await readDesignMeta(this.env()).catch(() => ({} as Record<string, DesignMeta>));
+    const targetKeys = new Set<string>();
+    for (const ref of designRefSet) {
+      const parsed = parseDesignRef(ref);
+      if (parsed && parsed.key !== "reports") targetKeys.add(parsed.key);
+    }
+    if (cwdKey && cwdKey !== "reports") targetKeys.add(cwdKey);
+    const [allDesigns, meta] = targetKeys.size > 0
+      ? await Promise.all([
+          listDesignsForKeys([...targetKeys], { root }).catch(() => []),
+          readDesignMeta(this.env()).catch(() => ({} as Record<string, DesignMeta>)),
+        ])
+      : [[], {} as Record<string, DesignMeta>];
     const linkedDesigns: WorkspaceProbe["linkedDesigns"] = [];
     for (const entry of allDesigns) {
       if (entry.key === "reports") continue;

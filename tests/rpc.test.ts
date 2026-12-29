@@ -134,8 +134,8 @@ describe("board RPCs", () => {
     expect(board.unchanged ? [] : board.boards.find(entry => entry.projectId === "prj_git")!.items[0]!.title).toBe("上线检查");
     // One project list for dashboard polls, the projects RPC and launch options.
     // The projects RPC and the dashboard describe the inbox with the same wording.
-    expect((await call(projectsRpc, {})).projects[0]).toEqual({ id: "__inbox__", name: "未分类", path: INBOX_DESCRIPTION });
-    expect(empty.projects![0]).toEqual({ id: "__inbox__", name: "未分类", path: INBOX_DESCRIPTION });
+    expect((await call(projectsRpc, {})).projects[0]).toEqual({ id: "__inbox__", name: "未归属项目", path: INBOX_DESCRIPTION });
+    expect(empty.projects![0]).toEqual({ id: "__inbox__", name: "未归属项目", path: INBOX_DESCRIPTION });
     await call(launchOptionsRpc, {});
     expect(paseo.projects.list).toHaveBeenCalledTimes(1);
     // project.update drops the cached list.
@@ -394,7 +394,7 @@ describe("launch RPCs", () => {
       idempotencyKey: "project-notes:launch-test-0001:workspace", title: "上线检查",
       source: expect.objectContaining({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git", action: "branch-off", baseBranch: "main", branchName: expect.stringMatching(/^notes\//) }),
     })]);
-    const attachments = [{ type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `记录 #${itemId.slice(0, 8)} · 上线检查`, text: `来源：记录 #${itemId}\n项目：未分类\n标题：上线检查\n状态：待办\n重点：是` }];
+    const attachments = [{ type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `记录 #${itemId.slice(0, 8)} · 上线检查`, text: `来源：记录 #${itemId}\n项目：未归属项目\n标题：上线检查\n状态：待办\n重点：是` }];
     // The agent is created with its first task and attachments, so a launch is one daemon request, not create-then-send.
     expect(paseo.log.agents).toEqual([expect.objectContaining({
       idempotencyKey: "project-notes:launch-test-0001:agent", title: "上线检查", autoArchive: false,

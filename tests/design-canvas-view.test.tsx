@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
-import { create } from "react-test-renderer";
+import { create, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { BoardItem } from "../shared/board";
@@ -64,7 +64,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 
 const { DesignCanvasView, DesignCanvasDesktopView, DesignCanvasMobileView } = await import("../client/design-canvas-view-impl");
-const { DesignCanvasView: LazyDesignCanvasView, designChunkVariant } = await import("../client/design-canvas-view");
+const { DesignCanvasView: LazyDesignCanvasView, designChunkVariant, disposeDesignCanvasViewSlots } = await import("../client/design-canvas-view");
 const { DESIGN_DESKTOP_CHUNK } = await import("../shared/generated/design-desktop-chunk-manifest");
 const { DESIGN_MOBILE_CHUNK } = await import("../shared/generated/design-mobile-chunk-manifest");
 const canvasMock = await import("../client/canvas/canvas");
@@ -95,6 +95,24 @@ const config = {
 };
 const workflows = { revision: 1, config, defaults: config, issues: [] };
 
+const trackedRenderers: ReactTestRenderer[] = [];
+const trackedQueryClients: QueryClient[] = [];
+
+function createTrackedQueryClient(): QueryClient {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  trackedQueryClients.push(client);
+  return client;
+}
+
+async function renderTracked(
+  element: ReactNode,
+  options?: Parameters<typeof create>[1],
+): Promise<ReactTestRenderer> {
+  const renderer = await act(async () => create(element as never, options));
+  trackedRenderers.push(renderer);
+  return renderer;
+}
+
 beforeEach(() => {
   host.calls.length = 0;
   host.handlers.clear();
@@ -108,17 +126,28 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = { mountCanvas: canvasMock.mountCanvas };
 });
 
-async function activateBoard(renderer: ReturnType<typeof create>) {
-  const boardBtn = renderer.root.findAll(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === "全部画板（白板鸟瞰）")[0];
+afterEach(async () => {
+  while (trackedRenderers.length > 0) {
+    const renderer = trackedRenderers.pop()!;
+    await act(async () => { renderer.unmount(); });
+  }
+  while (trackedQueryClients.length > 0) {
+    trackedQueryClients.pop()!.clear();
+  }
+  disposeDesignCanvasViewSlots();
+});
+
+async function activateBoard(renderer: ReactTestRenderer) {
+  const boardBtn = renderer.root.findAll(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === "白板")[0];
   if (!boardBtn) throw new Error("board button not found");
   await act(async () => { boardBtn.props.onPress(); });
 }
 
 async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView; onClose?: () => void; currentAgentId?: string | null } = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createTrackedQueryClient();
   const element = createElement(QueryClientProvider, { client },
     createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.currentAgentId !== undefined ? { currentAgentId: props.currentAgentId } : {}), ...(props.onClose ? { onClose: props.onClose } : {}), ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
-  const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
+  const renderer = await renderTracked(element, { createNodeMock: () => ({}) });
   await activateBoard(renderer);
   if (!host.api) throw new Error("canvas did not mount");
   return renderer;
@@ -264,10 +293,10 @@ describe("DesignCanvasView implementation handoff", () => {
       const request = input as { launchId: string };
       return { launchId: request.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-direct-note", error: null, replayed: false };
     });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTrackedQueryClient();
     const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId, noteRepoId: "repo-1" };
-    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
-      createElement(DesignCanvasView, { theme, entry: local, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
+    const renderer = await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasView, { theme, entry: local, openAgent: host.openAgent! } as never)), { createNodeMock: () => ({}) });
     await activateBoard(renderer);
     const api = host.api;
     if (!api) throw new Error("canvas did not mount");
@@ -312,10 +341,10 @@ describe("DesignCanvasView implementation handoff", () => {
       if (contract.name === "project-notes.orchestrate") return undefined;
       throw new Error(`unexpected ${contract.name}`);
     });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTrackedQueryClient();
     const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId };
-    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
-      createElement(DesignCanvasView, { theme, entry: local, openAgent: host.openAgent!, rpc: external } as never)) as never, { createNodeMock: () => ({}) }));
+    const renderer = await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasView, { theme, entry: local, openAgent: host.openAgent!, rpc: external } as never)), { createNodeMock: () => ({}) });
     await activateBoard(renderer);
     const api = host.api;
     if (!api) throw new Error("canvas did not mount");
@@ -369,9 +398,9 @@ describe("DesignCanvasView implementation handoff", () => {
       agents: [],
     }));
     const unowned: DesignLibraryEntryView = { ...entry, noteId: undefined };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
-      createElement(DesignCanvasView, { theme, entry: unowned, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
+    const client = createTrackedQueryClient();
+    const renderer = await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasView, { theme, entry: unowned, openAgent: host.openAgent! } as never)), { createNodeMock: () => ({}) });
     expect(renderer).toBeTruthy();
     await activateBoard(renderer);
     const api = host.api;
@@ -394,12 +423,10 @@ describe("DesignCanvasView implementation handoff", () => {
       error: null,
       replayed: false,
     }));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTrackedQueryClient();
     const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId, noteRepoId: "repo-1" };
-    await act(async () => {
-      create(createElement(QueryClientProvider, { client },
-        createElement(DesignCanvasMobileView, { theme, entry: local, openAgent: host.openAgent! } as never)) as never);
-    });
+    await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasMobileView, { theme, entry: local, openAgent: host.openAgent! } as never)));
     expect(host.api).toBeNull();
     expect(host.mobileProps).not.toBeNull();
     expect(host.mobileProps?.workspaceId).toBe(`pn:key:${local.key}`);
@@ -413,9 +440,9 @@ describe("DesignCanvasView implementation handoff", () => {
   });
 
   it("exports DesignCanvasDesktopView as a standalone component", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
-      createElement(DesignCanvasDesktopView, { theme, entry: { ...entry, agentId: "agent-1" }, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
+    const client = createTrackedQueryClient();
+    const renderer = await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasDesktopView, { theme, entry: { ...entry, agentId: "agent-1" }, openAgent: host.openAgent! } as never)), { createNodeMock: () => ({}) });
     await activateBoard(renderer);
     expect(host.api).not.toBeNull();
     expect(host.mobileProps).toBeNull();
@@ -433,15 +460,11 @@ describe("DesignCanvasView implementation handoff", () => {
       return { name: req.name, hash: req.hash, api: 1, part: 0, parts: 1, code };
     });
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    await act(async () => {
-      create(createElement(QueryClientProvider, { client },
-        createElement(LazyDesignCanvasView, { theme, entry, rpc: fakeChunkRpc as never } as never)) as never);
-    });
-    await act(async () => {
-      create(createElement(QueryClientProvider, { client },
-        createElement(LazyDesignCanvasView, { theme, entry, compact: true, rpc: fakeChunkRpc as never } as never)) as never);
-    });
+    const client = createTrackedQueryClient();
+    await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(LazyDesignCanvasView, { theme, entry, rpc: fakeChunkRpc as never } as never)));
+    await renderTracked(createElement(QueryClientProvider, { client },
+      createElement(LazyDesignCanvasView, { theme, entry, compact: true, rpc: fakeChunkRpc as never } as never)));
 
     expect(requested).toEqual([
       { name: DESIGN_DESKTOP_CHUNK.name, hash: DESIGN_DESKTOP_CHUNK.hash },

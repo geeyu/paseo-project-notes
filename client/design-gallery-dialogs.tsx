@@ -316,11 +316,12 @@ export function NewDesignDialog({ theme, hostId = "default", open, compact, defa
   const [agentOpen, setAgentOpen] = useState(false);
   const [taskPickerOpen, setTaskPickerOpen] = useState(false);
   const [taskSearch, setTaskSearch] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setBusy(false); setError(null);
+    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setAdvancedOpen(false); setBusy(false); setError(null);
   }, [open, defaultPoolId, initialBrief]);
   const inferred = useMemo(
     () => inferDesignIntent(brief, {
@@ -433,6 +434,173 @@ export function NewDesignDialog({ theme, hostId = "default", open, compact, defa
     {leading ?? (markName ? <ProjectMark theme={theme} name={markName} size={14} /> : null)}
     <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
   </Pressable>;
+  const projectSection = (
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+        {chip("pool:none", t("designGallery.unassigned"), poolId === null, () => setPoolId(null))}
+        {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id), pool.name))}
+      </View>
+    </View>
+  );
+  const advancedSections = <>
+    <View style={{ gap: space.xs }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.xs }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
+        <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+          {t("designGallery.intentDetected", { focus: focusLabel(inferred.focus), count: inferred.maxArtboards })}
+        </Text>
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+        {chip("arch:auto", t("designGallery.archetypeAuto"), archetypeOverride === "auto" && focusOverride === null, () => {
+          setArchetypeOverride("auto");
+          setFocusOverride(null);
+        })}
+        {([
+          { id: "diagram" as const, focus: "diagram" as const, label: t("designGallery.archetypeDiagram") },
+          { id: "diagram" as const, focus: "spatial-flow" as const, label: t("designGallery.focusSpatialFlow") },
+          { id: "spec" as const, focus: "single-api" as const, label: t("designGallery.focusSingleApi") },
+          { id: "spec" as const, focus: "full-spec" as const, label: t("designGallery.archetypeSpec") },
+          { id: "ui" as const, focus: "app-demo" as const, label: t("designGallery.archetypeUi") },
+          { id: "ui" as const, focus: "motion-lab" as const, label: t("designGallery.focusMotionLab") },
+        ]).map(opt => chip(
+          `arch:${opt.focus}`,
+          opt.label,
+          (archetypeOverride !== "auto" || focusOverride !== null) && inferred.focus === opt.focus,
+          () => {
+            setArchetypeOverride(opt.id);
+            setFocusOverride(opt.focus);
+          },
+        ))}
+      </View>
+    </View>
+    {inferred.archetype === "ui" || inferred.focus === "spatial-flow" ? <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.themeLabel")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+        {UI_TOKEN_THEME_META.map(meta => chip(
+          `theme:${meta.id}`,
+          themeLabel(meta.id),
+          (themeOverride ?? "minimal-tool") === meta.id,
+          () => setThemeOverride(meta.id),
+          undefined,
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+            <View style={{ width: 9, height: 9, borderRadius: radius.full, backgroundColor: meta.canvas, borderWidth: hairline, borderColor: colors.border }} />
+            <View style={{ width: 9, height: 9, borderRadius: radius.full, backgroundColor: meta.accent }} />
+          </View>,
+        ))}
+      </View>
+    </View> : null}
+    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: pureDraw }} accessibilityLabel={t("designGallery.pureDrawMode")}
+      onPress={() => { setPureDrawTouched(true); setPureDraw(value => !value); }}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: isCompact ? control.compactLg : undefined, paddingHorizontal: space.md, paddingVertical: space.sm,
+          borderRadius: radius.md, borderWidth: hairline,
+          borderColor: pureDraw ? toneColor(theme, "accent", "line") : hovered ? colors.foregroundMuted : colors.border,
+          backgroundColor: pureDraw ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1,
+        };
+      }}>
+      <Icon name={pureDraw ? "CheckSquare" : "Square"} size={iconSize.md} color={pureDraw ? accentMark : colors.foregroundMuted} />
+      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("designGallery.pureDrawMode")}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designGallery.pureDrawHint")}</Text>
+      </View>
+    </Pressable>
+    {!isCompact ? projectSection : null}
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.taskLabel")}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.taskPickerLabel")} onPress={() => setTaskPickerOpen(value => !value)}
+        style={state => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
+          borderWidth: hairline, borderColor: taskPickerOpen ? colors.accent : hoverable(state).hovered ? colors.foregroundMuted : colors.border, backgroundColor: colors.surface2 })}>
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{selectedTask?.title ?? t("designGallery.noTaskHint")}</Text>
+        <Icon name={taskPickerOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
+      </Pressable>
+      {taskPickerOpen ? <View style={{ gap: space.xs }}>
+        {sortTasks.length > 8 ? (
+          <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
+        ) : null}
+        {[{ id: null as string | null, title: t("designGallery.noTaskHint") }, ...filteredTasks.slice(0, 30).map(task => ({ id: task.id, title: task.title }))].map(item =>
+          <Pressable key={item.id ?? "none"} accessibilityRole="button" accessibilityLabel={item.title} onPress={() => { setNoteId(item.id); setTaskPickerOpen(false); }}
+            style={state => {
+              const { pressed, hovered } = hoverable(state);
+              return { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
+                borderWidth: hairline, borderColor: noteId === item.id ? colors.accent : hovered ? colors.foregroundMuted : colors.border, backgroundColor: noteId === item.id ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1 };
+            }}>
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{item.title}</Text>
+            {noteId === item.id ? <Icon name="Check" size={iconSize.md} color={accentMark} /> : null}
+          </Pressable>)}
+      </View> : null}
+    </View>
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.agentLabel")}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.agentLabel")} aria-expanded={agentOpen} onPress={() => setAgentOpen(value => !value)}
+        style={state => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
+          borderWidth: hairline, borderColor: agentOpen ? colors.accent : hoverable(state).hovered ? colors.foregroundMuted : colors.border, backgroundColor: agentOpen ? accentSoft : colors.surface2 })}>
+        <Icon name="Bot" size={iconSize.md} color={colors.foregroundMuted} />
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgent ? agentDisplayName(selectedAgent) : t("designGallery.agentDefault")}</Text>
+        <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
+      </Pressable>
+      {agentOpen ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, overflow: "hidden" }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("launchUi.agentDefault")}
+          accessibilityState={{ selected: profileId === null, disabled: busy }}
+          {...aria({ selected: profileId === null })}
+          disabled={busy}
+          onPress={() => { if (!busy) { setProfileId(null); setAgentOpen(false); } }}
+          style={state => {
+            const { pressed, hovered } = hoverable(state);
+            return { paddingHorizontal: space.md, paddingVertical: 10, gap: 3, backgroundColor: profileId === null ? accentSoft : pressed || hovered ? colors.surface1 : "transparent", opacity: busy ? 0.6 : 1 };
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Icon name="Bot" size={iconSize.md} color={profileId === null ? accentMark : colors.foregroundMuted} />
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("launchUi.agentDefault")}</Text>
+            {profileId === null ? <Icon name="Check" size={iconSize.lg} color={accentMark} /> : null}
+          </View>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("agentPicker.defaultHint")}</Text>
+        </Pressable>
+        {agents.map(agent => {
+          const selected = profileId === agent.id;
+          const name = agentDisplayName(agent);
+          const meta = agentMetaLine(agent);
+          const notes = agent.notes?.trim();
+          return <View key={agent.id}>
+            <View style={{ height: hairline, backgroundColor: colors.border }} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={name}
+              accessibilityState={{ selected, disabled: busy }}
+              {...aria({ selected })}
+              disabled={busy}
+              onPress={() => { if (!busy) { setProfileId(agent.id); setAgentOpen(false); } }}
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return { paddingHorizontal: space.md, paddingVertical: 10, gap: 3, backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface1 : "transparent", opacity: busy ? 0.6 : 1 };
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                <Icon name="Bot" size={iconSize.md} color={selected ? accentMark : colors.foregroundMuted} />
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{name}</Text>
+                {selected ? <Icon name="Check" size={iconSize.lg} color={accentMark} /> : null}
+              </View>
+              {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
+              {notes ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17, opacity: 0.82 }}>{notes}</Text> : null}
+            </Pressable>
+          </View>;
+        })}
+        {options.isPending ? <View accessibilityRole="progressbar" accessibilityLabel={t("launchUi.loading")} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.md, borderTopWidth: agents.length ? hairline : 0, borderTopColor: colors.border }}>
+          <ActivityIndicator size="small" color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.loading")}</Text>
+        </View> : null}
+        {options.isError ? <View style={{ gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.md, borderTopWidth: agents.length ? hairline : 0, borderTopColor: colors.border }}>
+          <Text style={{ color: toneColor(theme, "danger", "text"), fontSize: fontSize.meta }}>{errorMessage(options.error, t("launchUi.requestFailed"))}</Text>
+          <Button theme={theme} label={t("launchUi.reload")} icon="RefreshCw" size="sm" compact={isCompact} onPress={() => void options.refetch()} />
+        </View> : null}
+      </View> : null}
+    </View>
+  </>;
   return <Modal title={t("designGallery.newDesignTitle")} open={open} onOpenChange={value => { if (!value && !busy) onClose(); }}>
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
       <View style={{ flex: 1, minHeight: 0 }}>
@@ -440,168 +608,41 @@ export function NewDesignDialog({ theme, hostId = "default", open, compact, defa
         <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.lg }}>
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
           <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
-          <View style={{ gap: space.xs }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.xs }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
-              <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
-                {t("designGallery.intentDetected", { focus: focusLabel(inferred.focus), count: inferred.maxArtboards })}
+          {isCompact ? <>
+            {projectSection}
+            <Pressable
+              testID="new-design-advanced-toggle"
+              accessibilityRole="button"
+              accessibilityLabel={t("designGallery.advancedOptions")}
+              accessibilityState={{ expanded: advancedOpen }}
+              {...aria({ expanded: advancedOpen })}
+              onPress={() => setAdvancedOpen(value => !value)}
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.sm,
+                  minHeight: control.compactMd,
+                  paddingHorizontal: space.md,
+                  borderRadius: radius.md,
+                  borderWidth: hairline,
+                  borderColor: hovered ? colors.foregroundMuted : colors.border,
+                  backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                };
+              }}
+            >
+              <Icon name="SlidersHorizontal" size={iconSize.md} color={colors.foregroundMuted} />
+              <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
+                {t("designGallery.advancedOptions")}
               </Text>
-            </View>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-              {chip("arch:auto", t("designGallery.archetypeAuto"), archetypeOverride === "auto" && focusOverride === null, () => {
-                setArchetypeOverride("auto");
-                setFocusOverride(null);
-              })}
-              {([
-                { id: "diagram" as const, focus: "diagram" as const, label: t("designGallery.archetypeDiagram") },
-                { id: "diagram" as const, focus: "spatial-flow" as const, label: t("designGallery.focusSpatialFlow") },
-                { id: "spec" as const, focus: "single-api" as const, label: t("designGallery.focusSingleApi") },
-                { id: "spec" as const, focus: "full-spec" as const, label: t("designGallery.archetypeSpec") },
-                { id: "ui" as const, focus: "app-demo" as const, label: t("designGallery.archetypeUi") },
-                { id: "ui" as const, focus: "motion-lab" as const, label: t("designGallery.focusMotionLab") },
-              ]).map(opt => chip(
-                `arch:${opt.focus}`,
-                opt.label,
-                (archetypeOverride !== "auto" || focusOverride !== null) && inferred.focus === opt.focus,
-                () => {
-                  setArchetypeOverride(opt.id);
-                  setFocusOverride(opt.focus);
-                },
-              ))}
-            </View>
-          </View>
-          {inferred.archetype === "ui" || inferred.focus === "spatial-flow" ? <View style={{ gap: space.xs }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.themeLabel")}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-              {UI_TOKEN_THEME_META.map(meta => chip(
-                `theme:${meta.id}`,
-                themeLabel(meta.id),
-                (themeOverride ?? "minimal-tool") === meta.id,
-                () => setThemeOverride(meta.id),
-                undefined,
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                  <View style={{ width: 9, height: 9, borderRadius: radius.full, backgroundColor: meta.canvas, borderWidth: hairline, borderColor: colors.border }} />
-                  <View style={{ width: 9, height: 9, borderRadius: radius.full, backgroundColor: meta.accent }} />
-                </View>,
-              ))}
-            </View>
-          </View> : null}
-          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: pureDraw }} accessibilityLabel={t("designGallery.pureDrawMode")}
-            onPress={() => { setPureDrawTouched(true); setPureDraw(value => !value); }}
-            style={state => {
-              const { pressed, hovered } = hoverable(state);
-              return {
-                flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: isCompact ? control.compactLg : undefined, paddingHorizontal: space.md, paddingVertical: space.sm,
-                borderRadius: radius.md, borderWidth: hairline,
-                borderColor: pureDraw ? toneColor(theme, "accent", "line") : hovered ? colors.foregroundMuted : colors.border,
-                backgroundColor: pureDraw ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1,
-              };
-            }}>
-            <Icon name={pureDraw ? "CheckSquare" : "Square"} size={iconSize.md} color={pureDraw ? accentMark : colors.foregroundMuted} />
-            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("designGallery.pureDrawMode")}</Text>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designGallery.pureDrawHint")}</Text>
-            </View>
-          </Pressable>
-          <View style={{ gap: space.xs }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-              {chip("pool:none", t("designGallery.unassigned"), poolId === null, () => setPoolId(null))}
-              {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id), pool.name))}
-            </View>
-          </View>
-          <View style={{ gap: space.xs }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.taskLabel")}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.taskPickerLabel")} onPress={() => setTaskPickerOpen(value => !value)}
-              style={state => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
-                borderWidth: hairline, borderColor: taskPickerOpen ? colors.accent : hoverable(state).hovered ? colors.foregroundMuted : colors.border, backgroundColor: colors.surface2 })}>
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{selectedTask?.title ?? t("designGallery.noTaskHint")}</Text>
-              <Icon name={taskPickerOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 130 }}>
+                {focusLabel(inferred.focus)}
+              </Text>
+              <Icon name={advancedOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
             </Pressable>
-            {taskPickerOpen ? <View style={{ gap: space.xs }}>
-              {sortTasks.length > 8 ? (
-                <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
-              ) : null}
-              {[{ id: null as string | null, title: t("designGallery.noTaskHint") }, ...filteredTasks.slice(0, 30).map(task => ({ id: task.id, title: task.title }))].map(item =>
-                <Pressable key={item.id ?? "none"} accessibilityRole="button" accessibilityLabel={item.title} onPress={() => { setNoteId(item.id); setTaskPickerOpen(false); }}
-                  style={state => {
-                    const { pressed, hovered } = hoverable(state);
-                    return { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
-                      borderWidth: hairline, borderColor: noteId === item.id ? colors.accent : hovered ? colors.foregroundMuted : colors.border, backgroundColor: noteId === item.id ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1 };
-                  }}>
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{item.title}</Text>
-                  {noteId === item.id ? <Icon name="Check" size={iconSize.md} color={accentMark} /> : null}
-                </Pressable>)}
-            </View> : null}
-          </View>
-          <View style={{ gap: space.xs }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.agentLabel")}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.agentLabel")} aria-expanded={agentOpen} onPress={() => setAgentOpen(value => !value)}
-              style={state => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
-                borderWidth: hairline, borderColor: agentOpen ? colors.accent : hoverable(state).hovered ? colors.foregroundMuted : colors.border, backgroundColor: agentOpen ? accentSoft : colors.surface2 })}>
-              <Icon name="Bot" size={iconSize.md} color={colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgent ? agentDisplayName(selectedAgent) : t("designGallery.agentDefault")}</Text>
-              <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
-            </Pressable>
-            {agentOpen ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, overflow: "hidden" }}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("launchUi.agentDefault")}
-                accessibilityState={{ selected: profileId === null, disabled: busy }}
-                {...aria({ selected: profileId === null })}
-                disabled={busy}
-                onPress={() => { if (!busy) { setProfileId(null); setAgentOpen(false); } }}
-                style={state => {
-                  const { pressed, hovered } = hoverable(state);
-                  return { paddingHorizontal: space.md, paddingVertical: 10, gap: 3, backgroundColor: profileId === null ? accentSoft : pressed || hovered ? colors.surface1 : "transparent", opacity: busy ? 0.6 : 1 };
-                }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                  <Icon name="Bot" size={iconSize.md} color={profileId === null ? accentMark : colors.foregroundMuted} />
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("launchUi.agentDefault")}</Text>
-                  {profileId === null ? <Icon name="Check" size={iconSize.lg} color={accentMark} /> : null}
-                </View>
-                <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("agentPicker.defaultHint")}</Text>
-              </Pressable>
-              {agents.map(agent => {
-                const selected = profileId === agent.id;
-                const name = agentDisplayName(agent);
-                const meta = agentMetaLine(agent);
-                const notes = agent.notes?.trim();
-                return <View key={agent.id}>
-                  <View style={{ height: hairline, backgroundColor: colors.border }} />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={name}
-                    accessibilityState={{ selected, disabled: busy }}
-                    {...aria({ selected })}
-                    disabled={busy}
-                    onPress={() => { if (!busy) { setProfileId(agent.id); setAgentOpen(false); } }}
-                    style={state => {
-                      const { pressed, hovered } = hoverable(state);
-                      return { paddingHorizontal: space.md, paddingVertical: 10, gap: 3, backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface1 : "transparent", opacity: busy ? 0.6 : 1 };
-                    }}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                      <Icon name="Bot" size={iconSize.md} color={selected ? accentMark : colors.foregroundMuted} />
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{name}</Text>
-                      {selected ? <Icon name="Check" size={iconSize.lg} color={accentMark} /> : null}
-                    </View>
-                    {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
-                    {notes ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17, opacity: 0.82 }}>{notes}</Text> : null}
-                  </Pressable>
-                </View>;
-              })}
-              {options.isPending ? <View accessibilityRole="progressbar" accessibilityLabel={t("launchUi.loading")} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.md, borderTopWidth: agents.length ? hairline : 0, borderTopColor: colors.border }}>
-                <ActivityIndicator size="small" color={colors.foregroundMuted} />
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.loading")}</Text>
-              </View> : null}
-              {options.isError ? <View style={{ gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.md, borderTopWidth: agents.length ? hairline : 0, borderTopColor: colors.border }}>
-                <Text style={{ color: toneColor(theme, "danger", "text"), fontSize: fontSize.meta }}>{errorMessage(options.error, t("launchUi.requestFailed"))}</Text>
-                <Button theme={theme} label={t("launchUi.reload")} icon="RefreshCw" size="sm" compact={isCompact} onPress={() => void options.refetch()} />
-              </View> : null}
-            </View> : null}
-          </View>
+            {advancedOpen ? advancedSections : null}
+          </> : advancedSections}
         </ScrollView>
         <View style={{ flexShrink: 0, flexDirection: "row", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
           <Button theme={theme} label={t("designGallery.newDesignCancel")} size="lg" compact={isCompact} grow disabled={busy} onPress={onClose} />
@@ -676,7 +717,7 @@ export function DesignCanvasOverlayHost({ theme, hostId = "default", focus, desi
           ) : (
             <EmptyState
               theme={theme}
-              icon="LayoutGrid"
+              icon="Palette"
               tone="neutral"
               title={t("designs.noLaunch")}
               action={{ label: t("board.backToNotes"), icon: "ChevronLeft", onPress: onClose }}

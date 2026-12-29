@@ -210,12 +210,12 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
       return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
     };
     if (picked.tag === "region") {
-      const snippet = clip(picked.text, 18);
+      const snippet = clip(picked.text, 20);
       return snippet ? `${t("commentRegion")} · ${snippet}` : t("commentRegion");
     }
-    if (picked.dcId) return picked.dcId;
-    const snippet = clip(picked.text, 22);
-    return snippet ? `<${picked.tag}> ${snippet}` : `<${picked.tag}>`;
+    const snippet = clip(picked.text, 24);
+    if (snippet) return snippet;
+    return t("selectedArea");
   }
 
   function close(clearSelection = true): void {
@@ -308,7 +308,7 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
       const head = el("div", "dc-popover-head");
       const targetText = formatPickedTarget(state.picked);
       const targetSpan = el("span", "dc-popover-target", targetText);
-      targetSpan.title = state.picked.dcId || state.picked.text || state.picked.path;
+      targetSpan.title = state.picked.text.replace(/\s+/g, " ").trim() || targetText;
       const sizeSpan = el(
         "span",
         "dc-popover-size",
@@ -374,8 +374,9 @@ export function createCanvasPopover(deps: CanvasPopoverDeps): CanvasPopoverContr
       );
       head.append(el("span", "dc-spacer"), button(t("close"), "close", close, "dc-btn dc-icon"));
       node.append(head);
-      const anchorChip = el("div", "dc-popover-anchor", formatPickedTarget(comment.anchor));
-      anchorChip.title = comment.anchor.dcId || comment.anchor.text || comment.anchor.path;
+      const anchorText = formatPickedTarget(comment.anchor);
+      const anchorChip = el("div", "dc-popover-anchor", anchorText);
+      anchorChip.title = comment.anchor.text.replace(/\s+/g, " ").trim() || anchorText;
       node.append(anchorChip);
       if (state.editing) {
         node.append(

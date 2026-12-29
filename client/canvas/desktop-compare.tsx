@@ -639,7 +639,7 @@ export function DesktopCompare({
             <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>
               {`${t("compareBaselineLabel", { version: baselineVersion })} (${100 - overlayPct}%)`}
             </Text>
-            <Text style={{ color: muted, fontSize: FONT.meta }}>vs</Text>
+            <Text style={{ color: muted, fontSize: FONT.meta }}>{t("compareVs")}</Text>
             <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>
               {`${t("compareWorkingLabel", { version: workingVersion })} (${overlayPct}%)`}
             </Text>

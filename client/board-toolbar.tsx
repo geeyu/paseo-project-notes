@@ -45,7 +45,7 @@ export function viewIconOf(value: BoardView): string {
     : value === "board" ? "Columns3"
     : value === "inbox" ? "Inbox"
     : value === "spaces" ? "Layers"
-    : "LayoutGrid";
+    : "Palette";
 }
 
 export function viewToneOf(value: BoardView) {
@@ -106,7 +106,7 @@ function ToolbarSearchField({
   const { colors } = theme;
   const { input, seed, generation, onType } = useOwnedText(value, onChangeText, false);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md, paddingLeft: 10, paddingRight: value ? space.xxs : 10, borderRadius: radius.md, backgroundColor: colors.surface2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md, paddingLeft: 10, paddingRight: value ? space.xxs : 10, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
       <Icon name="Search" size={14} color={colors.foregroundMuted} />
       <TextInput
         key={generation}
@@ -195,8 +195,8 @@ export function BoardToolbar({
           alignItems: "center",
           justifyContent: "center",
           borderRadius: radius.md,
-          borderWidth: filterActive ? hairline : 0,
-          borderColor: filterActive ? toneColor(theme, "info", "line") : "transparent",
+          borderWidth: hairline,
+          borderColor: filterActive ? toneColor(theme, "info", "line") : filterBarOpen ? colors.border : "transparent",
           backgroundColor: filterActive
             ? toneColor(theme, "info", "soft")
             : filterBarOpen
@@ -281,15 +281,15 @@ export function BoardToolbar({
   const multiViewSegmented = (
     <Segmented
       theme={theme}
-      size="sm"
+      size="md"
       compact={false}
       value={view}
       accessibilityLabel={t("boardShell.viewLabel")}
       options={[
-        { value: "tree", label: t("board.viewTree"), icon: "ListTree" },
+        { value: "tree", label: t("board.viewTree"), icon: "ListTree", count: workCounts.tasks },
         { value: "board", label: t("board.viewBoard"), icon: "Columns3", count: workCounts.tasks },
         { value: "inbox", label: t("board.viewInbox"), icon: "Inbox", count: workCounts.inbox },
-        { value: "designs", label: t("designLibrary.title"), icon: "LayoutGrid", count: designCountForFilter },
+        { value: "designs", label: t("designLibrary.title"), icon: "Palette", count: designCountForFilter },
         { value: "spaces", label: t("board.viewSpaces"), icon: "Layers", count: activeSpacesCount > 0 ? activeSpacesCount : undefined },
       ]}
       onChange={onSwitchView}
@@ -353,7 +353,7 @@ export function BoardToolbar({
     />
   );
 
-  const boardLayoutToggle = view === "board" && onChangeBoardLayout ? (
+  const boardLayoutToggle = (view === "board" || view === "designs") && onChangeBoardLayout ? (
     <View
       testID="board-layout-toggle"
       accessibilityRole="tablist"
@@ -362,10 +362,12 @@ export function BoardToolbar({
         flexDirection: "row",
         alignItems: "center",
         flexShrink: 0,
-        padding: 2,
-        gap: 2,
+        padding: space.xxs,
+        gap: space.xxs,
         minHeight: control.md,
         borderRadius: radius.md,
+        borderWidth: hairline,
+        borderColor: colors.border,
         backgroundColor: colors.surface2,
       }}
     >
@@ -384,8 +386,8 @@ export function BoardToolbar({
             onPress={() => onChangeBoardLayout(option.value)}
             hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
             style={state => ({
-              width: control.sm,
-              height: control.sm,
+              width: control.md - 2 * space.xxs - 2,
+              height: control.md - 2 * space.xxs - 2,
               alignItems: "center",
               justifyContent: "center",
               borderRadius: radius.sm,
@@ -673,70 +675,6 @@ export function BoardActiveFilterBar({
         ) : null}
         <Chip theme={theme} compact={compact} label={t("filters.clearAll")} onPress={onResetAll} testID="quick-clear" />
       </ChipBar>
-    </View>
-  );
-}
-
-/** Legacy secondary mode bar (kept exported for compatibility; hidden on mobile). */
-export function BoardModeSubBar({
-  theme,
-  compact,
-  visible,
-  boardFlatMode,
-  onChangeFlatMode,
-  boardLayout,
-  onChangeBoardLayout,
-}: {
-  theme: PluginTheme;
-  compact: boolean;
-  visible: boolean;
-  boardFlatMode: boolean;
-  onChangeFlatMode: (flat: boolean) => void;
-  boardLayout: boolean;
-  onChangeBoardLayout: (board: boolean) => void;
-}) {
-  if (!visible || compact) return null;
-  const { colors } = theme;
-  return (
-    <View
-      testID="board-mode-bar"
-      style={{
-        flexDirection: "row",
-        flexWrap: "wrap",
-        alignItems: "center",
-        gap: space.sm,
-        paddingHorizontal: space.md,
-        paddingVertical: space.xs + 1,
-        borderBottomWidth: hairline,
-        borderBottomColor: colors.border,
-        backgroundColor: colors.surface0,
-      }}
-    >
-      <Segmented
-        theme={theme}
-        size="sm"
-        value={boardFlatMode ? "flat" : "top"}
-        accessibilityLabel={t("board.boardHierarchyLabel")}
-        onChange={value => onChangeFlatMode(value === "flat")}
-        options={[
-          { value: "top", label: t("board.boardModeTopOnly") },
-          { value: "flat", label: t("board.boardModeFlat") },
-        ]}
-      />
-      <Spacer />
-      {!compact ? (
-        <Segmented
-          theme={theme}
-          size="sm"
-          value={boardLayout ? "board" : "list"}
-          accessibilityLabel={t("boardShell.viewLabel")}
-          onChange={value => onChangeBoardLayout(value === "board")}
-          options={[
-            { value: "board", label: t("boardShell.viewBoard") },
-            { value: "list", label: t("boardShell.viewList") },
-          ]}
-        />
-      ) : null}
     </View>
   );
 }

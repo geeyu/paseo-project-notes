@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
+import { z } from "zod";
 import {
+  artboardConnectionSchema,
   commentsFileSchema,
   type DesignWorkflowFile,
   defaultWorkflow,
@@ -10,9 +12,17 @@ import {
   reportsFileSchema,
   type AttachedReportMeta,
 } from "../../shared/canvas/design";
+import {
+  isSafeRelativeFile,
+  type ReportArtboard,
+  type ReportComment,
+  type ReportOverview,
+  type ReportStage,
+} from "../../shared/report";
 import { t } from "../../shared/text";
 import { atomicWriteJson } from "../atomic-io";
 import { externalLockFile, withPathLock } from "../path-lock";
+import type { DesignManifestData } from "../report/types";
 import { pluginDataRoot } from "../store";
 import {
   assertSafeSegment,
@@ -78,26 +88,229 @@ export async function resolveDesignFolder(key: string, slug: string, env: Record
   return { dir, live: true, ...(safeKey === REPORT_LIBRARY_KEY || manifest?.kind === "report" ? { kind: "report" } : {}) };
 }
 
+// WeakMap parsed caches keyed by the exact raw JSON object reference returned by `readJsonCached`.
+// Automatically invalidate whenever `readJsonCached` reloads or evicts an entry, avoiding repeated Zod runs.
+const parsedWorkflowCache = new WeakMap<object, DesignWorkflowFile | null>();
+const parsedReportsCache = new WeakMap<object, AttachedReportMeta[] | null>();
+const parsedCommentsCache = new WeakMap<object, { openComments: number; comments: ReportComment[] } | null>();
+const parsedManifestCache = new WeakMap<object, DesignManifestData | null>();
+
+const cachedArtboardManifestSchema = z.looseObject({
+  id: z.string().min(1),
+  title: z.string().optional(),
+  file: z.string().min(1),
+  kind: z.string().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  group: z.string().optional(),
+  stageId: z.string().optional(),
+  note: z.string().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+});
+
+const cachedStageManifestSchema = z.looseObject({
+  id: z.string().optional(),
+  title: z.string().optional(),
+  kind: z.string().optional(),
+  summary: z.string().optional(),
+  order: z.number().optional(),
+});
+
+const cachedOverviewManifestSchema = z.looseObject({
+  goal: z.string().optional(),
+  summary: z.string().optional(),
+  audience: z.string().optional(),
+  inScope: z.array(z.string()).optional(),
+  outOfScope: z.array(z.string()).optional(),
+  goals: z.array(z.string()).optional(),
+  nonGoals: z.array(z.string()).optional(),
+});
+
+const cachedManifestSchema = z.looseObject({
+  version: z.number().optional(),
+  title: z.string().min(1),
+  kind: z.string().optional(),
+  archetype: z.enum(["diagram", "spec", "ui"]).optional(),
+  description: z.string().optional(),
+  overview: cachedOverviewManifestSchema.optional(),
+  stages: z.array(cachedStageManifestSchema).optional(),
+  artboards: z.array(cachedArtboardManifestSchema).default([]),
+  connections: z.array(artboardConnectionSchema).optional(),
+  storyOrder: z.array(z.string().min(1)).optional(),
+});
+
+const cachedRawCommentSchema = z.looseObject({
+  id: z.string().optional(),
+  number: z.number().optional(),
+  body: z.string().optional(),
+  status: z.string().optional(),
+  createdAt: z.union([z.string(), z.number()]).optional(),
+  resolvedAt: z.union([z.string(), z.number()]).optional(),
+  resolution: z.string().optional(),
+  anchor: z.looseObject({ artboardId: z.string().optional() }).optional(),
+});
+
+const cachedRawCommentsFileSchema = z.looseObject({ comments: z.array(cachedRawCommentSchema).default([]) });
+
+function timestampText(value: string | number | undefined): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return new Date(value).toISOString();
+  return undefined;
+}
+
+function parseWorkflowCached(raw: unknown): DesignWorkflowFile | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (parsedWorkflowCache.has(raw)) return parsedWorkflowCache.get(raw) ?? null;
+  const parsed = designWorkflowFileSchema.safeParse(raw);
+  const result = parsed.success ? parsed.data : null;
+  parsedWorkflowCache.set(raw, result);
+  return result;
+}
+
+function parseReportsCached(raw: unknown): AttachedReportMeta[] | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (parsedReportsCache.has(raw)) return parsedReportsCache.get(raw) ?? null;
+  const parsed = reportsFileSchema.safeParse(raw);
+  const result = parsed.success ? parsed.data.reports : null;
+  parsedReportsCache.set(raw, result);
+  return result;
+}
+
+function parseCommentsCached(raw: unknown): { openComments: number; comments: ReportComment[] } | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (parsedCommentsCache.has(raw)) return parsedCommentsCache.get(raw) ?? null;
+  let openComments = 0;
+  const strict = commentsFileSchema.safeParse(raw);
+  if (strict.success) {
+    openComments = strict.data.comments.filter(comment => comment.status !== "resolved").length;
+  }
+  const loose = cachedRawCommentsFileSchema.safeParse(raw);
+  const comments: ReportComment[] = [];
+  if (loose.success) {
+    loose.data.comments.forEach((comment, index) => {
+      if (!comment.body) return;
+      const createdAt = timestampText(comment.createdAt);
+      const resolvedAt = timestampText(comment.resolvedAt);
+      comments.push({
+        id: comment.id ?? `comment-${index + 1}`,
+        ...(typeof comment.number === "number" ? { number: comment.number } : {}),
+        body: comment.body,
+        ...(comment.status ? { status: comment.status } : {}),
+        ...(createdAt ? { createdAt } : {}),
+        ...(resolvedAt ? { resolvedAt } : {}),
+        ...(comment.resolution ? { resolution: comment.resolution } : {}),
+        ...(comment.anchor?.artboardId ? { artboardId: comment.anchor.artboardId } : {}),
+      });
+    });
+  }
+  const result = strict.success || loose.success ? { openComments, comments } : null;
+  parsedCommentsCache.set(raw, result);
+  return result;
+}
+
+function parseManifestCached(raw: unknown): DesignManifestData | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (parsedManifestCache.has(raw)) return parsedManifestCache.get(raw) ?? null;
+  const result = cachedManifestSchema.safeParse(raw);
+  if (!result.success) {
+    parsedManifestCache.set(raw, null);
+    return null;
+  }
+  const artboards: ReportArtboard[] = result.data.artboards
+    .filter(artboard => isSafeRelativeFile(artboard.file))
+    .map(artboard => ({
+      id: artboard.id,
+      title: artboard.title?.trim() || artboard.id,
+      file: artboard.file,
+      ...(artboard.kind ? { kind: artboard.kind } : {}),
+      ...(typeof artboard.width === "number" ? { width: Math.trunc(artboard.width) } : {}),
+      ...(typeof artboard.height === "number" ? { height: Math.trunc(artboard.height) } : {}),
+      ...(artboard.group ? { group: artboard.group } : {}),
+      ...(artboard.stageId ? { stageId: artboard.stageId } : {}),
+      ...(artboard.note ? { note: artboard.note } : {}),
+      ...(typeof artboard.x === "number" ? { x: Math.trunc(artboard.x) } : {}),
+      ...(typeof artboard.y === "number" ? { y: Math.trunc(artboard.y) } : {}),
+    }));
+  const rawOverview = result.data.overview;
+  const overview: ReportOverview | undefined = rawOverview ? {
+    ...(rawOverview.goal ? { goal: rawOverview.goal } : {}),
+    ...(rawOverview.summary ? { summary: rawOverview.summary } : {}),
+    ...(rawOverview.audience ? { audience: rawOverview.audience } : {}),
+    ...(rawOverview.inScope?.length ? { inScope: rawOverview.inScope } : {}),
+    ...(rawOverview.outOfScope?.length ? { outOfScope: rawOverview.outOfScope } : {}),
+    ...(rawOverview.goals?.length ? { goals: rawOverview.goals } : {}),
+    ...(rawOverview.nonGoals?.length ? { nonGoals: rawOverview.nonGoals } : {}),
+  } : undefined;
+  let stages: ReportStage[] = (result.data.stages ?? [])
+    .filter(stage => Boolean(stage.id || stage.title?.trim()))
+    .map((stage, index) => ({
+      id: stage.id ?? `stage-${index + 1}`,
+      title: stage.title?.trim() || t("serverReport.defaultStageTitle", { index: index + 1 }),
+      ...(stage.kind ? { kind: stage.kind } : {}),
+      ...(stage.summary?.trim() ? { summary: stage.summary.trim() } : {}),
+      order: typeof stage.order === "number" ? stage.order : index,
+    }))
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  if (!stages.length && artboards.length) {
+    const titles: string[] = [];
+    for (const artboard of artboards) {
+      const title = artboard.group?.trim() || t("serverReport.defaultArtboardGroup");
+      if (!titles.includes(title)) titles.push(title);
+    }
+    stages = titles.map((title, index) => ({ id: `stage-${index + 1}`, title, order: index }));
+  }
+  const stageTitles = stages.map(stage => stage.title);
+  const rawSummary = result.data.overview?.goal || result.data.overview?.summary || result.data.description || result.data.stages?.[0]?.summary || "";
+  const cleanSummary = rawSummary.replace(/\s+/g, " ").trim();
+  const summary = cleanSummary
+    ? (cleanSummary.length > 240 ? `${cleanSummary.slice(0, 240).trimEnd()}…` : cleanSummary)
+    : undefined;
+  const parsed: DesignManifestData = {
+    title: result.data.title,
+    ...(result.data.kind ? { kind: result.data.kind } : {}),
+    ...(result.data.archetype ? { archetype: result.data.archetype } : {}),
+    ...(result.data.description ? { description: result.data.description } : {}),
+    ...(summary ? { summary } : {}),
+    ...(overview && Object.keys(overview).length ? { overview } : {}),
+    ...(stages.length ? { stages } : {}),
+    ...(stageTitles.length ? { stageTitles } : {}),
+    artboards,
+    ...(result.data.connections?.length ? { connections: result.data.connections } : {}),
+    ...(result.data.storyOrder?.length ? { storyOrder: result.data.storyOrder } : {}),
+  };
+  parsedManifestCache.set(raw, parsed);
+  return parsed;
+}
+
+/** Reads and caches a validated full design manifest via `readJsonCached` (avoiding duplicate disk reads & Zod parsing). */
+export async function readDesignManifestCached(dir: string): Promise<DesignManifestData | null> {
+  const cached = await readJsonCached(path.join(dir, "design.json"));
+  return cached ? parseManifestCached(cached.value) : null;
+}
+
 /** One entry from metadata files only: design.json, workflow.json and reports.json. */
 export async function readDesignLibraryEntry(root: string, key: string, slug: string): Promise<{ entry: DesignLibraryEntry; updatedNs: bigint }> {
   const absolute = path.join(root, key, slug);
-  const manifestFile = await readJsonCached(path.join(absolute, "design.json"));
+  const [manifestFile, workflowFile, reportsFile] = await Promise.all([
+    readJsonCached(path.join(absolute, "design.json")),
+    readJsonCached(path.join(absolute, "workflow.json")),
+    readJsonCached(path.join(absolute, "reports.json")),
+  ]);
   const manifest = manifestFile ? parseManifestArtboards(manifestFile.value) : null;
   const title = manifest?.title || slug;
-  const workflowFile = await readJsonCached(path.join(absolute, "workflow.json"));
   let lastCommit: string | null = null;
   let baselineUpdatedAt: string | null = null;
   if (workflowFile) {
-    const parsed = designWorkflowFileSchema.safeParse(workflowFile.value);
-    if (parsed.success) {
-      const baseline = parsed.data.baselines.find(candidate => candidate.version === parsed.data.activeBaseline) ?? parsed.data.baselines.at(-1);
+    const parsedWorkflow = parseWorkflowCached(workflowFile.value);
+    if (parsedWorkflow) {
+      const baseline = parsedWorkflow.baselines.find(candidate => candidate.version === parsedWorkflow.activeBaseline) ?? parsedWorkflow.baselines.at(-1);
       if (baseline) {
         lastCommit = baseline.commit;
         baselineUpdatedAt = baseline.approvedAt ?? null;
       }
     }
   }
-  const reportsFile = await readJsonCached(path.join(absolute, "reports.json"));
   const cachedFingerprint = fingerprintCache.get(absolute);
   if (!lastCommit && cachedFingerprint) lastCommit = cachedFingerprint.commit;
   const timesNs = [manifestFile?.mtimeNs, workflowFile?.mtimeNs, reportsFile?.mtimeNs]
@@ -152,26 +365,34 @@ export interface DesignStateSnapshot {
   openComments: number;
 }
 
+export interface DesignStateWithComments extends DesignStateSnapshot {
+  comments: ReportComment[];
+}
+
+/**
+ * Reads workflow.json, reports.json, and comments.json from a design folder using cached parsed
+ * objects (zero redundant Zod validation on unchanged files); missing files fall back cleanly.
+ */
+export async function readDesignStateWithComments(dir: string): Promise<DesignStateWithComments> {
+  const [workflowFile, reportsFile, commentsFile] = await Promise.all([
+    readJsonCached(path.join(dir, "workflow.json")),
+    readJsonCached(path.join(dir, "reports.json")),
+    readJsonCached(path.join(dir, "comments.json")),
+  ]);
+  const workflow = (workflowFile ? parseWorkflowCached(workflowFile.value) : null) ?? defaultWorkflow();
+  const reports = (reportsFile ? parseReportsCached(reportsFile.value) : null) ?? [];
+  const parsedComments = commentsFile ? parseCommentsCached(commentsFile.value) : null;
+  return {
+    workflow,
+    reports,
+    openComments: parsedComments?.openComments ?? 0,
+    comments: parsedComments?.comments ?? [],
+  };
+}
+
 /** Reads workflow.json, reports.json and open comment count from a design folder; missing files fall back. */
 export async function readDesignState(dir: string): Promise<DesignStateSnapshot> {
-  let workflow = defaultWorkflow();
-  let reports: AttachedReportMeta[] = [];
-  let openComments = 0;
-  const workflowFile = await readJsonCached(path.join(dir, "workflow.json"));
-  if (workflowFile) {
-    const parsed = designWorkflowFileSchema.safeParse(workflowFile.value);
-    if (parsed.success) workflow = parsed.data;
-  }
-  const reportsFile = await readJsonCached(path.join(dir, "reports.json"));
-  if (reportsFile) {
-    const parsed = reportsFileSchema.safeParse(reportsFile.value);
-    if (parsed.success) reports = parsed.data.reports;
-  }
-  const commentsFile = await readJsonCached(path.join(dir, "comments.json"));
-  if (commentsFile) {
-    const parsed = commentsFileSchema.safeParse(commentsFile.value);
-    if (parsed.success) openComments = parsed.data.comments.filter((comment) => comment.status !== "resolved").length;
-  }
+  const { workflow, reports, openComments } = await readDesignStateWithComments(dir);
   return { workflow, reports, openComments };
 }
 

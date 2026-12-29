@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { t } from "../shared/text";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { imageSize as probeImageSize } from "image-size";
 import { atomicWriteFile } from "./atomic-io";
-import { isSensitivePath } from "./files";
+import { isSameOrInside, isSensitivePath, isSensitiveRealPath } from "./files";
+import { paseoHome } from "./store";
 import {
   MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, parseMediaRef, type MediaExtension,
 } from "../shared/media";
@@ -72,16 +74,57 @@ export async function saveMedia(storageRoot: string, mime: string, base64: strin
   return ref;
 }
 
+export interface SaveMediaFromPathOptions {
+  /** Optional allowlist of directories; when set, the resolved real file must reside within one of them. */
+  allowedRoots?: readonly string[];
+  env?: Record<string, string | undefined>;
+}
+
+function expandUserPath(raw: string): string {
+  if (raw === "~") return homedir();
+  if (raw.startsWith("~/")) return path.join(homedir(), raw.slice(2));
+  return raw;
+}
+
+function isInsideRoot(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 /** Same store as a pasted image, read from the path the native picker returned. */
-export async function saveMediaFromPath(storageRoot: string, file: string): Promise<string> {
+export async function saveMediaFromPath(
+  storageRoot: string,
+  file: string,
+  options: SaveMediaFromPathOptions = {},
+): Promise<string> {
   if (!file || file.includes("\0")) throw new Error(t("media.notFile", { ref: file }));
-  if (isSensitivePath(file)) throw new Error(t("serverFiles.sensitive", { name: path.basename(file) || file }));
-  const extension = path.extname(file).slice(1).toLowerCase();
+  const expanded = expandUserPath(file);
+  const resolvedInput = path.resolve(expanded);
+  const paseoDirs = [path.resolve(path.join(homedir(), ".paseo")), path.resolve(paseoHome(options.env))];
+  if (isSensitivePath(resolvedInput, options.env) || paseoDirs.some(dir => isSameOrInside(dir, resolvedInput))) {
+    throw new Error(t("serverFiles.sensitive", { name: path.basename(file) || file }));
+  }
+  const extension = path.extname(resolvedInput).slice(1).toLowerCase();
   const mime = (Object.entries(MEDIA_MIME_EXTENSION).find(([, value]) => value === extension) ?? [])[0];
   if (!mime) throw new Error(t("media.unsupportedType", { mime: extension }));
-  const real = await realpath(file).catch(() => null);
+  const real = await realpath(resolvedInput).catch(() => null);
   if (!real) throw new Error(t("media.notFile", { ref: file }));
-  if (isSensitivePath(real)) throw new Error(t("serverFiles.sensitive", { name: path.basename(file) || file }));
+  const paseoDirsReal = await Promise.all(paseoDirs.map(dir => realpath(dir).catch(() => dir)));
+  if (
+    await isSensitiveRealPath(real, options.env) ||
+    paseoDirs.some(dir => isSameOrInside(dir, real)) ||
+    paseoDirsReal.some(dir => isSameOrInside(dir, real))
+  ) {
+    throw new Error(t("serverFiles.sensitive", { name: path.basename(file) || file }));
+  }
+  if (options.allowedRoots !== undefined) {
+    const allowedReal = await Promise.all(
+      options.allowedRoots.map(root => realpath(path.resolve(expandUserPath(root))).catch(() => path.resolve(expandUserPath(root)))),
+    );
+    if (!allowedReal.some(root => isInsideRoot(root, real))) {
+      throw new Error(t("serverFiles.outsideAllowedRoots", { name: path.basename(file) || file }));
+    }
+  }
   const info = await stat(real).catch(() => null);
   if (!info?.isFile()) throw new Error(t("media.notFile", { ref: file }));
   if (info.size > MEDIA_MAX_BYTES) throw new Error(t("media.tooLarge"));

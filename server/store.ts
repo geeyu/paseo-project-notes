@@ -46,6 +46,14 @@ import {
   type StoreOptions,
 } from "./store/schema";
 import { querySearchItems, querySearchScope } from "./store/search";
+import {
+  UNIFIED_BUSY_TIMEOUT_MS,
+  acquireUnifiedDb,
+  enqueueUnifiedDbWrite,
+  isInUnifiedTx,
+  releaseUnifiedDb,
+  withUnifiedTx,
+} from "./unified-db";
 
 export {
   PLUGIN_ID,
@@ -61,7 +69,7 @@ export {
   type StoreOptions,
 };
 
-const BUSY_TIMEOUT_MS = 5000;
+const BUSY_TIMEOUT_MS = UNIFIED_BUSY_TIMEOUT_MS;
 
 /**
  * ACID board storage backed by Node 22 `node:sqlite` (WAL mode) with zero-downtime automatic migration
@@ -137,51 +145,47 @@ export class BoardStore {
     return row?.approx_bytes ?? 0;
   }
 
-  /** Closes the underlying SQLite handle (safe to call multiple times; never closes external handles). */
+  /** Releases this store's reference to the shared SQLite handle (closes only when unreferenced & unpinned). */
   close(): void {
     const current = this.db;
     this.db = null;
     this.dbIno = null;
     this.legacyMigrated = false;
     if (current) {
-      try {
-        current.close();
-      } catch {
-        /* already closed */
-      }
+      releaseUnifiedDb(current);
     }
   }
 
   private async runBusyRetry<T>(fn: () => T, db?: DatabaseSync | null): Promise<T> {
     const deadline = Date.now() + this.options.waitMs;
     const handle = db ?? this.db;
-    // Temporarily use non-blocking busy_timeout = 0 during retry loop so synchronous DatabaseSync calls
-    // never freeze the Node event loop under cross-process exclusive locks, restoring busy_timeout = 5000 afterwards.
-    if (handle) {
+    for (;;) {
+      let lowered = false;
       try {
-        handle.exec("PRAGMA busy_timeout = 0;");
-      } catch {
-        /* handle closed */
-      }
-    }
-    try {
-      for (;;) {
-        try {
-          return fn();
-        } catch (error) {
-          if (!isBusyError(error)) throw error;
-          if (Date.now() >= deadline) throw new Error(t("serverStore.lockBusy"));
-          await sleep(10 + Math.floor(Math.random() * 35));
+        // Lower busy_timeout to 0 only for this synchronous step (never across an await) so cross-process
+        // exclusive locks retry asynchronously without freezing the Node event loop or breaking shared callers.
+        if (handle && !isInUnifiedTx(handle)) {
+          try {
+            handle.exec("PRAGMA busy_timeout = 0;");
+            lowered = true;
+          } catch {
+            /* handle closed */
+          }
+        }
+        return fn();
+      } catch (error) {
+        if (!isBusyError(error)) throw error;
+        if (Date.now() >= deadline) throw new Error(t("serverStore.lockBusy"));
+      } finally {
+        if (lowered && handle) {
+          try {
+            handle.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+          } catch {
+            /* handle closed */
+          }
         }
       }
-    } finally {
-      if (handle) {
-        try {
-          handle.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
-        } catch {
-          /* handle closed */
-        }
-      }
+      await sleep(10 + Math.floor(Math.random() * 35));
     }
   }
 
@@ -207,70 +211,57 @@ export class BoardStore {
     }
     let db: DatabaseSync | null = null;
     try {
-      db = new DatabaseSync(target, { timeout: 0 });
+      const entry = acquireUnifiedDb(target, { timeout: 0 });
+      db = entry.db;
       await this.runBusyRetry(() => {
-        db!.exec("PRAGMA journal_mode = WAL;");
-        db!.exec("PRAGMA synchronous = FULL;");
-        db!.exec("PRAGMA foreign_keys = ON;");
-        db!.exec(SCHEMA_SQL);
-        const versionRow = db!.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
-        if ((versionRow?.user_version ?? 0) < 2) {
-          db!.exec("BEGIN IMMEDIATE");
-          try {
-            db!.exec("DELETE FROM items_fts");
-            const existing = db!
-              .prepare("SELECT project_id, item_id, item_json FROM items WHERE deleted_at IS NULL")
-              .all() as Array<{ project_id: string; item_id: string; item_json: string }>;
-            const insertFts = db!.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)");
-            for (const row of existing) {
-              const parsed = JSON.parse(row.item_json) as { title?: string; body?: string };
-              insertFts.run(row.project_id, row.item_id, parsed.title ?? "", parsed.body ?? "");
-            }
-            db!.exec("PRAGMA user_version = 2");
-            db!.exec("COMMIT");
-          } catch (migrationError) {
-            try {
-              db!.exec("ROLLBACK");
-            } catch {
-              /* already rolled back */
-            }
-            throw migrationError;
+        if (!entry.boardSchemaReady) {
+          db!.exec("PRAGMA journal_mode = WAL;");
+          db!.exec("PRAGMA synchronous = NORMAL;");
+          db!.exec("PRAGMA foreign_keys = ON;");
+          db!.exec(SCHEMA_SQL);
+          const versionRow = db!.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
+          if ((versionRow?.user_version ?? 0) < 2) {
+            withUnifiedTx(db!, () => {
+              db!.exec("DELETE FROM items_fts");
+              const existing = db!
+                .prepare("SELECT project_id, item_id, item_json FROM items WHERE deleted_at IS NULL")
+                .all() as Array<{ project_id: string; item_id: string; item_json: string }>;
+              const insertFts = db!.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)");
+              for (const row of existing) {
+                const parsed = JSON.parse(row.item_json) as { title?: string; body?: string };
+                insertFts.run(row.project_id, row.item_id, parsed.title ?? "", parsed.body ?? "");
+              }
+              db!.exec("PRAGMA user_version = 2");
+            });
           }
+          entry.boardSchemaReady = true;
         }
-        const migratedRow = db!.prepare("SELECT value FROM meta WHERE key = 'legacy_migrated'").get() as
-          | { value?: string }
-          | undefined;
-        if (migratedRow?.value === "1") this.legacyMigrated = true;
+        if (!this.legacyMigrated) {
+          const migratedRow = db!.prepare("SELECT value FROM meta WHERE key = 'legacy_migrated'").get() as
+            | { value?: string }
+            | undefined;
+          if (migratedRow?.value === "1") this.legacyMigrated = true;
+        }
       }, db);
       const after = await stat(target, { bigint: true });
+      entry.ino = after.ino;
       this.db = db;
       this.dbIno = after.ino;
       return db;
     } catch (error) {
-      try {
-        db?.close();
-      } catch {
-        /* ignore */
-      }
+      if (db) releaseUnifiedDb(db);
       if (isCorruptError(error)) throw new Error(messages.invalid);
       throw error;
     }
   }
 
-  private async withTx<T>(db: DatabaseSync, fn: () => T): Promise<T> {
-    await this.runBusyRetry(() => db.exec("BEGIN IMMEDIATE"), db);
-    try {
-      const result = fn();
-      await this.runBusyRetry(() => db.exec("COMMIT"), db);
-      return result;
-    } catch (error) {
-      try {
-        db.exec("ROLLBACK");
-      } catch {
-        /* transaction already rolled back */
-      }
-      throw error;
-    }
+  /**
+   * Executes `fn` inside a 100% synchronous SQLite `BEGIN IMMEDIATE ... COMMIT` transaction (zero `await`
+   * while a transaction is open, eliminating same-process self-locks and nested-tx crashes). Cross-process
+   * `SQLITE_BUSY` retries happen strictly outside the transaction after clean rollback.
+   */
+  private withTx<T>(db: DatabaseSync, fn: () => T): Promise<T> {
+    return this.runBusyRetry(() => withUnifiedTx(db, fn), db);
   }
 
   private async markLegacyMigrated(db: DatabaseSync | null): Promise<void> {
@@ -579,8 +570,7 @@ export class BoardStore {
     options?: BoardWriteOptions,
   ): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
     const input = writeBoardInputSchema.parse(raw);
-    const previous = this.queues.get(input.projectId) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => this.apply(input, options));
+    const next = enqueueUnifiedDbWrite(this.dbPath, () => this.apply(input, options));
     this.queues.set(input.projectId, next);
     try {
       return await next;

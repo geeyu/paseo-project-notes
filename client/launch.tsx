@@ -84,8 +84,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
         ...(profileId ? { profileId } : {}),
       });
       if (result.error) throw new Error(result.error);
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
-      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDesigns: Boolean(workflow) });
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDesigns: Boolean(workflow), includeLaunches: true });
       if (!mountedRef.current) return;
       toast.show(t("launchUi.startedToast"), { variant: "success" });
       onOpenChange(false);

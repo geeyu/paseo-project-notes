@@ -120,6 +120,17 @@ export function enqueueWorkspaceOp<T>(workspaceId: string, fn: () => Promise<T>)
   });
 }
 
+/** Awaits completion of all currently queued/running per-workspace serialized operations. */
+export async function waitAllWorkspaceOpsIdle(): Promise<void> {
+  while (workspaceOpQueues.size > 0) {
+    const pending = [...workspaceOpQueues.values()].map(queue => queue.onIdle());
+    await Promise.allSettled(pending);
+    if ([...workspaceOpQueues.values()].every(queue => queue.size === 0 && queue.pending === 0)) {
+      break;
+    }
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

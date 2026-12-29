@@ -1,14 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   artboardKind,
   CANVAS_FILE,
+  COMMENTS_FILE,
   MANIFEST_FILE,
   manifestSchema,
   README_FILE,
+  REVISIONS_DIR,
   slugSchema,
   TRASH_DIR,
+  WORKFLOW_FILE,
 } from "../../shared/canvas/design";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { inlineHtml } from "./inline";
@@ -60,6 +63,9 @@ export async function exportDesign(
     const relative = path.relative(base, file);
     if (relative.startsWith("..") || path.isAbsolute(relative) || relative.endsWith(".tmp")) continue;
     const name = relative.split(path.sep).join("/");
+    const parts = name.split("/");
+    if (parts.some((segment) => segment.startsWith("."))) continue;
+    if (parts[0] === slug && parts.length >= 2 && FORBIDDEN_OWN_ENTRIES.has(parts[1]!)) continue;
     if (names.has(name)) continue;
     let info;
     try {
@@ -98,6 +104,26 @@ function safeSegments(name: string): string[] | null {
 /** Folders under design/ that are not designs and that an import must not write into. */
 const RESERVED = new Set([TRASH_DIR, CANVAS_FILE, README_FILE]);
 
+/** Internal governance files/directories inside a design folder that zip imports must never overwrite. */
+const FORBIDDEN_OWN_ENTRIES = new Set([WORKFLOW_FILE, COMMENTS_FILE, "baselines", REVISIONS_DIR]);
+
+async function createDirTrackingNew(dir: string, stopAt: string, createdDirs: string[]): Promise<void> {
+  const missing: string[] = [];
+  let cursor = path.resolve(dir);
+  const stop = path.resolve(stopAt);
+  while (cursor !== stop && cursor.startsWith(`${stop}${path.sep}`)) {
+    if (await exists(cursor)) break;
+    missing.push(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  await mkdir(dir, { recursive: true });
+  for (let i = missing.length - 1; i >= 0; i -= 1) {
+    createdDirs.push(missing[i]!);
+  }
+}
+
 function slugify(title: string): string {
   const slug = title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug || "design";
@@ -128,6 +154,8 @@ export async function importDesign(
   const parsed = entries.map((entry) => ({ entry, segments: safeSegments(entry.name) }));
   const unsafe = parsed.find((item) => item.segments === null);
   if (unsafe) throw new Error(`The zip has a file outside its own folder: ${unsafe.entry.name}`);
+  const dotfile = parsed.find((item) => item.segments!.some((segment) => segment.startsWith(".")));
+  if (dotfile) throw new Error(`The zip contains a hidden dotfile entry that is not allowed: ${dotfile.entry.name}`);
   // The design is the folder with the shallowest design.json; anything above it is a wrapper.
   const manifests = parsed.filter((item) => item.segments!.at(-1) === MANIFEST_FILE && item.segments!.length >= 2);
   if (manifests.length === 0) throw new Error("The zip has no design: no folder with a design.json");
@@ -136,7 +164,14 @@ export async function importDesign(
   if (top.length > 1) throw new Error("The zip has more than one design; import them one at a time");
   const prefix = top[0]!.segments!.slice(0, -2);
   const from = top[0]!.segments!.at(-2)!;
-  const manifest = manifestSchema.safeParse(JSON.parse(top[0]!.entry.data.toString("utf8")));
+  let rawManifest: unknown;
+  try {
+    rawManifest = JSON.parse(top[0]!.entry.data.toString("utf8"));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${from}/${MANIFEST_FILE} is not valid JSON: ${detail}`);
+  }
+  const manifest = manifestSchema.safeParse(rawManifest);
   if (!manifest.success) throw new Error(`${from}/${MANIFEST_FILE}: ${formatZodError(manifest.error)}`);
 
   const own: { rel: string[]; data: Buffer }[] = [];
@@ -145,8 +180,14 @@ export async function importDesign(
     const rel = segments!;
     if (rel.length <= prefix.length || prefix.some((segment, i) => rel[i] !== segment)) continue;
     const inner = rel.slice(prefix.length);
-    if (inner[0] === from) own.push({ rel: inner.slice(1), data: entry.data });
-    else if (inner.length >= 2 && !RESERVED.has(inner[0]!) && !inner[0]!.startsWith(".")) {
+    if (inner[0] === from) {
+      const ownRel = inner.slice(1);
+      if (ownRel.length === 0) continue;
+      if (FORBIDDEN_OWN_ENTRIES.has(ownRel[0]!)) {
+        throw new Error(`Design zip cannot overwrite internal governance metadata: ${from}/${ownRel.join("/")}`);
+      }
+      own.push({ rel: ownRel, data: entry.data });
+    } else if (inner.length >= 2 && !RESERVED.has(inner[0]!) && !inner[0]!.startsWith(".")) {
       if (inner.includes(MANIFEST_FILE)) {
         throw new Error(`Shared zip entry cannot write ${MANIFEST_FILE}: ${inner.join("/")}`);
       }
@@ -154,16 +195,22 @@ export async function importDesign(
     }
   }
 
-  if (!designKey) await initCanvas(root, env);
   const base = designRoot(root, designKey, env);
+  if (!designKey) {
+    await initCanvas(root, env);
+  } else {
+    await mkdir(base, { recursive: true });
+  }
   const realBase = await realpath(base);
   return withPathLock(externalLockFile(base, "import", env), async () => {
     const stem = (slugSchema.safeParse(from).success ? from : slugify(manifest.data.title)).slice(0, 56);
     let slug = stem;
     for (let n = 2; await exists(designDir(root, slug, designKey, env)); n++) slug = `${stem}-${n}`;
 
-    // Shared files first: one that would land outside design/ or inside a sibling design stops the import.
+    // Phase 1: Validate every shared entry before writing any file to disk.
     const kept: string[] = [];
+    const sharedToWrite: { target: string; data: Buffer; name: string }[] = [];
+    const seenSharedTargets = new Set<string>();
     for (const file of shared) {
       const name = file.rel.join("/");
       const siblingRoot = path.join(base, file.rel[0]!);
@@ -189,20 +236,37 @@ export async function importDesign(
       if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) {
         throw new Error(`${name} would land outside design/`);
       }
-      await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, file.data, { flag: "wx" });
+      if (seenSharedTargets.has(target)) {
+        throw new Error(`Duplicate shared entry in zip: ${name}`);
+      }
+      seenSharedTargets.add(target);
+      sharedToWrite.push({ target, data: file.data, name });
     }
-    // Unpacked beside the designs, then moved into place, so the canvas never lists half a design.
+
+    // Phase 2: Write staged design + validated shared files, rolling back best-effort on any failure.
     const staging = path.join(base, `.import-${randomBytes(4).toString("hex")}`);
+    const writtenSharedFiles: string[] = [];
+    const createdSharedDirs: string[] = [];
     try {
       for (const file of own) {
         const target = path.join(staging, ...file.rel);
         await mkdir(path.dirname(target), { recursive: true });
         await writeFile(target, file.data);
       }
+      for (const file of sharedToWrite) {
+        await createDirTrackingNew(path.dirname(file.target), base, createdSharedDirs);
+        await writeFile(file.target, file.data, { flag: "wx" });
+        writtenSharedFiles.push(file.target);
+      }
       await rename(staging, designDir(root, slug, designKey, env));
     } catch (error) {
-      await rm(staging, { recursive: true, force: true });
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      for (let i = writtenSharedFiles.length - 1; i >= 0; i -= 1) {
+        await rm(writtenSharedFiles[i]!, { force: true }).catch(() => undefined);
+      }
+      for (let i = createdSharedDirs.length - 1; i >= 0; i -= 1) {
+        await rmdir(createdSharedDirs[i]!).catch(() => undefined);
+      }
       throw error;
     }
 

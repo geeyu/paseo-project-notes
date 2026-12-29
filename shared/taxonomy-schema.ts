@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { statusSchema, workTypeSchema } from "./schema";
 
+/** Explicit repoId sentinel requesting a projectless Paseo managed workspace (`kind: "managed_directory"`). */
+export const NO_REPO_ID = "__none__";
+
 /**
  * Pools (需求池 / 逻辑项目) are the library's single grouping level: a task belongs to one pool.
  * Pure Zod schema with zero Paseo SDK runtime dependency so both the plugin and standalone CLI share it.

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // These behavioral suites bind Chinese in setup; locale I/O and settings are covered by i18n.test.ts.
 vi.mock("../server/i18n-server", () => ({ createLocaleService: () => ({ dispose() {}, ready: Promise.resolve() }) }));
 
-import { act, createElement } from "react";
+import { act, createElement, type ReactElement } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
@@ -23,11 +23,29 @@ const note = { id: "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", projectId: "example",
 const plainNote = { ...note, id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", title: "每日站会", body: "请总结今天的进展" };
 const plainText = noteContext(plainNote as never, plainNote.body);
 let renderer: ReactTestRenderer;
+const trackedRenderers = new Set<ReactTestRenderer>();
+const trackedQueryClients: QueryClient[] = [];
+
+function createTrackedQueryClient(): QueryClient {
+  const client = new QueryClient();
+  trackedQueryClients.push(client);
+  return client;
+}
+
+async function mountWithQueryClient(element: ReactElement): Promise<ReactTestRenderer> {
+  const client = createTrackedQueryClient();
+  await act(async () => {
+    renderer = create(createElement(QueryClientProvider, { client }, element));
+  });
+  trackedRenderers.add(renderer);
+  return renderer;
+}
+
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
 async function press(label: string) { await act(async () => renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === label).props.onPress()); }
 async function fill(label: string, text: string) { await act(async () => renderer.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === label).props.onChangeText(text)); }
 async function mount(presentation: "screen" | "popover" = "screen") {
-  await act(async () => { renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, agentId: "agent-1", presentation }))); });
+  await mountWithQueryClient(createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, agentId: "agent-1", presentation }));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
 // The plugin server's ledger, faked: what it lists, and what it answers a send or a queueing with. The picker never
@@ -65,7 +83,16 @@ beforeEach(() => {
   host.rpc.set("project-notes.deferred.resume", async input => { calls.push({ name: "resume", input }); return keep({ ...queue.find(view => view.messageId === input.messageId)!, state: "queued" }); });
 });
 const sends = () => calls.filter(call => call.name === "send").map(call => call.input);
-afterEach(async () => { await act(async () => renderer?.unmount()); });
+afterEach(async () => {
+  for (const instance of [...trackedRenderers]) {
+    trackedRenderers.delete(instance);
+    await act(async () => { instance.unmount(); });
+  }
+  while (trackedQueryClients.length > 0) {
+    trackedQueryClients.pop()!.clear();
+  }
+  resetPromptCache();
+});
 describe("prompt picker", () => {
   const labels = () => renderer.root.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
   const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); };
@@ -92,10 +119,9 @@ describe("prompt picker", () => {
     expect(actions.props.style.flexWrap).toBe("wrap");
     // Desktop floating popovers size to content: ScrollView must never use flexBasis:0 and gets a bounded width + maxHeight.
     await act(async () => renderer.unmount());
-    await act(async () => {
-      renderer = create(createElement(QueryClientProvider, { client: new QueryClient() },
-        createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: false, platform: "web" }, agentId: "agent-1", presentation: "popover" })));
-    });
+    await mountWithQueryClient(
+      createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: false, platform: "web" }, agentId: "agent-1", presentation: "popover" }),
+    );
     await settle();
     const desktopRoot = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker");
     expect(typeof desktopRoot.props.style.width).toBe("number");
@@ -106,7 +132,9 @@ describe("prompt picker", () => {
     expect(typeof desktopScroll.props.style.maxHeight).toBe("number");
     host.rpc.set("project-notes.quick.note", async () => null);
     await act(async () => renderer.unmount());
-    await act(async () => { renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close: () => {}, quick: { projectId: plainNote.projectId, itemId: plainNote.id } } as never))); });
+    await mountWithQueryClient(
+      createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close: () => {}, quick: { projectId: plainNote.projectId, itemId: plainNote.id } } as never),
+    );
     await settle();
     const quick = renderer.root.find(node => is(node, "View") && node.props.testID === "quick-fill");
     expect(quick.props.style.height).toBeUndefined();
@@ -605,13 +633,12 @@ describe("prompt picker", () => {
   });
 
   it("renders warm probed prompts immediately on a fresh mount without spinning while refreshing in the background", async () => {
-    writePromptCache("zh-CN", { items: [plainNote], truncated: false, unavailable: 0 });
+    writePromptCache("zh-CN", { items: [plainNote], truncated: false, unavailable: 0 }, "host-1");
     let resolveSearch!: (value: { items: unknown[]; truncated: boolean; unavailable: number }) => void;
     host.rpc.set("project-notes.composer.search", () => new Promise(resolve => { resolveSearch = resolve; }));
-    await act(async () => {
-      renderer = create(createElement(QueryClientProvider, { client: new QueryClient() },
-        createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, agentId: "agent-1", presentation: "popover" })));
-    });
+    await mountWithQueryClient(
+      createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, agentId: "agent-1", presentation: "popover" }),
+    );
     // Zero spinner and instant cached items while the background refresh is still pending.
     expect(renderer.root.findAll(node => is(node, "ActivityIndicator"))).toHaveLength(0);
     expect(json()).toContain("每日站会");
@@ -626,7 +653,7 @@ describe("prompt picker", () => {
 
 describe("one-tap prompt with variables", () => {
   const mountPopover = async () => {
-    await act(async () => { renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close: () => {}, quick: { projectId: note.projectId, itemId: note.id } } as never))); });
+    await mountWithQueryClient(createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close: () => {}, quick: { projectId: note.projectId, itemId: note.id } } as never));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   };
   it("opens the picker on that prompt, ready to fill in, and sends nothing on its own", async () => {
@@ -643,7 +670,7 @@ describe("one-tap prompt with variables", () => {
   });
   it("opens the same form on the prompts screen when the 「一键 N」 menu asks for it", async () => {
     host.rpc.set("project-notes.quick.note", async input => { calls.push({ name: "note", input }); return note; });
-    await act(async () => { renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptScreen, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, params: { agentId: "agent-1", projectId: note.projectId, itemId: note.id } } as never))); });
+    await mountWithQueryClient(createElement(PromptScreen, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, params: { agentId: "agent-1", projectId: note.projectId, itemId: note.id } } as never));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     expect(calls[0]).toEqual({ name: "note", input: { projectId: note.projectId, itemId: note.id } });
     await fill("变量：项目", "示例应用");

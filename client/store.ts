@@ -160,12 +160,15 @@ export function createNotesUiStore(backing?: WorkbenchStateStore): NotesUiStore 
   };
 }
 
-const defaultStore = createNotesUiStore();
+let defaultStoreInstance: NotesUiStore | null = null;
+function getDefaultStore(): NotesUiStore {
+  return defaultStoreInstance ?? (defaultStoreInstance = createNotesUiStore());
+}
 const NotesUiContext = createContext<NotesUiStore | null>(null);
 
-/** Wraps the board so every child shares one session filter/search state. Optional: hooks fall back to the module store. */
+/** Wraps the board so every child shares one session filter/search state. Optional: hooks fall back to the lazy module store. */
 export function NotesUiProvider({ children, store }: { children: ReactNode; store?: NotesUiStore }) {
-  const value = useMemo(() => store ?? defaultStore, [store]);
+  const value = useMemo(() => store ?? getDefaultStore(), [store]);
   return createElement(NotesUiContext.Provider, { value }, children);
 }
 
@@ -176,15 +179,13 @@ export function useNotesUi(): {
   search: string;
   setSearch(value: string): void;
 } {
-  const store = useContext(NotesUiContext) ?? defaultStore;
+  const store = useContext(NotesUiContext) ?? getDefaultStore();
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const setFilters = useCallback((patch: Partial<NotesFilters>) => store.setFilters(patch), [store]);
   const clearFilters = useCallback(() => store.clearFilters(), [store]);
   const setSearch = useCallback((value: string) => store.setSearch(value), [store]);
   return { filters: state.filters, setFilters, clearFilters, search: state.search, setSearch };
 }
-
-export function useNotesFilters() { return useNotesUi(); }
 
 export {
   DEFAULT_WORKBENCH_STATE,
@@ -198,7 +199,10 @@ export {
   getWorkbenchStore,
   normalizeWorkbenchView,
   useOptionalWorkbenchStore,
+  useWorkbenchActions,
+  useWorkbenchSelector,
   useWorkbenchState,
+  useWorkbenchStore,
   workbenchStorageKey,
   type CreateWorkbenchStoreOptions,
   type WorkbenchBoardLayout,

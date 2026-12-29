@@ -38,6 +38,7 @@ import { implementStage } from "./workflow-form";
 import type { DashboardData } from "./sync";
 import type { CallRpc } from "./canvas/types";
 import { invalidateDesignLibraryForHost, resolveCanvasHostId } from "./canvas/use-design-session";
+import { createRpcDispatcher, type RpcHandlerEntry } from "./primitives/host-bridge";
 import { queryKeys } from "./queries/keys";
 
 /** The synthetic workspace id the canvas server resolves to this design's folder (live repository or snapshot library). */
@@ -181,7 +182,7 @@ export interface StartImplementationContext {
   openAgent?: (agentId: string) => void;
 }
 
-export type ExtraRpcEntry = readonly [unknown, (input: never) => Promise<unknown>];
+export type ExtraRpcEntry = RpcHandlerEntry;
 
 /** Binds the design canvas RPC contracts against the host surface via `useRpc`. */
 export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRpc {
@@ -197,28 +198,21 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
   const callReopenDecision = useRpc(reopenDecisionRpc), callUndoReconcile = useRpc(undoReconcileDesignRpc);
   const callRunDesignGate = useRpc(runDesignGate);
   const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport);
-  return useMemo<CallRpc>(() => {
-    const calls = new Map<unknown, (input: never) => Promise<unknown>>([
-      [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
-      [addComment, callAddComment], [updateComment, callUpdateComment], [deleteComment, callDeleteComment],
-      [markCommentsSent, callMarkSent], [moveElement, callMoveElement], [editText, callEditText],
-      [saveTweaks, callSaveTweaks], [moveArtboard, callMoveArtboard], [renameDesign, callRename],
-      [deleteDesign, callDelete], [exportDesign, callExport], [importDesign, callImport],
-      [publishDesign, callPublish], [handoffDesign, callHandoff],
-      [submitReview, callSubmitReview], [approveDesign, callApprove], [startRevision, callStartRevision],
-      [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
-      [reopenDecisionRpc, callReopenDecision], [undoReconcileDesignRpc, callUndoReconcile],
-      [runDesignGate, callRunDesignGate],
-      [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
-      [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate], [launchOptionsRpc, callLaunchOptions],
-      ...(extra ?? []),
-    ]);
-    return ((contract: { name: string }, input: unknown) => {
-      const handler = calls.get(contract);
-      if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-      return handler(input as never);
-    }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
+  return useMemo<CallRpc>(() => createRpcDispatcher<CallRpc>([
+    [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
+    [addComment, callAddComment], [updateComment, callUpdateComment], [deleteComment, callDeleteComment],
+    [markCommentsSent, callMarkSent], [moveElement, callMoveElement], [editText, callEditText],
+    [saveTweaks, callSaveTweaks], [moveArtboard, callMoveArtboard], [renameDesign, callRename],
+    [deleteDesign, callDelete], [exportDesign, callExport], [importDesign, callImport],
+    [publishDesign, callPublish], [handoffDesign, callHandoff],
+    [submitReview, callSubmitReview], [approveDesign, callApprove], [startRevision, callStartRevision],
+    [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
+    [reopenDecisionRpc, callReopenDecision], [undoReconcileDesignRpc, callUndoReconcile],
+    [runDesignGate, callRunDesignGate],
+    [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
+    [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate], [launchOptionsRpc, callLaunchOptions],
+    ...(extra ?? []),
+  ]), [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
 }
 
 /** Shared implementation-handoff action used by both the desktop workbench and mobile viewer. */

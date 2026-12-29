@@ -22,7 +22,6 @@
     "loading": "加载中",
     "search": "搜索",
     "clearSearch": "清除搜索",
-    "metaSeparator": " · ",
     "syncLive": "已同步",
     "syncSyncing": "同步中",
     "syncStale": "可能已过时",

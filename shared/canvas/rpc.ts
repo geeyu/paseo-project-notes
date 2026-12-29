@@ -19,7 +19,7 @@ import {
   slugSchema,
   textTargetSchema,
 } from "./design";
-import { markdownBlockSchema } from "./markdown";
+import { markdownBlockSchema } from "./markdown-schema";
 import { tweakValueSchema } from "./tweaks";
 
 const workspaceInput = z.object({ workspaceId: z.string().min(1) });

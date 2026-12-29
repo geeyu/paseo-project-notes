@@ -24,14 +24,21 @@ function isComposerNote(value: unknown): value is ComposerNote {
     && typeof note.projectName === "string";
 }
 
+const DEFAULT_HOST_SLOT = "__default__";
+
+function normalizeHostId(hostId?: string): string {
+  const trimmed = hostId?.trim();
+  return trimmed ? trimmed : DEFAULT_HOST_SLOT;
+}
+
 function keyFor(language: string, hostId?: string): string {
-  return `${hostId ?? "*"}:${language}`;
+  return `${normalizeHostId(hostId)}:${language}`;
 }
 
 /**
  * Data-only warm cache for the default prompt list (`query === ""`, `promptsOnly === true`).
- * Shared across the resident boot stub (`composer-pills.tsx` probe) and the lazy prompt chunk (`PromptPicker`)
- * without holding any client or RPC references, so reopening or reconnecting paints immediately with zero spinner.
+ * Strictly isolated per `hostId` (with an independent default slot when `hostId` is omitted/empty, never falling back
+ * across hosts via a wildcard `*` slot), so reopening or reconnecting paints immediately without cross-host leakage.
  */
 export function writePromptCache(
   language: string,
@@ -49,15 +56,12 @@ export function writePromptCache(
     unavailable: typeof raw.unavailable === "number" ? raw.unavailable : 0,
     fetchedAt: now,
   };
-  const map = store();
-  map.set(keyFor(language, hostId), snapshot);
-  if (hostId) map.set(keyFor(language), snapshot);
+  store().set(keyFor(language, hostId), snapshot);
 }
 
-/** Reads the host-specific warm snapshot first, falling back to the boot probe's shared snapshot for that language. */
+/** Reads the warm snapshot strictly for `hostId` and `language` (never falls back to another host). */
 export function readPromptCache(hostId: string, language: string): ComposerPromptSnapshot | undefined {
-  const map = store();
-  return map.get(keyFor(language, hostId)) ?? map.get(keyFor(language));
+  return store().get(keyFor(language, hostId));
 }
 
 /**

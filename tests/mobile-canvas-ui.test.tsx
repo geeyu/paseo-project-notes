@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 
@@ -87,12 +87,26 @@ const rpc = (async (contract: { name: string }, input: unknown) => {
   return handler(input);
 }) as never;
 
+const trackedRenderers = new Set<ReactTestRenderer>();
+
+beforeEach(() => {
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterEach(async () => {
+  for (const renderer of [...trackedRenderers]) {
+    trackedRenderers.delete(renderer);
+    await act(async () => { renderer.unmount(); });
+  }
+});
+
 async function mount(overrides: Record<string, unknown>) {
   host.calls.length = 0;
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(createElement(MobileCanvasPanel, { theme, workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", initialSlug: "result-page", agentId: "agent-1", sendDisabledReason: null, t, rpc, ...overrides } as never), { unstable_isConcurrent: true } as never);
   });
+  trackedRenderers.add(renderer);
   await act(async () => { await Promise.resolve(); });
   return renderer;
 }
@@ -109,7 +123,9 @@ describe("native mobile canvas viewer", () => {
     expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
     const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
     await act(async () => { more.props.onPress(); });
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop", "menuHistory", "menuPublish"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop ✓", "menuHistory", "menuPublish"]));
+    const activeDesktop = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewDesktop ✓");
+    expect(Boolean(activeDesktop.props.disabled)).toBe(false);
   });
 
   it("renders the back button only with an onClose callback and exposes rename in the overflow menu", async () => {
@@ -187,7 +203,7 @@ describe("native mobile canvas viewer", () => {
 
       const more = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "more");
       await act(async () => { more.props.onPress(); });
-      expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop"]));
+      expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop ✓"]));
       expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
       await act(async () => renderer.unmount());
     } finally {

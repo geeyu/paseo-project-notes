@@ -18,7 +18,7 @@ export const TYPE_LABEL = {
   bug: "boot.chatFooterBug",
   chore: "boot.chatFooterChore",
 } as const;
-export const TYPE_TONE = { requirement: "accent", bug: "warning", chore: "neutral" } as const;
+export const TYPE_TONE = { requirement: "info", bug: "warning", chore: "neutral" } as const;
 export const TYPE_ICON = { requirement: "Sparkles", bug: "Bug", chore: "Wrench" } as const;
 export const FOOTER_HIT_SLOP = { top: 8, bottom: 8, left: 6, right: 6 };
 

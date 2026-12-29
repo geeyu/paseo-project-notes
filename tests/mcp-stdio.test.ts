@@ -105,4 +105,62 @@ describe("Stdio MCP JSON-RPC 2.0 server", () => {
     expect(JSON.parse(lines[1]!)).toMatchObject({ jsonrpc: "2.0", id: 2, error: { code: -32600 } });
     expect(JSON.parse(lines[2]!)).toMatchObject({ jsonrpc: "2.0", id: 3, result: {} });
   });
+
+  it("caps inRemainder and outRemainder frame bytes with -32600 and recovers for subsequent requests", async () => {
+    // 1. Oversized stdin frame (both single-chunk and multi-chunk streaming without newline)
+    const input = new PassThrough();
+    const lines: string[] = [];
+    const done = runMcpStdio(service, { input, output: (line) => lines.push(line), maxFrameBytes: 256 });
+
+    // Multi-chunk oversized line without newline until chunk 3
+    input.write("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\",\"pad\":\"");
+    input.write("A".repeat(260));
+    input.write("B".repeat(260) + "\"}\n");
+    // Single-chunk oversized line with newline
+    input.write(`${"C".repeat(300)}\n`);
+    // Valid request after oversized frames must still succeed
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 11, method: "ping" })}\n`);
+    input.end();
+    await done;
+
+    expect(lines).toHaveLength(3);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } });
+    expect(JSON.parse(lines[2]!)).toMatchObject({ jsonrpc: "2.0", id: 11, result: {} });
+
+    // 2. Oversized stdout frame from tools/list under a tight maxFrameBytes returns -32600 without OOM/hang
+    const outInput = new PassThrough();
+    const outLines: string[] = [];
+    const outDone = runMcpStdio(service, { input: outInput, output: (line) => outLines.push(line), maxFrameBytes: 256 });
+    outInput.write(`${JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/list" })}\n`);
+    outInput.write(`${JSON.stringify({ jsonrpc: "2.0", id: 21, method: "ping" })}\n`);
+    outInput.end();
+    await outDone;
+
+    expect(outLines).toHaveLength(2);
+    expect(JSON.parse(outLines[0]!)).toMatchObject({ jsonrpc: "2.0", id: 20, error: { code: -32600 } });
+    expect(JSON.parse(outLines[1]!)).toMatchObject({ jsonrpc: "2.0", id: 21, result: {} });
+  });
+
+  it("times out a stalled waitReply safely so the stdio loop never deadlocks permanently", async () => {
+    const slowRef: { release: (() => void) | null } = { release: null };
+    const slowService = {
+      overview: () => new Promise((resolve) => {
+        slowRef.release = () => resolve({ ok: true });
+      }),
+    } as unknown as AdminService;
+
+    const input = new PassThrough();
+    const lines: string[] = [];
+    const done = runMcpStdio(slowService, { input, output: (line) => lines.push(line), replyTimeoutMs: 60 });
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "pm_overview", arguments: {} } })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 31, method: "ping" })}\n`);
+    input.end();
+    await done;
+    slowRef.release?.();
+
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ jsonrpc: "2.0", id: 30, error: { code: -32603 } });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ jsonrpc: "2.0", id: 31, result: {} });
+  });
 });

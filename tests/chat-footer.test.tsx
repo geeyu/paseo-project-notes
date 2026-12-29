@@ -150,9 +150,9 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); });
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    // Offers an explicit "未分类" option alongside user pools so projectless chats are never forced into pools[0].
+    // Offers an explicit "未归属项目" option alongside user pools so projectless chats are never forced into pools[0].
     expect(text(tree)).not.toContain("随手记");
-    expect(text(tree)).toContain("未分类");
+    expect(text(tree)).toContain("未归属项目");
     expect(text(tree)).toContain("Web 应用");
     // Defaults directly to 「从对话新建」 with extracted title, body and locally inferred work type.
     const title = tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!;

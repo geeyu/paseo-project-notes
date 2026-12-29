@@ -264,7 +264,7 @@ export function PromptPicker({
       if (exists) {
         next = entries.filter(entry => entry.itemId !== prompt.id);
       } else {
-        if (entries.length >= QUICK_LIMIT) throw new Error(t("composer.tooLong"));
+        if (entries.length >= QUICK_LIMIT) throw new Error(t("quick.full", { count: QUICK_LIMIT }));
         next = [
           ...entries,
           {
@@ -281,7 +281,7 @@ export function PromptPicker({
       if (saved.status === "saved") {
         quickStore?.adopt(saved.values, saved.revision);
         void queryClient.invalidateQueries({ queryKey: ["notes-composer-quick", host.id] });
-        toast.show(t(exists ? "composer.quickToggleOff" : "composer.quickToggleOn"), { variant: "success" });
+        toast.show(t(exists ? "board.quickRemoved" : "composer.quickToggleOn"), { variant: "success" });
       }
     } catch (failure) {
       setError(formatComposerError(failure));
@@ -541,7 +541,7 @@ export function PromptPicker({
     <View style={{ flexDirection: "row", flexShrink: 0, alignItems: "center", gap: space.sm, minHeight: 32 }}>
       {draftEditor ? (
         <>
-          <Button theme={theme} label={t("composer.cancelEdit")} icon="ArrowLeft" size="sm" compact={compact} disabled={mutatingPrompt} onPress={() => { setDraftEditor(null); setError(null); }} />
+          <Icon name="Terminal" size={iconSize.lg} color={toneColor(theme, "violet", "mark")} />
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
             {t(draftEditor.id ? "composer.editPrompt" : "composer.newPrompt")}
           </Text>
@@ -569,7 +569,7 @@ export function PromptPicker({
       )}
     </View>
 
-    <ScrollView key={`${draftEditor ? "edit" : selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}:${error ?? ""}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
+    <ScrollView key={`${draftEditor ? "edit" : selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
       style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, ...(desktopPopover ? { maxHeight: desktopPopover.scrollMaxHeight } : {}) }}
       contentContainerStyle={{ gap: space.md, paddingBottom: space.xs }}>
       {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}

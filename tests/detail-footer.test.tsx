@@ -375,10 +375,10 @@ describe("phone detail footer", () => {
     await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "选择：修复登录超时");
-    expect(labels(root)).toEqual(expect.arrayContaining(["删除", "取消选择"]));
+    expect(labels(root)).toEqual(expect.arrayContaining(["移入回收站", "取消选择"]));
     const selectionBar = root.findAll(node => is(node, "View")).find(node => node.findAll(child => is(child, "Text") && child.children.includes("已选 1")).length > 0);
     expect(selectionBar).toBeDefined();
-    expect(selectionBar!.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "删除")).toHaveLength(1);
+    expect(selectionBar!.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "移入回收站")).toHaveLength(1);
     expect(selectionBar!.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "取消选择")).toHaveLength(1);
   });
 });
@@ -412,7 +412,7 @@ describe("first-run onboarding", () => {
       const root = await mount();
       await advance(0);
       expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
-      expect(texts(root)).toEqual(expect.arrayContaining(["项目与仓库", "收集箱与无限层级任务树", "项目舱与 AI 现场交接", "去配置项目", "先看看板"]));
+      expect(texts(root)).toEqual(expect.arrayContaining(["项目与仓库", "收集箱与多级任务", "会话面板与 AI 进展同步", "打开项目管理", "先看看板"]));
       const guide = root.find(node => is(node, "Modal") && node.props.title === "首次使用引导");
       // Duplicate dashed empty boxes are gone: each step action appears once inside the guide, not repeated.
       expect(guide.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "打开项目管理")).toHaveLength(1);

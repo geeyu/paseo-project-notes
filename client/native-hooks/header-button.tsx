@@ -32,22 +32,26 @@ export function registerHeaderHubButton(
   const { directory } = services;
   const headerHandles = new Map<string, PluginButtonRegistration>();
   let remoteNeedsCount = 0;
+  let remoteOnlyDecisions = false;
   let remoteActiveCount = 0;
   let stoppedHeaders = false;
 
-  const currentNeedsCount = (): number => {
+  const currentDirNeedsCount = (): number => {
     const agents = directory.ready() ? directory.list() : [];
-    const dirNeeds = new Set(
+    return new Set(
       agents
         .filter(agent => agent.pending.length > 0 || agent.attention === "permission" || agent.attention === "error")
         .map(agent => agent.workspaceId ?? agent.id),
     ).size;
-    return Math.max(dirNeeds, remoteNeedsCount);
   };
 
   const computeHubLabel = (): string => {
-    const needs = currentNeedsCount();
-    if (needs > 0) return t("boot.headerHubNeeds", { count: needs });
+    const dirNeeds = currentDirNeedsCount();
+    const needs = Math.max(dirNeeds, remoteNeedsCount);
+    if (needs > 0) {
+      const isDecisionOnly = dirNeeds === 0 && remoteOnlyDecisions;
+      return t(isDecisionOnly ? "boot.headerHubNeeds" : "boot.headerHubPending", { count: needs });
+    }
 
     const agents = directory.ready() ? directory.list() : [];
     const runningTasks = new Set(
@@ -125,6 +129,7 @@ export function registerHeaderHubButton(
           void client.rpc(spaceInboxRpc, {}).then(snapshot => {
             if (stoppedHeaders) return;
             remoteNeedsCount = snapshot.totals.needsYouCount;
+            remoteOnlyDecisions = snapshot.needsYou.length > 0 && snapshot.needsYou.every(item => item.kind === "decision" || item.kind === "design_review");
             remoteActiveCount = snapshot.totals.activeTasks || snapshot.totals.doingTasks;
             syncHeaderButtons();
           }, () => undefined);
@@ -168,9 +173,10 @@ export function SpaceStatusBadges({ workspaceId }: PluginWorkspaceRowBadgeItemPr
 
   const needs = readNeedsYouMeta(meta[WORKSPACE_META_KEYS.NEEDS_YOU]);
   if (needs) {
+    const isDecision = needs.reason === "decision" || needs.reason === "design_review";
     return createElement(BadgeComp, {
       icon: "AlertCircle",
-      label: t("boot.rowBadgeNeeds", { count: needs.count }),
+      label: t(isDecision ? "boot.rowBadgeNeeds" : "boot.rowBadgePending", { count: needs.count }),
       tone: "warning",
     });
   }

@@ -110,7 +110,10 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, actionB
     if (needsSync) return { title: t("overviewApprovedUnsynced", { version: baseline ?? version }), text: t("overviewApprovedUnsyncedBody"), color: accentText };
     if (workflow.state === "in_review") return { title: t("overviewAwaitingReview"), text: t("overviewAwaitingReviewBody", { version }), color: colors.statusWarning ?? accentText };
     if (workflow.state === "delivered") {
-      const summary = [workflow.delivery?.commit ? `commit ${workflow.delivery.commit.slice(0, 7)}` : null, workflow.delivery?.summary ?? null].filter(Boolean).join(" · ");
+      const summary = [
+        workflow.delivery?.commit ? t("desktopCommit", { commit: workflow.delivery.commit.slice(0, 7) }) : null,
+        workflow.delivery?.summary ?? null,
+      ].filter(Boolean).join(" · ");
       return { title: t("overviewDelivered", { version: baseline ?? version }), text: summary ? t("overviewDeliveredBody", { summary }) : "", color: colors.statusSuccess ?? accentText };
     }
     if (workflow.state === "implementing") return { title: t("overviewImplementing", { version: baseline ?? version }), text: t("overviewImplementingBody"), color: accentText };

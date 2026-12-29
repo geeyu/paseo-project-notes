@@ -10,6 +10,7 @@ import { notesDeferred } from "../shared/composer";
 import { deferredPollInterval, visibleDeferred } from "./deferred-state";
 import { aria, Badge, Button, errorMessage, fontSize, hairline, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { Breathe, Flash, useChangeCount } from "./motion";
+import { queryKeys } from "./queries/keys";
 import type { Consent } from "../shared/send-plan";
 import { useForeground } from "./use-foreground";
 
@@ -21,7 +22,7 @@ import { useForeground } from "./use-foreground";
 export function useDeferredQueue(hostId: string, agentId: string | undefined) {
   const list = useRpc(notesDeferred.list), sendRpc = useRpc(notesDeferred.send), enqueueRpc = useRpc(notesDeferred.enqueue), cancelRpc = useRpc(notesDeferred.cancel), resumeRpc = useRpc(notesDeferred.resume);
   const queryClient = useQueryClient(), foreground = useForeground();
-  const key = useMemo(() => ["project-notes", "deferred", hostId, agentId ?? ""] as const, [hostId, agentId]);
+  const key = useMemo(() => queryKeys.deferred(hostId, agentId ?? ""), [hostId, agentId]);
   const query = useQuery({ queryKey: key, queryFn: () => list({ agentId }), enabled: !!agentId, retry: false, staleTime: 2_000, refetchOnWindowFocus: false, refetchInterval: current => deferredPollInterval(current.state.data, foreground) });
   const put = useCallback((view: DeferredView | null) => {
     if (view) queryClient.setQueryData<DeferredView[]>(key, (previous = []) => [view, ...previous.filter(entry => entry.messageId !== view.messageId)]);

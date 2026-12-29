@@ -16,13 +16,23 @@ import {
   type LaunchSqliteRepo,
 } from "./sqlite-repo";
 
+/** Minimum interval before re-checking unchanged directory contents on hot indexed queries. */
+const DISK_SYNC_THROTTLE_MS = 2_000;
+/** Small-directory fast stat cap for in-place `writeFile` edits when dir mtime is unchanged. */
+const SMALL_DIR_INLINE_CHECK_LIMIT = 8;
+
 /**
  * Bidirectional JSON mirror and legacy `launches/*.json` disk-to-SQLite synchronizer.
- * Uses `statKey` fingerprints so unchanged files skip disk reads completely.
+ * Uses directory mtime + throttle gating so unchanged directories skip `readdir + N×stat`,
+ * never overwrites newer SQLite rows with older JSON mirrors, and never batch-deletes
+ * SQLite-only rows written by another process.
  */
 export class LaunchDiskSync {
   private readonly syncedFiles = new Map<string, { key: string; launchId: string | null }>();
   private syncInFlight: Promise<void> | null = null;
+  private initialSyncDone = false;
+  private lastDirStatKey: string | null = null;
+  private lastSyncAt = 0;
 
   constructor(
     private readonly root: string,
@@ -31,12 +41,47 @@ export class LaunchDiskSync {
     private readonly hasPendingWrite: (launchId: string) => boolean,
   ) {}
 
+  private async refreshDirStatKey(): Promise<void> {
+    try {
+      const info = await stat(this.root, { bigint: true });
+      if (info.isDirectory()) {
+        this.lastDirStatKey = statKey(info);
+        this.lastSyncAt = Date.now();
+      }
+    } catch {
+      /* ignore missing root */
+    }
+  }
+
+  /**
+   * Returns true if an existing SQLite row is strictly newer than the disk JSON file `info`,
+   * preventing lagging JSON mirrors from overwriting fresher SQLite updates from sibling processes.
+   */
+  private isSqliteNewerThanFile(launchId: string, info: BigIntStats, fileKey: string): boolean {
+    if (!existsSync(unifiedDbPath(this.repo.dbRoot))) return false;
+    const mirrorMeta = this.repo.getMirrorMeta(launchId);
+    if (!mirrorMeta) return false;
+    if (mirrorMeta.lastStatKey === fileKey) return true;
+    const sqliteWrittenMs = Date.parse(mirrorMeta.migratedAt);
+    const fileMtimeMs = Number(info.mtimeMs);
+    if (!Number.isFinite(sqliteWrittenMs)) return false;
+    // When SQLite was written via SQLite-only path (`legacyPath === null`), strictly refuse older/equal mtime JSON.
+    if (mirrorMeta.legacyPath === null) {
+      return fileMtimeMs <= sqliteWrittenMs;
+    }
+    return fileMtimeMs < sqliteWrittenMs;
+  }
+
   invalidateRecord(name: string): void {
     const fileName = name.endsWith(".json") ? name : `${name}.json`;
     const launchId = fileName.slice(0, -5);
     this.syncedFiles.delete(fileName);
+    this.lastDirStatKey = null;
     if (this.mirrorJson && LAUNCH_ID_PATTERN.test(launchId) && !existsSync(path.join(this.root, fileName))) {
-      this.repo.deleteRow(launchId);
+      const mirrorMeta = existsSync(unifiedDbPath(this.repo.dbRoot)) ? this.repo.getMirrorMeta(launchId) : null;
+      if (!mirrorMeta || mirrorMeta.legacyPath !== null) {
+        this.repo.deleteRow(launchId);
+      }
     }
   }
 
@@ -58,11 +103,14 @@ export class LaunchDiskSync {
       if (info && info.isFile()) {
         const key = statKey(info);
         const synced = this.syncedFiles.get(fileName);
-        if (synced?.key === key) {
+        if (synced?.key === key || this.isSqliteNewerThanFile(id, info, key)) {
           const row = this.repo.getRowById(id);
           if (row) {
             const parsed = this.repo.parseRowToJournal(row);
-            if (parsed) return parsed.journal;
+            if (parsed) {
+              this.syncedFiles.set(fileName, { key, launchId: parsed.journal.launchId });
+              return parsed.journal;
+            }
           }
         }
         let raw: string;
@@ -74,7 +122,12 @@ export class LaunchDiskSync {
         }
         try {
           const journal = journalSchema.parse(JSON.parse(raw));
-          this.repo.upsertRow(journal, info.mtime.toISOString());
+          const fileIso = info.mtime.toISOString();
+          this.repo.upsertRow(journal, fileIso, {
+            legacyPath: filePath,
+            statKey: key,
+            writtenAtIso: fileIso,
+          });
           this.syncedFiles.set(fileName, { key, launchId: journal.launchId });
           return journal;
         } catch {
@@ -84,14 +137,18 @@ export class LaunchDiskSync {
 
       if (this.syncedFiles.has(fileName)) {
         this.syncedFiles.delete(fileName);
-        this.repo.deleteRow(id);
-        return null;
-      }
-      if (existsSync(this.root) && !this.hasPendingWrite(id)) {
-        if (existsSync(unifiedDbPath(this.repo.dbRoot)) && this.repo.hasRow(id)) {
+        if (!this.hasPendingWrite(id)) {
           this.repo.deleteRow(id);
         }
         return null;
+      }
+      if (existsSync(this.root) && !this.hasPendingWrite(id) && existsSync(unifiedDbPath(this.repo.dbRoot))) {
+        const mirrorMeta = this.repo.getMirrorMeta(id);
+        // Only remove rows explicitly known to have been mirrored to this JSON file; preserve SQLite-only rows from other processes.
+        if (mirrorMeta && mirrorMeta.legacyPath !== null && path.resolve(mirrorMeta.legacyPath) === path.resolve(filePath)) {
+          this.repo.deleteRow(id);
+          return null;
+        }
       }
     }
 
@@ -113,17 +170,30 @@ export class LaunchDiskSync {
         beforeRename: owned,
       });
       const info = await stat(targetFile, { bigint: true }).catch(() => null);
-      this.repo.upsertRow(record, info?.mtime.toISOString());
-      if (info?.isFile()) {
-        this.syncedFiles.set(fileName, { key: statKey(info), launchId: record.launchId });
+      const key = info?.isFile() ? statKey(info) : null;
+      const writtenAtIso = info?.isFile()
+        ? new Date(Math.max(Date.now(), Math.ceil(Number(info.mtimeMs)))).toISOString()
+        : new Date().toISOString();
+      this.repo.upsertRow(record, info?.mtime.toISOString(), {
+        legacyPath: targetFile,
+        statKey: key,
+        writtenAtIso,
+      });
+      if (key) {
+        this.syncedFiles.set(fileName, { key, launchId: record.launchId });
       } else {
         this.syncedFiles.delete(fileName);
       }
+      await this.refreshDirStatKey();
       return;
     }
 
     await owned?.();
-    this.repo.upsertRow(record);
+    this.repo.upsertRow(record, undefined, {
+      legacyPath: null,
+      statKey: null,
+      writtenAtIso: new Date().toISOString(),
+    });
   }
 
   async removeMirrorFile(filePath: string): Promise<void> {
@@ -131,6 +201,7 @@ export class LaunchDiskSync {
     await unlink(filePath).catch(error => {
       if (!isEnoent(error)) throw error;
     });
+    await this.refreshDirStatKey();
   }
 
   async saveQueuedInput(input: LaunchInput, queuedFilePath: string): Promise<void> {
@@ -207,31 +278,73 @@ export class LaunchDiskSync {
   }
 
   /**
-   * Synchronizes any new, modified, or deleted `launches/*.json` files into SQLite `launch_records`.
-   * Unchanged files (identical `statKey`) skip disk reads completely; symlinks and corrupt/oversized
-   * files are safely ignored.
+   * Incrementally synchronizes `launches/*.json` files into SQLite `launch_records`:
+   * - First call performs one initial directory sync.
+   * - Subsequent calls check `stat(root)` (1 syscall): when directory mtime is unchanged, hot indexed
+   *   queries skip `readdir + N×stat` completely within `DISK_SYNC_THROTTLE_MS`.
+   * - Never overwrites newer SQLite rows with older JSON mirrors and never batch-deletes SQLite-only rows
+   *   written by sibling processes.
    */
-  async syncDiskToSqlite(): Promise<void> {
+  async syncDiskToSqlite(options: { mode?: "indexed" | "scan"; force?: boolean } = {}): Promise<void> {
     if (!this.mirrorJson) return;
     if (this.syncInFlight) return this.syncInFlight;
+    const mode = options.mode ?? "scan";
+    const force = options.force === true;
+
     const run = (async () => {
+      let dirInfo: BigIntStats | null = null;
+      try {
+        dirInfo = await stat(this.root, { bigint: true });
+      } catch (error) {
+        if (isEnoent(error)) {
+          if (this.syncedFiles.size > 0) {
+            for (const entry of this.syncedFiles.values()) {
+              if (entry.launchId && !this.hasPendingWrite(entry.launchId)) {
+                this.repo.deleteRow(entry.launchId);
+              }
+            }
+            this.syncedFiles.clear();
+          }
+          this.lastDirStatKey = null;
+          this.initialSyncDone = true;
+          this.lastSyncAt = Date.now();
+          return;
+        }
+        throw error;
+      }
+
+      if (!dirInfo.isDirectory()) return;
+      const dirKey = statKey(dirInfo);
+      const nowMs = Date.now();
+
+      if (this.initialSyncDone && !force && this.lastDirStatKey === dirKey) {
+        const withinThrottle = nowMs - this.lastSyncAt < DISK_SYNC_THROTTLE_MS;
+        if (mode === "indexed" || (withinThrottle && this.syncedFiles.size > SMALL_DIR_INLINE_CHECK_LIMIT)) {
+          return;
+        }
+        if (this.syncedFiles.size > 0 && this.syncedFiles.size <= SMALL_DIR_INLINE_CHECK_LIMIT) {
+          // Small directory fast-path: zero `readdir`, only check existing known files for in-place overwrites.
+          const limit = pLimit(8);
+          await Promise.all([...this.syncedFiles.keys()].map(name => limit(() => this.syncOneFile(name))));
+          this.lastSyncAt = Date.now();
+          return;
+        }
+        if (withinThrottle) return;
+      }
+
       let names: string[];
       try {
         names = (await readdir(this.root)).filter(name => JOURNAL_FILE.test(name));
       } catch (error) {
         if (isEnoent(error)) {
-          if (this.syncedFiles.size > 0) {
-            for (const entry of this.syncedFiles.values()) {
-              if (entry.launchId) this.repo.deleteRow(entry.launchId);
-            }
-            this.syncedFiles.clear();
-          }
+          this.lastDirStatKey = null;
           return;
         }
         throw error;
       }
 
       const seen = new Set(names);
+      // Clean up files previously observed by this process whose JSON was explicitly deleted.
       for (const [name, entry] of [...this.syncedFiles.entries()]) {
         if (!seen.has(name)) {
           this.syncedFiles.delete(name);
@@ -241,16 +354,18 @@ export class LaunchDiskSync {
         }
       }
 
-      // Reconcile orphan SQLite rows whose `<launchId>.json` was externally deleted before this process scanned disk.
-      if (existsSync(unifiedDbPath(this.repo.dbRoot))) {
-        const persistedIds = this.repo.listAllIds();
+      // On initial sync after restart, only reconcile rows explicitly recorded as mirrored to a file in `this.root`
+      // (never delete SQLite-only rows written by another process with `mirrorJson: false` or unmirrored writes).
+      if (!this.initialSyncDone && existsSync(unifiedDbPath(this.repo.dbRoot))) {
+        const mirroredEntries = this.repo.listMirroredEntries();
         const staleIds: string[] = [];
-        for (const launchId of persistedIds) {
-          if (!LAUNCH_ID_PATTERN.test(launchId)) continue;
-          const fileName = `${launchId}.json`;
-          if (seen.has(fileName) || this.hasPendingWrite(launchId)) continue;
+        for (const entry of mirroredEntries) {
+          if (!LAUNCH_ID_PATTERN.test(entry.launchId)) continue;
+          if (path.dirname(path.resolve(entry.legacyPath)) !== path.resolve(this.root)) continue;
+          const fileName = `${entry.launchId}.json`;
+          if (seen.has(fileName) || this.hasPendingWrite(entry.launchId)) continue;
           if (!existsSync(path.join(this.root, fileName))) {
-            staleIds.push(launchId);
+            staleIds.push(entry.launchId);
           }
         }
         this.repo.deleteRowsBatch(staleIds, launchId => {
@@ -260,6 +375,9 @@ export class LaunchDiskSync {
 
       const limit = pLimit(12);
       await Promise.all(names.map(name => limit(() => this.syncOneFile(name))));
+      this.initialSyncDone = true;
+      this.lastDirStatKey = dirKey;
+      this.lastSyncAt = Date.now();
     })();
     this.syncInFlight = run;
     try {
@@ -277,18 +395,24 @@ export class LaunchDiskSync {
     } catch {
       const prior = this.syncedFiles.get(name);
       this.syncedFiles.delete(name);
-      if (prior?.launchId) this.repo.deleteRow(prior.launchId);
+      if (prior?.launchId && !this.hasPendingWrite(prior.launchId)) this.repo.deleteRow(prior.launchId);
       return;
     }
     if (!info.isFile() || info.size > BigInt(MAX_JOURNAL_BYTES)) {
       const prior = this.syncedFiles.get(name);
       this.syncedFiles.delete(name);
-      if (prior?.launchId) this.repo.deleteRow(prior.launchId);
+      if (prior?.launchId && !this.hasPendingWrite(prior.launchId)) this.repo.deleteRow(prior.launchId);
       return;
     }
     const key = statKey(info);
     const cached = this.syncedFiles.get(name);
     if (cached?.key === key) return;
+
+    const inferredId = name.slice(0, -5);
+    if (LAUNCH_ID_PATTERN.test(inferredId) && this.isSqliteNewerThanFile(inferredId, info, key)) {
+      this.syncedFiles.set(name, { key, launchId: inferredId });
+      return;
+    }
 
     let handle;
     try {
@@ -307,7 +431,14 @@ export class LaunchDiskSync {
       try {
         const journal = journalSchema.parse(JSON.parse(await handle.readFile("utf8")));
         if (`${journal.launchId}.json` === name) {
-          this.repo.upsertRow(journal, info.mtime.toISOString());
+          if (!this.isSqliteNewerThanFile(journal.launchId, opened, key)) {
+            const fileIso = opened.mtime.toISOString();
+            this.repo.upsertRow(journal, fileIso, {
+              legacyPath: full,
+              statKey: key,
+              writtenAtIso: fileIso,
+            });
+          }
           launchId = journal.launchId;
         }
       } catch {

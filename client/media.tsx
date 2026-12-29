@@ -6,6 +6,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { readMediaRpc, uploadMediaRpc } from "../shared/board";
 import { MEDIA_MAX_BYTES, MEDIA_REFS_PER_REQUEST, splitBody } from "../shared/media";
 import { radius, space } from "./kit";
+import { queryKeys } from "./queries/keys";
 
 export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
 
@@ -27,7 +28,7 @@ export function useMediaImages(refs: readonly string[], hostId: string): Map<str
   const key = [...new Set(refs)].join(",");
   const list = useMemo(() => (key ? key.split(",") : []), [key]);
   const query = useQuery({
-    queryKey: ["project-notes", "media", hostId, list],
+    queryKey: queryKeys.media(hostId, list),
     queryFn: () => readMediaImagesBatched(read, list),
     enabled: list.length > 0,
     staleTime: 5 * 60 * 1000,

@@ -1,3 +1,4 @@
+import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
 import { consentFor, coversConsent, permissionIds, sendPlan } from "../../shared/send-plan";
 import {
@@ -68,7 +69,7 @@ export interface DeliverySchedulerHooks {
 /** Handles direct sends, queued enqueues, native AgentQueue delegation, per-agent serialization, and turn-end delivery. */
 export class DeferredDelivery {
   private readonly agentQueues = new Map<string, PQueue>();
-  private readonly lockErrors = new Map<string, number>();
+  private readonly lockErrors = new LRUCache<string, number>({ max: 512 });
   private readonly claims = new ClaimRegistry();
 
   constructor(

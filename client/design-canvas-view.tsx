@@ -13,6 +13,7 @@ import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk
 import { currentTextSource } from "./i18n-client";
 import type { CallRpc } from "./canvas/types";
 import { toneColor } from "./kit";
+import { createRpcDispatcher } from "./primitives/host-bridge";
 
 addDefaults({ kitLazy });
 
@@ -161,7 +162,7 @@ function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc
 function LazyDesignCanvasHostRpc(props: DesignCanvasViewProps) {
   const callChunk = useRpc(getClientChunk);
   const chunkRpc = useMemo<CallRpc>(
-    () => ((_contract: unknown, input: unknown) => callChunk(input as never)) as CallRpc,
+    () => createRpcDispatcher<CallRpc>([[getClientChunk, callChunk]]),
     [callChunk],
   );
   return <LazyDesignCanvasBody {...props} chunkRpc={chunkRpc} />;

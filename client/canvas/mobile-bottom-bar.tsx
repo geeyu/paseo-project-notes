@@ -45,7 +45,7 @@ export interface MobileBottomBarProps {
   onStartImplementation(): void;
   onOpenDevPage(): void;
   onOpenArtboard(id: string): void;
-  /** Jumps straight from overview into the first annotatable artboard with annotate mode enabled. */
+  /** @deprecated Overview now defaults to reading mode (`onOpenArtboard`) instead of forcing annotate mode. */
   onQuickAnnotate?(id: string): void;
 }
 
@@ -54,7 +54,6 @@ export function MobileBottomBar({
   pagePosition, openTotal, annotate, isReadOnly, starter, devAgents, needsSync,
   publishing, actionBusy, onOpenOverview, onOpenDrawer, onToggleAnnotate, onOpenComments,
   onDeliver, onAskAgentDraft, onConfirm, onStartImplementation, onOpenDevPage, onOpenArtboard,
-  onQuickAnnotate,
 }: MobileBottomBarProps) {
   const colors = theme.colors;
   if (!current?.manifest || !workflow) return null;
@@ -115,21 +114,17 @@ export function MobileBottomBar({
 
   const hasPending = openTotal > 0;
   const firstArtboard = orderedArtboards[0] ?? null;
-  const firstAnnotatable = orderedArtboards.find((board) => board.kind !== "image") ?? null;
   const isOverview = mode?.kind === "overview";
   const canAnnotateBoard = !isReadOnly && Boolean(activeBoard && activeBoard.kind !== "image");
   const splitAnnotatePending = !isOverview && hasPending && canAnnotateBoard;
   const isAnnotatingSolo = !isOverview && !hasPending && annotate && canAnnotateBoard;
-  const isOverviewQuickAnnotate = isOverview && !hasPending && !isReadOnly && Boolean(firstAnnotatable);
-  const isOverviewStartReading = isOverview && !hasPending && !isOverviewQuickAnnotate;
+  const isOverviewStartReading = isOverview && !hasPending;
 
   const middleDisabled = isOverviewStartReading
     ? !firstArtboard
-    : isOverviewQuickAnnotate
+    : hasPending
       ? false
-      : hasPending
-        ? false
-        : !canAnnotateBoard;
+      : !canAnnotateBoard;
   const middleLabel = hasPending
     ? t("pendingSlot", { count: openTotal })
     : isOverviewStartReading
@@ -152,9 +147,6 @@ export function MobileBottomBar({
   const onMiddle = () => {
     if (hasPending) {
       onOpenComments();
-    } else if (isOverviewQuickAnnotate && firstAnnotatable) {
-      if (onQuickAnnotate) onQuickAnnotate(firstAnnotatable.id);
-      else onOpenArtboard(firstAnnotatable.id);
     } else if (isOverviewStartReading) {
       if (firstArtboard) onOpenArtboard(firstArtboard.id);
     } else if (canAnnotateBoard) {

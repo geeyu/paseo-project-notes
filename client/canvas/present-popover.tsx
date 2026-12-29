@@ -68,15 +68,12 @@ function formatTargetChip(
     return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
   };
   if (target.tag === "region") {
-    const snippet = clip(target.text, 18);
+    const snippet = clip(target.text, 20);
     return snippet ? `${t("commentRegion")} · ${snippet}` : t("commentRegion");
   }
-  if (target.dcId) {
-    const snippet = clip(target.text, 16);
-    return snippet ? `${target.dcId} · ${snippet}` : target.dcId;
-  }
-  const snippet = clip(target.text, 22);
-  return snippet ? `<${target.tag}> ${snippet}` : `<${target.tag}>`;
+  const snippet = clip(target.text, 24);
+  if (snippet) return snippet;
+  return t("selectedArea");
 }
 
 export function PresentCommentPopover({
@@ -181,7 +178,7 @@ export function PresentCommentPopover({
             createElement(
               "span",
               {
-                title: popover.picked.dcId || popover.picked.text || popover.picked.path,
+                title: popover.picked.text.replace(/\s+/g, " ").trim() || formatTargetChip(popover.picked, t),
                 style: {
                   flex: 1,
                   minWidth: 0,

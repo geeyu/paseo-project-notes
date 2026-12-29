@@ -406,7 +406,6 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
           size="sm"
           compact={compact}
           variant="ghost"
-          tone="accent"
           busy={reconciling}
           disabled={reconciling}
           onPress={() => onReconcile(entry)}
@@ -463,6 +462,7 @@ export function SpacesGlobalView({
   const reconcileNow = useRpc(reconcileNowRpc);
   const [showArchived, setShowArchived] = useState(false);
   const [reconcilingIds, setReconcilingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const reconcilingRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -530,7 +530,8 @@ export function SpacesGlobalView({
   }, [allSpaces, activeSpaces, showArchived, poolId, needle, resolvePoolLabel]);
 
   const handleReconcile = useCallback(async (entry: SpaceInboxEntry) => {
-    if (reconcilingIds.has(entry.workspaceId)) return;
+    if (reconcilingRef.current.has(entry.workspaceId)) return;
+    reconcilingRef.current.add(entry.workspaceId);
     setReconcilingIds(prev => {
       const next = new Set(prev);
       next.add(entry.workspaceId);
@@ -562,6 +563,7 @@ export function SpacesGlobalView({
         toast.show(errorMessage(failure, t("board.operationFailed")), { variant: "error" });
       }
     } finally {
+      reconcilingRef.current.delete(entry.workspaceId);
       if (mountedRef.current) {
         setReconcilingIds(prev => {
           if (!prev.has(entry.workspaceId)) return prev;
@@ -571,7 +573,11 @@ export function SpacesGlobalView({
         });
       }
     }
-  }, [reconcilingIds, onReconcileSpace, reconcileNow, toast, queryClient, hostId]);
+  }, [onReconcileSpace, reconcileNow, toast, queryClient, hostId]);
+
+  const onReconcileCard = useCallback((entry: SpaceInboxEntry) => {
+    void handleReconcile(entry);
+  }, [handleReconcile]);
 
   const hasFilters = poolId !== null || needle.length > 0 || showArchived;
   const clearAllFilters = useCallback(() => {
@@ -655,9 +661,17 @@ export function SpacesGlobalView({
       onOpenSpace={onOpenSpace}
       onOpenTask={onOpenTask}
       onOpenDesign={onOpenDesign}
-      onReconcile={item => { void handleReconcile(item); }}
+      onReconcile={onReconcileCard}
     />
   );
+
+  const compactSummaryParts = [
+    t("treeView.nodeCount", { count: activeSpaces.length }),
+    ...(runningCount > 0 ? [t("boot.dotRunning", { count: runningCount })] : []),
+    ...(needsYou.length > 0 ? [t("boot.dotNeeds", { count: needsYou.length })] : []),
+    ...(doingTaskCount > 0 ? [t("boot.rowBadgeDoing", { count: doingTaskCount })] : []),
+    ...(activeTaskCount > 0 && doingTaskCount === 0 ? [t("boot.rowBadgeTasks", { count: activeTaskCount })] : []),
+  ];
 
   return (
     <View testID="spaces-global-view" style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
@@ -666,7 +680,7 @@ export function SpacesGlobalView({
         testID="spaces-overview-bar"
         style={{
           flexDirection: "row",
-          flexWrap: "wrap",
+          flexWrap: compact ? "nowrap" : "wrap",
           alignItems: "center",
           gap: space.xs + 2,
           paddingHorizontal: space.md,
@@ -676,20 +690,32 @@ export function SpacesGlobalView({
           backgroundColor: colors.surface1,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 6 }}>
-          <StatusDot theme={theme} tone={runningCount > 0 ? "info" : activeSpaces.length > 0 ? "success" : "neutral"} size={7} />
-          <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-            {t("board.viewSpaces")}
-          </Text>
-          <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
-            {t("treeView.nodeCount", { count: activeSpaces.length })}
-          </Text>
-        </View>
-        {runningCount > 0 ? <Badge theme={theme} tone="info" label={t("boot.dotRunning", { count: runningCount })} /> : null}
-        {needsYou.length > 0 ? <Badge theme={theme} tone="warning" label={t("boot.dotNeeds", { count: needsYou.length })} /> : null}
-        {doingTaskCount > 0 ? <Badge theme={theme} tone="accent" label={t("boot.rowBadgeDoing", { count: doingTaskCount })} /> : null}
-        {activeTaskCount > 0 ? <Badge theme={theme} tone="neutral" label={t("boot.rowBadgeTasks", { count: activeTaskCount })} /> : null}
-        <Spacer />
+        {compact ? (
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <StatusDot theme={theme} tone={runningCount > 0 ? "info" : activeSpaces.length > 0 ? "success" : "neutral"} size={7} />
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+              <Text style={{ color: colors.foreground, fontWeight: "600" }}>{t("board.viewSpaces")}</Text>
+              {` ${t("ui.metaSeparator")} ${compactSummaryParts.join(` ${t("ui.metaSeparator")} `)}`}
+            </Text>
+          </View>
+        ) : (
+          <>
+            <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 6 }}>
+              <StatusDot theme={theme} tone={runningCount > 0 ? "info" : activeSpaces.length > 0 ? "success" : "neutral"} size={7} />
+              <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
+                {t("board.viewSpaces")}
+              </Text>
+              <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+                {t("treeView.nodeCount", { count: activeSpaces.length })}
+              </Text>
+            </View>
+            {runningCount > 0 ? <Badge theme={theme} tone="info" label={t("boot.dotRunning", { count: runningCount })} /> : null}
+            {needsYou.length > 0 ? <Badge theme={theme} tone="warning" label={t("boot.dotNeeds", { count: needsYou.length })} /> : null}
+            {doingTaskCount > 0 ? <Badge theme={theme} tone="accent" label={t("boot.rowBadgeDoing", { count: doingTaskCount })} /> : null}
+            {activeTaskCount > 0 ? <Badge theme={theme} tone="neutral" label={t("boot.rowBadgeTasks", { count: activeTaskCount })} /> : null}
+            <Spacer />
+          </>
+        )}
         <Button
           theme={theme}
           testID="spaces-refresh"

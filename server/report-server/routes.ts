@@ -6,9 +6,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { getRequestListener, type HttpBindings } from "@hono/node-server";
 import { Hono } from "hono";
-import { z } from "zod";
 import { currentLanguage } from "../../shared/i18n";
-import { exportRecordSchema, type ExportRecord } from "../../shared/report";
 import { renderShareHubHtml, type ShareHubItem } from "../../shared/share-hub-html";
 import { t } from "../../shared/text";
 import {
@@ -18,13 +16,17 @@ import {
   HEALTH_SERVICE,
   isAllowedRequestHost,
   isInside,
+  isLoopbackRequest,
   parseHostHeader,
+  readServingRecordsCached,
   resolvePort,
   resolvePortForBind,
+  resolveServingDirCached,
   SHARE_ID,
   type HostAllowlistOptions,
 } from "./config";
 import {
+  ACTIVE_NON_HTML_CSP,
   applySecurityHeaders,
   baseSecurityHeaders,
   extractRedirectLangQuery,
@@ -32,22 +34,30 @@ import {
   HTML_FRAME_CSP,
   HTML_TOP_CSP,
   inlineLocalStylesheets,
+  isActiveNonHtmlMime,
+  MAX_HTML_INLINE_BYTES,
   mimeType,
   patchEmbedShareIndexHtml,
+  renderHubIndexForbiddenHtml,
   textResponse,
 } from "./html-shell";
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
 type HubIndexRenderer = (req: IncomingMessage, validatedHost: string) => Promise<string>;
 
+interface RequestHandlerOptions extends HostAllowlistOptions {
+  /** Opt-in to allow non-loopback (LAN) requests to enumerate active shares on Hub root routes. */
+  allowLanIndex?: boolean;
+}
+
 function createRequestHandler(
   resolveDir: DirResolver,
   renderHubIndex?: HubIndexRenderer,
-  hostOptions: HostAllowlistOptions = {},
+  hostOptions: RequestHandlerOptions = {},
 ): http.RequestListener {
   const app = new Hono<{
     Bindings: HttpBindings;
-    Variables: { validatedHost: string; rawUrl: string };
+    Variables: { validatedHost: string; validatedHostname: string; rawUrl: string };
   }>();
 
   // Security gate: Host allowlist (anti-DNS-rebinding), GET/HEAD-only enforcement, URL length cap, and baseline headers.
@@ -65,6 +75,7 @@ function createRequestHandler(
       return textResponse(404, "Not Found\n", method);
     }
     c.set("validatedHost", parsedHost.hostHeader);
+    c.set("validatedHostname", parsedHost.hostname);
     c.set("rawUrl", rawUrl);
     await next();
     applySecurityHeaders(c.res.headers);
@@ -77,21 +88,41 @@ function createRequestHandler(
   });
 
   if (renderHubIndex) {
+    const isHubIndexAllowed = (c: { env: HttpBindings; get: (key: "validatedHostname") => string }): boolean =>
+      hostOptions.allowLanIndex === true || isLoopbackRequest(c.get("validatedHostname"), c.env.incoming.socket?.remoteAddress);
+
+    const forbiddenHubIndex = (method: string): Response => {
+      const headers = baseSecurityHeaders({
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": HTML_TOP_CSP,
+      });
+      return new Response(method.toUpperCase() === "HEAD" ? null : renderHubIndexForbiddenHtml(), { status: 403, headers });
+    };
+
     const serveHubIndex = async (c: {
       env: HttpBindings;
       req: { method: string };
-      get: (key: "validatedHost") => string;
+      get: {
+        (key: "validatedHost"): string;
+        (key: "validatedHostname"): string;
+      };
     }) => {
+      if (!isHubIndexAllowed(c)) {
+        return forbiddenHubIndex(c.req.method);
+      }
       const html = await renderHubIndex(c.env.incoming, c.get("validatedHost"));
       const headers = baseSecurityHeaders({
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": HTML_TOP_CSP,
       });
-      return new Response(c.req.method === "HEAD" ? null : html, { status: 200, headers });
+      return new Response(c.req.method.toUpperCase() === "HEAD" ? null : html, { status: 200, headers });
     };
 
     app.get("/favicon.ico", () => new Response(null, { status: 204, headers: baseSecurityHeaders() }));
     app.get("/s", (c) => {
+      if (!isHubIndexAllowed(c)) {
+        return forbiddenHubIndex(c.req.method);
+      }
       const location = `/s/${extractRedirectLangQuery(c.get("rawUrl"))}`;
       return new Response(null, { status: 302, headers: baseSecurityHeaders({ Location: location }) });
     });
@@ -162,7 +193,7 @@ function createRequestHandler(
     if (!info?.isFile()) return textResponse(404, "Not Found\n", method);
 
     const normalizedRel = path.relative(rootReal, file).split(path.sep).join("/");
-    if (normalizedRel === "index.html") {
+    if (normalizedRel === "index.html" && info.size <= MAX_HTML_INLINE_BYTES) {
       const rawHtml = await readFile(file, "utf8").catch(() => null);
       if (rawHtml !== null) {
         const html = patchEmbedShareIndexHtml(rawHtml);
@@ -176,7 +207,7 @@ function createRequestHandler(
     // Sandboxed artboard iframes (`sandbox="allow-scripts"`, opaque origin) do not send SameSite=Lax
     // auth cookies on subresource stylesheet fetches when proxied behind a gateway like Keyway.
     // Inline local sibling CSS files confined inside rootReal so artboards always render with full styles.
-    if (normalizedRel !== "index.html" && /\.html?$/i.test(file)) {
+    if (normalizedRel !== "index.html" && /\.html?$/i.test(file) && info.size <= MAX_HTML_INLINE_BYTES) {
       const rawHtml = await readFile(file, "utf8").catch(() => null);
       if (rawHtml !== null) {
         const html = await inlineLocalStylesheets(rawHtml, file, rootReal);
@@ -198,6 +229,8 @@ function createRequestHandler(
       const topLevel = normalizedRel === "index.html";
       const designArtboard = normalizedRel.startsWith("designs/") && /\.html?$/i.test(normalizedRel);
       headers.set("Content-Security-Policy", topLevel ? HTML_TOP_CSP : designArtboard ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP);
+    } else if (isActiveNonHtmlMime(type)) {
+      headers.set("Content-Security-Policy", ACTIVE_NON_HTML_CSP);
     }
     if (method === "HEAD") {
       return new Response(null, { status: 200, headers });
@@ -285,30 +318,8 @@ export async function createReportServer(options: ReportServerOptions): Promise<
   };
 }
 
-const recordsFileSchema = z.union([
-  z.array(exportRecordSchema),
-  z.looseObject({ exports: z.array(exportRecordSchema) }),
-]);
-
-async function readServingRecords(root: string): Promise<ExportRecord[]> {
-  const raw = await readFile(path.join(root, "exports.json"), "utf8").catch(() => null);
-  if (!raw) return [];
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { return []; }
-  const checked = recordsFileSchema.safeParse(parsed);
-  if (!checked.success) return [];
-  const rows = Array.isArray(checked.data) ? checked.data : checked.data.exports;
-  return rows.filter(item => item.status === "serving");
-}
-
-async function resolveServingDir(root: string, shareId: string): Promise<string | null> {
-  const rows = await readServingRecords(root);
-  const record = rows.find(item => item.shareId === shareId);
-  return record?.dir ?? null;
-}
-
 async function collectHubItems(root: string): Promise<ShareHubItem[]> {
-  const records = await readServingRecords(root);
+  const records = await readServingRecordsCached(root);
   return Promise.all(records.map(async (record): Promise<ShareHubItem> => {
     const indexStat = await stat(path.join(record.dir, "index.html")).catch(() => null);
     if (!indexStat?.isFile()) return { record, broken: true };
@@ -333,6 +344,8 @@ export interface ReportHubServerOptions {
   port?: number;
   /** Opt-in to listen on 0.0.0.0 instead of only the selected LAN address. */
   allowAllInterfaces?: boolean;
+  /** Opt-in to expose the Hub share directory listing on `/`, `/index.html`, `/s/`, `/s/index.html` to non-loopback requests. */
+  allowLanIndex?: boolean;
 }
 
 export interface ReportHubServerHandle {
@@ -371,7 +384,11 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
     return renderShareHubHtml(items, { baseUrl: `http://${trustedHost}`, sharePrefix, lang });
   };
   const server = http.createServer(
-    createRequestHandler(shareId => resolveServingDir(root, shareId), renderHubIndex, { host, bindHost, root }),
+    createRequestHandler(
+      shareId => resolveServingDirCached(root, shareId),
+      renderHubIndex,
+      { host, bindHost, root, allowLanIndex: options.allowLanIndex === true },
+    ),
   );
   actualPort = await listenOn(server, bindHost, port);
   return {

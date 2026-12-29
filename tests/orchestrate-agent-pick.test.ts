@@ -1,13 +1,28 @@
-import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
 import type { BoardItem } from "../shared/board";
 import type { LaunchOptions } from "../shared/launch";
 import { noteLaunchInput, orchestrationInput } from "../server/orchestrate";
 
-process.env.PASEO_HOME = mkdtempSync(join(tmpdir(), "project-notes-pick-"));
+let tempHome: string | null = null;
+let savedPaseoHome: string | undefined;
+
+beforeAll(async () => {
+  savedPaseoHome = process.env.PASEO_HOME;
+  tempHome = await mkdtemp(join(tmpdir(), "project-notes-pick-"));
+  process.env.PASEO_HOME = tempHome;
+});
+
+afterAll(async () => {
+  if (savedPaseoHome === undefined) delete process.env.PASEO_HOME;
+  else process.env.PASEO_HOME = savedPaseoHome;
+  if (tempHome) {
+    await rm(tempHome, { recursive: true, force: true });
+    tempHome = null;
+  }
+});
 
 const project = { id: "prj_demo", name: "示例项目", path: "/repo/demo", kind: "git" };
 const now = "2026-12-17T00:00:00.000Z";

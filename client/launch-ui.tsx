@@ -415,14 +415,14 @@ export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, r
         {entry.error ? <Text selectable numberOfLines={3} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{entry.error}</Text> : null}
         {uncertain ? <Banner theme={theme} tone="warning" message={t("launchStatus.uncertainHint")} /> : null}
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingTop: space.xs }}>
-          {uncertain && entry.launchId ? <Button theme={theme} label={t("launchStatus.uncertainRetry")} icon="RefreshCw" size="sm" compact={compact} variant="primary" busy={retrying === entry.launchId} disabled={retrying !== null} onPress={() => void retryLaunch(entry.launchId!)} /> : null}
+          {uncertain && entry.launchId ? <Button theme={theme} label={t("launchStatus.uncertainRetry")} icon="RefreshCw" size="sm" compact={compact} variant="secondary" busy={retrying === entry.launchId} disabled={retrying !== null} onPress={() => void retryLaunch(entry.launchId!)} /> : null}
           {uncertain ? <Button theme={theme} label={t("launchStatus.uncertainAbandon")} size="sm" compact={compact} variant="secondary" onPress={() => abandonLaunch(entry)} /> : null}
           {!uncertain && entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" compact={compact} variant="secondary" busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
           {!uncertain && entry.phase !== "queued" ? (archived
-            ? <Button theme={theme} label={restoring === entry.key ? t("launchStatus.restoring") : t("launchStatus.restore")} icon="RotateCcw" size="sm" compact={compact} variant="primary" busy={restoring === entry.key} disabled={restoring !== null} onPress={() => void restoreArchived(entry)} />
+            ? <Button theme={theme} label={restoring === entry.key ? t("launchStatus.restoring") : t("launchStatus.restore")} icon="RotateCcw" size="sm" compact={compact} variant="secondary" busy={restoring === entry.key} disabled={restoring !== null} onPress={() => void restoreArchived(entry)} />
             : ended
-              ? (onNewSession ? <Button theme={theme} label={t("launchStatus.restart")} icon="RotateCcw" size="sm" compact={compact} variant="primary" onPress={onNewSession} /> : null)
-              : (openHistory ? <Button theme={theme} label={t("launchStatus.openSession")} icon="ArrowUpRight" size="sm" compact={compact} variant="primary" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={openHistory} /> : null)) : null}
+              ? (onNewSession ? <Button theme={theme} label={t("launchStatus.restart")} icon="RotateCcw" size="sm" compact={compact} variant="secondary" onPress={onNewSession} /> : null)
+              : (openHistory ? <Button theme={theme} label={t("launchStatus.openSession")} icon="ArrowUpRight" size="sm" compact={compact} variant="secondary" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={openHistory} /> : null)) : null}
           {designCount > 0 && onOpenDesign ? <Button theme={theme} label={designBadgeLabel ?? t("launchStatus.design")} icon="Palette" size="sm" compact={compact} variant="secondary"
             accessibilityLabel={designCount > 1 ? t("launchStatus.designMultiple", { count: designCount }) : designBadgeLabel ?? t("launchStatus.design")}
             onPress={() => onOpenDesign(designSlug ?? null)} /> : null}

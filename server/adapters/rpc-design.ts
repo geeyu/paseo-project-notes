@@ -109,8 +109,12 @@ export function registerDesignRpcs(container: PluginContainer): void {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
     if (noteId) {
-      const boards = await store.readAll();
-      const note = boards.flatMap(board => board.items).find(item => item.id === noteId && !item.deletedAt);
+      const found = typeof store.getItem === "function"
+        ? await store.getItem(noteId)
+        : (await store.readAll())
+            .flatMap(board => board.items.map(item => ({ projectId: board.projectId, item })))
+            .find(entry => entry.item.id === noteId) ?? null;
+      const note = found && !found.item.deletedAt ? found.item : undefined;
       if (!note) throw new Error(t("serverLaunch.noteMissing"));
       const workflowConfig = await workflows.read().then(r => r.config).catch(() => null);
       const preferredWorkflow = intent.recommendedWorkflow === "tech-design" && workflowConfig?.workflows.items["tech-design"]

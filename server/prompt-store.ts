@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, type BigIntStats } from "node:fs";
 import { readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
-import PQueue from "p-queue";
+import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   promptItemSchema,
@@ -14,9 +14,10 @@ import {
 } from "../shared/prompts-schema";
 import { t } from "../shared/text";
 import { statKey } from "./atomic-io";
-import { withFileLock, type FileLockOptions } from "./file-lock";
+import type { FileLockOptions } from "./file-lock";
 import { BoardStore, pluginDataRoot } from "./store";
 import {
+  enqueueUnifiedDbWrite,
   getStateDocumentMeta,
   migrateJsonDocumentIfNeeded,
   openUnifiedDb,
@@ -75,18 +76,18 @@ function comparePrompts(a: PromptItem, b: PromptItem): number {
 
 /**
  * Decoupled global Prompt Library backed by unified SQLite WAL (`boards.sqlite`, namespace `prompts`),
- * serialized with `p-queue` (`concurrency: 1`) and lossless auto-migration from legacy `prompts.json` & `boards.sqlite`.
+ * serialized globally per DB file via `enqueueUnifiedDbWrite` + atomic `withUnifiedTx` transactions
+ * (eliminating path-dependent `.lock` splits) and lossless auto-migration from legacy `prompts.json` & `boards.sqlite`.
  * Zero runtime dependency on `@getpaseo/plugin` so the standalone CLI (`bin/notes.mjs`) bundles cleanly.
  */
 export class PromptStore {
-  private readonly queue = new PQueue({ concurrency: 1 });
   private cache: { key: string; value: StoredPromptsFile } | null = null;
   private readonly root: string;
 
   constructor(
     root?: string,
     private readonly legacyBoards?: BoardStore,
-    private readonly lockOptions: FileLockOptions = {},
+    _lockOptions: FileLockOptions = {},
   ) {
     this.root = root ?? pluginDataRoot();
   }
@@ -95,12 +96,12 @@ export class PromptStore {
     return path.join(this.root, "prompts.json");
   }
 
-  private get lockPath(): string {
-    return `${this.filePath}.lock`;
+  private get dbPath(): string {
+    return unifiedDbPath(this.root);
   }
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    return this.queue.add(fn);
+    return enqueueUnifiedDbWrite(this.dbPath, fn);
   }
 
   private async statLegacy(): Promise<BigIntStats | null> {
@@ -113,111 +114,109 @@ export class PromptStore {
     }
   }
 
-  private async loadRaw(
-    quarantine: boolean,
-    owned?: () => Promise<void>,
-  ): Promise<{ value: StoredPromptsFile; exists: boolean; corrupt?: boolean }> {
-    const legacyInfo = await this.statLegacy();
-    const dbExists = existsSync(unifiedDbPath(this.root));
+  private readDbSync(db: DatabaseSync): { value: StoredPromptsFile; exists: boolean; key: string | null } {
+    const stored = readStateDocument<unknown>(db, NAMESPACE);
+    if (!stored) return { value: emptyStoredFile(), exists: false, key: null };
+    try {
+      const parsed = storedPromptsFileSchema.parse(stored.payload);
+      const key = `v${stored.version}:${stored.updatedAt}`;
+      this.cache = { key, value: parsed };
+      return { value: parsed, exists: true, key };
+    } catch {
+      this.cache = null;
+      return { value: emptyStoredFile(), exists: false, key: null };
+    }
+  }
 
-    if (legacyInfo) {
-      const db = openUnifiedDb(this.root);
-      const existingVersion = readStateDocumentVersion(db, NAMESPACE);
-      if (!existingVersion) {
-        try {
-          const res = await migrateJsonDocumentIfNeeded(
-            db,
-            NAMESPACE,
-            this.filePath,
-            raw => storedPromptsFileSchema.parse(raw),
-            { backupLegacy: true },
-          );
-          if (res.value) {
-            const ver = readStateDocumentVersion(db, NAMESPACE);
-            const cacheKey = ver ? `v${ver.version}:${ver.updatedAt}` : "migrated";
-            this.cache = { key: cacheKey, value: res.value };
-            return { value: res.value, exists: true };
-          }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-            this.cache = null;
-            if (!quarantine) return { value: emptyStoredFile(), exists: false, corrupt: true };
-            await owned?.();
-            await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
-            return { value: emptyStoredFile(), exists: false };
-          }
+  private async importExternalJsonIfNeeded(quarantine: boolean): Promise<void> {
+    const legacyInfo = await this.statLegacy();
+    if (!legacyInfo) return;
+
+    const db = openUnifiedDb(this.root);
+    const existingVersion = readStateDocumentVersion(db, NAMESPACE);
+    if (!existingVersion) {
+      try {
+        const res = await migrateJsonDocumentIfNeeded(
+          db,
+          NAMESPACE,
+          this.filePath,
+          raw => storedPromptsFileSchema.parse(raw),
+          { backupLegacy: true },
+        );
+        if (res.value) {
+          const ver = readStateDocumentVersion(db, NAMESPACE);
+          this.cache = { key: ver ? `v${ver.version}:${ver.updatedAt}` : "migrated", value: res.value };
         }
-      } else {
-        const key = statKey(legacyInfo);
-        const meta = getStateDocumentMeta(db, NAMESPACE);
-        if (meta?.lastStatKey !== key) {
-          const raw = await readFile(this.filePath, "utf8").catch(error => {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-            throw error;
-          });
-          if (raw !== null) {
-            try {
-              const parsed = storedPromptsFileSchema.parse(JSON.parse(raw));
-              const nowIso = new Date().toISOString();
-              const written = withUnifiedTx(db, () => {
-                if (getStateDocumentMeta(db, NAMESPACE)?.lastStatKey === key) return null;
-                const w = writeStateDocument(db, NAMESPACE, parsed, { updatedAt: nowIso });
-                setStateDocumentMeta(db, NAMESPACE, this.filePath, key, nowIso);
-                return w;
-              });
-              if (written) {
-                this.cache = { key: `v${written.version}:${written.updatedAt}`, value: parsed };
-                return { value: parsed, exists: true };
-              }
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-                this.cache = null;
-                if (!quarantine) return { value: emptyStoredFile(), exists: false, corrupt: true };
-                await owned?.();
-                await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
-              }
-            }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          this.cache = null;
+          if (quarantine) {
+            await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
           }
         }
       }
+      return;
     }
 
-    if (!dbExists && !existsSync(unifiedDbPath(this.root))) {
+    const key = statKey(legacyInfo);
+    const meta = getStateDocumentMeta(db, NAMESPACE);
+    const dbUpdatedMs = Date.parse(existingVersion.updatedAt);
+    const fileMtimeMs = Number(legacyInfo.mtimeMs);
+    if (meta?.lastStatKey === key || (Number.isFinite(dbUpdatedMs) && fileMtimeMs <= dbUpdatedMs)) {
+      return;
+    }
+
+    const raw = await readFile(this.filePath, "utf8").catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (raw === null) return;
+    try {
+      const parsed = storedPromptsFileSchema.parse(JSON.parse(raw));
+      const nowIso = new Date(Math.max(Date.now(), Math.ceil(fileMtimeMs))).toISOString();
+      const written = withUnifiedTx(db, () => {
+        if (getStateDocumentMeta(db, NAMESPACE)?.lastStatKey === key) return null;
+        const latest = this.readDbSync(db);
+        if (latest.exists && parsed.revision < latest.value.revision) return null;
+        const w = writeStateDocument(db, NAMESPACE, parsed, { updatedAt: nowIso });
+        setStateDocumentMeta(db, NAMESPACE, this.filePath, key, nowIso);
+        return w;
+      });
+      if (written) {
+        this.cache = { key: `v${written.version}:${written.updatedAt}`, value: parsed };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && quarantine) {
+        await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+      }
+    }
+  }
+
+  private async loadFast(): Promise<{ value: StoredPromptsFile; exists: boolean }> {
+    const legacyInfo = await this.statLegacy();
+    if (legacyInfo) {
+      await this.importExternalJsonIfNeeded(false);
+    }
+    if (!existsSync(this.dbPath)) {
       this.cache = null;
       return { value: emptyStoredFile(), exists: false };
     }
-
     const db = openUnifiedDb(this.root);
     const versionMeta = readStateDocumentVersion(db, NAMESPACE);
     if (!versionMeta) {
       this.cache = null;
       return { value: emptyStoredFile(), exists: false };
     }
-
     const cacheKey = `v${versionMeta.version}:${versionMeta.updatedAt}`;
-    if (!quarantine && this.cache?.key === cacheKey) {
+    if (this.cache?.key === cacheKey) {
       return { value: this.cache.value, exists: true };
     }
-
-    const stored = readStateDocument<unknown>(db, NAMESPACE);
-    if (!stored) {
-      this.cache = null;
-      return { value: emptyStoredFile(), exists: false };
-    }
-    try {
-      const parsed = storedPromptsFileSchema.parse(stored.payload);
-      this.cache = { key: `v${stored.version}:${stored.updatedAt}`, value: parsed };
-      return { value: parsed, exists: true };
-    } catch {
-      this.cache = null;
-      return { value: emptyStoredFile(), exists: false, corrupt: true };
-    }
+    const loaded = this.readDbSync(db);
+    return { value: loaded.value, exists: loaded.exists };
   }
 
-  private async persist(stored: StoredPromptsFile, owned?: () => Promise<void>): Promise<StoredPromptsFile> {
+  private persistInTx(db: DatabaseSync, stored: StoredPromptsFile): StoredPromptsFile {
     const validated = storedPromptsFileSchema.parse(stored);
-    await owned?.();
-    const db = openUnifiedDb(this.root);
     const written = writeStateDocument(db, NAMESPACE, validated);
     this.cache = { key: `v${written.version}:${written.updatedAt}`, value: validated };
     return validated;
@@ -263,19 +262,8 @@ export class PromptStore {
     }
   }
 
-  /** Performs one-time idempotent migration from legacy `boards.sqlite` inside the active file lock. */
-  private async migrateLegacyLocked(
-    current: StoredPromptsFile,
-    owned?: () => Promise<void>,
-  ): Promise<StoredPromptsFile> {
-    if (current.migratedLegacyAt) return current;
-    let legacyPrompts: PromptItem[];
-    try {
-      legacyPrompts = await this.collectLegacyPrompts();
-    } catch {
-      // Never stamp `migratedLegacyAt` if legacy board reads transiently fail.
-      return current;
-    }
+  private mergeLegacyInTx(db: DatabaseSync, current: StoredPromptsFile, legacyPrompts: readonly PromptItem[] | null): StoredPromptsFile {
+    if (current.migratedLegacyAt || legacyPrompts === null) return current;
     const existingIds = new Set(current.prompts.map(item => item.id));
     const added = legacyPrompts.filter(item => !existingIds.has(item.id));
     const nowIso = new Date().toISOString();
@@ -285,19 +273,28 @@ export class PromptStore {
       migratedLegacyAt: nowIso,
       prompts: [...current.prompts, ...added],
     };
-    return this.persist(next, owned);
+    return this.persistInTx(db, next);
   }
 
   private async ensureMigrated(): Promise<StoredPromptsFile> {
-    const fast = await this.loadRaw(false);
+    const fast = await this.loadFast();
     if (fast.exists && fast.value.migratedLegacyAt) return fast.value;
-    return this.enqueue(() =>
-      withFileLock(this.lockPath, async owned => {
-        const loaded = await this.loadRaw(true, owned);
+    // Collect legacy prompts before entering the unified DB write queue so BoardStore.readAll() never deadlocks with our queue.
+    let legacyPrompts: PromptItem[] | null = null;
+    try {
+      legacyPrompts = await this.collectLegacyPrompts();
+    } catch {
+      legacyPrompts = null;
+    }
+    return this.enqueue(async () => {
+      await this.importExternalJsonIfNeeded(true);
+      const db = openUnifiedDb(this.root);
+      return withUnifiedTx(db, () => {
+        const loaded = this.readDbSync(db);
         if (loaded.exists && loaded.value.migratedLegacyAt) return loaded.value;
-        return this.migrateLegacyLocked(loaded.value, owned);
-      }, this.lockOptions),
-    );
+        return this.mergeLegacyInTx(db, loaded.value, legacyPrompts);
+      });
+    });
   }
 
   async read(options?: { includeDeleted?: boolean }): Promise<PromptsFile> {
@@ -318,12 +315,24 @@ export class PromptStore {
     const { expectedRevision: _expectedRev, ...stableOp } = op as typeof op & { expectedRevision?: number };
     const opHash = createHash("sha256").update(JSON.stringify(stableOp)).digest("hex");
 
-    return this.enqueue(() =>
-      withFileLock(this.lockPath, async owned => {
-        const loaded = await this.loadRaw(true, owned);
+    const fast = await this.loadFast();
+    let legacyPrompts: PromptItem[] | null = null;
+    if (!fast.exists || !fast.value.migratedLegacyAt) {
+      try {
+        legacyPrompts = await this.collectLegacyPrompts();
+      } catch {
+        legacyPrompts = null;
+      }
+    }
+
+    return this.enqueue(async () => {
+      await this.importExternalJsonIfNeeded(true);
+      const db = openUnifiedDb(this.root);
+      return withUnifiedTx(db, () => {
+        const loaded = this.readDbSync(db);
         const current = loaded.value.migratedLegacyAt
           ? loaded.value
-          : await this.migrateLegacyLocked(loaded.value, owned);
+          : this.mergeLegacyInTx(db, loaded.value, legacyPrompts);
 
         if (input.requestId) {
           const receipt = current.receipts.find(entry => entry.requestId === input.requestId);
@@ -393,17 +402,14 @@ export class PromptStore {
           ? [...current.receipts, { requestId: input.requestId, hash: opHash, promptId }].slice(-MAX_RECEIPTS)
           : current.receipts;
 
-        const next = await this.persist(
-          {
-            ...current,
-            revision: current.revision + 1,
-            prompts,
-            receipts: nextReceipts,
-          },
-          owned,
-        );
+        const next = this.persistInTx(db, {
+          ...current,
+          revision: current.revision + 1,
+          prompts,
+          receipts: nextReceipts,
+        });
         return { file: toPublicFile(next, true), promptId, replayed: false };
-      }, this.lockOptions),
-    );
+      });
+    });
   }
 }

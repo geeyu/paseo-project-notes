@@ -4,7 +4,7 @@ import { LRUCache } from "lru-cache";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { getInboxDescription, INBOX_PROJECT_ID, type BoardProject, type DashboardUpdate, type UnavailableBoard } from "../shared/board";
 import { isRawInternalId } from "../shared/display-labels";
-import type { BoardStore } from "./store";
+import type { BoardEntry, BoardStore } from "./store";
 import { withTimeout } from "./timeout";
 
 export { withTimeout };
@@ -99,6 +99,8 @@ export interface DashboardServiceOptions {
 export class DashboardService {
   /** Recent revisions → per-board tokens, so a delta can be computed against any of them. */
   private readonly history: LRUCache<string, Map<string, string>>;
+  /** Cached prompt-filtered board snapshots + tokens keyed by projectId and raw board token. */
+  private readonly filteredEntries = new LRUCache<string, { rawToken: string; entry: BoardEntry }>({ max: 256 });
   private readonly excludePrompts: boolean;
   constructor(
     private readonly store: BoardStore,
@@ -120,10 +122,18 @@ export class DashboardService {
     const [listed, { entries: rawEntries, unavailable: skipped }] = await Promise.all([this.projects.list(paseo), this.store.readEntries()]);
     const entries = this.excludePrompts
       ? rawEntries.map(entry => {
+          const projectId = entry.snapshot.projectId;
+          const cached = this.filteredEntries.get(projectId);
+          if (cached && cached.rawToken === entry.token) return cached.entry;
           const items = entry.snapshot.items.filter(item => item.kind !== "prompt");
-          if (items.length === entry.snapshot.items.length) return entry;
-          const snapshot = { ...entry.snapshot, items };
-          return { snapshot, token: hash(JSON.stringify(snapshot)).slice(0, 16) };
+          const filtered: BoardEntry = items.length === entry.snapshot.items.length
+            ? entry
+            : (() => {
+                const snapshot = { ...entry.snapshot, items };
+                return { snapshot, token: hash(JSON.stringify(snapshot)).slice(0, 16) };
+              })();
+          this.filteredEntries.set(projectId, { rawToken: entry.token, entry: filtered });
+          return filtered;
         })
       : rawEntries;
     const projects = boardProjects(listed);

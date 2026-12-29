@@ -1,10 +1,40 @@
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import mime from "mime";
 import { parse as parseHtml, type DefaultTreeAdapterTypes } from "parse5";
 import { isInside } from "./config";
 
-const UTF8_MIME = /^(text\/|application\/(javascript|json|xml)$|image\/svg\+xml$)/;
+const UTF8_MIME = /^(text\/|application\/(javascript|json|xml|xhtml\+xml)$|image\/svg\+xml$)/;
+
+/** Strict sandboxed CSP for active non-HTML documents (SVG, XHTML, XML). */
+export const ACTIVE_NON_HTML_CSP =
+  "default-src 'none'; sandbox; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-ancestors 'self'";
+
+const ACTIVE_NON_HTML_MIMES = new Set([
+  "image/svg+xml",
+  "application/xhtml+xml",
+  "application/xml",
+  "text/xml",
+]);
+
+export function isActiveNonHtmlMime(contentType: string | null | undefined): boolean {
+  if (!contentType) return false;
+  const base = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return ACTIVE_NON_HTML_MIMES.has(base);
+}
+
+/** Memory-amplification DoS limits for HTML buffering and local CSS inlining. */
+export const MAX_HTML_INLINE_BYTES = 10 * 1024 * 1024;
+export const MAX_INLINE_CSS_FILES = 24;
+export const MAX_INLINE_CSS_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_INLINE_CSS_TOTAL_BYTES = 6 * 1024 * 1024;
+
+export interface InlineStylesheetLimits {
+  maxHtmlBytes?: number;
+  maxCssFiles?: number;
+  maxCssFileBytes?: number;
+  maxCssTotalBytes?: number;
+}
 
 export function mimeType(file: string): string {
   const type = mime.getType(file);
@@ -28,6 +58,9 @@ export function applySecurityHeaders(headers: Headers): void {
   headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "no-referrer");
+  if (!headers.has("Content-Security-Policy") && isActiveNonHtmlMime(headers.get("Content-Type"))) {
+    headers.set("Content-Security-Policy", ACTIVE_NON_HTML_CSP);
+  }
 }
 
 /** Offline share pages keep inline styles/scripts and local assets, but never load remote resources. */
@@ -85,11 +118,51 @@ export function patchEmbedShareIndexHtml(html: string): string {
   return out;
 }
 
+// i18n-ignore: static standalone 403 HTML page served without client i18n runtime
+const HUB_INDEX_FORBIDDEN_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>403 · Direct Share Link Required</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f5f5f7; color: #1d1d1f; font: 15px/1.6 system-ui, -apple-system, sans-serif; padding: 24px; }
+  main { max-width: 460px; background: #ffffff; border: 1px solid rgba(15, 23, 42, 0.08); border-radius: 16px; padding: 24px 28px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05); }
+  h1 { margin: 0 0 8px; font-size: 18px; }
+  p { margin: 0; color: #515154; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #f2f2f7; padding: 2px 6px; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>需要完整分享链接</h1>
+    <p>分享目录索引仅限本机访问，请通过完整的分享链接 <code>/s/&lt;shareId&gt;/</code> 访问目标页面。</p>
+  </main>
+</body>
+</html>
+`;
+
+export function renderHubIndexForbiddenHtml(): string {
+  return HUB_INDEX_FORBIDDEN_HTML;
+}
+
 /**
  * Traverses the HTML5 AST via `parse5` (ignoring comments/scripts) and inlines local sibling
- * `<link rel="stylesheet">` files confined strictly inside `rootReal`.
+ * `<link rel="stylesheet">` files confined strictly inside `rootReal`, bounded by file count and size caps.
  */
-export async function inlineLocalStylesheets(html: string, htmlFile: string, rootReal: string): Promise<string> {
+export async function inlineLocalStylesheets(
+  html: string,
+  htmlFile: string,
+  rootReal: string,
+  limits: InlineStylesheetLimits = {},
+): Promise<string> {
+  const maxHtmlBytes = limits.maxHtmlBytes ?? MAX_HTML_INLINE_BYTES;
+  const maxCssFiles = limits.maxCssFiles ?? MAX_INLINE_CSS_FILES;
+  const maxCssFileBytes = limits.maxCssFileBytes ?? MAX_INLINE_CSS_FILE_BYTES;
+  const maxCssTotalBytes = limits.maxCssTotalBytes ?? MAX_INLINE_CSS_TOTAL_BYTES;
+
+  if (Buffer.byteLength(html, "utf8") > maxHtmlBytes) return html;
+
   const doc = parseHtml(html, { sourceCodeLocationInfo: true });
   const linkNodes: Array<{ start: number; end: number; href: string }> = [];
   const stack: DefaultTreeAdapterTypes.Node[] = [doc];
@@ -130,15 +203,25 @@ export async function inlineLocalStylesheets(html: string, htmlFile: string, roo
   linkNodes.sort((a, b) => a.start - b.start);
 
   const replacements: Array<{ start: number; end: number; css: string }> = [];
+  let inlinedCount = 0;
+  let inlinedTotalBytes = 0;
   for (const link of linkNodes) {
+    if (inlinedCount >= maxCssFiles) break;
     const cleanHref = link.href.split(/[?#]/)[0] ?? "";
     if (!cleanHref) continue;
     const cssCandidate = path.resolve(path.dirname(htmlFile), cleanHref);
     if (!isInside(rootReal, cssCandidate)) continue;
     const cssReal = await realpath(cssCandidate).catch(() => null);
     if (!cssReal || !isInside(rootReal, cssReal)) continue;
+    const cssInfo = await stat(cssReal).catch(() => null);
+    if (!cssInfo?.isFile()) continue;
+    if (cssInfo.size > maxCssFileBytes || inlinedTotalBytes + cssInfo.size > maxCssTotalBytes) continue;
     const css = await readFile(cssReal, "utf8").catch(() => null);
     if (css === null) continue;
+    const cssBytes = Buffer.byteLength(css, "utf8");
+    if (cssBytes > maxCssFileBytes || inlinedTotalBytes + cssBytes > maxCssTotalBytes) continue;
+    inlinedCount += 1;
+    inlinedTotalBytes += cssBytes;
     replacements.push({ start: link.start, end: link.end, css });
   }
 

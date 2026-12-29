@@ -851,7 +851,7 @@ function buildSpaceInbox(input = {}) {
         needsYou.push({
           id: `ny-sync-${design.slug}`,
           kind: "dev_sync",
-          title: pick(`Sync baseline · ${design.title}`, `待同步基线 · ${design.title}`),
+          title: pick(`Sync official version · ${design.title}`, `待同步正式版 · ${design.title}`),
           subtitle: design.poolName ?? (design.poolId ? poolNameById.get(design.poolId) : undefined),
           designKey: design.key,
           designSlug: design.slug,

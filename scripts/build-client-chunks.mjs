@@ -57,12 +57,21 @@ export const SERVER_ONLY_LOCALE_NAMESPACES = new Set([
  */
 export const DYNAMIC_CLIENT_LOCALE_NAMESPACES = new Set(["kitSend"]);
 
+/**
+ * Dynamic key prefixes in flat `client/canvas/locales/*.json` catalogs that must always be retained whenever a
+ * chunk bundles the canvas locale dictionary, alongside any prefixes discovered via AST template expressions.
+ */
+export const CANVAS_DYNAMIC_LOCALE_PREFIXES = ["status_", "reportKind_", "reportFormat_", "state_"];
+
 const LOCALE_JSON_PATH = /(?:^|[\\/])shared[\\/]locales[\\/](?:kit[\\/])?(?:en|zh-CN)\.json$/;
+const CANVAS_LOCALE_JSON_PATH = /(?:^|[\\/])client[\\/]canvas[\\/]locales[\\/](?:en|zh-CN)\.json$/;
 const PLURAL_SUFFIX = /_(zero|one|two|few|many|other)$/;
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 const UNFIXED_COPY_PROPS_GETTER = /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/gm;
-const MINIFIED_UNFIXED_COPY_PROPS_GETTER = /for\(let (\w+) of [^)]+\)[^;]*get:\(\)=>\w+\[\1\]/;
+const MINIFIED_UNFIXED_COPY_PROPS_GETTER = /for\((?:let|var) (\w+) of [^)]+\)[^;]*get:\(\)=>\w+\[\1\]/;
+const FACTORY_SENTINEL = "__PASEO_CHUNK_FACTORY__";
+const WRAPPED_FACTORY_PREFIX = `${FACTORY_SENTINEL}=function(){`;
 
 /**
  * Rewrites esbuild's CommonJS interop getter loop so each key binds in its own closure on Hermes.
@@ -164,15 +173,106 @@ export async function collectChunkLocaleUsage(base, inputFiles, knownSections) {
   return { usedIds, usedSections, dynamicSections };
 }
 
-function createLocalePrunePlugin(usedIds, usedSections, dynamicSections) {
+/** Filters a flat `client/canvas/locales/*.json` catalog down to only the keys and dynamic prefixes referenced by a chunk. */
+export function pruneCanvasLocaleCatalogForChunk(
+  rawCatalog,
+  usedKeys,
+  dynamicPrefixes = CANVAS_DYNAMIC_LOCALE_PREFIXES,
+) {
+  const prefixes = [...new Set([...CANVAS_DYNAMIC_LOCALE_PREFIXES, ...dynamicPrefixes])];
+  const pruned = {};
+  for (const [key, value] of Object.entries(rawCatalog)) {
+    if (typeof value !== "string") continue;
+    const base = key.replace(PLURAL_SUFFIX, "");
+    if (
+      usedKeys.has(key)
+      || usedKeys.has(base)
+      || prefixes.some((prefix) => key.startsWith(prefix))
+    ) {
+      pruned[key] = value;
+    }
+  }
+  return pruned;
+}
+
+/** Collects every flat canvas locale key literal and dynamic prefix (template expression or string concatenation) referenced by a chunk's sources. */
+export async function collectCanvasLocaleUsage(base, inputFiles, knownKeys) {
+  const usedKeys = new Set();
+  const dynamicPrefixes = new Set(CANVAS_DYNAMIC_LOCALE_PREFIXES);
+  const baseToKeys = new Map();
+  for (const key of knownKeys) {
+    const baseKey = key.replace(PLURAL_SUFFIX, "");
+    const group = baseToKeys.get(baseKey);
+    if (group) group.push(key);
+    else baseToKeys.set(baseKey, [key]);
+  }
+  const skipFile = (rel) =>
+    rel.startsWith("node_modules/")
+    || rel.endsWith(".json")
+    || rel === "client/canvas/translations.ts"
+    || rel.includes("/generated/");
+
+  const sourceInputs = inputFiles.filter((rel) => !skipFile(rel));
+  await Promise.all(sourceInputs.map(async (rel) => {
+    const abs = resolve(base, rel);
+    let text;
+    try {
+      text = await readFile(abs, "utf8");
+    } catch {
+      return;
+    }
+    const kind = rel.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, false, kind);
+    const recordPrefix = (prefix) => {
+      if (prefix.length >= 2 && IDENTIFIER.test(prefix)) {
+        for (const key of knownKeys) {
+          if (key.startsWith(prefix)) {
+            dynamicPrefixes.add(prefix);
+            usedKeys.add(key);
+          }
+        }
+      }
+    };
+    const visit = (node) => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        const value = node.text;
+        if (knownKeys.has(value)) usedKeys.add(value);
+        const pluralGroup = baseToKeys.get(value);
+        if (pluralGroup) for (const key of pluralGroup) usedKeys.add(key);
+      } else if (ts.isTemplateExpression(node)) {
+        recordPrefix(node.head.text);
+      } else if (
+        ts.isBinaryExpression(node)
+        && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+        && (ts.isStringLiteral(node.left) || ts.isNoSubstitutionTemplateLiteral(node.left))
+      ) {
+        recordPrefix(node.left.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }));
+  return { usedKeys, dynamicPrefixes };
+}
+
+function createLocalePrunePlugin({ shared, canvas }) {
   return {
     name: "prune-chunk-locales",
     setup(pluginBuild) {
-      pluginBuild.onLoad({ filter: LOCALE_JSON_PATH }, async (args) => {
-        const raw = JSON.parse(await readFile(args.path, "utf8"));
-        const pruned = pruneLocaleCatalogForChunk(raw, usedIds, usedSections, dynamicSections);
-        return { contents: JSON.stringify(pruned), loader: "json" };
-      });
+      if (shared) {
+        pluginBuild.onLoad({ filter: LOCALE_JSON_PATH }, async (args) => {
+          const raw = JSON.parse(await readFile(args.path, "utf8"));
+          const pruned = pruneLocaleCatalogForChunk(raw, shared.usedIds, shared.usedSections, shared.dynamicSections);
+          return { contents: JSON.stringify(pruned), loader: "json" };
+        });
+      }
+      if (canvas) {
+        pluginBuild.onLoad({ filter: CANVAS_LOCALE_JSON_PATH }, async (args) => {
+          const raw = JSON.parse(await readFile(args.path, "utf8"));
+          const pruned = pruneCanvasLocaleCatalogForChunk(raw, canvas.usedKeys, canvas.dynamicPrefixes);
+          return { contents: JSON.stringify(pruned), loader: "json" };
+        });
+      }
     },
   };
 }
@@ -233,7 +333,9 @@ export async function renderChunk(chunk, base = root) {
   let result = await build(buildOptions);
   const inputFiles = Object.keys(result.metafile.inputs);
   const localeInputs = inputFiles.filter((rel) => LOCALE_JSON_PATH.test(rel));
+  const canvasLocaleInputs = inputFiles.filter((rel) => CANVAS_LOCALE_JSON_PATH.test(rel));
 
+  let sharedLocaleUsage = null;
   if (localeInputs.length > 0) {
     const knownSections = new Set();
     for (const rel of localeInputs) {
@@ -242,26 +344,51 @@ export async function renderChunk(chunk, base = root) {
         if (section !== "$meta") knownSections.add(section);
       }
     }
-    const { usedIds, usedSections, dynamicSections } = await collectChunkLocaleUsage(base, inputFiles, knownSections);
+    sharedLocaleUsage = await collectChunkLocaleUsage(base, inputFiles, knownSections);
+  }
+
+  let canvasLocaleUsage = null;
+  if (canvasLocaleInputs.length > 0) {
+    const knownKeys = new Set();
+    for (const rel of canvasLocaleInputs) {
+      const parsed = JSON.parse(await readFile(resolve(base, rel), "utf8"));
+      for (const key of Object.keys(parsed)) knownKeys.add(key);
+    }
+    // The desktop chunk passes its canvas translator into the lazily fetched canvas chunk at runtime.
+    let canvasSourceInputs = inputFiles;
+    if (inputFiles.includes("client/canvas/load-canvas-chunk.ts") && existsSync(resolve(base, "canvas-chunk.client.tsx"))) {
+      const lazyCanvas = await build({ ...buildOptions, entryPoints: ["canvas-chunk.client.tsx"], metafile: true });
+      canvasSourceInputs = [...new Set([...inputFiles, ...Object.keys(lazyCanvas.metafile.inputs)])];
+    }
+    canvasLocaleUsage = await collectCanvasLocaleUsage(base, canvasSourceInputs, knownKeys);
+  }
+
+  if (sharedLocaleUsage || canvasLocaleUsage) {
     result = await build({
       ...buildOptions,
       metafile: false,
-      plugins: [createLocalePrunePlugin(usedIds, usedSections, dynamicSections)],
+      plugins: [createLocalePrunePlugin({ shared: sharedLocaleUsage, canvas: canvasLocaleUsage })],
     });
   }
 
+  // Rewrite __copyProps loop getters for Hermes first, then wrap in a function scope so esbuild can mangle
+  // top-level declarations while keeping `require` as a free variable (preserving `require("...")` literals).
   const hermesSafe = fixHermesInteropLoopBinding(result.outputFiles[0].text);
-  const minified = await transform(hermesSafe, {
+  const wrapped = `${FACTORY_SENTINEL} = function() {\nconst module = { exports: {} };\nconst exports = module.exports;\n${hermesSafe}\nreturn module.exports;\n};`;
+  const minified = await transform(wrapped, {
     minify: true,
     target: "es2020",
     supported: { "async-await": false },
     charset: "utf8",
   });
-  const bundled = minified.code.trimEnd();
-  if (MINIFIED_UNFIXED_COPY_PROPS_GETTER.test(bundled)) {
+  const minifiedText = minified.code.trimEnd();
+  if (!minifiedText.startsWith(WRAPPED_FACTORY_PREFIX)) {
+    throw new Error(`Unexpected minified factory wrapper in chunk "${chunk.name}"`);
+  }
+  const code = `(function(require){${minifiedText.slice(WRAPPED_FACTORY_PREFIX.length).replace(/;$/, "")})`;
+  if (MINIFIED_UNFIXED_COPY_PROPS_GETTER.test(code)) {
     throw new Error(`Minifier reintroduced Hermes-unsafe __copyProps loop getter in chunk "${chunk.name}"`);
   }
-  const code = `(function(require) {\nconst module = { exports: {} };\nconst exports = module.exports;\n${bundled}\n\nreturn module.exports;\n})`;
   const hash = createHash("sha256").update(code).digest("hex").slice(0, 16);
   const bytes = Buffer.byteLength(code);
   const manifest = { name: chunk.name, hash, api: chunk.api, bytes };

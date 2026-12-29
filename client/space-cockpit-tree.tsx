@@ -17,6 +17,7 @@ import { FilePreviewDialog } from "./files";
 import {
   Badge,
   Button,
+  IconButton,
   NO_WRAP_LABEL,
   Spacer,
   clampedPillLabel,
@@ -71,7 +72,7 @@ function inboxTaskToNoteItem(task: SpaceInboxTask): NoteItem {
 export interface SpaceDetailViewProps {
   theme: PluginTheme;
   compact: boolean;
-  hostId?: string;
+  hostId: string;
   workspaceId: string;
   entry: SpaceInboxEntry | null;
   pools: readonly Pool[];
@@ -100,7 +101,7 @@ export interface SpaceDetailViewProps {
  * Current Space body: project affiliation picker, linked designs section, and infinite-depth WorkNode task tree.
  */
 export function SpaceDetailView({
-  theme, compact, hostId = "default", workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
+  theme, compact, hostId, workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
   busyIds, poolBusy, undoneTasks, wsLayout, onSelectPool, onOrganize, onCreateTask, onAddSubtask, onSpinoffTask,
   onCycleTaskStatus, onReparentTask, onUndoTask, onOpenTaskDetail, onOpenDesign,
 }: SpaceDetailViewProps) {
@@ -448,7 +449,20 @@ export function SpaceDetailView({
 
                 return (
                   <View key={task.itemId} testID={`cockpit-task-node-${task.itemId}`} style={{ paddingLeft: indentPx, position: "relative", minWidth: 0 }}>
-                    {visualDepth > 0 ? <View style={{ position: "absolute", left: indentPx - (compact ? 5 : 7), top: 4, bottom: 4, width: 1, backgroundColor: colors.border }} /> : null}
+                    {visualDepth > 0 ? Array.from({ length: visualDepth }, (_, level) => (
+                      <View
+                        key={level}
+                        style={{
+                          position: "absolute",
+                          left: (level + 1) * (compact ? 10 : 14) - (compact ? 5 : 7),
+                          top: 4,
+                          bottom: 4,
+                          width: hairline,
+                          backgroundColor: colors.border,
+                          opacity: level === visualDepth - 1 ? 0.9 : 0.45,
+                        }}
+                      />
+                    )) : null}
                     <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: isHighlighted ? toneColor(theme, "accent", "line") : isExpanded ? colors.accent : colors.border, backgroundColor: isHighlighted ? toneColor(theme, "accent", "soft") : colors.surface1, overflow: "hidden", minWidth: 0 }}>
                       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: compact ? 4 : 6, paddingHorizontal: space.sm, paddingVertical: space.sm, minWidth: 0 }}>
                         {node.children.length > 0 ? (
@@ -493,11 +507,6 @@ export function SpaceDetailView({
                           >
                             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 5, rowGap: 4, width: "100%", minWidth: 0 }}>
                               <Badge theme={theme} label={WORK_TYPE_LABELS[task.workType ?? "requirement"]} tone={WORK_TYPE_TONES[task.workType ?? "requirement"]} />
-                              {node.depth >= 3 ? (
-                                <View style={{ flexShrink: 0, paddingHorizontal: 5, paddingVertical: 1, borderRadius: radius.sm, backgroundColor: colors.surface2 }}>
-                                  <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{t("cockpit.depthBadge", { depth: node.depth + 1 })}</Text>
-                                </View>
-                              ) : null}
                               <Text numberOfLines={isExpanded ? 6 : 2} style={{ flexGrow: 1, flexShrink: 1, minWidth: 100, color: task.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "600", lineHeight: 19, textAlign: "left" }}>
                                 {task.title}
                               </Text>
@@ -612,14 +621,18 @@ export function SpaceDetailView({
                               )}
                             </View>
                           ) : null}
-                          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingTop: 2 }}>
-                            <Button theme={theme} size="sm" compact={compact} icon="Plus" label={t("cockpit.addSubtask")} variant="secondary" disabled={taskBusy} onPress={() => onAddSubtask(workspaceId, task, effectivePoolId)} />
-                            {canPromote ? <Button theme={theme} size="sm" compact={compact} icon="ArrowLeftToLine" label={t("cockpit.promoteLevel")} variant="ghost" disabled={taskBusy} onPress={() => { void onReparentTask(task, promoteParentById.get(task.itemId) ?? null); }} /> : null}
-                            {demoteTarget ? <Button theme={theme} size="sm" compact={compact} icon="ArrowRightToLine" label={t("cockpit.demoteLevel")} variant="ghost" disabled={taskBusy} onPress={() => { void onReparentTask(task, demoteTarget); }} /> : null}
-                            <Button theme={theme} size="sm" compact={compact} icon="GitBranch" label={translateKey("reparent.action")} variant="ghost" disabled={taskBusy} onPress={() => setReparentTask(task)} />
-                            <Button theme={theme} size="sm" compact={compact} icon="ArrowUpRight" label={t("cockpit.spinoffToSpace")} variant="secondary" tone="info" disabled={taskBusy} onPress={() => onSpinoffTask(task, effectivePoolId)} />
-                            <Button testID={`cockpit-open-task-${task.itemId}`} theme={theme} size="sm" compact={compact} icon="Maximize2" label={t("library.openTask")} variant="ghost" onPress={() => onOpenTaskDetail(task)} />
-                            {canUndo ? <Button theme={theme} size="sm" compact={compact} icon="RotateCcw" label={t("cockpit.undoTransition")} variant="secondary" tone="warning" disabled={taskBusy} onPress={() => onUndoTask(task)} /> : null}
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6, paddingTop: 2 }}>
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                              <Button theme={theme} size="sm" compact={compact} icon="Plus" label={t("cockpit.addSubtask")} variant="secondary" disabled={taskBusy} onPress={() => onAddSubtask(workspaceId, task, effectivePoolId)} />
+                              <Button theme={theme} size="sm" compact={compact} icon="ArrowUpRight" label={t("cockpit.spinoffToSpace")} variant="secondary" tone="info" disabled={taskBusy} onPress={() => onSpinoffTask(task, effectivePoolId)} />
+                              <Button testID={`cockpit-open-task-${task.itemId}`} theme={theme} size="sm" compact={compact} icon="Maximize2" label={t("library.openTask")} variant="ghost" onPress={() => onOpenTaskDetail(task)} />
+                              {canUndo ? <Button theme={theme} size="sm" compact={compact} icon="RotateCcw" label={t("cockpit.undoTransition")} variant="secondary" tone="warning" disabled={taskBusy} onPress={() => onUndoTask(task)} /> : null}
+                            </View>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                              {canPromote ? <IconButton theme={theme} size="sm" compact={compact} icon="ArrowLeftToLine" label={t("cockpit.promoteLevel")} disabled={taskBusy} onPress={() => { void onReparentTask(task, promoteParentById.get(task.itemId) ?? null); }} /> : null}
+                              {demoteTarget ? <IconButton theme={theme} size="sm" compact={compact} icon="ArrowRightToLine" label={t("cockpit.demoteLevel")} disabled={taskBusy} onPress={() => { void onReparentTask(task, demoteTarget); }} /> : null}
+                              <IconButton theme={theme} size="sm" compact={compact} icon="GitBranch" label={translateKey("reparent.action")} disabled={taskBusy} onPress={() => setReparentTask(task)} />
+                            </View>
                           </View>
                         </View>
                       ) : null}

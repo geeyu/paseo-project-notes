@@ -14,6 +14,15 @@ const MOBILE_RADIUS = { sm: 6, md: 8, lg: 12, full: 999 } as const;
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
+function formatReadableAnchor(anchor: Anchor, t: Translate): string {
+  const flat = anchor.text.replace(/\s+/g, " ").trim();
+  const clipped = flat.length > 28 ? `${flat.slice(0, 27)}…` : flat;
+  if (anchor.tag === "region") {
+    return clipped ? `${t("commentRegion")} · ${clipped}` : t("commentRegion");
+  }
+  return clipped || t("selectedArea");
+}
+
 export interface MobileCommentDraftOverlayProps {
   theme: PluginTheme;
   t: Translate;
@@ -491,7 +500,7 @@ export function MobilePendingCommentsSheet({
           <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 8 }}>
             {visibleComments.map((comment) => {
               const board = artboards.find((candidate) => candidate.id === comment.anchor.artboardId) ?? null;
-              const element = comment.anchor.dcId || comment.anchor.text || comment.anchor.path;
+              const element = formatReadableAnchor(comment.anchor, t);
               return (
                 <Pressable
                   key={comment.id}

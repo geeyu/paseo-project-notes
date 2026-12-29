@@ -242,7 +242,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
       { key: created.key, slug: created.slug, version: "v1.0", targetDir: dir },
       { root: path.join(home, "plugin-data", "paseo-project-notes", "designs") },
     ).catch((e: Error) => e.message);
-    expect(missingBaselineErr).toMatch(/Baseline v1\.0/i);
+    expect(missingBaselineErr).toMatch(/Official version v1\.0/i);
     expect(missingBaselineErr).not.toMatch(CJK);
   });
 
@@ -290,7 +290,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
 
       const workspaceId = `pn:key:${key}`;
       const missingBaselineErr = await call(getDesign, { workspaceId, slug, baselineVersion: "v9.9" }).catch((e: Error) => e.message);
-      expect(missingBaselineErr).toMatch(/Baseline v9\.9 not found/i);
+      expect(missingBaselineErr).toMatch(/Official version v9\.9 not found/i);
       expect(missingBaselineErr).not.toMatch(CJK);
 
       await call(submitReview, { workspaceId, slug });
@@ -1006,26 +1006,26 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
 
     const en = await runGateSuite("en");
     expect(en.cleanWithExternal.passed).toBe(true);
-    expect(en.cleanWithExternal.summary).toBe("Quality gate passed: 1 artboard, 0 errors, 0 warnings");
+    expect(en.cleanWithExternal.summary).toBe("Design check passed: 1 artboard, 0 errors, 0 notices");
     expect(en.cleanWithExternal.externalUiGate.status).toBe("skipped");
-    expect(en.cleanWithExternal.externalUiGate.message).toBe("Using built-in canvas AST / APCA / WCAG / OKLCH quality gate");
-    expect(en.cleanBuiltinOnly.externalUiGate.message).toBe("Ran built-in canvas AST / APCA / OKLCH / SVG gate only");
-    expect(en.cleanReport.meta.title).toBe("Quality Gate Report (Passed)");
+    expect(en.cleanWithExternal.externalUiGate.message).toBe("Using built-in design check (AST / APCA / WCAG / OKLCH)");
+    expect(en.cleanBuiltinOnly.externalUiGate.message).toBe("Ran built-in design check only (AST / APCA / OKLCH / SVG)");
+    expect(en.cleanReport.meta.title).toBe("Design Check Report (Passed)");
     expect(en.cleanReport.html).toContain('<html lang="en">');
-    expect(en.cleanReport.html).toContain("Checkout Flow · Quality Gate Report");
-    expect(en.cleanReport.html).toContain("All quality gate checks passed with 0 errors and 0 warnings.");
+    expect(en.cleanReport.html).toContain("Checkout Flow · Design Check Report");
+    expect(en.cleanReport.html).toContain("All design check items passed with 0 errors and 0 notices.");
     expect(en.cleanReport.html).toContain("Built-in");
     expect(en.cleanReport.html).not.toMatch(CJK);
 
     expect(en.failedGate.passed).toBe(false);
-    expect(en.failedGate.summary).toMatch(/^Quality gate failed: \d+ blocking error/);
+    expect(en.failedGate.summary).toMatch(/^Design check failed: \d+ error/);
     const enMissingIssue = en.failedGate.issues.find((i) => i.code === "missing-file");
     const enCssEscapeIssue = en.failedGate.issues.find((i) => i.code === "path-outside-design" && i.category === "css");
     const enHtmlEscapeIssue = en.failedGate.issues.find((i) => i.code === "path-outside-design" && i.category === "html");
     expect(enMissingIssue?.message).toBe("Artboard file not found: missing.html");
     expect(enCssEscapeIssue?.message).toContain("Path escapes design directory");
     expect(enHtmlEscapeIssue?.message).toBe("Path escapes design directory (symlinks and parent traversal are forbidden): escaped.html");
-    expect(en.failedReport.meta.title).toMatch(/^Quality Gate Report \(\d+ blocking error/);
+    expect(en.failedReport.meta.title).toMatch(/^Design Check Report \(\d+ error/);
     expect(en.failedReport.html).toContain('<html lang="en">');
     expect(en.failedReport.html).toContain(">Failed<");
     expect(en.failedReport.html).not.toMatch(CJK);
@@ -1043,19 +1043,19 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
 
     const zh = await runGateSuite("zh-CN");
     expect(zh.cleanWithExternal.passed).toBe(true);
-    expect(zh.cleanWithExternal.summary).toBe("质检通过：1 张画板 0 错 0 告警");
-    expect(zh.cleanWithExternal.externalUiGate.message).toBe("已使用画布内置 AST / APCA / WCAG / OKLCH 质量门禁");
-    expect(zh.cleanBuiltinOnly.externalUiGate.message).toBe("仅运行画布内置 AST / APCA / OKLCH / SVG 门禁");
-    expect(zh.cleanReport.meta.title).toBe("质量门禁报告（通过）");
+    expect(zh.cleanWithExternal.summary).toBe("设计体检通过：1 张画板 0 错误 0 提醒");
+    expect(zh.cleanWithExternal.externalUiGate.message).toBe("已使用画布内置设计体检（AST / APCA / WCAG / OKLCH）");
+    expect(zh.cleanBuiltinOnly.externalUiGate.message).toBe("仅运行画布内置设计体检（AST / APCA / OKLCH / SVG）");
+    expect(zh.cleanReport.meta.title).toBe("设计体检报告（通过）");
     expect(zh.cleanReport.html).toContain('<html lang="zh-CN">');
-    expect(zh.cleanReport.html).toContain("质量门禁报告");
+    expect(zh.cleanReport.html).toContain("设计体检报告");
     expect(zh.cleanReport.html).toContain("内置模式");
-    expect(zh.failedGate.summary).toMatch(/^质检未通过：\d+ 个阻断错误，\d+ 条告警$/);
+    expect(zh.failedGate.summary).toMatch(/^设计体检未通过：\d+ 个错误，\d+ 条提醒$/);
     expect(zh.failedGate.issues.find((i) => i.code === "missing-file")?.message).toBe("找不到画板文件：missing.html");
     expect(zh.failedGate.issues.find((i) => i.code === "path-outside-design" && i.category === "html")?.message).toBe(
       "文件越界（禁止符号链接或目录穿越）：escaped.html",
     );
-    expect(zh.failedReport.meta.title).toMatch(/^质量门禁报告（\d+ 阻断）$/);
+    expect(zh.failedReport.meta.title).toMatch(/^设计体检报告（\d+ 错误）$/);
   });
 
   it("outputs bilingual English (zero CJK) and Chinese errors and audit reasons in server/canvas/workflow-store.ts", async () => {
@@ -1252,7 +1252,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     const en = await runWorkflowSuite("en");
     expect(en.noArtboardsSubmit).toBe("NO_ARTBOARDS: A design needs at least one artboard before submitting for review");
     expect(en.noArtboardsApprove).toBe("NO_ARTBOARDS: A design needs at least one artboard before approval");
-    expect(en.noBaselineStart).toBe("NO_BASELINE: Cannot start a revision before a baseline has been approved");
+    expect(en.noBaselineStart).toBe("NO_BASELINE: Cannot start a revision before an official version is locked");
     expect(en.discardInvalid).toBe("INVALID_STATE: No active revision to discard in state drafting");
     expect(en.decisionNotFound).toBe("DECISION_NOT_FOUND: Decision d-missing not found");
     expect(en.undoNone).toBe("INVALID_STATE: No automatic state transition to undo");
@@ -1260,9 +1260,9 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(en.nonOpenDecision).toBe("INVALID_DECISION_STATE: Agents can only register open decisions");
     expect(en.blockingErr).toBe("BLOCKING_DECISIONS_OPEN: Open blocking decisions must be resolved first: d-blk01 (Primary color), d-blk02 (Density)");
     expect(en.adoptedNote).toBe("Adopted recommended option");
-    expect(en.approveReason).toBe("Approved baseline v1.0");
+    expect(en.approveReason).toBe("Locked official version v1.0");
     expect(en.alreadyApprovedErr).toBe("INVALID_STATE: Design is already approved and cannot be approved again");
-    expect(en.baselineMissingErr).toBe("BASELINE_NOT_FOUND: Baseline v9.9 not found");
+    expect(en.baselineMissingErr).toBe("BASELINE_NOT_FOUND: Official version v9.9 not found");
     expect(en.overwriteResolvedErr).toBe("DECISION_RESOLVED: Decision d-user was already resolved by the user and cannot be overwritten");
     expect(en.undoReason).toBe("Undid automatic transition (approved → delivered)");
     expect(en.revReason).toBe("Started new revision");
@@ -1277,7 +1277,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(zh.decisionNotFound).toBe("DECISION_NOT_FOUND: 没有决策 d-missing");
     expect(zh.undoNone).toBe("INVALID_STATE: 没有可撤回的自动状态推进记录");
     expect(zh.undoReason).toBe("撤回自动推进（approved → delivered）");
-    expect(zh.approveReason).toBe("确认定稿 v1.0");
+    expect(zh.approveReason).toBe("锁定正式版 v1.0");
     expect(zh.revReason).toBe("发起新修订");
   });
 

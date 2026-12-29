@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { PluginClientContext, PluginI18n, PluginTranslations } from "@getpaseo/plugin/client";
-import { bootTranslations, BOOT_RESOURCES, sdkExport } from "./boot-translations";
+import { bootTranslations, BOOT_RESOURCES } from "./boot-translations";
 import {
   bindTranslator,
   clearTextSource,
@@ -128,6 +128,18 @@ export function createClientI18n(
   };
   activeLocaleSync = syncLocale;
 
+  let stopSdkLocale: (() => void) | null = null;
+  const runtimeI18n = paseoI18n as (PluginI18n & { subscribe?: (listener: () => void) => () => void }) | undefined;
+  if (typeof runtimeI18n?.subscribe === "function") {
+    try {
+      stopSdkLocale = runtimeI18n.subscribe(() => {
+        if (runtimeI18n.locale) syncLocale(runtimeI18n.locale);
+      });
+    } catch {
+      stopSdkLocale = null;
+    }
+  }
+
   const store: ClientI18n = {
     ready: () => Promise.resolve(),
     isReady: () => true,
@@ -158,6 +170,8 @@ export function createClientI18n(
     },
     dispose() {
       disposed = true;
+      stopSdkLocale?.();
+      stopSdkLocale = null;
       if (activeLocaleSync === syncLocale) activeLocaleSync = null;
       if (activeClientTextSource === store) activeClientTextSource = null;
       listeners.clear();
@@ -169,36 +183,21 @@ export function createClientI18n(
   return store;
 }
 
-const rawUseTranslation = sdkExport("useTranslation");
-const useSdkTranslation =
-  typeof rawUseTranslation === "function" && bootTranslations ? rawUseTranslation : null;
-
-function useI18nNative(options?: { full?: boolean }): { t: typeof t; language: string } {
-  let sdkLocale: string | undefined;
-  try {
-    sdkLocale = useSdkTranslation!(bootTranslations!).locale;
-  } catch {
-    // Component mounted directly in a unit test outside Paseo's PluginTranslationProvider.
-  }
-  const [, bump] = useState(0);
-  const full = options?.full === true;
-  useEffect(() => onTextChange(() => bump((value) => value + 1)), []);
-  useEffect(() => { if (full) void readyText(); }, [full]);
-  useEffect(() => {
-    if (sdkLocale) activeLocaleSync?.(sdkLocale);
-  }, [sdkLocale]);
-  return { t, language: normalizeLanguage(sdkLocale) || translator().language };
+function getTranslatorSnapshot(): string {
+  const current = translator();
+  return `${current.language}:${current.hash}`;
 }
 
-function useI18nFallback(options?: { full?: boolean }): { t: typeof t; language: string } {
-  const [, bump] = useState(0);
+/** Subscribes to live translator / host locale updates without calling React hooks inside `try/catch`. */
+export function useI18n(options?: { full?: boolean }): { t: typeof t; language: string } {
+  useSyncExternalStore(onTextChange, getTranslatorSnapshot, getTranslatorSnapshot);
   const full = options?.full === true;
-  useEffect(() => onTextChange(() => bump((value) => value + 1)), []);
-  useEffect(() => { if (full) void readyText(); }, [full]);
+  useEffect(() => {
+    if (full) void readyText();
+  }, [full]);
+  useEffect(() => {
+    const liveLocale = activeClientTextSource?.locale?.();
+    if (liveLocale) activeLocaleSync?.(liveLocale);
+  }, []);
   return { t, language: translator().language };
 }
-
-/** Subscribes to Paseo's live app language (via `useTranslation`) and local translator updates. */
-export const useI18n: (options?: { full?: boolean }) => { t: typeof t; language: string } = useSdkTranslation
-  ? useI18nNative
-  : useI18nFallback;

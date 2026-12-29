@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileLinkMarkdown, filePathFromLink, fileReferences } from "../shared/files";
-import { readFilePreview } from "../server/files";
+import { isSensitivePath, readFilePreview } from "../server/files";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -102,5 +102,49 @@ describe("file references", () => {
     ).rejects.toThrow(/允许范围/);
     // Sensitive file inside baseDir MUST still be rejected!
     await expect(readFilePreview(".env", { baseDir: projectRoot })).rejects.toThrow(/敏感/);
+  });
+
+  it("blocks expanded credential paths and sensitive key/vault suffixes (including via symlinks)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "project-notes-files-creds-"));
+    roots.push(root);
+
+    const sensitiveCases = [
+      join(root, ".npmrc"),
+      join(root, ".git-credentials"),
+      join(root, ".docker", "config.json"),
+      join(root, ".config", "gh", "hosts.yml"),
+      join(root, ".config", "gcloud", "application_default_credentials.json"),
+      join(root, ".pypirc"),
+      join(root, ".pgpass"),
+      join(root, ".bash_history"),
+      join(root, ".zsh_history"),
+      join(root, "AuthKey_1234.p8"),
+      join(root, "keystore.jks"),
+      join(root, "passwords.kdbx"),
+    ];
+
+    for (const candidate of sensitiveCases) {
+      expect(isSensitivePath(candidate), candidate).toBe(true);
+      await expect(
+        readFilePreview(candidate, { allowedRoots: [root], explicitPaths: [candidate] }),
+        candidate,
+      ).rejects.toThrow(/敏感/);
+    }
+
+    // Symlink to a newly blacklisted credential path is also rejected after realpath resolution
+    await mkdir(join(root, ".config", "gh"), { recursive: true });
+    await writeFile(join(root, ".config", "gh", "hosts.yml"), "github.com:\n  oauth_token: secret\n");
+    await symlink(join(root, ".config", "gh", "hosts.yml"), join(root, "harmless.md"));
+    await expect(
+      readFilePreview(join(root, "harmless.md"), { allowedRoots: [root], explicitPaths: [join(root, "harmless.md")] }),
+    ).rejects.toThrow(/敏感/);
+
+    // Benign config.json outside .docker/.paseo remains readable
+    await mkdir(join(root, "app"), { recursive: true });
+    const benign = join(root, "app", "config.json");
+    await writeFile(benign, '{"ok":true}');
+    expect(isSensitivePath(benign)).toBe(false);
+    const preview = await readFilePreview(benign, { allowedRoots: [root] });
+    expect(preview.kind).toBe("text");
   });
 });

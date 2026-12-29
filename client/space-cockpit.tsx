@@ -19,7 +19,7 @@ import type { CallRpc } from "./canvas/types";
 import { TaskDialog } from "./design-popover";
 import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, errorMessage, fontSize, hairline, iconSize, space } from "./kit";
-import { openDesignCanvas, resolveHostId } from "./primitives/host-bridge";
+import { createRpcDispatcher, openDesignCanvas, resolveHostId } from "./primitives/host-bridge";
 import { nextTaskStatus } from "./primitives/task-status";
 import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation } from "./queries/keys";
 import { useTaskMutations } from "./queries/use-task-mutations";
@@ -85,7 +85,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     setLocalTaskDialogId(null);
   }, [workspaceId]);
 
-  const projectsKey = useMemo(() => ["project-notes", "projects", hostId] as const, [hostId]);
+  const projectsKey = useMemo(() => queryKeys.projects(hostId), [hostId]);
   const inboxQuery = useQuery({ queryKey: queryKeys.spaceInbox(hostId), queryFn: () => readInbox({}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
   const taxonomyQuery = useQuery({ queryKey: queryKeys.taxonomy(hostId), queryFn: () => readTaxonomy({}).catch(() => ({ revision: 0, pools: [] as Pool[], filters: [] })), staleTime: 30_000, refetchOnWindowFocus: false, retry: false });
   const projectsQuery = useQuery({ queryKey: projectsKey, queryFn: () => readProjects({}).catch(() => ({ projects: [] as BoardProject[] })), staleTime: 30_000, refetchOnWindowFocus: false, retry: false });
@@ -93,11 +93,13 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
 
   useHostWorkspaceStateInvalidation({ queryClient, hostId, workspaceId: "*", debounceMs: 250 });
 
-  const callMutationRpc = useMemo<CallRpc>(() => ((contract, input) => {
-    if (contract.name === writeBoardRpc.name) return writeBoard(input as never) as Promise<never>;
-    if (contract.name === undoTaskTransitionRpc.name) return undoTaskTransition(input as never) as Promise<never>;
-    return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-  }) as CallRpc, [writeBoard, undoTaskTransition]);
+  const callMutationRpc = useMemo<CallRpc>(
+    () => createRpcDispatcher<CallRpc>([
+      [writeBoardRpc, writeBoard],
+      [undoTaskTransitionRpc, undoTaskTransition],
+    ]),
+    [writeBoard, undoTaskTransition],
+  );
 
   const mutations = useTaskMutations({ callRpc: callMutationRpc, queryClient, hostId, onMutated: () => setError(null), onError: setError });
 
@@ -130,7 +132,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
       if (!mountedRef.current) return;
       toast.show(t("cockpit.projectSwitched"), { variant: "success" });
       await invalidateProjectNotesQueries(queryClient, hostId);
-      await inboxQuery.refetch();
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err, t("board.operationFailed")));
     } finally {
@@ -139,7 +140,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
         setPoolBusy(false);
       }
     }
-  }, [setSpaceProject, toast, queryClient, hostId, inboxQuery]);
+  }, [setSpaceProject, toast, queryClient, hostId]);
 
   const handleOrganize = useCallback(async (targetWsId: string, targetAgentId?: string | null) => {
     if (organizing) return;
@@ -279,6 +280,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
       <SpaceDetailView
         theme={theme}
         compact={layout.compact}
+        hostId={hostId}
         workspaceId={workspaceId}
         entry={currentSpaceEntry}
         pools={pools}
