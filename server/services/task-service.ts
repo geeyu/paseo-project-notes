@@ -756,13 +756,17 @@ export class TaskService {
         if (input[field] !== undefined) { checkLock(field, input[field] !== existing[field]); patch[field] = input[field]; }
       }
       if (input.body !== undefined) {
+        const bodyLockedByUser =
+          (existing.lockedFields ?? []).includes("body")
+          || (existing.body.trim().length > 0 && (
+            existing.origin === "user"
+            || (existing.lastActor !== "agent" && existing.origin !== "auto")
+          ));
         if (
           actor === "agent"
           && !input.force
           && input.body !== existing.body
-          && existing.body.trim().length > 0
-          && existing.lastActor !== "agent"
-          && existing.origin !== "auto"
+          && bodyLockedByUser
         ) {
           throw new AdminError(
             "FORBIDDEN_AGENT_ACTION",

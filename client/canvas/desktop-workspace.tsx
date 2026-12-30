@@ -775,7 +775,7 @@ export function DesktopWorkspace({
       mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
       ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
       ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
-      ...(onRenameDesign ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
+      ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
       mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks),
       mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction()),
       ...(workflowMenuFlags.showStartRevision ? [mi("start-revision", t("desktopStartRevision"), "GitBranch", () => void controller.startRevision())] : []),

@@ -63,13 +63,13 @@ export async function publishToHub(
 ): Promise<PublishedReport> {
   const readConfig = typeof readConfigOrOptions === "function" ? readConfigOrOptions : undefined;
   const options = typeof readConfigOrOptions === "function" ? extraOptions : (readConfigOrOptions ?? extraOptions);
-  const directory = designDir(root, slug);
+  const env = options.env ?? process.env;
+  const directory = designDir(root, slug, undefined, env);
   try {
     await stat(directory);
   } catch {
     throw new Error(`There is no design "${slug}" in this workspace`);
   }
-  const env = options.env ?? process.env;
   const cliPath = await resolveCliPath(readConfig, options);
   const key = options.key ?? designKeyFor(root) ?? undefined;
   const published = await (options.publish ?? publishReport)({

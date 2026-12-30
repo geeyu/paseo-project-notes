@@ -209,8 +209,11 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
     if (countRow.cnt >= 4000) throw new Error(t("serverStore.noteLimit"));
     const rawParentId = op.fields.parentId ?? null;
     const normalized = normalizeFields({ ...op.fields });
-    if (options?.deriveUserLocks && normalized.lastActor === undefined) {
-      normalized.lastActor = "user";
+    if (options?.deriveUserLocks) {
+      if (normalized.lastActor === undefined) normalized.lastActor = "user";
+      if (normalized.body.trim().length > 0) {
+        normalized.lockedFields = [...new Set<LockableTaskField>([...(normalized.lockedFields ?? []), "body"])];
+      }
     }
     if (rawParentId !== null) {
       validateParent(db, input.projectId, null, null, rawParentId, "task");
@@ -432,6 +435,7 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
           if (existing.lockedFields && existing.lockedFields.length > 0) {
             const lockedSet = new Set<LockableTaskField>(existing.lockedFields);
             if (lockedSet.has("title")) delete patch.title;
+            if (lockedSet.has("body")) delete patch.body;
             if (lockedSet.has("poolId")) delete patch.poolId;
             if (lockedSet.has("repoId")) delete patch.repoId;
             if (lockedSet.has("workType")) delete patch.workType;
@@ -459,6 +463,7 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
         if (options?.deriveUserLocks && !isNonUserActor) {
           const nextLocked = new Set<LockableTaskField>(existing.lockedFields ?? []);
           if (patch.title !== undefined && patch.title !== existing.title) nextLocked.add("title");
+          if (patch.body !== undefined && patch.body !== existing.body && patch.body.trim().length > 0) nextLocked.add("body");
           if (patch.poolId !== undefined && patch.poolId !== (existing.poolId ?? null)) nextLocked.add("poolId");
           if (patch.repoId !== undefined && patch.repoId !== (existing.repoId ?? null)) nextLocked.add("repoId");
           if (patch.workType !== undefined && patch.workType !== existing.workType) nextLocked.add("workType");

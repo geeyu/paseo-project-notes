@@ -41,7 +41,7 @@ export const statusSchema = z.enum(["inbox", "todo", "doing", "done"]);
 /** What kind of work a task is: the axis people sort by inside a pool. */
 export const workTypeSchema = z.enum(["requirement", "bug", "chore"]);
 /** Task metadata fields a user can explicitly lock by editing in the UI, preventing background reconciler overrides. */
-export const lockableTaskFieldSchema = z.enum(["title", "poolId", "repoId", "workType", "priority", "status"]);
+export const lockableTaskFieldSchema = z.enum(["title", "body", "poolId", "repoId", "workType", "priority", "status"]);
 export type LockableTaskField = z.infer<typeof lockableTaskFieldSchema>;
 /** Distinguishes cards created by the human vs automatically registered by the background state reconciler. */
 export const taskOriginSchema = z.enum(["user", "auto"]);

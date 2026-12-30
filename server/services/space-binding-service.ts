@@ -453,6 +453,30 @@ export class SpaceBindingService {
         input.relation === "design_project"
           ? (toId.trim() && toId.trim() !== INBOX_PROJECT_ID ? toId.trim() : null)
           : undefined;
+      if (input.relation === "design_project" && normalizedDesignPoolId === null) {
+        const parsed = parseDesignRef(fromId);
+        const existingProjectLinks = await runtime.links.list({
+          relation: "design_project",
+          fromType: "design",
+          fromId,
+        });
+        for (const oldLink of existingProjectLinks) {
+          await runtime.links.unlink({
+            relation: "design_project",
+            fromType: "design",
+            fromId,
+            toType: "project",
+            toId: oldLink.toId,
+          });
+        }
+        if (parsed) {
+          await updateDesignMeta(parsed.key, parsed.slug, { poolId: null }, runtime.env).catch(() => undefined);
+        }
+        if (cleanSpaces.length) adminStateBus?.emit([...cleanSpaces, "*"], "link");
+        else adminStateBus?.emitAll("link");
+        triggerTaskStatsSync(runtime, ctx, cleanSpaces);
+        return { link: null, created: false };
+      }
       const result = await runtime.links.link(
         {
           relation: input.relation,

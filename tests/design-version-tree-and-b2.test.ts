@@ -15,10 +15,12 @@ import {
   importDesign,
   moveArtboard,
   moveElement,
+  runDesignGate,
   saveDesignVersion,
   saveTweaks,
   setPrimaryDesignVersion,
   switchDesignVersion,
+  syncRevisionToDev,
   updateComment,
 } from "../shared/canvas/rpc";
 import { INBOX_PROJECT_ID } from "../shared/schema";
@@ -1126,6 +1128,208 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       });
       expect(verdict.allowed).toBe(false);
       expect(verdict.warnings.some(w => w.code === "active_agent_probe_failed")).toBe(true);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Round-2 P1-1: human task body stays protected even after intermediate agent transition overwrites lastActor", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-r2-p1-1-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const boards = new BoardStore(path.join(dataRoot, "boards"));
+      const taxonomy = new TaxonomyStore(dataRoot);
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const admin = new AdminService({ env, boards, taxonomy, links });
+
+      const created = await boards.write(
+        {
+          projectId: INBOX_PROJECT_ID,
+          requestId: "r2-p1-1-create",
+          operation: {
+            type: "create",
+            fields: { kind: "task", title: "Human authored task", body: "Important human spec", status: "todo", priority: "normal", pinned: false },
+          },
+        },
+        { deriveUserLocks: true },
+      );
+      const taskId = created.itemId;
+      expect(created.item?.lockedFields).toContain("body");
+
+      // Step 1: Agent performs a normal transition (which updates lastActor -> "agent").
+      await admin.mutateTask(
+        { action: "transition", id: taskId, status: "doing", autoSummary: "Started work" },
+        { agentId: "agt_r2_worker" },
+      );
+      // Step 2: Agent attempts silent body overwrite without force=true -> MUST fail.
+      await expect(
+        admin.mutateTask({ action: "update", id: taskId, body: "Agent wiped body" }, { agentId: "agt_r2_worker" }),
+      ).rejects.toThrow(/FORBIDDEN_AGENT_ACTION|user-authored/i);
+
+      const after = (await boards.getItem(taskId))!.item;
+      expect(after.body).toBe("Important human spec");
+      expect(after.status).toBe("doing");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Round-2 P1-2: blocks agent fork_version and switch_version on implementing and delivered designs", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-r2-p1-2-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const created = await createBlankDesignInLibrary(
+        { title: "Locked Delivery", archetype: "ui" },
+        { env, links },
+      );
+      const v1 = await saveVersionNode(created.directory, {
+        label: "v1",
+        createdBy: "user",
+        env,
+        designKey: created.key,
+        slug: created.slug,
+        upsertDbState: true,
+      });
+      await saveVersionNode(created.directory, {
+        label: "v2",
+        approved: true,
+        createdBy: "user",
+        env,
+        designKey: created.key,
+        slug: created.slug,
+        upsertDbState: true,
+      });
+
+      for (const lockedState of ["implementing", "delivered"] as const) {
+        const wfPath = path.join(created.directory, "workflow.json");
+        const wf = JSON.parse(await readFile(wfPath, "utf8"));
+        wf.state = lockedState;
+        wf.userLockedState = false;
+        await writeFile(wfPath, JSON.stringify(wf, null, 2));
+
+        await expect(
+          forkVersionNode(created.directory, { branch: "alt-hijack", createdBy: "agent", env }),
+        ).rejects.toThrow(/FORBIDDEN_AGENT_ACTION/);
+        await expect(
+          switchVersionNode(created.directory, v1.versionNode.id, { createdBy: "agent", env }),
+        ).rejects.toThrow(/FORBIDDEN_AGENT_ACTION/);
+      }
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Round-2 P1-3: ActiveAgentsGuard catches running candidate agents even when workspaceId is empty or mismatched", async () => {
+    const { env } = await makeIsolatedEnv("pn-r2-p1-3-");
+    const guard = new ActiveAgentsGuard();
+    const verdict = await guard.evaluate({
+      workspaceId: "",
+      bound: false,
+      paseo: {
+        agents: {
+          list: async () => ({
+            entries: [{ agent: { id: "ag-live", workspaceId: "ws-other", status: "running", archivedAt: null, title: "Busy" } }],
+          }),
+          ref: () => null,
+        },
+      },
+      candidateAgentIds: ["ag-live"],
+      checkActiveTurns: true,
+      checkGit: async cwd => ({
+        isGitRepo: false, isLinkedWorktree: false, clean: true, cwd,
+        branch: null, dirtyFiles: [], untrackedFiles: [], unpushedCommits: [],
+        compareRef: null, stashCount: 0, stashes: [], reasons: [],
+      }),
+      config: createRuntimeConfig(env),
+      blockOnPendingReviewDesigns: false,
+      cwd: null,
+      resolvedCwd: null,
+      git: null,
+      activeTurnAgents: [],
+    });
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.warnings.some(w => w.code === "active_agents")).toBe(true);
+  });
+
+  it("Round-2 P1-4 + P1-5 + P2-1: archived blocks admin mutateDesign, runDesignGate(attachReport), syncRevisionToDev; env isolated; pm_link(__inbox__) cleans pool link", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-r2-p1-4-");
+    const prevHome = process.env.PASEO_HOME;
+    // Deliberately point process.env.PASEO_HOME somewhere else to verify options.env isolation!
+    process.env.PASEO_HOME = path.join(home, "wrong-host-home");
+    try {
+      const boards = new BoardStore(path.join(dataRoot, "boards"));
+      const taxonomy = new TaxonomyStore(dataRoot);
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const admin = new AdminService({ env, boards, taxonomy, links });
+      const workflowSvc = new DesignWorkflowService({ links, env, rootDir: dataRoot });
+
+      const created = await createBlankDesignInLibrary(
+        { title: "Archived Guard", archetype: "ui" },
+        { env, links },
+      );
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, archived: true });
+
+      // Admin mutateDesign blocked when archived
+      await expect(
+        admin.mutateDesign({ op: "rename", designId: `${created.key}/${created.slug}`, title: "Hacked" }, { agentId: "agt_r2_worker" }),
+      ).rejects.toThrow(/DESIGN_ARCHIVED|FORBIDDEN_AGENT_ACTION/);
+
+      // Canvas RPCs runDesignGate(attachReport=true) & syncRevisionToDev blocked when archived, and isolated env respected
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        {
+          handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => {
+            handlers.set(contract.name, fn);
+          },
+        } as never,
+        () => Date.now(),
+        { env },
+      );
+      const fakeCtx = { paseo: { workspaces: { ref: () => ({ directory: created.directory }) }, config: { get: async () => ({}) } } };
+      const wsId = `pn:key:${created.key}`;
+
+      // Read-only runDesignGate (attachReport=false) works strictly with isolated options.env even when process.env.PASEO_HOME is wrong!
+      const gateReadOnly = await handlers.get(runDesignGate.name)!(
+        { workspaceId: wsId, slug: created.slug, includeExternalUiGate: false, attachReport: false },
+        fakeCtx,
+      ) as { artboardCount: number };
+      expect(gateReadOnly.artboardCount).toBe(1);
+
+      await expect(
+        handlers.get(runDesignGate.name)!(
+          { workspaceId: wsId, slug: created.slug, includeExternalUiGate: false, attachReport: true },
+          fakeCtx,
+        ),
+      ).rejects.toThrow(/DESIGN_ARCHIVED/);
+
+      await expect(
+        handlers.get(syncRevisionToDev.name)!(
+          { workspaceId: wsId, slug: created.slug, baselineVersion: "v1.0", requestId: "req-sync-1" },
+          fakeCtx,
+        ),
+      ).rejects.toThrow(/DESIGN_ARCHIVED/);
+
+      // P2-1: pm_link(design_project -> __inbox__) never writes bogus "__inbox__" into entity_links
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, archived: false });
+      await admin.mutateLink(
+        {
+          action: "link",
+          relation: "design_project",
+          fromType: "design",
+          fromId: `${created.key}/${created.slug}`,
+          toType: "project",
+          toId: INBOX_PROJECT_ID,
+        },
+        {},
+      );
+      const doctor = await runDataDoctor(env);
+      expect(doctor.summary.fail).toBe(0);
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

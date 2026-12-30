@@ -700,7 +700,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     // The imported design belongs to this workspace's own folder in the repository.
     // A synthetic workspace id is already resolved to its folder; no workspace metadata is involved.
-    if (!workspaceId.startsWith("pn:")) await store.initCanvas(root, { paseo, workspaceId });
+    if (!workspaceId.startsWith("pn:")) await store.initCanvas(root, { paseo, workspaceId, ...(options.env ? { env: options.env } : {}) });
     const result = await store.importDesign(root, Buffer.from(base64, "base64"), undefined, options.env);
     const key = libraryKeyFor(root, workspaceId);
     if (key) {
@@ -739,11 +739,17 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(publishDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId) ?? undefined;
-    return publishToHub(root, slug, title, () => paseo.config.get(), { ...(key ? { key } : {}) });
+    return publishToHub(root, slug, title, () => paseo.config.get(), {
+      ...(key ? { key } : {}),
+      ...(options.env ? { env: options.env } : {}),
+    });
   });
 
   server.handle(runDesignGate, async ({ workspaceId, slug, includeExternalUiGate, attachReport }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    if (attachReport) {
+      await assertDesignNotArchived(root, workspaceId, slug);
+    }
     return runDesignQualityGate({
       root,
       slug,
@@ -751,6 +757,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       includeExternalUiGate: includeExternalUiGate ?? true,
       attachReport: attachReport ?? false,
       now,
+      ...(options.env ? { env: options.env } : {}),
     });
   });
 
@@ -905,6 +912,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(syncRevisionToDev, async ({ workspaceId, slug, baselineVersion, targetAgentId, requestId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const key = libraryKeyFor(root, workspaceId);
     const itemIds = await resolveLinkedTaskIds(key, slug, options.links, options.env);
     const lockFile = externalLockFile(designDir(root, slug, key ?? undefined, options.env), "revision-sync", options.env);

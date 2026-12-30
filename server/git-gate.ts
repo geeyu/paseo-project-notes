@@ -481,10 +481,16 @@ export class ActiveAgentsGuard implements ArchiveGuard {
       }
     };
 
+    const candidateSet = new Set(ctx.candidateAgentIds);
     if (typeof ctx.paseo.agents.list === "function") {
       const listed = await gateway.listAgents(ctx.paseo, { includeArchived: false, pageLimit: 200, timeoutMs: PASEO_LOOKUP_TIMEOUT_MS, bypassCache: true });
       if (listed.ok) {
-        for (const ag of listed.agents) { seen.add(ag.id); if (ag.workspaceId === ctx.workspaceId) record(ag); }
+        for (const ag of listed.agents) {
+          if (ag.workspaceId === ctx.workspaceId || candidateSet.has(ag.id)) {
+            seen.add(ag.id);
+            record(ag);
+          }
+        }
       } else {
         let detail = "agent directory lookup failed";
         try { await withTimeout(Promise.resolve(ctx.paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } })), PASEO_LOOKUP_TIMEOUT_MS); }
@@ -496,7 +502,7 @@ export class ActiveAgentsGuard implements ArchiveGuard {
     for (const agentId of ctx.candidateAgentIds) {
       if (seen.has(agentId)) continue;
       const snap = await gateway.inspectAgent(ctx.paseo, agentId, { timeoutMs: PASEO_LOOKUP_TIMEOUT_MS, fallbackToList: false });
-      if (snap) { if (!snap.workspaceId || snap.workspaceId === ctx.workspaceId) record(snap); continue; }
+      if (snap) { record(snap); continue; }
       if (typeof ctx.paseo.agents.ref === "function") {
         let agentRef: { current?: () => unknown; refresh?: () => Promise<unknown> | unknown; get?: () => Promise<unknown> | unknown } | null | undefined;
         try {

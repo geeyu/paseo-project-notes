@@ -63,7 +63,7 @@ export async function initCanvas(
   options: EnsureDesignOptions = {},
 ): Promise<{ created: boolean; directory: string; designKey: string; migrated: boolean }> {
   const design = await ensureDesign(root, options);
-  await refreshGuide(root, design.designKey);
+  await refreshGuide(root, design.designKey, options.env);
   return design;
 }
 

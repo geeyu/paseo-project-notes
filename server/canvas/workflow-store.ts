@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   type DesignBaseline,
@@ -11,6 +11,7 @@ import {
   designDeliverySchema,
   type DesignLifecycleState,
   defaultWorkflow,
+  deriveVersionTree,
   designWorkflowFileSchema,
   isUserResolvedDecision,
   nextMinorVersion,
@@ -25,7 +26,7 @@ import {
 import { joinList } from "../../shared/i18n";
 import { t } from "../../shared/text";
 import { clearJsonCache } from "../design-library/paths";
-import { buildApprovedVersionForBaselineUnlocked } from "../design-library/version-tree";
+import { buildApprovedVersionForBaselineUnlocked, MAX_VERSION_NODES } from "../design-library/version-tree";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { transitionDesignState } from "../statechart";
 import { pluginDataRoot } from "../store";
@@ -373,6 +374,15 @@ export function approveDesign(
         };
       });
     }
+    const existingVersionCount = current.versions?.length
+      ? current.versions.length
+      : deriveVersionTree(current).versions.length;
+    if (existingVersionCount >= MAX_VERSION_NODES) {
+      throw new DesignWorkflowError(
+        "VERSION_LIMIT_EXCEEDED",
+        `Version tree has reached the maximum limit of ${MAX_VERSION_NODES} versions`,
+      );
+    }
     const isRevision = current.state === "revising" || current.activeBaseline !== null;
     const version = isRevision
       ? current.workingVersion && current.workingVersion !== current.activeBaseline
@@ -422,7 +432,12 @@ export function approveDesign(
       updatedAt: nowIso,
       processedRequestIds: appendRequestId(current, input.requestId),
     };
-    await writeWorkflowFile(dir, next);
+    try {
+      await writeWorkflowFile(dir, next);
+    } catch (error) {
+      await rm(path.join(dir, versionSync.versionNode.snapshotRef), { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
     await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, next.state, next.updatedAt, env).catch(() => undefined);
     return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
   });

@@ -214,10 +214,11 @@ export function renderGateReportHtml(title: string, output: RunDesignGateOutput)
 
 export async function runDesignQualityGate(options: RunDesignGateOptions): Promise<RunDesignGateOutput> {
   const { root, slug, store, includeExternalUiGate = true, attachReport = false, now = () => Date.now(), env = process.env } = options;
+  const pathEnv = env.PASEO_HOME !== undefined || env.HOME !== undefined ? env : process.env;
   const checkedAt = new Date(now()).toISOString();
-  const read = await store.readManifest(root, slug);
+  const read = await store.readManifest(root, slug, undefined, pathEnv);
   const title = read.manifest?.title ?? slug;
-  const dir = designDir(root, slug);
+  const dir = designDir(root, slug, undefined, pathEnv);
 
   const issues: GateIssue[] = [];
   let artboardCount = 0;
@@ -317,6 +318,8 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
         createdBy: "user",
       },
       checkedAt,
+      undefined,
+      pathEnv,
     );
     output.reportId = attached.id;
   }

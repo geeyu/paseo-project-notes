@@ -18,6 +18,8 @@ export interface EnsureDesignOptions {
   itemId?: string | null;
   /** Labels of the agent asking for the design (e.g. `project-notes.item-id`). */
   labels?: Readonly<Record<string, string>> | null;
+  /** Optional isolated environment for resolving the design library root. */
+  env?: Record<string, string | undefined>;
 }
 
 export interface EnsuredDesign {
@@ -103,7 +105,7 @@ export async function ensureDesign(workspaceRoot: string, options: EnsureDesignO
   if (!designKey) designKey = designKeyFor(root);
   if (!designKey) throw new Error(`Unable to resolve a design key for ${root}`);
 
-  const directory = path.join(designLibraryRoot(), designKey);
+  const directory = path.join(designLibraryRoot(options.env), designKey);
   await mkdir(directory, { recursive: true });
   const marker = path.join(directory, CANVAS_FILE);
   const created = !(await exists(marker));

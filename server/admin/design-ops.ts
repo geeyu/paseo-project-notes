@@ -47,6 +47,7 @@ import {
 import * as canvasStore from "../canvas/store";
 import {
   forkVersionNode,
+  readDesignMeta,
   renameLibraryDesign,
   saveVersionNode,
   switchVersionNode,
@@ -359,6 +360,13 @@ export async function mutateDesign(
   assertWritableActor(ctx, "designs");
   const input = designMutateInputSchema.parse(raw);
   const resolved = await resolveDesign(runtime, input.designId, ctx);
+  const designMetaMap = await readDesignMeta(runtime.env).catch(() => ({} as Record<string, { archived?: boolean }>));
+  if (designMetaMap[resolved.designId]?.archived === true) {
+    throw new AdminError(
+      "FORBIDDEN_AGENT_ACTION",
+      `DESIGN_ARCHIVED: Design ${resolved.designId} is archived and read-only; unarchive it before editing`,
+    );
+  }
   const nowMs = runtime.now();
   const nowIso = new Date(nowMs).toISOString();
 

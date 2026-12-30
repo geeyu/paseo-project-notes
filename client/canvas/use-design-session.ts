@@ -375,7 +375,10 @@ export function useDesignSession({
         if (activeVersionId) {
           return callRpc(getDesign, { workspaceId, slug: activeSlug!, versionId: activeVersionId });
         }
-        if (LEGACY_BASELINE_RE.test(activeVersion!) || REVISION_SNAPSHOT_RE.test(activeVersion!)) {
+        const isExplicitVersionNode = Boolean(
+          liveQuery.data?.workflow?.versions?.some(v => v.id === activeVersion || v.id.toLowerCase() === activeVersion!.toLowerCase()),
+        );
+        if (!isExplicitVersionNode && (LEGACY_BASELINE_RE.test(activeVersion!) || REVISION_SNAPSHOT_RE.test(activeVersion!))) {
           return callRpc(getDesign, { workspaceId, slug: activeSlug!, baselineVersion: activeVersion! });
         }
         return callRpc(getDesign, { workspaceId, slug: activeSlug!, versionId: activeVersion! });
