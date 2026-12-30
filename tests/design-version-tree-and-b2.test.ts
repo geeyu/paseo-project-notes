@@ -1171,6 +1171,20 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       const after = (await boards.getItem(taskId))!.item;
       expect(after.body).toBe("Important human spec");
       expect(after.status).toBe("doing");
+
+      // Round-3 P1-1: Human `pm_task(create)` (no agentId) also locks non-empty body across intermediate agent transitions
+      const humanAdminCreated = await admin.mutateTask(
+        { action: "create", title: "CLI human task", body: "CLI human body", status: "todo" },
+        {},
+      ) as { task: { id: string; lockedFields?: string[] } };
+      expect(humanAdminCreated.task.lockedFields).toContain("body");
+      await admin.mutateTask(
+        { action: "transition", id: humanAdminCreated.task.id, status: "doing", autoSummary: "Picked up" },
+        { agentId: "agt_r3_worker" },
+      );
+      await expect(
+        admin.mutateTask({ action: "update", id: humanAdminCreated.task.id, body: "Overwritten" }, { agentId: "agt_r3_worker" }),
+      ).rejects.toThrow(/FORBIDDEN_AGENT_ACTION/);
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;
@@ -1275,12 +1289,31 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       );
       await workflowSvc.updateMeta({ key: created.key, slug: created.slug, archived: true });
 
-      // Admin mutateDesign blocked when archived
+      // Admin mutateDesign, transitionDesign, updateMeta(title) & legacy canvas tools blocked when archived
       await expect(
         admin.mutateDesign({ op: "rename", designId: `${created.key}/${created.slug}`, title: "Hacked" }, { agentId: "agt_r2_worker" }),
       ).rejects.toThrow(/DESIGN_ARCHIVED|FORBIDDEN_AGENT_ACTION/);
+      await expect(
+        admin.transitionDesign({ action: "submit_review", designId: `${created.key}/${created.slug}` }, { agentId: "agt_r2_worker" }),
+      ).rejects.toThrow(/DESIGN_ARCHIVED|FORBIDDEN_AGENT_ACTION/);
+      await expect(
+        workflowSvc.updateMeta({ key: created.key, slug: created.slug, title: "Sneaky Rename" }),
+      ).rejects.toThrow(/DESIGN_ARCHIVED/);
 
-      // Canvas RPCs runDesignGate(attachReport=true) & syncRevisionToDev blocked when archived, and isolated env respected
+      // Legacy canvas tools block archived designs too (tested with process.env.PASEO_HOME aligned temporarily)
+      process.env.PASEO_HOME = home;
+      const legacyTools = createDesignTools();
+      const submitReviewTool = legacyTools.find(t => t.name === "design_submit_review")!;
+      const legacyRes = await submitReviewTool.execute(
+        { slug: `${created.key}/${created.slug}` },
+        { agent: { id: "agt_r3", workspaceId: null, cwd: home }, paseo: {} } as never,
+      );
+      expect(legacyRes.isError).toBe(true);
+      expect(legacyRes.text).toMatch(/DESIGN_ARCHIVED/);
+      // Restore wrong host home to keep testing options.env isolation
+      process.env.PASEO_HOME = path.join(home, "wrong-host-home");
+
+      // P1-5: export + importDesign under isolated options.env must never write to wrong-host-home
       const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
       registerHandlers(
         {
@@ -1293,6 +1326,11 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       );
       const fakeCtx = { paseo: { workspaces: { ref: () => ({ directory: created.directory }) }, config: { get: async () => ({}) } } };
       const wsId = `pn:key:${created.key}`;
+
+      const exported = await handlers.get(exportDesign.name)!({ workspaceId: wsId, slug: created.slug }, fakeCtx) as { base64: string };
+      const imported = await handlers.get(importDesign.name)!({ workspaceId: `pn:key:dsn-r3-iso-import`, base64: exported.base64 }, fakeCtx) as { slug: string };
+      expect(imported.slug).toBe(created.slug);
+      expect(await stat(path.join(home, "wrong-host-home")).catch(() => null)).toBeNull();
 
       // Read-only runDesignGate (attachReport=false) works strictly with isolated options.env even when process.env.PASEO_HOME is wrong!
       const gateReadOnly = await handlers.get(runDesignGate.name)!(

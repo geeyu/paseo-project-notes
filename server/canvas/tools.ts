@@ -20,7 +20,7 @@ import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { designRef, parseDesignRef } from "../../shared/links";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
 import { t } from "../../shared/text";
-import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
+import { listDesigns, readDesignMeta, REPORT_LIBRARY_KEY } from "../design-library";
 import { LinkStore } from "../links";
 import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
 import type { WorkspaceStateBus } from "../state-bus";
@@ -191,6 +191,16 @@ export function createDesignTools(
     return { designKey: defaultKey, slug: slugOrRef };
   }
 
+  async function assertNotArchived(root: string, designKey: string | undefined, slug: string): Promise<void> {
+    const key = designKeyFor(root, designKey);
+    if (!key) return;
+    const ref = designRef(key, slug);
+    const meta = await readDesignMeta().catch(() => ({} as Record<string, { archived?: boolean }>));
+    if (meta[ref]?.archived === true) {
+      throw new Error(`DESIGN_ARCHIVED: Design ${ref} is archived and read-only; unarchive it before editing`);
+    }
+  }
+
   const designAddReference = defineAgentTool({
     name: "design_add_reference",
     title: "Add a reference image",
@@ -247,6 +257,11 @@ export function createDesignTools(
           return failure(slugs.length === 0 ? `No designs in ${designRoot(root, designKey)}/ yet` : `Name the design with slug: ${slugs.join(", ")}`);
         }
         slug = slugs[0]!;
+      }
+      try {
+        await assertNotArchived(root, designKey, slug);
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
       }
       const read = await store.readManifest(root, slug, designKey);
       if (!read.manifest) return failure(read.error);
@@ -333,6 +348,7 @@ export function createDesignTools(
       let slug: string;
       try {
         ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+        await assertNotArchived(agent.cwd, designKey, slug);
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }
@@ -371,6 +387,7 @@ export function createDesignTools(
       let slug: string;
       try {
         ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+        await assertNotArchived(agent.cwd, designKey, slug);
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }
@@ -423,6 +440,7 @@ export function createDesignTools(
       let slug: string;
       try {
         ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+        await assertNotArchived(agent.cwd, designKey, slug);
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }
@@ -483,6 +501,7 @@ export function createDesignTools(
       });
       try {
         const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
+        await assertNotArchived(agent.cwd, designKey, slug);
         const result = await store.addDecision(agent.cwd, slug, decision, nowIso, designKey);
         await emitDesignToolChanged(agent.cwd, designKey, slug, agent.workspaceId);
 
@@ -512,6 +531,7 @@ export function createDesignTools(
       const nowIso = new Date(now()).toISOString();
       try {
         const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
+        await assertNotArchived(agent.cwd, designKey, slug);
         const result = await store.recordRevisionChange(
           agent.cwd,
           slug,
@@ -545,6 +565,7 @@ export function createDesignTools(
     async execute({ slug: rawSlug }, { agent, paseo }) {
       try {
         const { designKey, slug } = await resolveContext(paseo, agent, rawSlug);
+        await assertNotArchived(agent.cwd, designKey, slug);
         const ts = now();
         const workflow = await store.submitReview(agent.cwd, slug, new Date(ts).toISOString(), designKey);
         await store.captureRevisionSnapshot(agent.cwd, slug, { trigger: "review", now: ts }, designKey).catch(() => null);
@@ -592,6 +613,7 @@ export function createDesignTools(
       }
       try {
         const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
+        await assertNotArchived(agent.cwd, designKey, slug);
         const workflow = await store.readWorkflow(agent.cwd, slug, designKey);
         const report = await store.addReport(
           agent.cwd,

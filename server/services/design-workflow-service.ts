@@ -30,7 +30,7 @@ import {
   updateDesignMetaInTx,
   type CleanDesignResult,
 } from "../design-library";
-import { deleteDesignMeta, deleteDesignMetaInTx } from "../design-library/meta";
+import { deleteDesignMeta, deleteDesignMetaInTx, readDesignMeta } from "../design-library/meta";
 import { assertSafeSegment } from "../design-library/paths";
 import type { LinkStore } from "../links";
 import type { TransactionalOutbox } from "../outbox";
@@ -164,6 +164,13 @@ export class DesignWorkflowService {
     const poolId = normalizeDesignPoolId(input.poolId);
     assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
     assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
+    const ref = designRef(key, slug);
+    if ((title !== undefined || lifecycleState !== undefined) && archived !== false) {
+      const existingMeta = await readDesignMeta(env).catch(() => ({} as Record<string, { archived?: boolean }>));
+      if (existingMeta[ref]?.archived === true) {
+        throw new Error(`DESIGN_ARCHIVED: Design ${ref} is archived and read-only; unarchive it before editing`);
+      }
+    }
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title, env) : null;
 
     let state: { state: DesignLifecycleState; updatedAt: string } | null = null;
@@ -188,7 +195,6 @@ export class DesignWorkflowService {
       }
     }
 
-    const ref = designRef(key, slug);
     const effectiveTaskIds = taskIds !== undefined
       ? taskIds
       : noteId !== undefined
@@ -449,6 +455,15 @@ export class DesignWorkflowService {
     assertWritableActor(ctx, "designs");
     const input = adminDesignTransitionInputSchema.parse(raw);
     const resolved = await resolveDesign(runtime, input.designId, ctx);
+    if (input.action !== "archive" && input.action !== "unarchive") {
+      const existingMeta = await readDesignMeta(runtime.env).catch(() => ({} as Record<string, { archived?: boolean }>));
+      if (existingMeta[resolved.designId]?.archived === true) {
+        throw new AdminError(
+          "FORBIDDEN_AGENT_ACTION",
+          `DESIGN_ARCHIVED: Design ${resolved.designId} is archived and read-only; unarchive it before transitioning`,
+        );
+      }
+    }
     const ts = runtime.now();
     const nowIso = new Date(ts).toISOString();
 

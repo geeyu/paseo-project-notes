@@ -787,6 +787,7 @@ export function DesktopWorkspace({
       controller.startRevision,
       effectiveArchived,
       exportZipAction,
+      isReadOnly,
       manifest,
       onRenameDesign,
       openConfirm,

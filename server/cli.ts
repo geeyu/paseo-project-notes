@@ -477,7 +477,10 @@ async function runLegacyCommand(args: ParsedArgs, deps: CliDeps, emit: (human: s
       lastActor: deps.env.PASEO_AGENT_ID ? "agent" : "user",
     });
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
-    const result = await createCliTaskService(deps).writeBoard({ projectId: project.id, requestId, operation: { type: "create", fields } });
+    const result = await createCliTaskService(deps).writeBoard(
+      { projectId: project.id, requestId, operation: { type: "create", fields } },
+      { ...(deps.env.PASEO_AGENT_ID ? {} : { deriveUserLocks: true }) },
+    );
     emit(
       t(result.replayed ? "cli.createdReplay" : "cli.created", { kind: kindLabel(fields.kind), title: fields.title, project: project.name, id: result.itemId }),
       { itemId: result.itemId, replayed: result.replayed, projectId: project.id, projectName: project.name, ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}), requestId },
@@ -521,7 +524,7 @@ async function runLegacyCommand(args: ParsedArgs, deps: CliDeps, emit: (human: s
       if (Object.keys(partial).length === 0) throw new CliError(t("cli.updateFieldRequired"));
       if (deps.env.PASEO_AGENT_ID && !args.flags.has("force") && item.kind === "task" && item.lockedFields?.length) {
         const locked = new Set<LockableTaskField>(item.lockedFields);
-        for (const field of ["title", "status", "priority"] as const) {
+        for (const field of ["title", "body", "status", "priority"] as const) {
           if (partial[field] !== undefined && partial[field] !== item[field] && locked.has(field)) {
             throw new CliError(`FORBIDDEN_AGENT_ACTION: Task field '${field}' was explicitly locked by the user; pass --force only on explicit user instruction`);
           }
@@ -532,7 +535,12 @@ async function runLegacyCommand(args: ParsedArgs, deps: CliDeps, emit: (human: s
     }
     const result = await createCliTaskService(deps).writeBoard(
       { projectId: item.projectId, requestId, operation },
-      { clearAutoTransitionOnStatus: args.command === "done" || args.command === "update", force: args.flags.has("force"), previousItem: item },
+      {
+        clearAutoTransitionOnStatus: args.command === "done" || args.command === "update",
+        force: args.flags.has("force"),
+        ...(deps.env.PASEO_AGENT_ID ? {} : { deriveUserLocks: true }),
+        previousItem: item,
+      },
     );
     const updated = result.item ?? result.board.items.find(x => x.id === item.id)!;
     emit(t(result.replayed ? "cli.updatedReplay" : "cli.updated", { item: formatItem(updated, project.name) }), { ...updated, projectName: project.name, replayed: result.replayed, requestId });

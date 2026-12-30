@@ -99,7 +99,7 @@ async function exists(file: string): Promise<boolean> {
  * The key belongs to a task, not the folder: explicit id -> agent label -> `ws-<hash(cwd)>`.
  */
 export async function ensureDesign(workspaceRoot: string, options: EnsureDesignOptions = {}): Promise<EnsuredDesign> {
-  const root = path.resolve(workspaceRoot);
+  const root = workspaceRoot.startsWith("pn:") ? workspaceRoot : path.resolve(workspaceRoot);
   let designKey = noteKeyFrom(options.noteId) ?? noteKeyFrom(options.itemId) ?? designKeyFromLabels(options.labels);
   if (!designKey) designKey = await keyFromAgents(options);
   if (!designKey) designKey = designKeyFor(root);

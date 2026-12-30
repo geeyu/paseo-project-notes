@@ -207,7 +207,7 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
     push(sectionManage, "publish", t("menuPublish"), "Link", params.onDeliver, { disabled: publishing || !hasManifest });
   }
   if (params.onSwitchDesign) push(sectionManage, "switch-design", t("menuSwitchDesign"), "Layers", params.onSwitchDesign);
-  if (params.onRenameDesign) push(sectionManage, "rename-design", t("renameDesign"), "Pencil", params.onRenameDesign);
+  if (params.onRenameDesign && !isReadOnly) push(sectionManage, "rename-design", t("renameDesign"), "Pencil", params.onRenameDesign);
   push(sectionManage, "refresh", t("menuRefresh"), "RefreshCw", params.onRefresh, { disabled: refreshing });
   if (params.onOpenLibrary) push(sectionManage, "library", t("menuOpenLibrary"), "Library", params.onOpenLibrary);
   return actions;

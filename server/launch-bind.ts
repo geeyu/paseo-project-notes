@@ -668,7 +668,7 @@ export async function bindNewWorkspace(
       kind: "task", title: input.title, body: input.body, status: "doing", priority: "normal", pinned: false,
       ...(input.workType ? { workType: input.workType } : {}), poolId: cleanPoolId, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
     } },
-  });
+  }, { deriveUserLocks: true });
   // If this Space had no project yet and the user explicitly filed the task into a real project pool, bind Space -> Pool.
   if (cleanPoolId) {
     await enqueueWorkspaceOp(input.workspaceId, async () => {

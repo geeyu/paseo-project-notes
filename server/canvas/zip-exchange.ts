@@ -197,8 +197,8 @@ export async function importDesign(
   }
 
   const base = designRoot(root, designKey, env);
-  if (!designKey) {
-    await initCanvas(root, env);
+  if (!designKey && !root.startsWith("pn:")) {
+    await initCanvas(root, env ? { env } : {});
   } else {
     await mkdir(base, { recursive: true });
   }

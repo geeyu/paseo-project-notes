@@ -579,7 +579,7 @@ export function captureRevisionSnapshot(
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<DesignRevisionSnapshot | null> {
-  return captureDesignRevisionSnapshot(designDir(root, slug, designKey, env), input);
+  return captureDesignRevisionSnapshot(designDir(root, slug, designKey, env), input, env);
 }
 
 /** Renders one design directly from a folder (live working dir or `baselines/<version>/`). */

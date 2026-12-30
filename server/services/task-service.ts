@@ -600,25 +600,31 @@ export class TaskService {
           ...(snapshot !== undefined ? { snapshot } : {}),
         });
         const needsInTx = Boolean(cleanedSummary) || (emitBoardAfterCommit && Boolean(adminStateBus));
+        const deriveUserLocks = actor === "user";
         return runtime.boards.write(
           { projectId: boardProjectId, requestId: nodeRequestId, operation: { type: "create", fields } },
-          needsInTx
+          needsInTx || deriveUserLocks
             ? {
-                inTx: (db, txResult) => {
-                  if (cleanedSummary) {
-                    appendTaskSummary(db, {
-                      taskId: txResult.itemId, summary: cleanedSummary, workspaceId: ctx.workspaceId ?? null,
-                      agentId: ctx.agentId ?? null, branch: snapshot?.branch ?? null, headCommit: snapshot?.headCommit ?? null,
-                      source: actor, createdAt: nowIso,
-                    });
-                  }
-                  if (emitBoardAfterCommit && adminStateBus) {
-                    registerAfterCommit(db, () => {
-                      emittedRootInTx = true;
-                      adminStateBus.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
-                    });
-                  }
-                },
+                ...(deriveUserLocks ? { deriveUserLocks: true } : {}),
+                ...(needsInTx
+                  ? {
+                      inTx: (db, txResult) => {
+                        if (cleanedSummary) {
+                          appendTaskSummary(db, {
+                            taskId: txResult.itemId, summary: cleanedSummary, workspaceId: ctx.workspaceId ?? null,
+                            agentId: ctx.agentId ?? null, branch: snapshot?.branch ?? null, headCommit: snapshot?.headCommit ?? null,
+                            source: actor, createdAt: nowIso,
+                          });
+                        }
+                        if (emitBoardAfterCommit && adminStateBus) {
+                          registerAfterCommit(db, () => {
+                            emittedRootInTx = true;
+                            adminStateBus.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
+                          });
+                        }
+                      },
+                    }
+                  : {}),
               }
             : undefined,
         );
@@ -826,7 +832,7 @@ export class TaskService {
       runtime, ctx, existing.id,
       { projectId: existing.projectId, requestId, operation: { type: "update", id: existing.id, expectedRevision, fields: fieldsSchema.partial().parse(patch) } },
       {
-        boardOpts: { clearAutoTransitionOnStatus: true, force: Boolean(input.force) },
+        boardOpts: { clearAutoTransitionOnStatus: true, force: Boolean(input.force), ...(actor === "user" ? { deriveUserLocks: true } : {}) },
         summary: cleanedAutoSummary
           ? { summary: cleanedAutoSummary, workspaceId: ctx.workspaceId ?? null, agentId: ctx.agentId ?? null, branch: effectiveSnapshot?.branch ?? null, headCommit: effectiveSnapshot?.headCommit ?? null, source: actor, createdAt: nowIso }
           : null,
