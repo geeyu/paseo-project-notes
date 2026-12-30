@@ -1,12 +1,12 @@
 import { t } from "../shared/text";
-import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { effectiveItemPoolId } from "../shared/display-labels";
 import type { Pool } from "../shared/taxonomy";
-import { Badge, Banner, Button, Chip, EmptyState, SearchField, VirtualFlatList, cardElevation, fontSize, hairline, iconSize, radius, relativeTime, space } from "./kit";
+import { AdaptiveModal, Badge, Banner, Button, Chip, EmptyState, SearchField, VirtualFlatList, cardElevation, fontSize, hairline, iconSize, radius, relativeTime, space } from "./kit";
 import { ArchiveTabs, StatusGlyph, itemKey, type ArchiveTab, type NoteActions } from "./ui";
 import type { LaunchLinks } from "./launch-ui";
 import { primaryLaunch, launchEntries } from "./launch-status";
@@ -99,10 +99,13 @@ function ArchivePanelContent({ theme, hostId, compact = false, open, onClose, in
   const designs = useDesignStatus(hostId, designItemIds);
 
   const openSession = useCallback((item: BoardItem) => {
-    if (!launches?.directory) return;
+    if (!launches?.directory || !launches.open) return;
     const entry = primaryLaunch(launchEntries(launches.directory, item.id, launches.records(item.id)));
-    if (entry?.agentId) launches.open?.(entry.agentId);
-  }, [launches]);
+    if (entry?.agentId) {
+      onClose();
+      launches.open(entry.agentId);
+    }
+  }, [launches, onClose]);
 
   const hasSession = useCallback((item: BoardItem) => {
     if (!launches?.directory || !launches.open) return false;
@@ -180,6 +183,10 @@ function ArchivePanelContent({ theme, hostId, compact = false, open, onClose, in
   }, [actions, busyKey, colors.border, colors.foregroundMuted, colors.surface1, compact, inlineConfirm, onOpenItem, onPurge, poolLabel, purgeTarget, theme]);
 
   const hasFilter = search.trim().length > 0 || poolFilterId !== null;
+  const clearFilters = useCallback(() => {
+    setSearch("");
+    setPoolFilterId(null);
+  }, []);
   const listContentContainerStyle = useMemo(() => ({
     paddingHorizontal: space.lg,
     paddingTop: space.xs,
@@ -187,8 +194,7 @@ function ArchivePanelContent({ theme, hostId, compact = false, open, onClose, in
     gap: space.md,
   }), []);
 
-  return <Modal title={t("archivePage.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+  return <AdaptiveModal theme={theme} title={t("archivePage.title")} open={open} onOpenChange={value => { if (!value) onClose(); }} scrollable={false} layer="MODAL" contentContainerStyle={{ padding: 0, gap: 0 }}>
       <View style={{ flex: 1, minHeight: 0 }}>
         <View style={{ flexShrink: 0, paddingHorizontal: space.lg, paddingTop: space.lg, paddingBottom: space.sm, gap: space.md }}>
           <ArchiveTabs
@@ -268,6 +274,7 @@ function ArchivePanelContent({ theme, hostId, compact = false, open, onClose, in
                 icon={hasFilter ? "Search" : "CheckCircle2"}
                 tone={hasFilter ? "neutral" : "success"}
                 title={hasFilter ? t("boardShell.emptyFiltered") : t("archivePage.doneEmpty")}
+                action={hasFilter ? { label: t("filters.clearAll"), icon: "X", onPress: clearFilters } : undefined}
               />
             </View>
           )
@@ -289,10 +296,15 @@ function ArchivePanelContent({ theme, hostId, compact = false, open, onClose, in
           />
         ) : (
           <View style={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}>
-            <EmptyState theme={theme} icon="Search" tone="neutral" title={t("boardShell.emptyFiltered")} />
+            <EmptyState
+              theme={theme}
+              icon="Search"
+              tone="neutral"
+              title={t("boardShell.emptyFiltered")}
+              action={{ label: t("filters.clearAll"), icon: "X", onPress: clearFilters }}
+            />
           </View>
         )}
       </View>
-    </Modal.Content>
-  </Modal>;
+  </AdaptiveModal>;
 }

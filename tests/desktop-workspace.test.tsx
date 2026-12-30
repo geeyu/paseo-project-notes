@@ -6,7 +6,7 @@ import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
-import { resetKeyScopes } from "../client/platform/key-scope";
+import { KEY_SCOPE_PRIORITY, registerKeyScope, resetKeyScopes } from "../client/platform/key-scope";
 
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
@@ -14,6 +14,8 @@ const host = vi.hoisted(() => ({
   mount: null as null | { api: unknown; embedded?: boolean },
   sends: [] as string[],
   copied: [] as string[],
+  copyFail: false,
+  openFail: false,
   toasts: [] as Array<{ message: string; variant?: string }>,
 }));
 
@@ -32,11 +34,16 @@ vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   ScrollView: "ScrollView",
-  copyText: async (text: string) => { host.copied.push(text); },
+  copyText: async (text: string) => {
+    if (host.copyFail) throw new Error("clipboard denied");
+    host.copied.push(text);
+  },
   useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); }, error: () => undefined }),
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
-  openExternalUrl: async () => undefined,
+  openExternalUrl: async () => {
+    if (host.openFail) throw new Error("open failed");
+  },
   useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
     host.calls.push({ name: contract.name, input });
     const parsed = await contract.input.parseAsync(input);
@@ -120,6 +127,8 @@ beforeEach(() => {
   host.mount = null;
   host.sends.length = 0;
   host.copied.length = 0;
+  host.copyFail = false;
+  host.openFail = false;
   host.toasts.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.canvas.get_design_version", async () => ({ version: "v1" }));
@@ -355,7 +364,14 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "标为已解决");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.update_comment"));
     expect(host.calls.find(call => call.name === "project-notes.canvas.update_comment")!.input).toMatchObject({ id: "c-aaaa", status: "resolved" });
+    // Delete requires inline 2-step confirmation (no modal) before invoking delete_comment.
     await press(renderer, "删除");
+    expect(host.calls.some(call => call.name === "project-notes.canvas.delete_comment")).toBe(false);
+    expect(labels(renderer)).toContain("确认删除");
+    await press(renderer, "取消");
+    expect(labels(renderer)).not.toContain("确认删除");
+    await press(renderer, "删除");
+    await press(renderer, "确认删除");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.delete_comment"));
     expect(host.calls.filter(call => call.name === "project-notes.canvas.get_design").length).toBe(getDesignCountBefore);
     await act(async () => renderer.unmount());
@@ -773,6 +789,243 @@ describe("desktop three-column design workspace", () => {
     expect(destroys).toBe(0);
     await act(async () => renderer.unmount());
     expect(destroys).toBe(1);
+  });
+
+  it("renders DesktopConfirmCard visibly over the full workspace even in Demo mode", async () => {
+    const reviewView = makeView({
+      workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] },
+      devAgents: [],
+    });
+    host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
+    const renderer = await mount();
+
+    // Enter Demo mode (hides the sidebar+stage container via display:none).
+    await press(renderer, "演示");
+    expect(renderer.root.findAll(node => node.props?.testID === "desktop-demo-stage")).toHaveLength(1);
+
+    // Trigger Confirm design from the top bar while in Demo mode.
+    await press(renderer, "确认设计");
+    const confirmOverlay = renderer.root.find(node => node.props?.testID === "desktop-confirm-overlay");
+    expect((confirmOverlay.props.style as Record<string, unknown>).zIndex).toBeGreaterThanOrEqual(130);
+    expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
+
+    // Verify confirm overlay is NOT inside any `display: "none"` ancestor.
+    let parent = confirmOverlay.parent;
+    while (parent) {
+      const style = parent.props?.style as Record<string, unknown> | undefined;
+      expect(style?.display).not.toBe("none");
+      parent = parent.parent;
+    }
+    await act(async () => renderer.unmount());
+  });
+
+  it("closes DesktopDrawer on Escape before closing the outer MODAL scope, and layers CommandPalette above DiagramLightbox", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        if (type === "keydown") listeners.set(type, handler);
+      },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    resetKeyScopes();
+    const modalClose = vi.fn();
+    const unregisterModal = registerKeyScope(KEY_SCOPE_PRIORITY.MODAL, (event) => {
+      if (event.key !== "Escape") return false;
+      modalClose();
+      return true;
+    });
+    try {
+      const renderer = await mount();
+      // Open Review Drawer and press Escape: Drawer (PRESENT=40) must consume Escape before outer MODAL (30).
+      await press(renderer, "评审面板");
+      expect(labels(renderer)).toContain("收起抽屉");
+
+      const dispatchEsc = async () => {
+        const handler = listeners.get("keydown")!;
+        const preventDefault = vi.fn();
+        const stopPropagation = vi.fn();
+        await act(async () => { handler({ key: "Escape", preventDefault, stopPropagation }); });
+      };
+
+      await dispatchEsc();
+      expect(labels(renderer)).not.toContain("收起抽屉");
+      expect(modalClose).not.toHaveBeenCalled();
+
+      // Open CommandPalette via More -> Quick jump and verify zIndex >= 140 (above DiagramLightbox's 120).
+      await press(renderer, "更多操作");
+      await press(renderer, "快速跳转 (⌘K)");
+      const palette = renderer.root.find(node => node.props?.testID === "command-palette");
+      expect((palette.props.style as Record<string, unknown>).zIndex).toBeGreaterThanOrEqual(140);
+
+      // Escape closes CommandPalette first without closing the outer modal.
+      await dispatchEsc();
+      expect(renderer.root.findAll(node => node.props?.testID === "command-palette")).toHaveLength(0);
+      expect(modalClose).not.toHaveBeenCalled();
+
+      // Next Escape (with no drawer/palette open) reaches outer MODAL.
+      await dispatchEsc();
+      expect(modalClose).toHaveBeenCalledTimes(1);
+
+      await act(async () => renderer.unmount());
+    } finally {
+      unregisterModal();
+      resetKeyScopes();
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
+  });
+
+  it("shows error toasts on clipboard failures and reflects actionBusy in Share opacity and comment buttons", async () => {
+    const shareUrl = `http://100.64.0.10:18788/s/${"b".repeat(32)}/`;
+    let resolveDelete!: () => void;
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    host.handlers.set("project-notes.canvas.publish_design", async () => ({ id: "exp-2", url: shareUrl, title: "项目插件设计稿", artboards: [] }));
+    host.handlers.set("project-notes.canvas.delete_comment", () => new Promise<Record<string, never>>((resolve) => {
+      resolveDelete = () => resolve({});
+    }));
+
+    const renderer = await mount();
+
+    // Publish first so copy link button renders in the notice bar, then fail clipboard on copyUrl.
+    await press(renderer, "外发只读");
+    await waitFor(() => labels(renderer).includes("复制链接"));
+    host.copyFail = true;
+    await press(renderer, "复制链接");
+    await waitFor(() => host.toasts.some(item => item.variant === "error" && item.message === "复制链接失败。"));
+
+    // Fail clipboard on copySummary inside the Review Drawer.
+    await press(renderer, "评审面板");
+    const copySummaryBtn = renderer.root.find(node => node.props?.testID === "drawer-copy-summary");
+    await act(async () => { await copySummaryBtn.props.onPress(); });
+    await waitFor(() => host.toasts.some(item => item.variant === "error" && item.message === "复制评审摘要失败。"));
+
+    // Trigger in-flight comment deletion -> Share button dims (opacity 0.5) & comment action buttons disable.
+    await press(renderer, "删除");
+    await press(renderer, "确认删除");
+    await waitFor(() => {
+      const shareBtn = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "外发只读");
+      return shareBtn.props.disabled === true;
+    });
+    const shareBtn = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "外发只读");
+    const shareStyle = typeof shareBtn.props.style === "function" ? shareBtn.props.style({ pressed: false }) : shareBtn.props.style;
+    expect(shareStyle.opacity).toBe(0.5);
+    const resolveBtn = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "标为已解决");
+    expect(resolveBtn.props.disabled).toBe(true);
+
+    await act(async () => { resolveDelete(); });
+    await waitFor(() => {
+      const nextShare = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "外发只读");
+      return nextShare.props.disabled === false;
+    });
+    await act(async () => renderer.unmount());
+  });
+
+  it("exits Compare mode on Escape at PRESENT priority before closing the outer MODAL scope", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async input => {
+      const request = input as { baselineVersion?: string };
+      if (request.baselineVersion === "v1.0") {
+        return makeView({ workflow: { ...workflowBase, activeBaseline: "v1.0", workingVersion: "v1.0" } });
+      }
+      return makeView();
+    });
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        if (type === "keydown") listeners.set(type, handler);
+      },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    resetKeyScopes();
+    const modalClose = vi.fn();
+    const unregisterModal = registerKeyScope(KEY_SCOPE_PRIORITY.MODAL, (event) => {
+      if (event.key !== "Escape") return false;
+      modalClose();
+      return true;
+    });
+    try {
+      const renderer = await mount();
+      await press(renderer, "版本切换");
+      await press(renderer, "与 v1.0 对比");
+      await waitFor(() => renderer.root.findAll(node => node.props?.testID === "desktop-compare-stage").length === 1);
+
+      const dispatchEsc = async () => {
+        const handler = listeners.get("keydown")!;
+        await act(async () => { handler({ key: "Escape", preventDefault: vi.fn(), stopPropagation: vi.fn() }); });
+      };
+
+      await dispatchEsc();
+      expect(renderer.root.findAll(node => node.props?.testID === "desktop-compare-stage")).toHaveLength(0);
+      expect(modalClose).not.toHaveBeenCalled();
+
+      // Subsequent Escape with Compare closed reaches the outer MODAL scope.
+      await dispatchEsc();
+      expect(modalClose).toHaveBeenCalledTimes(1);
+      await act(async () => renderer.unmount());
+    } finally {
+      unregisterModal();
+      resetKeyScopes();
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
+  });
+
+  it("closes DiagramLightbox when running a Cmd+K CommandPalette action over it and toasts on openShareUrl fallback", async () => {
+    const shareUrl = `http://100.64.0.10:18788/s/${"c".repeat(32)}/`;
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    host.handlers.set("project-notes.canvas.publish_design", async () => ({ id: "exp-3", url: shareUrl, title: "项目插件设计稿", artboards: [] }));
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        if (type === "keydown") listeners.set(type, handler);
+      },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    resetKeyScopes();
+    try {
+      const renderer = await mount();
+
+      // Enter Presentation mode and open DiagramLightbox on the first artboard.
+      await press(renderer, "演讲");
+      const lightboxBtn = renderer.root.find(node => node.props?.testID === "present-lightbox-concept-map");
+      await act(async () => { lightboxBtn.props.onPress(); });
+      expect(renderer.root.findAll(node => node.props?.testID === "diagram-lightbox")).toHaveLength(1);
+
+      // Open CommandPalette via Cmd+K while DiagramLightbox is open.
+      const handler = listeners.get("keydown")!;
+      await act(async () => {
+        handler({ key: "k", metaKey: true, ctrlKey: false, altKey: false, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(renderer.root.findAll(node => node.props?.testID === "command-palette")).toHaveLength(1);
+
+      // Execute a CommandPalette action (toggle review drawer) -> DiagramLightbox MUST close so the drawer is visible!
+      const drawerCmd = renderer.root.find(node => node.props?.testID === "command-item-act-drawer");
+      await act(async () => { drawerCmd.props.onPress(); });
+      expect(renderer.root.findAll(node => node.props?.testID === "diagram-lightbox")).toHaveLength(0);
+      expect(labels(renderer)).toContain("收起抽屉");
+
+      // Verify openShareUrl fallback toast when openExternalUrl fails.
+      await press(renderer, "外发只读");
+      await waitFor(() => labels(renderer).includes("打开"));
+      host.toasts.length = 0;
+      host.openFail = true;
+      await press(renderer, "打开");
+      await waitFor(() => host.toasts.some(item => item.variant === "success" && item.message === "分享链接已复制到剪贴板"));
+
+      host.toasts.length = 0;
+      host.copyFail = true;
+      await press(renderer, "打开");
+      await waitFor(() => host.toasts.some(item => item.variant === "error" && item.message === "复制链接失败。"));
+
+      await act(async () => renderer.unmount());
+    } finally {
+      resetKeyScopes();
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
   });
 });
 

@@ -472,6 +472,7 @@ export function DesktopTopbar() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("desktopShare")}
+            accessibilityState={{ disabled: !hasManifest || actionBusy !== null }}
             disabled={!hasManifest || actionBusy !== null}
             onPress={share}
             style={({ pressed }) => ({
@@ -485,7 +486,7 @@ export function DesktopTopbar() {
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: pressed ? colors.surface2 : colors.surface1,
-              opacity: hasManifest ? 1 : 0.5,
+              opacity: !hasManifest || actionBusy !== null ? 0.5 : 1,
             })}
           >
             <Icon name="Share2" size={14} color={accentText} />
@@ -816,6 +817,7 @@ export function DesktopConfirmCard() {
 
   return (
     <View
+      testID="desktop-confirm-overlay"
       style={{
         position: "absolute",
         top: 0,
@@ -824,7 +826,7 @@ export function DesktopConfirmCard() {
         left: 0,
         alignItems: "center",
         justifyContent: "center",
-        zIndex: 20,
+        zIndex: 130,
         backgroundColor: backdropColor(theme),
       }}
     >

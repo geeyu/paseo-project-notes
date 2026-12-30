@@ -3,17 +3,19 @@ import { currentLanguage } from "../shared/i18n";
 import { useRpc, type PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
-import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { cloneElement, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactElement } from "react";
+import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { KeyboardAvoidingView, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { basename, type FileReference } from "../shared/files";
+import { workTypeOf } from "../shared/organize";
 import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
-import { Banner, Button, Chip, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
+import { AdaptiveModal, Banner, Button, Chip, IconButton, NO_WRAP_LABEL, aria, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { isIos, isWeb } from "./platform/capabilities";
+import { useInsideNativeOverlayBoundary } from "./platform/overlay-portal";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
-import { ALL_STATUSES, AutoFlowUndoPill, RollupPill, STATUS_LABELS, readableBody, type NoteActions } from "./ui";
+import { ALL_STATUSES, AutoFlowUndoPill, RollupPill, STATUS_LABELS, WORK_TYPE_LABELS, WORK_TYPE_TONES, type NoteActions } from "./ui";
 import { openTaskAuthorityRef, openTaskCommitDiff, type ResolvedDesignAuthorityRef } from "./primitives/host-bridge";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
@@ -23,7 +25,7 @@ import { queryKeys, usePluginQueryClient } from "./queries/keys";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
+import { NO_REPO_ID, cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
 import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
@@ -34,6 +36,9 @@ import { pagePhase, pageRole } from "./space-page-helpers";
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 
 const AvoidView = KeyboardAvoidingView ?? View;
+const NoteFilesWithPreview = NoteFiles as ComponentType<
+  ComponentProps<typeof NoteFiles> & { onPreviewOpenChange?: (open: boolean) => void }
+>;
 const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
 const DETAIL_STATUS_TONES = { inbox: "warning", todo: "neutral", doing: "info", done: "success" } as const;
 const DETAIL_SUBTASKS_INITIAL_LIMIT = 20;
@@ -187,7 +192,7 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", compact = fa
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onRequestNewDesign, onOpenAuthorityDesign, onOpenDesignArtboard, onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onRequestNewDesign, onOpenAuthorityDesign, onOpenDesignArtboard, onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, repoName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote, onNestedOverlayChange }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -204,7 +209,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   /** Optional Paseo workspace layout for opening native file/commit panels beside the current pane. */
   wsLayout?: PluginWorkspaceLayout | null;
   /** Where the task is filed, and the tree to move it in. */
-  poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string | null) => void;
+  poolName?: string; repoName?: string | null; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
   hideStart?: boolean; hideEdit?: boolean;
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
@@ -236,13 +241,17 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   onPromote?: (target: BoardItem) => void;
   /** Demotes an item under its preceding sibling. */
   onDemote?: (target: BoardItem, orderedSiblingIds?: readonly string[]) => void;
+  /** Notifies an outer modal host when a nested dialog/picker inside NoteDetail opens or closes. */
+  onNestedOverlayChange?: (open: boolean) => void;
 }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact;
+  const insideBoundary = useInsideNativeOverlayBoundary();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
   const [filePreview, setFilePreview] = useState<FileReference | null>(null);
+  const [noteFilesPreviewOpen, setNoteFilesPreviewOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [reparentOpen, setReparentOpen] = useState(false);
   const [statusPickerOpen, setStatusPickerOpen] = useState(false);
@@ -260,13 +269,26 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     setSelectedProfileId(null);
     setAgentMenuOpen(false);
     setStatusPickerOpen(false);
+    setMoveOpen(false);
+    setReparentOpen(false);
+    setImagePreview(null);
     setFilePreview(null);
+    setNoteFilesPreviewOpen(false);
     setNewDesignOpen(false);
     setNewDesignBrief("");
     setDesignError(null);
     setShowAllSubtasks(false);
     onProfileChange?.(null);
   }, [item.id]);
+  const onNestedOverlayChangeRef = useRef(onNestedOverlayChange);
+  onNestedOverlayChangeRef.current = onNestedOverlayChange;
+  const nestedOverlayOpen = moveOpen || imagePreview !== null || filePreview !== null || newDesignOpen || reparentOpen || noteFilesPreviewOpen;
+  useEffect(() => {
+    onNestedOverlayChangeRef.current?.(nestedOverlayOpen);
+  }, [nestedOverlayOpen]);
+  useEffect(() => () => {
+    onNestedOverlayChangeRef.current?.(false);
+  }, []);
   const loadHistory = useRpc(readHistoryRpc), loadTaskContext = useRpc(readTaskContextRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = usePluginQueryClient();
   const needsContextHydration = item.bodyTruncated === true || (item.hasBody !== undefined && item.snapshot === undefined && item.kind === "task");
   const taskContextQuery = useQuery({
@@ -369,6 +391,18 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   };
 
   const projectLabel = sanitizeDisplayTitle(poolName) ?? sanitizeDisplayTitle(project?.name) ?? t("board.unnamedProject");
+  const workType = workTypeOf(item);
+  const workTypeTone = WORK_TYPE_TONES[workType];
+  const boundRepoId = item.repoId === NO_REPO_ID
+    ? null
+    : item.repoId && item.repoId !== INBOX_PROJECT_ID
+      ? item.repoId
+      : item.projectId !== INBOX_PROJECT_ID
+        ? item.projectId
+        : null;
+  const resolvedRepoLabel = boundRepoId
+    ? (sanitizeDisplayTitle(repoName) ?? (project?.id === boundRepoId ? sanitizeDisplayTitle(project.name) : null) ?? sanitizeDisplayTitle(boundRepoId))
+    : null;
   const designTitles = useMemo(() => {
     const map = new Map<string, string>();
     for (const entry of designs) {
@@ -579,6 +613,23 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
               <Icon name={statusPickerOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.sm} color={colors.foregroundMuted} />
             </Pressable>
           ) : null}
+          {isWorkNode ? (
+            <View
+              testID="detail-worktype-pill"
+              accessibilityLabel={t("filters.chipLabel", { name: t("editor.workType"), value: WORK_TYPE_LABELS[workType] })}
+              style={{
+                flexDirection: "row", alignItems: "center", flexShrink: 0,
+                minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full,
+                borderWidth: hairline,
+                borderColor: workTypeTone === "neutral" ? colors.border : toneColor(theme, workTypeTone, "line"),
+                backgroundColor: workTypeTone === "neutral" ? colors.surface1 : toneColor(theme, workTypeTone, "soft"),
+              }}
+            >
+              <Text style={{ ...NO_WRAP_LABEL, color: workTypeTone === "neutral" ? colors.foregroundMuted : toneColor(theme, workTypeTone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+                {WORK_TYPE_LABELS[workType]}
+              </Text>
+            </View>
+          ) : null}
           {canMove
             ? <Pressable accessibilityRole="button" accessibilityLabel={t("detail.projectMeta", { name: projectLabel })} hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8} onPress={() => { if (!busy) setMoveOpen(true); }}
                 style={state => ({ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full, backgroundColor: hoverable(state).hovered || hoverable(state).pressed ? colors.surface2 : colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: hoverable(state).pressed ? 0.8 : 1 })}>
@@ -590,6 +641,22 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
                 <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
                 <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 220 : 280), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </View>}
+          {isWorkNode && resolvedRepoLabel ? (
+            <View
+              testID="detail-repo-pill"
+              accessibilityLabel={t("filters.chipLabel", { name: t("editor.repo"), value: resolvedRepoLabel })}
+              style={{
+                flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4,
+                minHeight: metaPillHeight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: radius.full,
+                borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1,
+              }}
+            >
+              <Icon name="FolderGit2" size={iconSize.sm} color={colors.foregroundMuted} />
+              <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(compact ? 180 : 240), color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+                {resolvedRepoLabel}
+              </Text>
+            </View>
+          ) : null}
           {!trashed && isWorkNode && allItems !== undefined && triggerReparent ? (
             <Pressable
               testID="detail-reparent-trigger"
@@ -774,9 +841,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       />
     </View> : null}
     {hasBody || !hasRichContent ? <View style={{ gap: space.sm }}>
-      {hasBody ? <NoteBody theme={theme} body={readableBody(displayItem.body)} hostId={hostId} onOpenImage={setImagePreview} />
+      {hasBody ? <NoteBody theme={theme} body={displayItem.body} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
-      {hasBody ? <NoteFiles theme={theme} body={displayItem.body} hostId={hostId} projectId={item.repoId ?? item.projectId} /> : null}
+      {hasBody ? <NoteFilesWithPreview theme={theme} body={displayItem.body} hostId={hostId} projectId={item.repoId ?? item.projectId} poolId={itemPoolId} onPreviewOpenChange={setNoteFilesPreviewOpen} /> : null}
     </View> : null}
     {!trashed && isWorkNode && (allItems !== undefined || triggerCreateSubtask) ? <View testID="detail-subtasks" style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
@@ -891,54 +958,70 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} sourceProjectId={item.projectId} repoId={item.repoId ?? null} compact={compact} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
       designCount={designs.length} designSlug={designs[0]?.slug ?? null} designBadgeLabel={t("launchStatus.design")}
       onOpenDesign={onOpenDesign ? (slug) => onOpenDesign(slug ?? designs[0]?.slug ?? null) : undefined} /> : null}
-    <Modal title={t("detail.move")} open={moveOpen && canMove} onOpenChange={open => { if (!open) setMoveOpen(false); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
-        <Pressable key="__unassigned__" testID="detail-move-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
-          onPress={() => { onFiling?.(null); setMoveOpen(false); }}
-          style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === null ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
-          <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
-          <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{t("boot.moveToUnassigned")}</Text>
-        </Pressable>
-        {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name}
-          onPress={() => { onFiling?.(pool.id); setMoveOpen(false); }}
-          style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === pool.id ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
-          <Text style={{ color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{pool.name}</Text>
-        </Pressable>)}
-        <Button theme={theme} compact={compact} label={t("detail.cancel")} onPress={() => setMoveOpen(false)} />
-      </Modal.Content>
-    </Modal>
-    <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
-        {imagePreview ? <MediaPicture image={imagePreview} /> : null}
-        <Button theme={theme} label={t("detail.imageClose")} onPress={() => setImagePreview(null)} />
-      </Modal.Content>
-    </Modal>
+    <AdaptiveModal
+      theme={theme}
+      title={t("detail.move")}
+      open={moveOpen && canMove}
+      onOpenChange={open => { if (!open) setMoveOpen(false); }}
+      layer="POPOVER"
+      contentContainerStyle={{ padding: space.lg, gap: space.sm }}
+    >
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
+      <Pressable key="__unassigned__" testID="detail-move-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
+        onPress={() => { onFiling?.(null); setMoveOpen(false); }}
+        style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === null ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
+        <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
+        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{t("boot.moveToUnassigned")}</Text>
+      </Pressable>
+      {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name}
+        onPress={() => { onFiling?.(pool.id); setMoveOpen(false); }}
+        style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === pool.id ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{pool.name}</Text>
+      </Pressable>)}
+      <Button theme={theme} compact={compact} label={t("detail.cancel")} onPress={() => setMoveOpen(false)} />
+    </AdaptiveModal>
+    <AdaptiveModal
+      theme={theme}
+      title={imagePreview ? t("detail.imageOpen") : ""}
+      open={imagePreview !== null}
+      onOpenChange={open => { if (!open) setImagePreview(null); }}
+      layer="CONFIRM"
+      contentContainerStyle={{ padding: space.md, gap: space.md }}
+    >
+      {imagePreview ? <MediaPicture image={imagePreview} /> : null}
+      <Button theme={theme} label={t("detail.imageClose")} onPress={() => setImagePreview(null)} />
+    </AdaptiveModal>
     {filePreview ? (
-      <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} onClose={() => setFilePreview(null)} />
+      <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} poolId={itemPoolId} onClose={() => setFilePreview(null)} />
     ) : null}
-    <Modal title={t("detail.newDesignTitle")} open={newDesignOpen} onOpenChange={open => { if (!open) closeNewDesign(); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
-        <AvoidView behavior={isIos() ? "padding" : undefined} style={{ gap: space.md }}>
-          <TextInput
-            testID="new-design-brief"
-            accessibilityLabel={t("detail.newDesignTitle")}
-            value={newDesignBrief}
-            onChangeText={setNewDesignBrief}
-            multiline
-            autoFocus
-            placeholder={t("detail.newDesignPlaceholder")}
-            placeholderTextColor={colors.foregroundMuted}
-            style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: 16, textAlignVertical: "top" }}
-          />
-          {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button theme={theme} compact={compact} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
-            <Button theme={theme} compact={compact} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
-          </View>
-        </AvoidView>
-      </Modal.Content>
-    </Modal>
+    <AdaptiveModal
+      theme={theme}
+      title={t("detail.newDesignTitle")}
+      open={newDesignOpen}
+      onOpenChange={open => { if (!open) closeNewDesign(); }}
+      layer="CONFIRM"
+      dismissible={!designSending}
+      contentContainerStyle={{ padding: space.md, gap: space.md }}
+    >
+      <AvoidView behavior={insideBoundary ? undefined : (isIos() ? "padding" : undefined)} style={{ gap: space.md }}>
+        <TextInput
+          testID="new-design-brief"
+          accessibilityLabel={t("detail.newDesignTitle")}
+          value={newDesignBrief}
+          onChangeText={setNewDesignBrief}
+          multiline
+          autoFocus
+          placeholder={t("detail.newDesignPlaceholder")}
+          placeholderTextColor={colors.foregroundMuted}
+          style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: 16, textAlignVertical: "top" }}
+        />
+        {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+          <Button theme={theme} compact={compact} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
+          <Button theme={theme} compact={compact} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
+        </View>
+      </AvoidView>
+    </AdaptiveModal>
     {reparentOpen && allItems !== undefined && triggerReparent ? (
       <ReparentPicker
         itemId={item.id}

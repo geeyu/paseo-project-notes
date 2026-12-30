@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -17,7 +17,7 @@ import {
 import { composerAttachmentsRpc, composerCapabilitiesRpc, composerSearchRpc, notesDeferred } from "../../shared/composer";
 import { effectiveItemPoolId } from "../../shared/display-labels";
 import { promptEnvironmentRpc } from "../../shared/enhance";
-import { fileReferences, readFileRpc } from "../../shared/files";
+import { basename, fileReferences, hasFileHashLineSuffix, readFileRpc, stripFileLineSuffix } from "../../shared/files";
 import {
   NO_REPO_ID,
   bindNewNoteRpc,
@@ -280,32 +280,114 @@ export function registerBoardRpcs(container: PluginContainer): void {
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
   handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
-  handle(readFileRpc, async ({ path: file, projectId }, { paseo }) => {
+  handle(readFileRpc, async ({ path: file, projectId, poolId }, { paseo }) => {
     const listed = await projects.list(paseo).catch(() => []);
-    const trimmed = file.trim();
+    const literal = file.trim();
+    const trimmed = stripFileLineSuffix(literal);
+    const hasLiteralColonCandidate = literal !== trimmed && !hasFileHashLineSuffix(literal);
     const isRelative =
       trimmed !== "~"
       && !trimmed.startsWith("~/")
       && !path.isAbsolute(trimmed)
       && !/^[A-Za-z]:[\\/]|^\\\\/.test(trimmed);
-    const baseDir = isRelative && projectId
-      ? listed.find(project => project.projectId === projectId)?.projectRootPath
-      : undefined;
     const allowedRoots = listed.map(project => project.projectRootPath);
+    const rootByProjectId = new Map(listed.map(project => [project.projectId, project.projectRootPath]));
+
+    const isOutsideRelative = (rel: string): boolean =>
+      rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+
+    const relativeFileExistsInRoot = async (root: string, rel: string): Promise<boolean> => {
+      const resolvedRoot = path.resolve(root);
+      const candidate = path.resolve(resolvedRoot, rel);
+      const relFromRoot = path.relative(resolvedRoot, candidate);
+      if (isOutsideRelative(relFromRoot)) return false;
+      const [realRoot, realCandidate] = await Promise.all([
+        realpath(resolvedRoot).catch(() => resolvedRoot),
+        realpath(candidate).catch(() => null),
+      ]);
+      if (!realCandidate || realCandidate === realRoot || !isSameOrInside(realRoot, realCandidate)) return false;
+      const info = await stat(realCandidate).catch(() => null);
+      return Boolean(info?.isFile());
+    };
+
+    const probeRoot = async (root: string): Promise<boolean> => {
+      if (hasLiteralColonCandidate && await relativeFileExistsInRoot(root, literal)) return true;
+      return relativeFileExistsInRoot(root, trimmed);
+    };
+
+    if (isRelative) {
+      const virtualBase = path.resolve(path.sep, "__paseo_relative_guard__");
+      const virtualRel = path.relative(virtualBase, path.resolve(virtualBase, trimmed));
+      if (isOutsideRelative(virtualRel)) {
+        throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(trimmed) }));
+      }
+
+      const checkedRoots = new Set<string>();
+      const tryRoot = async (root: string | undefined): Promise<boolean> => {
+        if (!root) return false;
+        const normalized = path.resolve(root);
+        if (checkedRoots.has(normalized)) return false;
+        checkedRoots.add(normalized);
+        return probeRoot(root);
+      };
+
+      let baseDir: string | undefined;
+      const projectRoot = projectId ? rootByProjectId.get(projectId) : undefined;
+      let poolRoots: string[] = [];
+
+      // Tier 1: explicit projectId root (commit only when the file actually exists there).
+      if (projectRoot && await tryRoot(projectRoot)) {
+        baseDir = projectRoot;
+      }
+
+      // Tier 2: sibling repositories in the task's pool (skipping already-checked roots).
+      if (!baseDir && poolId) {
+        const library = await taxonomy.read(() => legacyPools(paseo)).catch(() => null);
+        const pool = library?.pools.find(entry => entry.id === poolId);
+        if (pool && pool.repoIds.length > 0) {
+          poolRoots = pool.repoIds
+            .map(repoId => rootByProjectId.get(repoId))
+            .filter((root): root is string => Boolean(root));
+          for (const root of poolRoots) {
+            if (await tryRoot(root)) {
+              baseDir = root;
+              break;
+            }
+          }
+        }
+      }
+
+      // Tier 3: remaining authorized bound project roots (skipping already-checked roots).
+      if (!baseDir) {
+        for (const root of allowedRoots) {
+          if (await tryRoot(root)) {
+            baseDir = root;
+            break;
+          }
+        }
+      }
+
+      // Never fall back to daemon process.cwd() or board scanning on unresolved relative paths.
+      const fallbackBaseDir = baseDir ?? projectRoot ?? poolRoots[0];
+      return readFilePreview(file, {
+        allowedRoots,
+        ...(fallbackBaseDir ? { baseDir: fallbackBaseDir } : {}),
+      });
+    }
 
     // Fast path: when target path (and its realpath) already resides inside a bound project root or plugin data dir,
     // skip scanning all boards for explicit note file references.
-    const candidatePath = isRelative && baseDir
-      ? path.resolve(baseDir, trimmed)
+    const candidatePath = trimmed === "~"
+      ? homedir()
       : trimmed.startsWith("~/")
         ? path.join(homedir(), trimmed.slice(2))
         : path.resolve(trimmed);
     const realCandidate = await realpath(candidatePath).catch(() => candidatePath);
-    const rootCandidates = [pluginDataRoot(), ...(baseDir ? [baseDir] : []), ...allowedRoots];
+    const rootCandidates = [pluginDataRoot(), ...allowedRoots];
     const resolvedRoots = await Promise.all(
       rootCandidates.map(root => realpath(root).catch(() => path.resolve(root))),
     );
-    const insideAllowedRoot = resolvedRoots.some(root => isSameOrInside(realCandidate, root));
+    const insideAllowedRoot = resolvedRoots.some(root => isSameOrInside(root, realCandidate));
 
     let explicit: Set<string> | undefined;
     if (!insideAllowedRoot) {
@@ -329,9 +411,11 @@ export function registerBoardRpcs(container: PluginContainer): void {
               if (entry.item.deletedAt !== null) continue;
               for (const reference of fileReferences(entry.item.body)) {
                 explicit.add(reference.path);
-                const refAbs = reference.path.startsWith("~/")
-                  ? path.join(homedir(), reference.path.slice(2))
-                  : path.resolve(reference.path);
+                const refAbs = reference.path === "~"
+                  ? homedir()
+                  : reference.path.startsWith("~/")
+                    ? path.join(homedir(), reference.path.slice(2))
+                    : path.resolve(reference.path);
                 if (refAbs === candidatePath || refAbs === realCandidate) matchedViaSearch = true;
               }
             }
@@ -352,7 +436,6 @@ export function registerBoardRpcs(container: PluginContainer): void {
     return readFilePreview(file, {
       allowedRoots,
       ...(explicit ? { explicitPaths: explicit } : {}),
-      ...(baseDir ? { baseDir } : {}),
     });
   });
   handle(readDashboardRpc, (input, { paseo }) =>

@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
-import { useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SafeAreaView, Text, View } from "react-native";
+import { Pressable, SafeAreaView, Text, View } from "react-native";
 import type { Comment } from "../../shared/canvas/design";
 import { getReport } from "../../shared/canvas/rpc";
 import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
@@ -20,6 +20,7 @@ import {
   MobileCanvasOverlays,
   MobileImmersivePill,
   MobileInlineNotice,
+  MobileTopBar,
 } from "./mobile-chrome";
 import {
   groupArtboardsByStage,
@@ -33,7 +34,6 @@ import {
   MobileNotice,
   MobilePublishedBanner,
   MobileSkeleton,
-  MobileTopBar,
 } from "./mobile-parts";
 import { MobileReport } from "./mobile-report";
 import { useMobileCanvasViewport } from "./mobile-viewport";
@@ -337,13 +337,16 @@ function MobileCanvasPanelBody({
   );
 
   const addAnotherComment = useCallback(() => {
-    if (!activeBoard || activeBoard.kind === "image") return;
+    if (!activeBoard || activeBoard.kind === "image" || isReadOnly) return;
     setAnnotate(true);
     actionsRef.current?.setCommentsOpen(false);
     actionsRef.current?.setCommentsError(null);
-  }, [activeBoard]);
+  }, [activeBoard, isReadOnly]);
 
   const showChrome = Boolean(current?.manifest && !listError && !designError && designs && designs.length > 0);
+  useEffect(() => {
+    if (!showChrome || !current) setMenuOpen(false);
+  }, [showChrome, current]);
   const isImmersive = immersive && mode?.kind === "artboard" && Boolean(activeBoard);
   const bottomBarVisible = !isImmersive && showChrome && Boolean(workflow);
   const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
@@ -478,6 +481,7 @@ function MobileCanvasPanelBody({
           if (first) openArtboard(first.id);
         }}
         onOpenReport={openReport}
+        onOpenChanges={() => setHistoryOpen(true)}
         onResolveDecision={actions.resolveDecisionRpc}
         actionBusy={actions.actionBusy}
         onReopenDecision={actions.reopenDecision}
@@ -820,7 +824,7 @@ function MobileCanvasPanelBody({
                     }
                   : undefined
               }
-              onMore={() => setMenuOpen(true)}
+              onMore={showChrome && current ? () => setMenuOpen(true) : undefined}
             />
           ) : null}
           {!isImmersive && viewingVersion && viewingVersionLabel ? (
@@ -844,9 +848,33 @@ function MobileCanvasPanelBody({
             />
           ) : null}
           {!isImmersive && actions.publishError ? (
-            <Text style={{ paddingHorizontal: space.lg, paddingVertical: space.sm, color: colors.statusDanger, fontSize: fontSize.small }}>
-              {actions.publishError}
-            </Text>
+            <View
+              testID="mobile-publish-error"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.sm,
+                paddingHorizontal: space.lg,
+                paddingVertical: space.xs,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.border,
+                backgroundColor: colors.surface1,
+              }}
+            >
+              <Text style={{ flex: 1, color: colors.statusDanger, fontSize: fontSize.small }}>
+                {actions.publishError}
+              </Text>
+              <Pressable
+                testID="mobile-publish-error-dismiss"
+                accessibilityRole="button"
+                accessibilityLabel={t("close")}
+                hitSlop={6}
+                onPress={() => ctrl.setPublishError(null)}
+                style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
+              >
+                <Icon name="X" size={16} color={colors.foregroundMuted} />
+              </Pressable>
+            </View>
           ) : null}
           {body()}
           {!isImmersive && annotateOffHint ? <MobileAnnotateOffHint theme={theme} t={t} /> : null}

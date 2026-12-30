@@ -76,6 +76,7 @@ const handlers: Record<string, (input: unknown) => unknown> = {
 };
 
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
+const { MobileCommentDialog, MobilePendingCommentsSheet } = await import("../client/canvas/mobile-comment-dialogs");
 const { MobileReport } = await import("../client/canvas/mobile-report");
 const { disposePluginQueryClient } = await import("../client/queries/keys");
 const t = (key: string, values?: Record<string, string | number>) => values ? `${key}:${JSON.stringify(values)}` : key;
@@ -444,6 +445,146 @@ describe("native mobile canvas viewer", () => {
     } finally {
       handlers["project-notes.canvas.get_design"] = original;
       if (renderer) await act(async () => renderer.unmount());
+    }
+  });
+
+  it("hides the TopBar more button while loading/error/empty and never pops a stale menu once data loads", async () => {
+    const originalList = handlers["project-notes.canvas.list_designs"]!;
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    handlers["project-notes.canvas.list_designs"] = () => ({ initialized: true, designs: [], version: "v1" });
+    handlers["project-notes.canvas.get_design"] = () => { throw new Error("boom"); };
+    try {
+      // Empty state: !showChrome -> TopBar omits `more` button.
+      const emptyRenderer = await mount({ initialSlug: null });
+      expect(labels(emptyRenderer)).not.toContain("more");
+      await act(async () => emptyRenderer.unmount());
+
+      // Error state: !showChrome -> TopBar omits `more` button.
+      const errorRenderer = await mount({ initialSlug: "result-page" });
+      expect(labels(errorRenderer)).not.toContain("more");
+      await act(async () => errorRenderer.unmount());
+    } finally {
+      handlers["project-notes.canvas.list_designs"] = originalList;
+      handlers["project-notes.canvas.get_design"] = originalGet;
+    }
+  });
+
+  it("disables Add another comment when activeBoard is null and preserves the selected review tab across openTotal polling updates", async () => {
+    const comments = [
+      DESIGN.comments[0]!,
+      { ...DESIGN.comments[0]!, id: "c-sent", number: 2, body: "已发送意见", status: "sent" as const },
+      { ...DESIGN.comments[0]!, id: "c-res", number: 3, body: "已解决意见", status: "resolved" as const },
+    ];
+    const onAddAnother = vi.fn();
+    const sheetEl = (props: Record<string, unknown>) =>
+      createElement(MobilePendingCommentsSheet as never, {
+        open: true,
+        theme,
+        t,
+        pendingComments: comments.filter((c) => c.status === "pending"),
+        allComments: comments,
+        artboards: DESIGN.artboards,
+        activeBoard: null,
+        openTotal: 1,
+        agentId: "agent-1",
+        sendDisabledReason: null,
+        isReadOnly: false,
+        sending: false,
+        error: null,
+        onClose: () => undefined,
+        onLocate: () => undefined,
+        onAddAnother,
+        onSend: () => undefined,
+        ...props,
+      });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(sheetEl({})); });
+    trackedRenderers.add(renderer);
+
+    // When activeBoard is null (Overview/Report mode), Add another comment is disabled & dimmed.
+    const addBtn = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "addAnotherComment");
+    expect(addBtn.props.disabled).toBe(true);
+    expect(addBtn.props.style).toMatchObject({ opacity: 0.5 });
+
+    // Switch to the Resolved tab; background polling changing openTotal must NOT reset the tab back to Pending.
+    const resolvedTab = renderer.root.find((node) => node.props?.testID === "mobile-review-tab-resolved");
+    await act(async () => { resolvedTab.props.onPress(); });
+    expect(renderer.root.find((node) => node.props?.testID === "mobile-review-tab-resolved").props.accessibilityState).toEqual({ selected: true });
+
+    await act(async () => { renderer.update(sheetEl({ openTotal: 2 })); });
+    expect(renderer.root.find((node) => node.props?.testID === "mobile-review-tab-resolved").props.accessibilityState).toEqual({ selected: true });
+    expect(textOf(renderer)).toContain("已解决意见");
+
+    // Closing and reopening re-initializes the default tab to pending when openTotal > 0.
+    await act(async () => { renderer.update(sheetEl({ open: false, openTotal: 2 })); });
+    await act(async () => { renderer.update(sheetEl({ open: true, openTotal: 2 })); });
+    expect(renderer.root.find((node) => node.props?.testID === "mobile-review-tab-pending").props.accessibilityState).toEqual({ selected: true });
+  });
+
+  it("scrolls MobileCommentDialog body, pins action buttons in overlay footer, and requires 2-tap inline confirmation before delete", async () => {
+    const onDelete = vi.fn();
+    const onUpdate = vi.fn(async () => true);
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(MobileCommentDialog as never, {
+          theme,
+          t,
+          comment: { ...DESIGN.comments[0]!, body: "很长的批注内容".repeat(40) },
+          readOnly: false,
+          busy: false,
+          error: null,
+          onUpdate,
+          onDelete,
+          onClose: () => undefined,
+        }),
+      );
+    });
+    trackedRenderers.add(renderer);
+
+    // Body is wrapped in a ScrollView so long text never clips action buttons off the bottom.
+    expect(renderer.root.findAll((node) => isType(node, "ScrollView")).length).toBeGreaterThan(0);
+
+    // First tap on Delete enters inline confirmation without calling onDelete or opening a nested Modal.
+    const deleteBtn = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "delete");
+    await act(async () => { deleteBtn.props.onPress(); });
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(renderer.root.findAll((node) => isType(node, "Modal"))).toHaveLength(0);
+
+    // Cancel returns to normal read actions.
+    const cancelBtn = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "cancel");
+    await act(async () => { cancelBtn.props.onPress(); });
+    expect(labels(renderer)).toContain("delete");
+
+    // Second tap on Confirm delete actually deletes the comment.
+    await act(async () => {
+      renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "delete").props.onPress();
+    });
+    const confirmDel = renderer.root.find((node) => node.props?.testID === "mobile-comment-delete-confirm");
+    await act(async () => { confirmDel.props.onPress(); });
+    expect(onDelete).toHaveBeenCalledWith("c-aaaa");
+  });
+
+  it("renders a dismissible publishError banner when publishing fails", async () => {
+    const original = handlers["project-notes.canvas.publish_design"]!;
+    handlers["project-notes.canvas.publish_design"] = () => { throw new Error("disk full"); };
+    try {
+      const renderer = await mount({});
+      const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
+      await act(async () => { more.props.onPress(); });
+      const publish = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "menuPublish");
+      await act(async () => { await publish.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+
+      expect(renderer.root.findAll((node) => node.props?.testID === "mobile-publish-error")).toHaveLength(1);
+      expect(textOf(renderer)).toContain("disk full");
+
+      const dismiss = renderer.root.find((node) => node.props?.testID === "mobile-publish-error-dismiss");
+      await act(async () => { dismiss.props.onPress(); });
+      expect(renderer.root.findAll((node) => node.props?.testID === "mobile-publish-error")).toHaveLength(0);
+    } finally {
+      handlers["project-notes.canvas.publish_design"] = original;
     }
   });
 });

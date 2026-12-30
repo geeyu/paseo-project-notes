@@ -2,7 +2,7 @@ import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -12,9 +12,10 @@ import { resolveSpaceDisplayTitle, sanitizeDisplayTitle } from "../shared/displa
 import { stageKind, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
-import { Badge, Banner, Button, NO_WRAP_LABEL, SearchField, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, useSurfaceVisible, type Tone } from "./kit";
+import { AdaptiveModal, Badge, Banner, Button, NO_WRAP_LABEL, SearchField, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, useSurfaceVisible, type Tone } from "./kit";
 import { LIVE_PHASES, PHASE_TONES, byRecent, launchEntries, launchPending, lastActivity, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { Breathe, Ping } from "./motion";
+import type { ZIndexLayer } from "./platform/overlay-portal";
 import { queryKeys } from "./queries/keys";
 import { useForeground } from "./use-foreground";
 
@@ -154,7 +155,7 @@ export function PhaseDot({ theme, phase, size = 8 }: { theme: PluginTheme; phase
   </View>;
 }
 
-type WorkspaceBinderProps = { theme: PluginTheme; hostId: string; item: { id: string; projectId: string } | null; open: boolean; compact?: boolean; onOpenChange: (open: boolean) => void };
+type WorkspaceBinderProps = { theme: PluginTheme; hostId: string; item: { id: string; projectId: string } | null; open: boolean; compact?: boolean; layer?: ZIndexLayer; onOpenChange: (open: boolean) => void };
 
 /**
  * Links a workspace that already exists to this note. The list comes from Paseo's own workspaces; a workspace already
@@ -165,8 +166,8 @@ export function WorkspaceBinder(props: WorkspaceBinderProps) {
   return <WorkspaceBinderContent {...props} />;
 }
 
-function WorkspaceBinderContent({ theme, hostId, item, open, compact = false, onOpenChange }: WorkspaceBinderProps) {
-  const list = useRpc(bindableWorkspacesRpc), bind = useRpc(bindWorkspaceRpc), queryClient = useQueryClient();
+function WorkspaceBinderContent({ theme, hostId, item, open, compact = false, layer = "POPOVER", onOpenChange }: WorkspaceBinderProps) {
+  const list = useRpc(bindableWorkspacesRpc), bind = useRpc(bindWorkspaceRpc), queryClient = useQueryClient(), toast = useToast();
   const [search, setSearch] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -192,19 +193,29 @@ function WorkspaceBinderContent({ theme, hostId, item, open, compact = false, on
         queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, item.id) }),
       ]);
-      if (mountedRef.current) onOpenChange(false);
+      if (mountedRef.current) {
+        toast.show(t("launchStatus.bound"), { variant: "success" });
+        onOpenChange(false);
+      }
     } catch (failure) { if (mountedRef.current) setError(errorMessage(failure)); }
     finally { if (mountedRef.current) setBusy(false); }
   };
   const { colors } = theme;
-  return <Modal title={t("bind.title")} open={open} onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+  return <AdaptiveModal
+    theme={theme}
+    title={t("bind.title")}
+    open={open}
+    onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}
+    layer={layer}
+    dismissible={!busy}
+    contentContainerStyle={{ padding: space.lg, gap: space.md }}
+  >
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("bind.hint")}</Text>
-      <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("bind.search")} accessibilityLabel={t("bind.search")} />
+      <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("bind.search")} accessibilityLabel={t("bind.search")} grow={false} />
       {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
       {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("bind.loading")}</Text> : null}
       {query.isError ? <Banner theme={theme} tone="danger" message={errorMessage(query.error)} action={{ label: t("bind.retry"), onPress: () => void query.refetch() }} /> : null}
-      {!query.isPending && !rows.length ? <View style={{ gap: space.xs, paddingVertical: space.md }}>
+      {!query.isPending && !query.isError && !rows.length ? <View style={{ gap: space.xs, paddingVertical: space.md }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("bind.empty")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("bind.emptyHint")}</Text>
       </View> : null}
@@ -230,8 +241,7 @@ function WorkspaceBinderContent({ theme, hostId, item, open, compact = false, on
           {workspace.directory ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, textAlign: "left" }}>{workspace.directory}</Text> : null}
         </Pressable>;
       })}
-    </Modal.Content>
-  </Modal>;
+  </AdaptiveModal>;
 }
 
 const EMPTY_LAUNCH_ENTRIES: LaunchEntry[] = [];

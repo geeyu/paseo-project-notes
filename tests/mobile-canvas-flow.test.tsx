@@ -699,4 +699,27 @@ describe("mobile canvas block paging", () => {
     expect(labels(renderer)).not.toContain("menuViewAuto");
     await act(async () => renderer.unmount());
   });
+
+  it("opens the Revisions/History sheet when tapping View changes in Overview during a revision", async () => {
+    current = makeDesign({
+      workflow: {
+        state: "revising",
+        activeBaseline: "v1.0",
+        workingVersion: "v1.1",
+        baselines: [
+          { version: "v1.0", commit: "abc1234", approvedAt: "2026-12-18T00:00:00.000Z", changes: [], syncedAgentIds: [] },
+        ],
+        pendingChanges: [{ artboardId: "a1", kind: "modified", summary: "优化首屏排版" }],
+      },
+    });
+    const { renderer } = await mountPanel();
+    expect(treeText(renderer)).toContain("overviewRevising");
+    const viewChanges = renderer.root.find((node) => node.props?.testID === "mobile-overview-view-changes");
+    await act(async () => { viewChanges.props.onPress(); });
+    await flush();
+    // Opens the Revisions/History dialog instead of silently jumping away to an artboard.
+    expect(treeText(renderer)).toContain("historyTitle");
+    expect(treeText(renderer)).toContain("v1.0");
+    await act(async () => renderer.unmount());
+  });
 });

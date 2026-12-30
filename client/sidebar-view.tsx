@@ -15,6 +15,7 @@ import type { AgentDirectory } from "./agent-directory";
 import type { NotesServices } from "./board-controller";
 import { useI18n } from "./i18n-client";
 import { Button, StatusDot, control, fontSize, hairline, hoverable, iconSize, radius, space, type Tone } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { openSpaceCockpit, openSpaceWorkspace, openTaskPeek, resolveHostId } from "./primitives/host-bridge";
 import { getSharedFallbackQueryClient, queryKeys, useWorkspaceStateInvalidation } from "./queries/keys";
 
@@ -59,9 +60,12 @@ export type ProjectTreeSidebarViewProps = PluginSidebarViewProps & {
   client: PluginClientContext;
   directory: AgentDirectory;
   services?: NotesServices & {
-    openTaskDialog?: (itemId: string, agentId?: string) => boolean;
+    openTaskDialog?: (itemId: string, agentId?: string, workspaceId?: string) => boolean;
   };
 };
+
+let pendingCompactTaskTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingCompactTaskRaf: number | null = null;
 
 function SidebarQueryBoundary({ children }: { children: ReactNode }) {
   const existing = useContext(QueryClientContext);
@@ -235,16 +239,36 @@ function ProjectTreeSidebarBody({
   };
 
   const handleOpenSpace = (entry: SpaceInboxEntry) => {
-    const ref = refById.get(entry.workspaceId) ?? (active.workspace?.hostId
+    const resolvedHostId = refById.get(entry.workspaceId)?.hostId ?? active.workspace?.hostId ?? workspaceRefs[0]?.hostId ?? null;
+    const ref = refById.get(entry.workspaceId) ?? (resolvedHostId
       ? ({
           kind: "workspace",
-          hostId: active.workspace.hostId,
+          hostId: resolvedHostId,
           id: entry.workspaceId,
-          key: `${active.workspace.hostId}:${entry.workspaceId}`,
+          key: `${resolvedHostId}:${entry.workspaceId}`,
         } as WorkspaceRef)
       : null);
-    if (ref) {
-      openSpaceWorkspace({ navigation, openScreen: client.openScreen }, entry.workspaceId, { workspaceRef: ref });
+    if (ref || (entry.agentId && resolvedHostId)) {
+      const adaptedNavigation = {
+        openWorkspace: navigation.openWorkspace,
+        ...(resolvedHostId && typeof navigation.openAgent === "function"
+          ? {
+              openAgent: ({ agentId }: { agentId: string }) => {
+                navigation.openAgent({
+                  kind: "agent",
+                  hostId: resolvedHostId,
+                  id: agentId,
+                  key: `${resolvedHostId}:${agentId}`,
+                });
+              },
+            }
+          : {}),
+      };
+      openSpaceWorkspace(
+        { navigation: adaptedNavigation, openScreen: client.openScreen },
+        entry.workspaceId,
+        { agentId: entry.agentId, ...(ref ? { workspaceRef: ref } : {}) },
+      );
     } else {
       openSpaceCockpit(client, { workspaceId: entry.workspaceId, tab: "space" });
     }
@@ -252,12 +276,39 @@ function ProjectTreeSidebarBody({
   };
 
   const handleOpenTask = (sp: SpaceInboxEntry, task: SpaceInboxTask) => {
-    openTaskPeek(
-      { services, openScreen: client.openScreen },
-      task.itemId,
-      { agentId: sp.agentId, workspaceId: sp.workspaceId, poolId: sp.poolId, projectId: task.projectId },
-    );
-    if (layout.compact) dismiss();
+    const runOpen = () => {
+      openTaskPeek(
+        { services, openScreen: client.openScreen },
+        task.itemId,
+        { agentId: sp.agentId, workspaceId: sp.workspaceId, poolId: sp.poolId, projectId: task.projectId },
+      );
+    };
+    if (layout.compact) {
+      dismiss();
+      if (pendingCompactTaskTimer !== null) {
+        clearTimeout(pendingCompactTaskTimer);
+        pendingCompactTaskTimer = null;
+      }
+      if (pendingCompactTaskRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(pendingCompactTaskRaf);
+        pendingCompactTaskRaf = null;
+      }
+      if (!isWeb()) {
+        pendingCompactTaskTimer = setTimeout(() => {
+          pendingCompactTaskTimer = null;
+          runOpen();
+        }, 260);
+        return;
+      }
+      if (typeof requestAnimationFrame === "function") {
+        pendingCompactTaskRaf = requestAnimationFrame(() => {
+          pendingCompactTaskRaf = null;
+          runOpen();
+        });
+        return;
+      }
+    }
+    runOpen();
   };
 
   const handleOpenOverview = () => {
@@ -442,6 +493,38 @@ function ProjectTreeSidebarBody({
                                   </Text>
                                 </Pressable>
                               ))}
+                              {activeTasks.length > 6 ? (
+                                <Pressable
+                                  testID={`sidebar-more-tasks-${sp.workspaceId}`}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`+${t("boot.rowBadgeTasks", { count: activeTasks.length - 6 })}`}
+                                  onPress={() => {
+                                    openSpaceCockpit(
+                                      { services, workspaceLayout: client.workspaceLayout, openScreen: client.openScreen },
+                                      { workspaceId: sp.workspaceId, tab: "space", poolId: sp.poolId },
+                                    );
+                                    if (layout.compact) dismiss();
+                                  }}
+                                  hitSlop={taskHitSlop}
+                                  style={state => {
+                                    const { pressed, hovered } = hoverable(state);
+                                    return {
+                                      flexDirection: "row",
+                                      alignItems: "center",
+                                      gap: 6,
+                                      minHeight: taskRowHeight,
+                                      paddingHorizontal: space.sm,
+                                      borderRadius: radius.sm,
+                                      backgroundColor: pressed || hovered ? colors.surface1 : "transparent",
+                                    };
+                                  }}
+                                >
+                                  <Icon name="Ellipsis" size={iconSize.sm} color={colors.foregroundMuted} />
+                                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+                                    {`+${t("boot.rowBadgeTasks", { count: activeTasks.length - 6 })}`}
+                                  </Text>
+                                </Pressable>
+                              ) : null}
                             </View>
                           ) : null}
                         </View>

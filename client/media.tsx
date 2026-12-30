@@ -1,9 +1,11 @@
 import { useRpc } from "@getpaseo/plugin/client";
+import * as PaseoUi from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, createElement, useEffect, useMemo, useState, type ComponentType } from "react";
 import { Pressable, Text, View } from "react-native";
 import { readMediaRpc, uploadMediaRpc } from "../shared/board";
+import { basename, filePathFromLink } from "../shared/files";
 import { MEDIA_MAX_BYTES, MEDIA_REFS_PER_REQUEST, splitBody } from "../shared/media";
 import { radius, space } from "./kit";
 import { isWeb } from "./platform/capabilities";
@@ -94,21 +96,66 @@ export function MediaPicture({ image, onPress, size }: { image: MediaImage; onPr
   return onPress ? <Pressable accessibilityRole="button" onPress={onPress}>{frame}</Pressable> : frame;
 }
 
-/** A body with inline images: plain text stays one selectable Text per run, each `![](media/<hash>.<ext>)` becomes a
- * picture above/below it. A ref whose file is gone falls back to its alt text, never to a broken frame. */
+const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\(\s*(<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+?)\s*\)/g;
+const DANGEROUS_URI_SCHEME = /^(?:javascript|data|vbscript)\s*:/i;
+const DANGEROUS_AUTOLINK = /<([^>\n]+)>/g;
+
+function hasDangerousUriScheme(rawTarget: string): boolean {
+  const trimmed = rawTarget.trim();
+  const unwrapped = trimmed.startsWith("<") && trimmed.endsWith(">")
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+  const normalized = unwrapped.replace(/[\u0000-\u0020]+/g, "");
+  return DANGEROUS_URI_SCHEME.test(normalized);
+}
+
+/** Neutralizes dangerous URI schemes and replaces local file-path Markdown links with their display labels (previewed by `<NoteFiles>` below), keeping safe Markdown formatting intact. */
+function formatBodySegmentForMarkdown(text: string): string {
+  const sanitizedLinks = text.replace(MARKDOWN_LINK, (match, label: string, target: string) => {
+    if (hasDangerousUriScheme(target)) return label.trim();
+    if (match.startsWith("!")) return match;
+    const filePath = filePathFromLink(target);
+    return filePath ? (label.trim() || basename(filePath)) : match;
+  });
+  return sanitizedLinks.replace(DANGEROUS_AUTOLINK, (match, target: string) =>
+    hasDangerousUriScheme(target) ? "" : match,
+  );
+}
+
+function resolveHostMarkdown(): ComponentType<PaseoUi.MarkdownProps> | undefined {
+  try {
+    const candidate = (PaseoUi as { Markdown?: unknown }).Markdown;
+    if (typeof candidate === "function" || (typeof candidate === "object" && candidate !== null)) {
+      return candidate as ComponentType<PaseoUi.MarkdownProps>;
+    }
+  } catch {
+    // Minimal unit-test doubles omit optional host UI primitives.
+  }
+  return undefined;
+}
+
+/** A body with inline images: Markdown text segments render via Paseo's host Markdown component (falling back to
+ * selectable Text under minimal mocks), while each `![](media/<hash>.<ext>)` stays a clickable picture. */
 export function NoteBody({ theme, body, hostId, selectable = true, empty, onOpenImage }: {
   theme: PluginTheme; body: string; hostId: string; selectable?: boolean; empty?: string; onOpenImage?: (image: MediaImage) => void;
 }) {
   const { colors } = theme;
   const segments = useMemo(() => splitBody(body), [body]);
   const images = useMediaImages(segments.flatMap(segment => (segment.kind === "image" ? [segment.ref] : [])), hostId);
+  const HostMarkdown = resolveHostMarkdown();
   const text = { color: colors.foreground, fontSize: 15, lineHeight: 24 };
   if (!body.trim()) {
     return empty ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{empty}</Text> : null;
   }
   return <View style={{ gap: space.sm }}>
     {segments.map((segment, index) => {
-      if (segment.kind === "text") return segment.text.trim() ? <Text key={index} selectable={selectable} style={text}>{segment.text}</Text> : null;
+      if (segment.kind === "text") {
+        if (!segment.text.trim()) return null;
+        const formatted = formatBodySegmentForMarkdown(segment.text);
+        return HostMarkdown
+          ? <Fragment key={index}>{createElement(HostMarkdown, null, formatted)}</Fragment>
+          : <Text key={index} selectable={selectable} style={text}>{formatted}</Text>;
+      }
       const image = images.get(segment.ref);
       return image
         ? <View key={index} accessibilityLabel={segment.alt || undefined}><MediaPicture image={image} onPress={onOpenImage ? () => onOpenImage(image) : undefined} /></View>

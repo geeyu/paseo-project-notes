@@ -1,11 +1,11 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { PluginScreenProps, PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
-import type { BoardItem, TaskStatus } from "../shared/board";
+import { readTaskContextRpc, type BoardItem, type TaskStatus } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel } from "../shared/display-labels";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report-schema";
 import type { SpaceInboxDesign, SpaceInboxEntry, SpaceInboxTask } from "../shared/space-checklist";
@@ -13,7 +13,7 @@ import { BoardProvider, useBoardActions, useBoardData, useBoardOverlay } from ".
 import { COMPACT_BELOW, useBoardController, useBoardDashboard, type HostProps, type NotesServices } from "./board-controller";
 import { InboxView } from "./board-inbox-view";
 import { BoardOverlays } from "./board-overlays";
-import { isInboxItem } from "./board-selectors";
+import { isInboxItem, isWorkItem } from "./board-selectors";
 import { BoardActiveFilterBar, BoardFilterBar, BoardToolbar } from "./board-toolbar";
 import { DesignGallery } from "./design-gallery";
 import {
@@ -33,6 +33,7 @@ import {
   toneColor,
   withAlpha,
 } from "./kit";
+import { NativeOverlayBoundary } from "./platform/overlay-portal";
 import { resolveHostId } from "./primitives/host-bridge";
 import { StatusGlyph } from "./primitives/task-status";
 import { useHostWorkspaceStateInvalidation, usePluginQueryClient } from "./queries/keys";
@@ -96,9 +97,11 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
   const compact = width > 0 ? width < COMPACT_BELOW : layout.compact;
   return (
     <SurfaceVisibilityContext.Provider value={visible}>
-      <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }} onLayout={onLayout}>
-        <BoardRoot {...props} dashboard={dashboard} onIncludeTrashChange={setIncludeTrash} compact={compact} width={width} visible={visible} />
-      </View>
+      <NativeOverlayBoundary>
+        <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }} onLayout={onLayout}>
+          <BoardRoot {...props} dashboard={dashboard} onIncludeTrashChange={setIncludeTrash} compact={compact} width={width} visible={visible} />
+        </View>
+      </NativeOverlayBoundary>
     </SurfaceVisibilityContext.Provider>
   );
 }
@@ -156,7 +159,7 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const {
     hostId, compact, width, board, syncState, errorText, pools, filters, activeFilter,
     needsOnly, selectionPool, stats, needsCount, boardLayout, boardFlatMode, treeIncludeInbox,
-    workCounts, activeItems, activeWorkItems, allItems, visibleItems, byStatus, workRollups, parentTitles,
+    workCounts, activeItems, activeWorkItems, allItems, visibleItems, boardVisibleItems, byStatus, workRollups, parentTitles,
     boardView, mobileBoard, showPool, isSpacesView, projectName, poolOf, poolById, poolLabel, asProject,
     search, needle, settledSearch, filterBarOpen,
     designs, designLibrary, rawDesigns, activeGalleryDesigns, attachedReports,
@@ -189,6 +192,12 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const [pagerWidth, setPagerWidth] = useState(0);
   const [keyboardFocusKey, setKeyboardFocusKey] = useState<string | null>(null);
   const searchInputRef = useRef<{ focus?: () => void } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const readTaskContext = useRpc(readTaskContextRpc);
   const toast = useToast();
 
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
@@ -210,6 +219,9 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const handleToggleIncludeInbox = useCallback(() => setTreeIncludeInbox(value => !value), [setTreeIncludeInbox]);
   const handleInboxOverlayChange = useCallback((open: boolean) => {
     setExternalOverlay("inbox", open);
+  }, [setExternalOverlay]);
+  const handleTreeOverlayChange = useCallback((open: boolean) => {
+    setExternalOverlay("tree-reparent", open);
   }, [setExternalOverlay]);
 
   const dark = isDarkTheme(theme);
@@ -254,7 +266,11 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
     : null;
 
   useEffect(() => {
-    if (mobileBoard && pagerWidth > 0) scrollPagerTo(COMPACT_ORDER.indexOf(mobileStatus) * pagerWidth, false);
+    if (!mobileBoard) {
+      lastPagerXRef.current = -1;
+      return;
+    }
+    if (pagerWidth > 0) scrollPagerTo(COMPACT_ORDER.indexOf(mobileStatus) * pagerWidth, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the viewport width realigns the page
   }, [pagerWidth, mobileBoard, scrollPagerTo]);
 
@@ -277,8 +293,21 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
     const matched = allItems.find(entry => entry.id === task.itemId && entry.deletedAt === null)
       ?? allItems.find(entry => entry.id === task.itemId);
     if (matched) { openDetail(matched); return; }
-    toast.show(t("peek.notFound"), { variant: "warning" });
-  }, [allItems, openDetail, toast]);
+    void (async () => {
+      try {
+        const ctx = await readTaskContext({ itemId: task.itemId, projectId: task.projectId });
+        if (!mountedRef.current) return;
+        if (ctx?.task) {
+          openDetail(ctx.task);
+          void refresh();
+          return;
+        }
+      } catch {
+        // Fall through to notFound warning when task cannot be hydrated.
+      }
+      if (mountedRef.current) toast.show(t("peek.notFound"), { variant: "warning" });
+    })();
+  }, [allItems, openDetail, readTaskContext, refresh, toast]);
 
   const handleOpenSpaceDesign = useCallback((design: SpaceInboxDesign, entry: SpaceInboxEntry) => {
     const matched = rawDesigns.find(d => d.key === design.key && d.slug === design.slug);
@@ -339,6 +368,18 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
     return { pool, all };
   }, [activeItems, poolOf]);
 
+  const treeWithInboxStats = useMemo(() => {
+    const pool = new Map<string, number>();
+    let all = 0;
+    for (const item of activeItems) {
+      if (!isWorkItem(item)) continue;
+      all++;
+      const id = poolOf(item);
+      pool.set(id, (pool.get(id) ?? 0) + 1);
+    }
+    return { pool, all };
+  }, [activeItems, poolOf]);
+
   const clearDesignFilters = useCallback(() => { setSearch(""); resetViewFilters(); }, [setSearch, resetViewFilters]);
   const handleRetryDesignLibrary = useCallback(() => { void designLibrary.refetch(); }, [designLibrary.refetch]);
   const handleDesignMore = useCallback((design: DesignLibraryEntryView) => openDesignCardMenu(design, "menu"), [openDesignCardMenu]);
@@ -352,7 +393,13 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
     : filters.includeTrash
       ? t("board.searchTrash")
       : t("board.search", { kind: view === "inbox" ? t("board.viewInbox") : t("board.taskNoun") });
-  const poolStats = view === "designs" ? designScopeStats : view === "inbox" ? inboxScopeStats : stats;
+  const poolStats = view === "designs"
+    ? designScopeStats
+    : view === "inbox"
+      ? inboxScopeStats
+      : view === "tree" && treeIncludeInbox
+        ? treeWithInboxStats
+        : stats;
   const filterActive = view === "designs" || isSpacesView
     ? filters.poolId !== null
     : view === "inbox"
@@ -628,6 +675,7 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
         selectable={selectedIds !== null}
         selectedIds={selectedIds}
         onToggleSelect={toggleSelect}
+        onOverlayOpenChange={handleTreeOverlayChange}
       />
     );
   } else if (view === "inbox") {
@@ -654,6 +702,8 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
         onToDesign={promoteToDesign}
         onChangePool={changeItemPool}
         onAttachParent={attachInboxToParent}
+        onEdit={actions.edit}
+        onDelete={actions.remove}
         onMore={openCardMenu}
         onOverlayOpenChange={handleInboxOverlayChange}
       />
@@ -701,7 +751,9 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
     content = list;
   }
 
+  const selectableItems = view === "board" ? boardVisibleItems : visibleItems;
   const canMoveSelected = selectedItems.length > 0 && (pools.length > 0 || selectedItems.some(item => effectiveItemPoolId(item) !== null));
+  const hasUndoneSelected = selectedItems.some(item => isWorkItem(item) && item.status !== "done");
   const viewMenuOpen = sub?.kind === "actionMenu" && sub.menu === "view";
   const hasSheetOpen = primary?.kind === "detail" || primary?.kind === "editor";
 
@@ -785,27 +837,27 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} nestedScrollEnabled directionalLockEnabled style={{ flexGrow: 0, flexShrink: 0 }}
             contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.xs }}>
-            <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
+            <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" disabled={!selectableItems.length || bulkBusy} onPress={() => setSelectedIds(new Set(selectableItems.map(item => item.id)))} />
             <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!canMoveSelected || bulkBusy} onPress={() => openMove(selectedItems)} />
             {(["todo", "doing"] as const).map(status => (
               <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy}
                 onPress={() => void bulkChange(item => (item.kind === "idea" ? { kind: "task", status, workType: item.workType ?? "requirement" } : { status }))} />
             ))}
-            <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={requestBulkDone} />
+            <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!hasUndoneSelected || bulkBusy} onPress={requestBulkDone} />
           </ScrollView>
         </View>
       ) : (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
           contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
           <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
-          <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
+          <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" disabled={!selectableItems.length || bulkBusy} onPress={() => setSelectedIds(new Set(selectableItems.map(item => item.id)))} />
           <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!canMoveSelected || bulkBusy} onPress={() => openMove(selectedItems)} />
           {(["todo", "doing"] as const).map(status => (
             <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy}
               onPress={() => void bulkChange(item => (item.kind === "idea" ? { kind: "task", status, workType: item.workType ?? "requirement" } : { status }))} />
           ))}
-          <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={requestBulkDone} />
-          <Button theme={theme} label={t("detail.delete")} icon="Trash2" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkDelete()} />
+          <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!hasUndoneSelected || bulkBusy} onPress={requestBulkDone} />
+          <Button theme={theme} label={t("detail.delete")} icon="Trash2" size="sm" tone="danger" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkDelete()} />
           <Button theme={theme} label={t("library.cancelSelect")} size="sm" variant="ghost" onPress={() => setSelectedIds(null)} />
         </ScrollView>
       )) : null}

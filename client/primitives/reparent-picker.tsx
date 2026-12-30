@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -7,7 +7,7 @@ import type { BoardItem } from "../../shared/board";
 import { t as translateKey } from "../../shared/i18n";
 import { buildWorkTree, collectDescendantIds, flattenWorkTree } from "../../shared/tree";
 import { isWorkItem } from "../board-selectors";
-import { Badge, SearchField, VirtualFlatList, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
+import { AdaptiveModal, Badge, SearchField, VirtualFlatList, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
 import { StatusGlyph } from "./task-status";
 
 export type NoteItem = BoardItem;
@@ -198,88 +198,91 @@ function ReparentPickerContent({
   }, [accentMark, busy, colors.accent, colors.foreground, colors.surface1, colors.surface2, compact, currentParentId, handlePick, poolNames, rowHeight, theme]);
 
   return (
-    <Modal
+    <AdaptiveModal
+      theme={theme}
       open={open}
       title={translateKey("reparent.title")}
+      scrollable={false}
+      layer="POPOVER"
+      dismissible={!busy}
+      contentContainerStyle={{ padding: 0, gap: 0 }}
       onOpenChange={next => {
         if (!next && !busy) onClose();
       }}
     >
-      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-        <View style={{ flex: 1, minHeight: 0 }}>
-          <View style={{ flexShrink: 0, padding: space.lg, paddingBottom: space.sm, gap: space.sm }}>
-            <SearchField
-              theme={theme}
-              value={query}
-              onChangeText={next => { if (!busy) setQuery(next); }}
-              placeholder={translateKey("reparent.searchPlaceholder")}
-              accessibilityLabel={translateKey("reparent.searchPlaceholder")}
-              grow={false}
-            />
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <View style={{ flexShrink: 0, padding: space.lg, paddingBottom: space.sm, gap: space.sm }}>
+          <SearchField
+            theme={theme}
+            value={query}
+            onChangeText={next => { if (!busy) setQuery(next); }}
+            placeholder={translateKey("reparent.searchPlaceholder")}
+            accessibilityLabel={translateKey("reparent.searchPlaceholder")}
+            grow={false}
+          />
 
-            {currentParentId !== null ? (
-              <Pressable
-                testID="reparent-move-to-top"
-                accessibilityRole="button"
-                accessibilityLabel={translateKey("reparent.moveToTop")}
-                disabled={busy}
-                onPress={() => handlePick(null)}
-                hitSlop={compact ? { top: 2, bottom: 2 } : undefined}
-                style={state => {
-                  const { pressed, hovered } = hoverable(state);
-                  return {
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: space.sm,
-                    minHeight: rowHeight,
-                    paddingHorizontal: space.md,
-                    borderRadius: radius.md,
-                    borderWidth: hairline,
-                    borderColor: toneColor(theme, "accent", "line"),
-                    backgroundColor: pressed || hovered ? colors.surface2 : toneColor(theme, "accent", "soft"),
-                    opacity: busy ? 0.55 : 1,
-                  };
+          {currentParentId !== null ? (
+            <Pressable
+              testID="reparent-move-to-top"
+              accessibilityRole="button"
+              accessibilityLabel={translateKey("reparent.moveToTop")}
+              disabled={busy}
+              onPress={() => handlePick(null)}
+              hitSlop={compact ? { top: 2, bottom: 2 } : undefined}
+              style={state => {
+                const { pressed, hovered } = hoverable(state);
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.sm,
+                  minHeight: rowHeight,
+                  paddingHorizontal: space.md,
+                  borderRadius: radius.md,
+                  borderWidth: hairline,
+                  borderColor: toneColor(theme, "accent", "line"),
+                  backgroundColor: pressed || hovered ? colors.surface2 : toneColor(theme, "accent", "soft"),
+                  opacity: busy ? 0.55 : 1,
+                };
+              }}
+            >
+              <Icon name="ArrowUpToLine" size={iconSize.md} color={accentMark} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  color: toneColor(theme, "accent", "text"),
+                  fontSize: fontSize.small,
+                  fontWeight: "600",
                 }}
               >
-                <Icon name="ArrowUpToLine" size={iconSize.md} color={accentMark} />
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    color: toneColor(theme, "accent", "text"),
-                    fontSize: fontSize.small,
-                    fontWeight: "600",
-                  }}
-                >
-                  {translateKey("reparent.moveToTop")}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-
-          {candidates.length === 0 ? (
-            <View style={{ alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.lg, gap: space.xs }}>
-              <Icon name="GitBranch" size={iconSize.lg} color={colors.foregroundMuted} />
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
-                {translateKey("reparent.empty")}
+                {translateKey("reparent.moveToTop")}
               </Text>
-            </View>
-          ) : (
-            <VirtualFlatList
-              data={candidates}
-              keyExtractor={candidateKeyExtractor}
-              initialNumToRender={16}
-              maxToRenderPerBatch={16}
-              windowSize={5}
-              keyboardShouldPersistTaps="handled"
-              style={{ flex: 1, minHeight: 0 }}
-              contentContainerStyle={listContentContainerStyle}
-              renderItem={renderCandidate}
-            />
-          )}
+            </Pressable>
+          ) : null}
         </View>
-      </Modal.Content>
-    </Modal>
+
+        {candidates.length === 0 ? (
+          <View style={{ alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.lg, gap: space.xs }}>
+            <Icon name="GitBranch" size={iconSize.lg} color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
+              {translateKey("reparent.empty")}
+            </Text>
+          </View>
+        ) : (
+          <VirtualFlatList
+            data={candidates}
+            keyExtractor={candidateKeyExtractor}
+            initialNumToRender={16}
+            maxToRenderPerBatch={16}
+            windowSize={5}
+            keyboardShouldPersistTaps="handled"
+            style={{ flex: 1, minHeight: 0 }}
+            contentContainerStyle={listContentContainerStyle}
+            renderItem={renderCandidate}
+          />
+        )}
+      </View>
+    </AdaptiveModal>
   );
 }

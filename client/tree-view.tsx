@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { FlatList, Icon } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem, TaskStatus } from "../shared/board";
 import type { DesignStatus } from "../shared/launch";
@@ -49,6 +49,8 @@ export interface WorkTreeViewProps {
   selectable?: boolean;
   selectedIds?: ReadonlySet<string> | null;
   onToggleSelect?: (id: string) => void;
+  /** Notifies the parent workbench when an internal Tree picker/dialog opens or closes so global shortcuts stay muted. */
+  onOverlayOpenChange?: (open: boolean) => void;
 }
 
 type PagePillInfo = { stage: string; status: string; queuedPosition?: number };
@@ -471,6 +473,7 @@ export function WorkTreeView({
   selectable = false,
   selectedIds = null,
   onToggleSelect,
+  onOverlayOpenChange,
 }: WorkTreeViewProps) {
   const { colors } = theme;
   const wbActions = useWorkbenchActions(hostId);
@@ -489,6 +492,12 @@ export function WorkTreeView({
       && a.treeCollapsedGroupIds === b.treeCollapsedGroupIds,
   );
   const [reparentTarget, setReparentTarget] = useState<BoardItem | null>(null);
+  const reparentOpen = reparentTarget !== null;
+
+  useEffect(() => {
+    onOverlayOpenChange?.(reparentOpen);
+    return () => { onOverlayOpenChange?.(false); };
+  }, [reparentOpen, onOverlayOpenChange]);
 
   const includeInbox = includeInboxProp ?? treePrefs.treeIncludeInbox;
   const groupByPool = treePrefs.treeGroupByPool;

@@ -1,10 +1,19 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { Fragment, createContext, useContext, useEffect, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useEffect, useId, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type FlatListProps, type StyleProp, type TextInput as NativeTextInput, type TextProps, type TextStyle, type ViewStyle } from "react-native";
 import { addDefaults, currentLanguage, t } from "../shared/i18n";
 import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
+import {
+  AdaptiveModalContext,
+  Z_INDEX,
+  keyboardAvoidingComponent,
+  safeAreaComponent,
+  useInsideNativeOverlayBoundary,
+  useNativeOverlaySlot,
+  type ZIndexLayer,
+} from "./platform/overlay-portal";
 
 /**
  * Paseo-native UI kit. Every plugin in this collection carries an identical copy (plugins install
@@ -605,13 +614,90 @@ export function TextField({ theme, label, value, onChangeText, placeholder, mult
   </View>;
 }
 
+export interface AdaptiveModalProps {
+  theme: PluginTheme;
+  title: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  scrollable?: boolean;
+  layer?: ZIndexLayer;
+  dismissible?: boolean;
+  testID?: string;
+  contentContainerStyle?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}
+
+/**
+ * Cross-platform modal primitive:
+ * - On Web or outside a `<NativeOverlayBoundary>`: delegates directly to Paseo's host `<Modal>`.
+ * - On Native inside a `<NativeOverlayBoundary>`: renders an in-tree sheet via `useNativeOverlaySlot` so nested
+ *   modals (`ActionMenu`, `ReparentPicker`, `FilePreviewDialog`, etc.) never stack UIKit `<Modal>` instances.
+ */
+const FILL_OVERLAY = { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } as const;
+
+export function AdaptiveModal({
+  theme, title, open, onOpenChange, scrollable = true, layer = "CONFIRM", dismissible = true, testID, contentContainerStyle, children,
+}: AdaptiveModalProps) {
+  const slotId = useId();
+  const useInTree = useInsideNativeOverlayBoundary();
+  const { colors } = theme;
+  const close = (next: boolean) => { if (next || dismissible) onOpenChange(next); };
+
+  let sheetNode: ReactNode = null;
+  if (open && useInTree) {
+    const KAV = keyboardAvoidingComponent();
+    const SafeContainer = safeAreaComponent();
+    const kavProps = KAV !== View ? { behavior: Platform?.OS === "ios" ? ("padding" as const) : undefined } : {};
+    sheetNode = (
+      <KAV {...kavProps} style={{ ...FILL_OVERLAY, zIndex: Z_INDEX[layer] }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("kitUi.dismiss")} disabled={!dismissible} onPress={() => close(false)}
+          style={{ ...FILL_OVERLAY, backgroundColor: backdropColor(theme) }} />
+        <SafeContainer pointerEvents="box-none" style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: space.lg }}>
+          <View testID={testID} {...({ role: "dialog", "aria-modal": "true", "aria-label": title } as object)}
+            style={{ maxWidth: 480, width: "100%", maxHeight: "86%", ...(scrollable === false ? { height: "80%" } : {}), borderRadius: radius.lg, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, overflow: "hidden", ...elevationStyle("lg", theme) }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 48, paddingLeft: space.lg, paddingRight: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+              <IconButton theme={theme} icon="X" compact disabled={!dismissible} label={t("kitUi.dismiss")} onPress={() => close(false)} />
+            </View>
+            <AdaptiveModalContext.Provider value={true}>
+              {scrollable === false
+                ? <View style={[{ flex: 1, minHeight: 0 }, contentContainerStyle]}>{children}</View>
+                : <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }} contentContainerStyle={contentContainerStyle}>{children}</ScrollView>}
+            </AdaptiveModalContext.Provider>
+          </View>
+        </SafeContainer>
+      </KAV>
+    );
+  }
+
+  useNativeOverlaySlot(slotId, open && useInTree, layer, sheetNode, {
+    onDismiss: () => { if (dismissible) onOpenChange(false); },
+    dismissible,
+  });
+  if (!open || useInTree) return null;
+  return (
+    <Modal title={title} open={open} onOpenChange={close}>
+      <Modal.Content scrollable={scrollable} contentContainerStyle={contentContainerStyle}>
+        {testID ? <View testID={testID} style={scrollable === false ? { flex: 1, minHeight: 0 } : undefined}>{children}</View> : children}
+      </Modal.Content>
+    </Modal>
+  );
+}
+
 export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string; section?: string; divider?: boolean };
 /** Overflow ("···") actions. Keep frequent actions out of here — they belong in the toolbar. */
 export function ActionMenu({ theme, title, open, onClose, actions }: { theme: PluginTheme; title: string; open: boolean; onClose: () => void; actions: readonly MenuAction[] }) {
   if (!open) return null;
   const { colors } = theme;
-  return <Modal title={title} open={open} onOpenChange={next => { if (!next) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ paddingHorizontal: space.sm, paddingVertical: space.sm, gap: 0 }}>
+  return (
+    <AdaptiveModal
+      theme={theme}
+      title={title}
+      open={open}
+      onOpenChange={next => { if (!next) onClose(); }}
+      layer="POPOVER"
+      contentContainerStyle={{ paddingHorizontal: space.sm, paddingVertical: space.sm, gap: 0 }}
+    >
       {actions.map((action, index) => {
         const color = action.tone === "danger" ? toneColor(theme, "danger") : colors.foreground;
         const firstInSection = action.section !== actions[index - 1]?.section;
@@ -629,8 +715,8 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
           </View>
         </Pressable></View>;
       })}
-    </Modal.Content>
-  </Modal>;
+    </AdaptiveModal>
+  );
 }
 
 const INTL_CACHE_LIMIT = 8;

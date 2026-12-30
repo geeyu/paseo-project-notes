@@ -151,6 +151,7 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
   const { colors } = theme;
   const dark = isDarkTheme(theme);
   const [hovered, setHovered] = useState(false);
+  const [tasksExpanded, setTasksExpanded] = useState(false);
 
   const title = useMemo(() => spaceDisplayTitle(entry), [entry.title, entry.linkedTasks, entry.archived]);
   const indicatorTone = spaceIndicatorTone(entry);
@@ -172,7 +173,7 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
     return [...entry.linkedTasks].sort((a, b) => rank(a.status) - rank(b.status) || (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   }, [entry.linkedTasks]);
 
-  const visibleTasks = sortedTasks.slice(0, MAX_VISIBLE_TASKS_PER_CARD);
+  const visibleTasks = tasksExpanded ? sortedTasks : sortedTasks.slice(0, MAX_VISIBLE_TASKS_PER_CARD);
   const extraTasksCount = Math.max(0, sortedTasks.length - visibleTasks.length);
   const pillHeight = compact ? control.compactSm : 26;
   const pillHitSlop = compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined;
@@ -333,7 +334,55 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
           })}
           {extraTasksCount > 0 ? (
             <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Badge theme={theme} label={t("boot.chatFooterMoreTasks", { count: extraTasksCount })} tone="neutral" />
+              <Pressable
+                testID={`space-card-expand-tasks-${entry.workspaceId}`}
+                accessibilityRole="button"
+                accessibilityLabel={t("detailUi.expandAllSubtasks", { count: sortedTasks.length })}
+                hitSlop={pillHitSlop}
+                onPress={() => setTasksExpanded(true)}
+                style={state => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  minHeight: compact ? control.compactSm : 24,
+                  paddingHorizontal: space.sm,
+                  borderRadius: radius.full,
+                  borderWidth: hairline,
+                  borderColor: hoverable(state).hovered ? colors.foregroundMuted : colors.border,
+                  backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1,
+                })}
+              >
+                <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
+                <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                  {t("boot.chatFooterMoreTasks", { count: extraTasksCount })}
+                </Text>
+              </Pressable>
+            </View>
+          ) : tasksExpanded && sortedTasks.length > MAX_VISIBLE_TASKS_PER_CARD ? (
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <Pressable
+                testID={`space-card-collapse-tasks-${entry.workspaceId}`}
+                accessibilityRole="button"
+                accessibilityLabel={t("detail.snapshotSummaryLess")}
+                hitSlop={pillHitSlop}
+                onPress={() => setTasksExpanded(false)}
+                style={state => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  minHeight: compact ? control.compactSm : 24,
+                  paddingHorizontal: space.sm,
+                  borderRadius: radius.full,
+                  borderWidth: hairline,
+                  borderColor: hoverable(state).hovered ? colors.foregroundMuted : colors.border,
+                  backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1,
+                })}
+              >
+                <Icon name="ChevronUp" size={iconSize.sm} color={colors.foregroundMuted} />
+                <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+                  {t("detail.snapshotSummaryLess")}
+                </Text>
+              </Pressable>
             </View>
           ) : null}
         </View>

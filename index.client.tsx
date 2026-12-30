@@ -2,7 +2,7 @@ import { createClientI18n, useI18n } from "./client/i18n-client";
 import { t } from "./shared/text";
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
+import { LazyDialogLoadingFallback, createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { clearCachedChunkTexts } from "./client/chunk-runtime";
 import { resetPromptCache } from "./client/composer-cache";
 import { getClientChunk } from "./shared/ui-chunk";
@@ -34,9 +34,16 @@ import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
 import type { NotesServices } from "./client/board-controller";
 
-type ResidentServices = NotesServices & {
-  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
+type ResidentServices = Omit<NotesServices, "openLatestDesignDialog"> & {
+  openTaskDialog?: (itemId: string, agentId?: string, workspaceId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
+  openLatestDesignDialog?: (
+    workspaceId: string,
+    agentId?: string,
+    itemId?: string,
+    designKey?: string,
+    slug?: string,
+  ) => boolean;
 };
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
@@ -85,7 +92,21 @@ export default function contribute(client: PluginClientContext) {
   const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
   const lazyCockpit = lazySurfaces(client, { rpc: getClientChunk, manifest: COCKPIT_CHUNK, label: () => t("boot.name"), text: i18n });
-  const lazyDialogs = lazySurfaces(client, { rpc: getClientChunk, manifest: DIALOGS_CHUNK, label: () => t("boot.name"), text: i18n, fallback: () => null });
+  const lazyDialogs = lazySurfaces(client, {
+    rpc: getClientChunk,
+    manifest: DIALOGS_CHUNK,
+    label: () => t("boot.name"),
+    text: i18n,
+    fallback: (_id, props) => (
+      <LazyDialogLoadingFallback
+        theme={props?.theme}
+        label={t("boot.name")}
+        open={props?.open}
+        onClose={props?.onClose}
+        onOpenChange={props?.onOpenChange}
+      />
+    ),
+  });
   const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });
   const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
     text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
@@ -115,14 +136,31 @@ export default function contribute(client: PluginClientContext) {
       openBootDesignDialog(itemId, agentId);
       return true;
     },
-    openLatestDesignDialog: (workspaceId: string, agentId?: string, itemId?: string) => {
+    openLatestDesignDialog: (
+      workspaceId: string,
+      agentId?: string,
+      itemId?: string,
+      designKey?: string,
+      slug?: string,
+    ) => {
       if (!hasSpaceDialogHost({ kind: "latest-design", workspaceId, agentId })) return false;
-      openBootLatestDesignDialog(workspaceId, agentId, itemId);
+      if (designKey !== undefined || slug !== undefined) {
+        const openLatest: (
+          workspaceId: string,
+          agentId?: string,
+          itemId?: string,
+          designKey?: string,
+          slug?: string,
+        ) => void = openBootLatestDesignDialog;
+        openLatest(workspaceId, agentId, itemId, designKey, slug);
+      } else {
+        openBootLatestDesignDialog(workspaceId, agentId, itemId);
+      }
       return true;
     },
-    openTaskDialog: (itemId: string, agentId?: string) => {
-      if (!hasSpaceDialogHost({ kind: "task", agentId })) return false;
-      openBootTaskDialog(itemId, agentId);
+    openTaskDialog: (itemId: string, agentId?: string, workspaceId?: string) => {
+      if (!hasSpaceDialogHost({ kind: "task", agentId, ...(workspaceId ? { workspaceId } : {}) })) return false;
+      openBootTaskDialog(itemId, agentId, workspaceId);
       return true;
     },
     openCockpit,

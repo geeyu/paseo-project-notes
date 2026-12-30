@@ -312,6 +312,7 @@ export function useBoardController({
   const savingEditorRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
+  const [fallbackDetailItem, setFallbackDetailItem] = useState<BoardItem | null>(null);
 
   const archiveOpen = overlayState.primary?.kind === "archive";
   useEffect(() => {
@@ -649,10 +650,24 @@ export function useBoardController({
   }), [activeItems, trashedItems, wb.includeTrash, workViewKind, treeIncludeInbox, wb.poolId, needsOnly, activeFilter, effectiveNeedsIds, poolOf]);
 
   const primaryDetailKey = overlayState.primary?.kind === "detail" ? overlayState.primary.key : null;
-  const sheetItem = useMemo(
-    () => (primaryDetailKey !== null ? allItems.find(item => itemKey(item) === primaryDetailKey) ?? null : null),
-    [primaryDetailKey, allItems],
-  );
+  const allItemsRef = useRef(allItems);
+  allItemsRef.current = allItems;
+  useEffect(() => {
+    if (primaryDetailKey === null) {
+      setFallbackDetailItem(null);
+      return;
+    }
+    setFallbackDetailItem(current => {
+      if (!current) return null;
+      if (itemKey(current) !== primaryDetailKey) return null;
+      return allItems.some(item => itemKey(item) === primaryDetailKey) ? null : current;
+    });
+  }, [primaryDetailKey, allItems]);
+  const sheetItem = useMemo(() => {
+    if (primaryDetailKey === null) return null;
+    return allItems.find(item => itemKey(item) === primaryDetailKey)
+      ?? (fallbackDetailItem && itemKey(fallbackDetailItem) === primaryDetailKey ? fallbackDetailItem : null);
+  }, [primaryDetailKey, allItems, fallbackDetailItem]);
   const designIds = useMemo(() => {
     const paramItem = typeof params?.design === "string" && params.design && typeof params?.itemId === "string" ? params.itemId : null;
     return designIdsOf(scoped, DESIGN_BATCH, sheetItem, paramItem);
@@ -707,7 +722,8 @@ export function useBoardController({
     kind: "task",
     includeTrash: wb.includeTrash,
     compact,
-    boardLayout,
+    // Compact phones hide the desktop board/list switcher, so they always keep the swipeable status-tab board.
+    boardLayout: compact ? true : boardLayout,
     width,
     poolId: wb.poolId,
     activeFilter,
@@ -824,18 +840,38 @@ export function useBoardController({
     dispatchOverlay({ type: "CLOSE_DESIGN" });
   }, []);
   const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) => {
-    const design = designs[itemId] ?? null;
-    if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    openDesignFocus({ noteId: itemId, slug, artboardId, reportId: null }, true);
-  }, [designs, toast, openDesignFocus]);
+    const cleanId = itemId.trim();
+    const design = cleanId ? designs[cleanId] ?? null : null;
+    const hasRawMatch = Boolean(cleanId && rawDesigns.some(entry =>
+      entry.noteId === cleanId
+      || Boolean(entry.taskIds?.includes(cleanId))
+      || entry.key === cleanId
+      || entry.key === `note-${cleanId}`,
+    ));
+    if (!design && !slug && !hasRawMatch && !cleanId) {
+      toast.show(t("designs.noLaunch"), { variant: "error" });
+      return;
+    }
+    openDesignFocus({ ...(cleanId ? { noteId: cleanId } : {}), slug, artboardId, reportId: null }, true);
+  }, [designs, rawDesigns, toast, openDesignFocus]);
   const openDesignArtboard = useCallback((itemId: string, artboardId: string, slug: string | null = null) => {
     openDesign(itemId, artboardId, slug);
   }, [openDesign]);
   const openDesignReport = useCallback((itemId: string, reportId: string, slug: string | null = null) => {
-    const design = designs[itemId] ?? null;
-    if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    openDesignFocus({ noteId: itemId, slug, artboardId: null, reportId }, true);
-  }, [designs, toast, openDesignFocus]);
+    const cleanId = itemId.trim();
+    const design = cleanId ? designs[cleanId] ?? null : null;
+    const hasRawMatch = Boolean(cleanId && rawDesigns.some(entry =>
+      entry.noteId === cleanId
+      || Boolean(entry.taskIds?.includes(cleanId))
+      || entry.key === cleanId
+      || entry.key === `note-${cleanId}`,
+    ));
+    if (!design && !slug && !hasRawMatch && !cleanId) {
+      toast.show(t("designs.noLaunch"), { variant: "error" });
+      return;
+    }
+    openDesignFocus({ ...(cleanId ? { noteId: cleanId } : {}), slug, artboardId: null, reportId }, true);
+  }, [designs, rawDesigns, toast, openDesignFocus]);
   const openDesignEntry = useCallback((entry: DesignLibraryEntryView, reportId: string | null = null, artboardId: string | null = null) => {
     openDesignFocus({ design: entry, reportId, artboardId }, true);
   }, [openDesignFocus]);
@@ -907,7 +943,9 @@ export function useBoardController({
 
   const openDetail = useCallback((item: BoardItem) => {
     setOperationError(null);
-    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "detail", key: itemKey(item) } });
+    const key = itemKey(item);
+    setFallbackDetailItem(allItemsRef.current.some(entry => itemKey(entry) === key) ? null : item);
+    dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "detail", key } });
   }, []);
   const openEditor = useCallback((nextEditor: Editor, returnTo: string | null) => {
     setOperationError(null);
@@ -1225,9 +1263,13 @@ export function useBoardController({
   }, [sheetItem, activeSpacesByItemId, inboxSpaces]);
 
   const detailOnOpenSpace = useCallback((workspaceId?: string) => {
-    if (workspaceId) openWorkspace(workspaceId);
-    else switchView("spaces");
-  }, [openWorkspace, switchView]);
+    if (workspaceId) {
+      openWorkspace(workspaceId);
+      return;
+    }
+    closePrimary(false);
+    switchView("spaces");
+  }, [openWorkspace, closePrimary, switchView]);
 
   const syncState = syncStateOf(board, refreshing);
   const selectionPool = activePoolId ? poolById.get(activePoolId) ?? null : null;

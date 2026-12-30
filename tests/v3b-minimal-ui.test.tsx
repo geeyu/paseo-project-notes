@@ -159,7 +159,7 @@ describe("minimal task editor", () => {
   it("shows the real pool through the repository binding in edit mode and exposes status, priority and pin", async () => {
     const renderer = await mount(createElement(EditorForm, {
       theme, hostId: "host-1", compact: false, busy: false, error: null, changedElsewhere: false,
-      editor: { original: item, projectId: "prj_x", fields: { ...item, status: "doing", priority: "high", pinned: true } },
+      editor: { original: item, projectId: "prj_x", fields: { ...item, poolId: undefined, status: "doing", priority: "high", pinned: true } },
       pools, repos, onCancel: vi.fn(), onSave: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn(),
     } as never));
     const tree = textOf(renderer);

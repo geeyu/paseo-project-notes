@@ -71,6 +71,8 @@ export function MobileOverview({
   actionBusy = null,
 }: MobileOverviewProps) {
   const { colors } = theme;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentMark = toneColor(theme, "accent", "mark");
   const manifest = view.manifest;
   const workflow = view.workflow;
   const stages = view.stages;
@@ -96,6 +98,8 @@ export function MobileOverview({
   const heading = { color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" as const };
   const muted = { color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 };
   const bodyText = { color: colors.foreground, fontSize: fontSize.body, lineHeight: 20 };
+  const rowTitle = { color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" as const };
+  const rowBase = { minHeight: 48, flexDirection: "row" as const, alignItems: "center" as const, gap: space.sm, borderRadius: radius.md };
 
   const autoAudit = latestReconcilerTransition(workflow);
   const bannerModel = deriveOverviewBanner(
@@ -115,7 +119,7 @@ export function MobileOverview({
       : bannerModel.tone === "success"
         ? colors.statusSuccess
         : bannerModel.tone === "accent"
-          ? toneColor(theme, "accent", "text")
+          ? accentText
           : colors.foregroundMuted
     : colors.foregroundMuted;
 
@@ -176,25 +180,21 @@ export function MobileOverview({
         disabled={!enabled}
         onPress={onOpen}
         style={({ pressed }) => ({
-          minHeight: 48,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.sm,
+          ...rowBase,
           paddingHorizontal: space.md,
           paddingVertical: space.sm,
-          borderRadius: radius.md,
           backgroundColor: pressed ? colors.surface2 : colors.surface1,
           opacity: enabled ? 1 : 0.55,
         })}
       >
         <View style={{ flex: 1, minWidth: 0, gap: space.xxs }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
+            <Text numberOfLines={1} style={rowTitle}>
               {title}
             </Text>
             {[...marks].map((kind) => (
               <View key={kind} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
-                <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+                <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t(changeMarkKey(kind as ArtboardChangeKind))}
                 </Text>
               </View>
@@ -301,10 +301,10 @@ export function MobileOverview({
                   backgroundColor: pressed ? colors.surface1 : "transparent",
                 })}
               >
-                <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
+                <Text style={{ color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
                   {t("viewChanges")}
                 </Text>
-                <Icon name="ChevronRight" size={14} color={toneColor(theme, "accent", "mark")} />
+                <Icon name="ChevronRight" size={14} color={accentMark} />
               </Pressable>
             </View>
           ) : null}
@@ -398,19 +398,15 @@ export function MobileOverview({
               accessibilityLabel={report.title}
               onPress={() => onOpenReport(report.id)}
               style={({ pressed }) => ({
-                minHeight: 48,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.sm,
+                ...rowBase,
                 paddingHorizontal: space.sm,
                 paddingVertical: space.xs,
-                borderRadius: radius.md,
                 backgroundColor: pressed ? colors.surface2 : colors.surface1,
               })}
             >
-              <Icon name="FileText" size={16} color={toneColor(theme, "accent", "mark")} />
+              <Icon name="FileText" size={16} color={accentMark} />
               <View style={{ flex: 1, minWidth: 0, gap: space.xxs }}>
-                <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
+                <Text numberOfLines={1} style={rowTitle}>
                   {report.title}
                 </Text>
                 <Text numberOfLines={1} style={muted}>
@@ -457,39 +453,33 @@ function ScopeContent({
   if (!goal && !audience && inScope.length === 0 && outOfScope.length === 0) {
     return <Text style={muted}>{t("overviewNoGoal")}</Text>;
   }
+  const labelStyle = { color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" as const };
+  const col = { gap: space.xxs } as const;
   return (
     <View style={{ gap: 6 }}>
       {goal ? (
-        <View style={{ gap: space.xxs }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-            {t("overviewGoal")}
-          </Text>
+        <View style={col}>
+          <Text style={labelStyle}>{t("overviewGoal")}</Text>
           <Text style={bodyText}>{goal}</Text>
         </View>
       ) : null}
       {audience ? (
-        <View style={{ gap: space.xxs }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-            {t("overviewAudience")}
-          </Text>
+        <View style={col}>
+          <Text style={labelStyle}>{t("overviewAudience")}</Text>
           <Text style={bodyText}>{audience}</Text>
         </View>
       ) : null}
       {inScope.length > 0 ? (
-        <View style={{ gap: space.xxs }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-            {t("overviewInScope")}
-          </Text>
+        <View style={col}>
+          <Text style={labelStyle}>{t("overviewInScope")}</Text>
           {inScope.slice(0, limit).map((item, index) => (
             <Text key={`in-${index}`} style={bodyText}>{`· ${item}`}</Text>
           ))}
         </View>
       ) : null}
       {outOfScope.length > 0 ? (
-        <View style={{ gap: space.xxs }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-            {t("overviewOutOfScope")}
-          </Text>
+        <View style={col}>
+          <Text style={labelStyle}>{t("overviewOutOfScope")}</Text>
           {outOfScope.slice(0, limit).map((item, index) => (
             <Text key={`out-${index}`} style={bodyText}>{`· ${item}`}</Text>
           ))}

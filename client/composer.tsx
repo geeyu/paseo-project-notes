@@ -4,7 +4,7 @@ import { usePaseo, useRpc, type PluginButtonContentProps, type PluginScreenProps
 import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { INBOX_PROJECT_ID } from "../shared/board";
 import { composerCapabilitiesRpc, composerSearchRpc, interpolateTemplate, noteContext, templateVariables, type ComposerNote } from "../shared/composer";
 import { isOnItsWay, onItsWay, SEND_NOUN_LIMIT, type DeferredView } from "../shared/deferred-rpc";
@@ -12,6 +12,7 @@ import { promptsReadRpc, promptsWriteRpc, type PromptFields, type PromptItem, ty
 import { QUICK_LIMIT, quickEntries, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import { quickNoteRpc } from "../shared/quick-settings";
 import { Badge, Banner, Button, Chip, EmptyState, IconButton, SearchField, Spacer, TextField, VirtualFlatList, cardElevation, errorMessage, fontSize, hairline, hoverable, hue, iconSize, radius, space, toneColor } from "./kit";
+import { keyboardAvoidingComponent } from "./platform/overlay-portal";
 import { readPromptCache, writePromptCache } from "./composer-cache";
 import { checkPromptSend, promptSource, serverCheck, type SendCheck } from "./composer-send";
 import { DeferredList, useDeferredQueue } from "./deferred";
@@ -42,6 +43,20 @@ function promptToComposerNote(item: PromptItem): ComposerNote {
     priority: "normal",
     pinned: item.pinned,
     tags: item.tags,
+    revision: item.revision,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    deletedAt: item.deletedAt,
+  };
+}
+
+function composerNoteToPromptItem(item: ComposerNote): PromptItem {
+  return {
+    id: item.id,
+    title: item.title,
+    body: item.body,
+    tags: item.tags ?? [],
+    pinned: Boolean(item.pinned),
     revision: item.revision,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
@@ -201,10 +216,14 @@ export function PromptPicker({
   const cachedAll = readPromptCache(host.id, language);
   const warmPayload = useMemo<PromptLibraryPayload | undefined>(() => {
     if (!cachedAll) return undefined;
+    const source: PromptLibraryPayload["source"] = cachedAll.truncated ? "legacy" : "store";
+    const promptsById = source === "store"
+      ? new Map(cachedAll.items.map(item => [item.id, composerNoteToPromptItem(item)]))
+      : new Map<string, PromptItem>();
     return {
-      source: "legacy",
+      source,
       items: cachedAll.items,
-      promptsById: new Map(),
+      promptsById,
       truncated: cachedAll.truncated,
       unavailable: cachedAll.unavailable,
     };
@@ -324,6 +343,10 @@ export function PromptPicker({
         quickStore?.adopt(saved.values, saved.revision);
         void queryClient.invalidateQueries({ queryKey: ["notes-composer-quick", host.id] });
         toast.show(t(exists ? "board.quickRemoved" : "composer.quickToggleOn"), { variant: "success" });
+      } else if (saved.status === "invalid") {
+        setError(t("quick.invalid", { error: saved.error.slice(0, 300) }));
+      } else {
+        setError(t("quick.conflict"));
       }
     } catch (failure) {
       setError(formatComposerError(failure));
@@ -627,8 +650,12 @@ export function PromptPicker({
         </View> : null}
       </View>
       {storeEditable && promptRecordItem ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
-        <Chip theme={theme} icon="Pin" compact={compact} label={t(promptRecordItem.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")} selected={promptRecordItem.pinned} tone={promptRecordItem.pinned ? "warning" : undefined} onPress={() => void togglePinPrompt(promptRecordItem)} />
-        <Chip theme={theme} icon="Zap" compact={compact} label={t(isQuickOn ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={isQuickOn} tone={isQuickOn ? "violet" : undefined} onPress={() => void toggleQuickPrompt(promptRecordItem)} />
+        <View style={mutatingPrompt ? { opacity: 0.45 } : undefined} accessibilityState={mutatingPrompt ? { disabled: true } : undefined}>
+          <Chip theme={theme} icon="Pin" compact={compact} label={t(promptRecordItem.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")} selected={promptRecordItem.pinned} tone={promptRecordItem.pinned ? "warning" : undefined} onPress={mutatingPrompt ? undefined : () => void togglePinPrompt(promptRecordItem)} />
+        </View>
+        <View style={mutatingPrompt ? { opacity: 0.45 } : undefined} accessibilityState={mutatingPrompt ? { disabled: true } : undefined}>
+          <Chip theme={theme} icon="Zap" compact={compact} label={t(isQuickOn ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={isQuickOn} tone={isQuickOn ? "violet" : undefined} onPress={mutatingPrompt ? undefined : () => void toggleQuickPrompt(promptRecordItem)} />
+        </View>
         <Spacer />
         <IconButton theme={theme} icon="Pencil" size="sm" compact={compact} label={t("composer.editPrompt")} disabled={mutatingPrompt} onPress={() => openEditPromptEditor(promptRecordItem)} />
         <IconButton theme={theme} icon="Trash2" size="sm" compact={compact} tone="danger" label={t("composer.deletePrompt")} disabled={mutatingPrompt} onPress={() => setConfirmDelete(promptRecordItem)} />
@@ -636,6 +663,14 @@ export function PromptPicker({
     </View>;
   }, [agentId, busy, busyKey, compact, library.data?.promptsById, mutatingPrompt, quickItemIds, rowMetaAndTarget, storeEditable, theme]);
 
+  const hasStatusBanners = Boolean(
+    error
+    || delivered
+    || (waiting && waitingView?.state === "held")
+    || (uncertain && !error)
+    || deferred.views.length > 0
+    || confirmDelete,
+  );
   const statusBanners = <>
     {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
     {delivered ? <Banner theme={theme} tone="success" message={t("composer.sentNotice")} /> : null}
@@ -652,6 +687,11 @@ export function PromptPicker({
       </View>
     </View> : null}
   </>;
+  const KAV = keyboardAvoidingComponent();
+  const kavProps = KAV !== View ? { behavior: Platform?.OS === "ios" ? ("padding" as const) : undefined } : {};
+  const kavStyle = desktopPopover
+    ? { flexShrink: 1, minHeight: 0, gap: space.sm }
+    : { flexGrow: 1, flexShrink: 1, minHeight: 0, gap: space.sm };
 
   return <View testID="prompt-picker" style={{
     width: desktopPopover ? desktopPopover.width : "100%",
@@ -722,12 +762,12 @@ export function PromptPicker({
         />
         {activePayload?.truncated ? <Text style={{ flexShrink: 0, color: theme.colors.foregroundMuted }}>{t("composer.truncated")}</Text> : null}
       </>
-    ) : (
-      <ScrollView key={`${draftEditor ? "edit" : selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
-        style={scrollStyle}
-        contentContainerStyle={listContentStyle}>
-        {statusBanners}
-        {draftEditor ? (
+    ) : draftEditor ? (
+      <KAV {...kavProps} style={kavStyle}>
+        {hasStatusBanners ? <View style={{ flexShrink: 0, gap: space.sm }}>{statusBanners}</View> : null}
+        <ScrollView key={`edit:${confirmation ? "confirm" : "preview"}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
+          style={scrollStyle}
+          contentContainerStyle={listContentStyle}>
           <View testID="prompt-editor-form" style={{ gap: space.md }}>
             <TextField
               theme={theme}
@@ -760,20 +800,35 @@ export function PromptPicker({
               minHeight={compact ? 42 : 36}
             />
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <Chip
-                theme={theme}
-                icon="Pin"
-                compact={compact}
-                label={t(draftEditor.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")}
-                selected={draftEditor.pinned}
-                tone={draftEditor.pinned ? "warning" : undefined}
-                onPress={() => setDraftEditor(prev => prev ? { ...prev, pinned: !prev.pinned } : prev)}
-              />
+              <View style={mutatingPrompt ? { opacity: 0.45 } : undefined} accessibilityState={mutatingPrompt ? { disabled: true } : undefined}>
+                <Chip
+                  theme={theme}
+                  icon="Pin"
+                  compact={compact}
+                  label={t(draftEditor.pinned ? "composer.unpinPrompt" : "composer.pinPrompt")}
+                  selected={draftEditor.pinned}
+                  tone={draftEditor.pinned ? "warning" : undefined}
+                  onPress={mutatingPrompt ? undefined : () => setDraftEditor(prev => prev ? { ...prev, pinned: !prev.pinned } : prev)}
+                />
+              </View>
             </View>
           </View>
-        ) : <>
+        </ScrollView>
+        <View style={{ flexDirection: "row", flexShrink: 0, alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border }}>
+          <Button theme={theme} grow compact={compact} label={t("composer.cancelEdit")} disabled={mutatingPrompt} onPress={() => { setDraftEditor(null); setError(null); }} />
+          <Button theme={theme} testID="prompt-editor-save" grow compact={compact} label={t("composer.savePrompt")} icon="Check" variant="primary" busy={mutatingPrompt} disabled={!draftEditor.title.trim()} onPress={() => void savePromptDraft()} />
+        </View>
+      </KAV>
+    ) : (
+      <>
+        {hasStatusBanners ? <View style={{ flexShrink: 0, gap: space.sm }}>{statusBanners}</View> : null}
+        <ScrollView key={`${selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
+          style={scrollStyle}
+          contentContainerStyle={listContentStyle}>
           {storeEditable && selectedPromptRecord ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-            <Chip theme={theme} icon="Zap" compact={compact} label={t(quickItemIds.has(selectedPromptRecord.id) ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={quickItemIds.has(selectedPromptRecord.id)} tone={quickItemIds.has(selectedPromptRecord.id) ? "violet" : undefined} onPress={() => void toggleQuickPrompt(selectedPromptRecord)} />
+            <View style={mutatingPrompt ? { opacity: 0.45 } : undefined} accessibilityState={mutatingPrompt ? { disabled: true } : undefined}>
+              <Chip theme={theme} icon="Zap" compact={compact} label={t(quickItemIds.has(selectedPromptRecord.id) ? "composer.quickToggleOn" : "composer.quickToggleOff")} selected={quickItemIds.has(selectedPromptRecord.id)} tone={quickItemIds.has(selectedPromptRecord.id) ? "violet" : undefined} onPress={mutatingPrompt ? undefined : () => void toggleQuickPrompt(selectedPromptRecord)} />
+            </View>
             {selectedPromptRecord.tags.map(tag => <Badge key={tag} theme={theme} label={`#${tag}`} tone="neutral" />)}
           </View> : null}
           {confirmation && !waiting ? <Banner theme={theme} tone="warning" message={confirmation.plan.confirm ?? t("composer.confirmSend")} /> : null}
@@ -784,14 +839,11 @@ export function PromptPicker({
             <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{rendered.text}</Text>
           </View>
           {rendered.tooLong ? <Banner theme={theme} tone="danger" message={t("composer.tooLong")} /> : null}
-        </>}
-      </ScrollView>
+        </ScrollView>
+      </>
     )}
 
-    {draftEditor ? <View style={{ flexDirection: "row", flexShrink: 0, alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border }}>
-      <Button theme={theme} grow compact={compact} label={t("composer.cancelEdit")} disabled={mutatingPrompt} onPress={() => { setDraftEditor(null); setError(null); }} />
-      <Button theme={theme} testID="prompt-editor-save" grow compact={compact} label={t("composer.savePrompt")} icon="Check" variant="primary" busy={mutatingPrompt} disabled={!draftEditor.title.trim()} onPress={() => void savePromptDraft()} />
-    </View> : selected ? <View testID="prompt-picker-actions" style={{ flexDirection: "row", flexShrink: 0, flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border }}>
+    {!draftEditor && selected ? <View testID="prompt-picker-actions" style={{ flexDirection: "row", flexShrink: 0, flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: hairline, borderTopColor: theme.colors.border }}>
       {insertChoice !== null ? <>
           <Button theme={theme} grow compact={compact} label={t("composer.cancelInsert")} onPress={() => setInsertChoice(null)} />
           <Button theme={theme} grow compact={compact} label={t("composer.replaceDraft")} tone="warning" onPress={() => void fillDraft("replace")} />
@@ -854,8 +906,15 @@ function QuickFill(props: PluginSurfaceProps & { quick: Pick<QuickEntry, "projec
     ...(desktopPopover ? { minHeight: 160, maxHeight: desktopPopover.maxHeight } : { flexGrow: 1, flexShrink: 1, minHeight: 0, maxHeight: "100%" }),
     alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.lg, backgroundColor: theme.colors.surface0,
   }}>
-    {note.isPending ? <ActivityIndicator color={hue(theme, "violet")} />
-      : <Banner theme={theme} tone={note.isError ? "danger" : "warning"} message={note.isError ? formatComposerError(note.error) : t("composer.quickGone")} />}
+    {note.isPending ? <ActivityIndicator color={hue(theme, "violet")} /> : (
+      <>
+        <Banner theme={theme} tone={note.isError ? "danger" : "warning"} message={note.isError ? formatComposerError(note.error) : t("composer.quickGone")} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Button theme={theme} label={t("composer.retry")} icon="RefreshCw" size="sm" compact={layout.compact} onPress={() => void note.refetch()} />
+          {props.onClose ? <Button theme={theme} label={t("detail.imageClose")} icon="X" size="sm" compact={layout.compact} variant="ghost" onPress={props.onClose} /> : null}
+        </View>
+      </>
+    )}
   </View>;
 }
 

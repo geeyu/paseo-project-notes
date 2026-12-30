@@ -4,7 +4,7 @@ import { Pressable, Text, View } from "react-native";
 import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { deriveWorkflowMenuFlags } from "../../shared/canvas/workflow-presenter";
-import { elevationStyle, fontSize, radius, SingleLineText, space } from "../kit";
+import { elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { useCanvasSession, useCanvasUi } from "./canvas-context";
 import {
   MobileCommentDialog,
@@ -58,6 +58,74 @@ export interface BuildMobileMoreActionsParams {
   onOpenLibrary?(): void;
 }
 
+export function MobileTopBar({
+  theme,
+  t,
+  title,
+  statusLabel,
+  isReadOnly,
+  reviewing,
+  onClose,
+  onEnterImmersive,
+  onMore,
+}: {
+  theme: PluginTheme;
+  t: Translate;
+  title: string | null;
+  statusLabel: string | null;
+  isReadOnly: boolean;
+  reviewing: boolean;
+  onClose?(): void;
+  onEnterImmersive?(): void;
+  onMore?(): void;
+}) {
+  const { colors } = theme;
+  const iconBtn = { width: 44, height: 44, alignItems: "center" as const, justifyContent: "center" as const, borderRadius: radius.md };
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        minHeight: 48,
+        maxHeight: 52,
+        paddingHorizontal: 6,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface0,
+      }}
+    >
+      {onClose ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={t("back")} onPress={onClose} style={iconBtn}>
+          <Icon name="ChevronLeft" size={19} color={colors.foreground} />
+        </Pressable>
+      ) : null}
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
+          {title ?? t("panelTitle")}
+        </Text>
+        {statusLabel ? (
+          <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: space.xxs, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : reviewing ? colors.statusWarning : toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+              {statusLabel}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+      {onEnterImmersive ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={t("mobileImmersiveEnter")} onPress={onEnterImmersive} style={iconBtn}>
+          <Icon name="Maximize2" size={17} color={colors.foregroundMuted} />
+        </Pressable>
+      ) : null}
+      {onMore ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={t("more")} onPress={onMore} style={iconBtn}>
+          <Icon name="Ellipsis" size={19} color={colors.foregroundMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 /** Builds the categorized mobile overflow menu (View / Review / Manage). */
 export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): MobileMoreAction[] {
   const {
@@ -83,172 +151,65 @@ export function buildMobileMoreActions(params: BuildMobileMoreActionsParams): Mo
   const sectionReview = t("mobileSectionReview");
   const sectionManage = t("mobileSectionManage");
   const flags = deriveWorkflowMenuFlags({ workflow: workflow ?? null, isReadOnly, starter });
+  const push = (
+    section: string,
+    key: string,
+    label: string,
+    icon: string,
+    onPress: () => void,
+    extra?: Omit<MobileMoreAction, "section" | "key" | "label" | "icon" | "onPress">,
+  ) => actions.push({ key, section, label, icon, onPress, ...extra });
 
   const isInteractiveArtboard = mode?.kind === "artboard" && activeBoard?.kind !== "image";
 
   if (mode?.kind === "artboard") {
     if (isInteractiveArtboard) {
-      actions.push({
-        key: "view-phone",
-        section: sectionView,
-        label: viewMode === "phone" ? `${t("menuViewPhone")} ✓` : t("menuViewPhone"),
+      push(sectionView, "view-phone", viewMode === "phone" ? `${t("menuViewPhone")} ✓` : t("menuViewPhone"), "Smartphone", () => params.onSwitchViewMode("phone"), {
         hint: activeBoard?.height != null ? t("mobileFixedWidthHint") : undefined,
-        icon: "Smartphone",
-        onPress: () => params.onSwitchViewMode("phone"),
       });
-      actions.push({
-        key: "view-desktop",
-        section: sectionView,
-        label: viewMode === "desktop" ? `${t("menuViewDesktop")} ✓` : t("menuViewDesktop"),
-        icon: "Layers",
-        onPress: () => params.onSwitchViewMode("desktop"),
-      });
+      push(sectionView, "view-desktop", viewMode === "desktop" ? `${t("menuViewDesktop")} ✓` : t("menuViewDesktop"), "Layers", () => params.onSwitchViewMode("desktop"));
       if (params.isViewModeLocked && params.onResetViewModeAuto) {
-        actions.push({
-          key: "view-auto",
-          section: sectionView,
-          label: t("menuViewAuto"),
-          icon: "RotateCcw",
-          onPress: params.onResetViewModeAuto,
-        });
+        push(sectionView, "view-auto", t("menuViewAuto"), "RotateCcw", params.onResetViewModeAuto);
       }
     }
-    actions.push({
-      key: "toggle-grayscale",
-      section: sectionView,
-      label: grayscale ? t("menuGrayscaleOff") : t("menuGrayscaleOn"),
-      icon: "Contrast",
-      onPress: params.onToggleGrayscale,
-    });
+    push(sectionView, "toggle-grayscale", grayscale ? t("menuGrayscaleOff") : t("menuGrayscaleOn"), "Contrast", params.onToggleGrayscale);
     if (isInteractiveArtboard) {
-      actions.push({
-        key: "toggle-motion-slow",
-        section: sectionView,
-        label: motionSlow ? `${t("motionSlowRate")} · 0.25× ✓` : `${t("motionSlowRate")} · 0.25×`,
-        icon: "Play",
-        onPress: params.onToggleMotionSlow,
-      });
-      actions.push({
-        key: "toggle-motion-reduced",
-        section: sectionView,
-        label: motionReduced ? `${t("motionReduced")} ✓` : t("motionReduced"),
-        icon: "EyeOff",
-        onPress: params.onToggleMotionReduced,
-      });
+      push(sectionView, "toggle-motion-slow", motionSlow ? `${t("motionSlowRate")} · 0.25× ✓` : `${t("motionSlowRate")} · 0.25×`, "Play", params.onToggleMotionSlow);
+      push(sectionView, "toggle-motion-reduced", motionReduced ? `${t("motionReduced")} ✓` : t("motionReduced"), "EyeOff", params.onToggleMotionReduced);
     }
   }
 
-  actions.push({
-    key: "review-stream",
-    section: sectionReview,
-    label: t("streamTitle"),
-    icon: "MessageSquareText",
-    onPress: params.onOpenComments,
-  });
-  actions.push({
-    key: "run-gate",
-    section: sectionReview,
-    label: gateBusy ? t("gateRunning") : gateResult ? t("gateViewResult") : t("desktopGateShort"),
-    hint: gateResult ? gateResult.summary || t("gateCleanSummary") : undefined,
-    icon: gateResult ? "FileCheck2" : "ShieldCheck",
-    disabled: gateBusy || !hasManifest,
-    onPress: gateResult ? params.onOpenGateResult : params.onRunGate,
-  });
-  actions.push({
-    key: "history",
-    section: sectionReview,
-    label: t("menuHistory"),
-    icon: "History",
-    onPress: params.onOpenHistory,
-  });
+  push(sectionReview, "review-stream", t("streamTitle"), "MessageSquareText", params.onOpenComments);
+  push(
+    sectionReview,
+    "run-gate",
+    gateBusy ? t("gateRunning") : gateResult ? t("gateViewResult") : t("desktopGateShort"),
+    gateResult ? "FileCheck2" : "ShieldCheck",
+    gateResult ? params.onOpenGateResult : params.onRunGate,
+    { hint: gateResult ? gateResult.summary || t("gateCleanSummary") : undefined, disabled: gateBusy || !hasManifest },
+  );
+  push(sectionReview, "history", t("menuHistory"), "History", params.onOpenHistory);
   if (flags.showConfirmDesignInMenu) {
-    actions.push({
-      key: "confirm-design",
-      section: sectionReview,
-      label: t("actionConfirmDesign"),
-      icon: "Check",
-      disabled: actionBusy !== null,
-      onPress: params.onConfirmApprove,
-    });
+    push(sectionReview, "confirm-design", t("actionConfirmDesign"), "Check", params.onConfirmApprove, { disabled: actionBusy !== null });
   }
   if (flags.showStartRevision) {
-    actions.push({
-      key: "start-revision",
-      section: sectionReview,
-      label: t("menuStartRevision"),
-      icon: "PenLine",
-      disabled: actionBusy !== null,
-      onPress: params.onStartRevision,
-    });
+    push(sectionReview, "start-revision", t("menuStartRevision"), "PenLine", params.onStartRevision, { disabled: actionBusy !== null });
   }
   if (flags.showDiscardRevision) {
-    actions.push({
-      key: "discard-revision",
-      section: sectionReview,
-      label: t("menuDiscardRevision"),
-      icon: "RotateCcw",
-      tone: "danger",
-      disabled: actionBusy !== null,
-      onPress: params.onConfirmDiscard,
-    });
+    push(sectionReview, "discard-revision", t("menuDiscardRevision"), "RotateCcw", params.onConfirmDiscard, { tone: "danger", disabled: actionBusy !== null });
   }
 
   const bottomBarIsShare = mode?.kind === "report" || isReadOnly || workflow?.state === "delivered";
   if (hasManifest && mode?.kind !== "report") {
-    actions.push({
-      key: "publish-demo",
-      section: sectionManage,
-      label: t("demoCopyLink"),
-      icon: "Play",
-      disabled: publishing,
-      onPress: params.onDeliverDemo,
-    });
+    push(sectionManage, "publish-demo", t("demoCopyLink"), "Play", params.onDeliverDemo, { disabled: publishing });
   }
   if (!bottomBarIsShare) {
-    actions.push({
-      key: "publish",
-      section: sectionManage,
-      label: t("menuPublish"),
-      icon: "Link",
-      disabled: publishing || !hasManifest,
-      onPress: params.onDeliver,
-    });
+    push(sectionManage, "publish", t("menuPublish"), "Link", params.onDeliver, { disabled: publishing || !hasManifest });
   }
-  if (params.onSwitchDesign) {
-    actions.push({
-      key: "switch-design",
-      section: sectionManage,
-      label: t("menuSwitchDesign"),
-      icon: "Layers",
-      onPress: params.onSwitchDesign,
-    });
-  }
-  if (params.onRenameDesign) {
-    actions.push({
-      key: "rename-design",
-      section: sectionManage,
-      label: t("renameDesign"),
-      icon: "Pencil",
-      onPress: params.onRenameDesign,
-    });
-  }
-  actions.push({
-    key: "refresh",
-    section: sectionManage,
-    label: t("menuRefresh"),
-    icon: "RefreshCw",
-    disabled: refreshing,
-    onPress: params.onRefresh,
-  });
-  if (params.onOpenLibrary) {
-    actions.push({
-      key: "library",
-      section: sectionManage,
-      label: t("menuOpenLibrary"),
-      icon: "Library",
-      onPress: params.onOpenLibrary,
-    });
-  }
+  if (params.onSwitchDesign) push(sectionManage, "switch-design", t("menuSwitchDesign"), "Layers", params.onSwitchDesign);
+  if (params.onRenameDesign) push(sectionManage, "rename-design", t("renameDesign"), "Pencil", params.onRenameDesign);
+  push(sectionManage, "refresh", t("menuRefresh"), "RefreshCw", params.onRefresh, { disabled: refreshing });
+  if (params.onOpenLibrary) push(sectionManage, "library", t("menuOpenLibrary"), "Library", params.onOpenLibrary);
   return actions;
 }
 
@@ -279,6 +240,8 @@ export function MobileImmersivePill({
   const showInteractivePager = pageTotal > 1 && Boolean(onStepPage);
   const atFirstPage = pageIndex <= 0;
   const atLastPage = pageIndex >= pageTotal - 1;
+  const tabMeta = { fontSize: fontSize.meta, fontWeight: "600" as const, fontVariant: ["tabular-nums" as const] };
+  const pillBtn = { flexShrink: 0, minHeight: 32, borderRadius: 14, alignItems: "center" as const, justifyContent: "center" as const };
   const stepStyle = (side: "left" | "right", disabled: boolean) => ({ pressed }: { pressed: boolean }) => ({
     minWidth: 30,
     minHeight: 32,
@@ -313,15 +276,7 @@ export function MobileImmersivePill({
       }}
     >
       {showInteractivePager ? (
-        <View
-          testID="mobile-capsule-pager"
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            borderRadius: 14,
-            backgroundColor: colors.surface0,
-          }}
-        >
+        <View testID="mobile-capsule-pager" style={{ flexDirection: "row", alignItems: "center", borderRadius: 14, backgroundColor: colors.surface0 }}>
           <Pressable
             testID="mobile-capsule-prev"
             accessibilityRole="button"
@@ -334,15 +289,7 @@ export function MobileImmersivePill({
           >
             <Icon name="ChevronLeft" size={14} color={colors.foreground} />
           </Pressable>
-          <SingleLineText
-            style={{
-              paddingHorizontal: 3,
-              color: colors.foregroundMuted,
-              fontSize: fontSize.meta,
-              fontWeight: "600",
-              fontVariant: ["tabular-nums"],
-            }}
-          >
+          <SingleLineText style={{ ...tabMeta, paddingHorizontal: 3, color: colors.foregroundMuted }}>
             {pagePosition ?? `${pageIndex + 1}/${pageTotal}`}
           </SingleLineText>
           <Pressable
@@ -359,45 +306,23 @@ export function MobileImmersivePill({
           </Pressable>
         </View>
       ) : pagePosition ? (
-        <SingleLineText style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-          {pagePosition}
-        </SingleLineText>
+        <SingleLineText style={{ ...tabMeta, color: colors.foregroundMuted }}>{pagePosition}</SingleLineText>
       ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={isFitted ? t("mobileZoomActual") : t("mobileZoomFit")}
         hitSlop={4}
         onPress={onToggleFit}
-        style={({ pressed }) => ({
-          flexShrink: 0,
-          minHeight: 32,
-          paddingHorizontal: space.sm,
-          borderRadius: 14,
-          backgroundColor: pressed ? colors.surface2 : colors.surface0,
-          alignItems: "center",
-          justifyContent: "center",
-        })}
+        style={({ pressed }) => ({ ...pillBtn, paddingHorizontal: space.sm, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}
       >
-        <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-          {zoomLabel}
-        </SingleLineText>
+        <SingleLineText style={{ ...tabMeta, color: colors.foreground }}>{zoomLabel}</SingleLineText>
       </Pressable>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("mobileImmersiveExit")}
         hitSlop={4}
         onPress={onExit}
-        style={({ pressed }) => ({
-          flexShrink: 0,
-          minHeight: 32,
-          paddingHorizontal: 10,
-          borderRadius: 14,
-          backgroundColor: colors.accent,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.xs,
-          opacity: pressed ? 0.8 : 1,
-        })}
+        style={({ pressed }) => ({ ...pillBtn, paddingHorizontal: 10, backgroundColor: colors.accent, flexDirection: "row", gap: space.xs, opacity: pressed ? 0.8 : 1 })}
       >
         <Icon name="Minimize2" size={13} color={colors.accentForeground} />
         <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.meta, fontWeight: "600" }}>

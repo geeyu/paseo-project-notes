@@ -736,6 +736,10 @@ describe("mobile canvas hardening: scrollable menu, slug cache reset, quality ga
     await act(async () => {
       dialogRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "delete").props.onPress();
     });
+    expect(onDelete).not.toHaveBeenCalled();
+    await act(async () => {
+      dialogRenderer.root.find((n) => n.props?.testID === "mobile-comment-delete-confirm").props.onPress();
+    });
     expect(onDelete).toHaveBeenCalledWith("c-1");
     await act(async () => dialogRenderer.unmount());
 

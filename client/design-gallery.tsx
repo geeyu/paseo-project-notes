@@ -345,7 +345,7 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
           </View>
           {summary ? <Text numberOfLines={1} style={[touch.ignore, { color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }]}>{summary}</Text> : null}
           {boards.length || (design.reportCount ?? 0) > 0 ? <View style={[touch.ignore, { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingTop: 1 }]}>
-            {boards.map(boardTitle => <BoardPill key={boardTitle} theme={theme} label={boardTitle} tone="default" maxWidth={220} />)}
+            {boards.map((boardTitle, idx) => <BoardPill key={`${boardTitle}-${idx}`} theme={theme} label={boardTitle} tone="default" maxWidth={220} />)}
             {extra > 0 ? <BoardPill theme={theme} label={t("designGallery.morePages", { count: extra })} tone="muted" /> : null}
             {(design.reportCount ?? 0) > 0 ? <BoardPill theme={theme} label={t("designGallery.hasReport")} tone="accent" /> : null}
           </View> : null}
@@ -387,7 +387,7 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
       <Text numberOfLines={dense ? 2 : undefined} style={[touch.ignore, { color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }]}>{title}</Text>
       {summary ? <Text numberOfLines={2} style={[touch.ignore, { color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }]}>{summary}</Text> : null}
       {boards.length || (design.reportCount ?? 0) > 0 ? <View style={[touch.ignore, { flexDirection: "row", flexWrap: "wrap", gap: 5, paddingTop: 2 }]}>
-        {boards.map(boardTitle => <BoardPill key={boardTitle} theme={theme} label={boardTitle} tone="default" maxWidth={dense ? 156 : 220} />)}
+        {boards.map((boardTitle, idx) => <BoardPill key={`${boardTitle}-${idx}`} theme={theme} label={boardTitle} tone="default" maxWidth={dense ? 156 : 220} />)}
         {extra > 0 ? <BoardPill theme={theme} label={t("designGallery.morePages", { count: extra })} tone="muted" /> : null}
         {(design.reportCount ?? 0) > 0 ? <BoardPill theme={theme} label={t("designGallery.hasReport")} tone="accent" /> : null}
       </View> : null}

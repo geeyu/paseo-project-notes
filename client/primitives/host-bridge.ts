@@ -1,6 +1,10 @@
 import * as paseoClient from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
+import * as ReactNative from "react-native";
+import { stripFileLineSuffix } from "../../shared/files";
 import { tryOpenWebUrlSync } from "../platform/capabilities";
+
+export { stripFileLineSuffix };
 
 export type WorkspaceLayoutLike = {
   open?: (
@@ -18,7 +22,7 @@ type HostLike = {
   host?: { id?: unknown };
   openPanel?: (input: { panelId: string; params?: Record<string, unknown> }) => void;
   openScreen?: (input: { screenId: string; params?: Record<string, string> }) => void;
-  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
+  openTaskDialog?: (itemId: string, agentId?: string, workspaceId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
   openDesignDialog?: (itemId: string, agentId?: string) => boolean;
   openLatestDesignDialog?: (workspaceId: string, agentId?: string, itemId?: string) => boolean;
@@ -30,7 +34,7 @@ type HostLike = {
     openWorkspace?: (input: unknown) => void;
   };
   services?: {
-    openTaskDialog?: (itemId: string, agentId?: string) => boolean;
+    openTaskDialog?: (itemId: string, agentId?: string, workspaceId?: string) => boolean;
     openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
     openDesignDialog?: (itemId: string, agentId?: string) => boolean;
     openLatestDesignDialog?: (workspaceId: string, agentId?: string, itemId?: string) => boolean;
@@ -120,7 +124,10 @@ export function openTaskPeek(
   const openDialog = target.services?.openTaskDialog ?? target.openTaskDialog;
   if (typeof openDialog === "function") {
     try {
-      if (openDialog(itemId, opts?.agentId ?? undefined)) return;
+      const opened = opts?.workspaceId
+        ? openDialog(itemId, opts?.agentId ?? undefined, opts.workspaceId)
+        : openDialog(itemId, opts?.agentId ?? undefined);
+      if (opened) return;
     } catch {
       // Fall through to full-screen workbench fallback.
     }
@@ -340,20 +347,30 @@ const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
 export function isLocalPathRef(ref: string): boolean {
   const trimmed = ref.trim();
   if (!trimmed) return false;
-  if (URI_SCHEME_RE.test(trimmed) && !/^file:/i.test(trimmed) && !WINDOWS_DRIVE_RE.test(trimmed)) {
-    return false;
-  }
   if (/^file:/i.test(trimmed)) {
-    const rest = trimmed.replace(/^file:(?:\/\/(?:localhost)?)?/i, "").trim();
+    const rest = stripFileLineSuffix(trimmed.replace(/^file:(?:\/\/(?:localhost)?)?/i, "").trim());
     return Boolean(rest);
   }
-  return trimmed.includes("/") || trimmed.includes("\\") || /\.[a-z0-9]{1,8}$/i.test(trimmed);
+  const withoutLine = stripFileLineSuffix(trimmed);
+  if (URI_SCHEME_RE.test(withoutLine) && !WINDOWS_DRIVE_RE.test(withoutLine)) {
+    return false;
+  }
+  return withoutLine.includes("/") || withoutLine.includes("\\") || /\.[a-z0-9]{1,8}$/i.test(withoutLine);
 }
 
 function safeOpenExternalUrl(): ((url: string) => Promise<unknown> | void) | null {
   try {
     const fn = (paseoClient as { openExternalUrl?: (url: string) => Promise<unknown> | void }).openExternalUrl;
     return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeNativeOpenUrl(): ((url: string) => Promise<unknown>) | null {
+  try {
+    const linking = (ReactNative as { Linking?: { openURL?: (url: string) => Promise<unknown> } }).Linking;
+    return typeof linking?.openURL === "function" ? url => linking.openURL!(url) : null;
   } catch {
     return null;
   }
@@ -399,6 +416,7 @@ export interface TaskAuthorityRefHandlers {
   toast?: ToastLike | null;
   copiedMessage?: string | ((value: string) => string);
   onCopied?: (value: string) => void;
+  onCopyError?: (error: unknown, value: string) => void;
 }
 
 export type AuthorityRefOpenResult = "design" | "external" | "file-panel" | "file-preview" | "copied" | "noop";
@@ -449,17 +467,18 @@ function normalizeLocalFileRef(trimmed: string): string | null {
   if (/^file:\/\//i.test(trimmed)) {
     const raw = trimmed.replace(/^file:\/\/(?:localhost)?/i, "");
     try {
-      const decoded = decodeURIComponent(raw);
-      return decoded.trim() || null;
+      const decoded = stripFileLineSuffix(decodeURIComponent(raw));
+      return decoded || null;
     } catch {
-      return raw.trim() || null;
+      const cleaned = stripFileLineSuffix(raw);
+      return cleaned || null;
     }
   }
   if (/^file:/i.test(trimmed)) {
-    const stripped = trimmed.slice("file:".length).trim();
+    const stripped = stripFileLineSuffix(trimmed.slice("file:".length));
     return stripped || null;
   }
-  return isLocalPathRef(trimmed) ? trimmed : null;
+  return isLocalPathRef(trimmed) ? stripFileLineSuffix(trimmed) : null;
 }
 
 function fallbackCopy(
@@ -469,6 +488,7 @@ function fallbackCopy(
     toast?: ToastLike | null;
     copiedMessage?: string | ((value: string) => string);
     onCopied?: (value: string) => void;
+    onCopyError?: (error: unknown, value: string) => void;
   },
 ): "copied" | "noop" {
   const copyFn = opts.copyText ?? safeCopyText();
@@ -479,14 +499,16 @@ function fallbackCopy(
       ? opts.copiedMessage(value)
       : (opts.copiedMessage ?? value);
     opts.toast?.show?.(msg, { variant: "info" });
-  }, () => undefined);
+  }, error => {
+    opts.onCopyError?.(error, value);
+  });
   return "copied";
 }
 
 /**
  * Unified router for clicking a task snapshot's `authorityRefs` entry:
  * 1. Design ref (`design:<key>/<slug>`, `design:<slug>`, or matching `designs` entry) -> opens design canvas directly.
- * 2. `https://` / `http://` external link -> opens via `openExternalUrl` (or guarded `window.open`).
+ * 2. `https://` / `http://` external link -> opens via `openExternalUrl`, guarded `window.open`, or native `Linking.openURL`.
  * 3. Local file path -> opens Paseo `paseo/file` panel when `wsLayout` is present, else triggers built-in read-only `onPreviewFile`.
  * 4. Fallback -> copies text to clipboard and notifies via Toast.
  */
@@ -507,6 +529,13 @@ export function openTaskAuthorityRef(ref: string, handlers: TaskAuthorityRefHand
       return "external";
     }
     if (tryOpenWebUrlSync(trimmed)) {
+      return "external";
+    }
+    const nativeOpen = safeNativeOpenUrl();
+    if (nativeOpen) {
+      void Promise.resolve(nativeOpen(trimmed)).catch(() => {
+        fallbackCopy(trimmed, handlers);
+      });
       return "external";
     }
     return fallbackCopy(trimmed, handlers);

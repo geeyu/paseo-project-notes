@@ -9,6 +9,7 @@ import {
   type NoteFields,
   type TaskStatus,
 } from "../shared/board";
+import { sanitizeDesignLabel } from "../shared/display-labels";
 import type { DesignStatus, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import type { undoTaskTransitionRpc } from "../shared/reconcile";
 import type { DesignLibraryEntryView } from "../shared/report";
@@ -414,6 +415,24 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
     if ((entry.kind === "design_review" || entry.kind === "decision" || entry.kind === "dev_sync") && (entry.designKey || entry.designSlug)) {
       const matched = rawDesigns.find(design => (entry.designKey ? design.key === entry.designKey : true) && (!entry.designSlug || design.slug === entry.designSlug));
       if (matched) { openDesignEntry(matched); return; }
+      if (entry.designKey && entry.designSlug) {
+        openDesignEntry({
+          key: entry.designKey,
+          slug: entry.designSlug,
+          title: sanitizeDesignLabel({ title: entry.title, slug: entry.designSlug, key: entry.designKey }, t("boot.designLabel")),
+          commit: "",
+          createdAt: entry.at,
+          updatedAt: entry.at,
+          archived: false,
+          artboards: [],
+          artboardRefs: [],
+          live: true,
+          ...(entry.poolId ? { poolId: entry.poolId } : {}),
+          ...(entry.itemId ? { noteId: entry.itemId, taskIds: [entry.itemId] } : {}),
+          ...(entry.workspaceId ? { workspaceId: entry.workspaceId } : {}),
+        });
+        return;
+      }
       if (entry.itemId && designs[entry.itemId]) { openDesign(entry.itemId, null, entry.designSlug ?? null); return; }
       openDesignFocus({ ...(entry.itemId ? { noteId: entry.itemId } : {}), slug: entry.designSlug ?? null });
       return;
@@ -480,8 +499,9 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
       } finally {
         if (mounted.current) setStartingSpace(false);
       }
+      return;
     }
-    openCreate("doing");
+    toast.show(t("board.operationFailed"), { variant: "error" });
   };
 
   const { restoreVersion, repairHistory, confirmPurge, actionPurge, actionEmptyTrash, startNote } = createBoardActions({

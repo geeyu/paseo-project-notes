@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
@@ -10,7 +10,7 @@ import { templateVariables } from "../shared/composer";
 import { promptsReadRpc, type PromptItem } from "../shared/prompts";
 import { QUICK_LIMIT, QUICK_PILL_LIMIT, pillLabel, quickEntries, quickRef, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
-import { Badge, Banner, Button, EmptyState, IconButton, cardElevation, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
+import { AdaptiveModal, Badge, Banner, Button, EmptyState, IconButton, cardElevation, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
 import { queryKeys } from "./queries/keys";
 
 /** Whether a prompt needs its {{variables}} filled before it can go out (the picker's own test). */
@@ -208,8 +208,7 @@ function QuickManagerContent({ theme, hostId = "default", compact = false, open,
     return map;
   }, [providedPrompts, promptStoreQuery.data?.prompts]);
 
-  return <Modal title={t("quick.managerTitle")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
+  return <AdaptiveModal theme={theme} title={t("quick.managerTitle")} open={open} onOpenChange={value => { if (!value) onClose(); }} layer="MODAL" contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 20 }}>{t("quick.managerHint", { count: QUICK_PILL_LIMIT })}</Text>
       {shown.length ? <View style={{ gap: space.xs + 2 }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("quick.previewTitle")}</Text>
@@ -254,6 +253,5 @@ function QuickManagerContent({ theme, hostId = "default", compact = false, open,
           </View>
         </View>;
       })}</View> : <EmptyState theme={theme} icon="Zap" tone="accent" title={t("quick.emptyTitle")} message={t("quick.emptyMessage")} />}
-    </Modal.Content>
-  </Modal>;
+  </AdaptiveModal>;
 }

@@ -1,3 +1,4 @@
+import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginChatFooterItemProps, PluginClientContext } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
@@ -26,6 +27,7 @@ import {
 import type { DesignDialogProps, TaskDialogProps } from "./design-popover";
 import { useI18n } from "./i18n-client";
 import { space } from "./kit";
+import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
 import { resolveHostId } from "./primitives/host-bridge";
 import {
   queryKeys,
@@ -443,8 +445,40 @@ function ChatNoteFooterInner({
   }, [foreground, scheduleRefresh]);
 
   useEffect(() => { setSelectedNoteId(null); }, [workspaceId, itemId]);
+  useEffect(() => { if (activeNote && picker) setPicker(false); }, [activeNote, picker]);
 
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
+  const openAgentTab = useCallback((targetAgentId: string) => {
+    if (!targetAgentId) return;
+    closeDesignDialog();
+    const fallbackToWorkspaceLayout = () => {
+      const targetWorkspaceId = directory.get(targetAgentId)?.workspaceId ?? workspaceId;
+      if (targetWorkspaceId && typeof client.workspaceLayout === "function") {
+        try {
+          const wsLayout = client.workspaceLayout(targetWorkspaceId);
+          const state = typeof wsLayout.get === "function" ? wsLayout.get() : null;
+          const existing = state?.tabs.find(tab => tab.params?.agentId === targetAgentId);
+          if (existing && typeof wsLayout.focus === "function") {
+            wsLayout.focus(existing.id);
+            return;
+          }
+          wsLayout.open({ panelId: "paseo/agent", params: { agentId: targetAgentId } }, { placement: { type: "focused" }, intent: "reveal" });
+        } catch {
+          // Best-effort navigation fallback.
+        }
+      }
+    };
+    try {
+      const openUrl = (paseoClient as { openExternalUrl?: (url: string) => Promise<void> | void }).openExternalUrl;
+      if (typeof openUrl === "function" && hostId) {
+        void Promise.resolve(openUrl(`paseo://h/${encodeURIComponent(hostId)}/agent/${encodeURIComponent(targetAgentId)}`)).catch(fallbackToWorkspaceLayout);
+        return;
+      }
+    } catch {
+      // Fall through to workspaceLayout tab focus when openExternalUrl throws synchronously.
+    }
+    fallbackToWorkspaceLayout();
+  }, [client, directory, hostId, workspaceId]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
 
   // Multiplexed host push subscription via `subscribeWorkspaceStateShared`, routed through the 250ms coalescer.
@@ -483,6 +517,7 @@ function ChatNoteFooterInner({
           slug={dialog.slug}
           designKey={dialog.designKey}
           currentAgentId={agentId}
+          openAgent={openAgentTab}
           openScreen={openScreen}
           onClose={closeDesignDialog}
           rpc={callRpc}
@@ -494,9 +529,12 @@ function ChatNoteFooterInner({
           host={host}
           layout={layout}
           itemId={dialog.itemId ?? activeNote?.itemId}
+          slug={dialog.slug}
+          designKey={dialog.designKey}
           mode="latest"
           workspaceId={dialog.workspaceId || workspaceId}
           currentAgentId={agentId}
+          openAgent={openAgentTab}
           openScreen={openScreen}
           onClose={closeDesignDialog}
           rpc={callRpc}
@@ -528,9 +566,28 @@ function ChatNoteFooterInner({
     </>
   ) : null;
 
-  if (!activeNote) {
-    return (
-      <>
+  const bindOpen = !activeNote && picker && Boolean(BindPickerComponent);
+  const dialogActive = Boolean(
+    dialog && (
+      ((dialog.kind === "design" || dialog.kind === "latest-design") && Boolean(DesignDialogComponent))
+      || (dialog.kind === "task" && Boolean(TaskDialogComponent))
+    ),
+  );
+  const embeddedOverlayOpen = bindOpen || dialogActive;
+  const closeEmbeddedOverlays = () => {
+    if (picker) setPicker(false);
+    if (dialog) closeDesignDialog();
+  };
+
+  const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (designStatus ?? spaceDesign);
+  const effectiveDesignCount = inlineCoversActiveNote
+    ? inlineDesign.count
+    : (designStatus ? (designStatus.designs?.length || 1) : spaceDesignCount);
+  const designPill = formatDesignPill(effectiveDesign, effectiveDesignCount);
+
+  return (
+    <>
+      {!activeNote ? (
         <UnboundFooterBar
           theme={theme}
           compact={compact}
@@ -538,7 +595,33 @@ function ChatNoteFooterInner({
           onOpenSpaceDesign={() => openLatestDesignDialog(workspaceId, agentId)}
           onOpenBindPicker={() => setPicker(true)}
         />
-        {picker && BindPickerComponent ? (
+      ) : (
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.xs }}>
+          <BoundTaskBar
+            theme={theme}
+            compact={compact}
+            activeNote={activeNote}
+            extraNotesCount={Math.max(0, notes.length - 1)}
+            designPill={designPill}
+            onOpenTask={target => openTaskDialog(target.itemId, agentId)}
+            onCycleNextNote={() => {
+              if (notes.length < 2) return;
+              const idx = notes.findIndex(n => n.itemId === activeNote.itemId);
+              const next = notes[(idx + 1) % notes.length];
+              if (next) setSelectedNoteId(next.itemId);
+            }}
+            onOpenDesign={() => {
+              if ((inlineCoversActiveNote && inlineDesign.targetMode === "design" && inlineDesign.status) || designStatus) {
+                openDesignDialog(activeNote.itemId, agentId);
+              } else {
+                openLatestDesignDialog(workspaceId, agentId, activeNote.itemId);
+              }
+            }}
+          />
+        </View>
+      )}
+      <EmbeddedNativeModalHost open={embeddedOverlayOpen} onRequestClose={closeEmbeddedOverlays}>
+        {bindOpen && BindPickerComponent ? (
           <BindPickerComponent
             theme={theme}
             client={client}
@@ -564,40 +647,7 @@ function ChatNoteFooterInner({
           />
         ) : null}
         {dialogView}
-      </>
-    );
-  }
-
-  const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (designStatus ?? spaceDesign);
-  const effectiveDesignCount = inlineCoversActiveNote
-    ? inlineDesign.count
-    : (designStatus ? (designStatus.designs?.length || 1) : spaceDesignCount);
-  const designPill = formatDesignPill(effectiveDesign, effectiveDesignCount);
-
-  return (
-    <View style={{ paddingHorizontal: space.md, paddingBottom: space.xs }}>
-      <BoundTaskBar
-        theme={theme}
-        compact={compact}
-        activeNote={activeNote}
-        extraNotesCount={Math.max(0, notes.length - 1)}
-        designPill={designPill}
-        onOpenTask={target => openTaskDialog(target.itemId, agentId)}
-        onCycleNextNote={() => {
-          if (notes.length < 2) return;
-          const idx = notes.findIndex(n => n.itemId === activeNote.itemId);
-          const next = notes[(idx + 1) % notes.length];
-          if (next) setSelectedNoteId(next.itemId);
-        }}
-        onOpenDesign={() => {
-          if ((inlineCoversActiveNote && inlineDesign.targetMode === "design" && inlineDesign.status) || designStatus) {
-            openDesignDialog(activeNote.itemId, agentId);
-          } else {
-            openLatestDesignDialog(workspaceId, agentId, activeNote.itemId);
-          }
-        }}
-      />
-      {dialogView}
-    </View>
+      </EmbeddedNativeModalHost>
+    </>
   );
 }

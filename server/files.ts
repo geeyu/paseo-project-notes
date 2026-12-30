@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isBinaryFileSync } from "isbinaryfile";
 import mime from "mime";
-import { basename, FILE_IMAGE_MAX_BYTES, FILE_TEXT_PREVIEW_BYTES, type FilePreview } from "../shared/files";
+import { basename, FILE_IMAGE_MAX_BYTES, FILE_TEXT_PREVIEW_BYTES, hasFileHashLineSuffix, stripFileLineSuffix, type FilePreview } from "../shared/files";
 import { isSameOrInside, isSensitivePath, isSensitiveRealPath } from "./sensitive-path";
 import { pluginDataRoot } from "./store";
 
@@ -35,9 +35,44 @@ function isAbsoluteInput(raw: string): boolean {
 }
 
 function absolute(raw: string): string {
+  if (raw === "~") return homedir();
   if (raw.startsWith("~/")) return path.join(homedir(), raw.slice(2));
   // file:///Users/a reached here as /Users/a; Windows file URLs as C:/...
   return path.resolve(raw);
+}
+
+function isOutsideRelative(rel: string): boolean {
+  return rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+function resolvePreviewTarget(
+  candidateRaw: string,
+  options: FilePreviewOptions,
+): { file: string; resolvedBaseDir: string | null } {
+  const isRelative = !isAbsoluteInput(candidateRaw);
+  if (isRelative) {
+    if (options.baseDir) {
+      const resolvedBaseDir = path.resolve(options.baseDir);
+      const file = path.resolve(resolvedBaseDir, candidateRaw);
+      const relFromBase = path.relative(resolvedBaseDir, file);
+      if (isOutsideRelative(relFromBase)) {
+        throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(candidateRaw) }));
+      }
+      return { file, resolvedBaseDir };
+    }
+    // Never resolve unanchored relative paths against daemon `process.cwd()`.
+    const virtualBase = path.resolve(path.sep, "__paseo_relative_guard__");
+    const virtualTarget = path.resolve(virtualBase, candidateRaw);
+    const virtualRel = path.relative(virtualBase, virtualTarget);
+    if (isOutsideRelative(virtualRel)) {
+      throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(candidateRaw) }));
+    }
+    if (isSensitivePath(virtualTarget, options.env)) {
+      throw new Error(t("serverFiles.sensitive", { name: basename(candidateRaw) }));
+    }
+    throw new Error(t("serverFiles.missing"));
+  }
+  return { file: absolute(candidateRaw), resolvedBaseDir: null };
 }
 
 function mimeOf(file: string): string {
@@ -77,20 +112,23 @@ export async function fileMeta(raw: string): Promise<{ path: string; name: strin
  * everything else as metadata only. Reads are bounded: a note can never pull a multi-gigabyte file into the app.
  */
 export async function readFilePreview(raw: string, options: FilePreviewOptions = {}): Promise<FilePreview> {
-  const trimmedRaw = raw.trim();
-  const isRelative = !isAbsoluteInput(trimmedRaw);
-  let resolvedBaseDir: string | null = null;
-  let file: string;
-  if (isRelative && options.baseDir) {
-    resolvedBaseDir = path.resolve(options.baseDir);
-    file = path.resolve(resolvedBaseDir, trimmedRaw);
-    const relFromBase = path.relative(resolvedBaseDir, file);
-    if (relFromBase === "" || relFromBase.startsWith("..") || path.isAbsolute(relFromBase)) {
-      throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(trimmedRaw) }));
+  const literalRaw = raw.trim();
+  const strippedRaw = stripFileLineSuffix(literalRaw);
+  let targetRaw = strippedRaw;
+  if (literalRaw !== strippedRaw && !hasFileHashLineSuffix(literalRaw)) {
+    try {
+      const literalTarget = resolvePreviewTarget(literalRaw, options);
+      if (!isSensitivePath(literalTarget.file, options.env)) {
+        const literalInfo = await stat(literalTarget.file).catch(() => null);
+        if (literalInfo?.isFile()) {
+          targetRaw = literalRaw;
+        }
+      }
+    } catch {
+      // Literal path is invalid, traversing, or unanchored; fall back to stripped path checks.
     }
-  } else {
-    file = absolute(raw);
   }
+  const { file, resolvedBaseDir } = resolvePreviewTarget(targetRaw, options);
   if (isSensitivePath(file, options.env)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   const real = await realpath(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw new Error(t("serverFiles.missing"));
@@ -100,7 +138,7 @@ export async function readFilePreview(raw: string, options: FilePreviewOptions =
   if (resolvedBaseDir) {
     const realBaseDir = await realpath(resolvedBaseDir).catch(() => resolvedBaseDir);
     const realRel = path.relative(realBaseDir, real);
-    if (realRel === "" || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+    if (isOutsideRelative(realRel)) {
       throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(file) }));
     }
   }

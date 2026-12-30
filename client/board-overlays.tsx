@@ -1,15 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
-import type { BoardItem, NoteKind } from "../shared/board";
+import { INBOX_PROJECT_ID, type BoardItem, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel } from "../shared/display-labels";
 import { currentLanguage } from "../shared/i18n";
-import { cancelQueuedRpc } from "../shared/launch";
+import { NO_REPO_ID, cancelQueuedRpc } from "../shared/launch";
 import { quickRef } from "../shared/quick";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
+import type { SpacePage } from "../shared/spaces";
 import { t } from "../shared/text";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { ArchivePanel } from "./archive";
@@ -21,7 +22,7 @@ import { OverlayModalShell } from "./design-modal-shell";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { EditorForm, editorFor } from "./editor";
 import { ExportPanel } from "./export";
-import { ActionMenu, Banner, Button, IconButton, hairline, space, type MenuAction } from "./kit";
+import { ActionMenu, AdaptiveModal, Banner, Button, IconButton, hairline, space, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { WorkspaceBinder } from "./launch-ui";
 import { OnboardingGuide } from "./onboarding";
@@ -49,7 +50,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
   const {
     hostId, host, layout, navigation, hasServices, compact, view, isSpacesView,
     savingEditor, operationError, pendingKey, busyKeys, purging,
-    allItems, activeItems, activeTasks, trashCount, pools, repos, stats, filters, workCounts, promptCount, allPrompts,
+    allItems, activeItems, activeWorkItems, trashCount, pools, repos, stats, filters, workCounts, promptCount, allPrompts,
     designCountForFilter, activeDesignCountsByPool, activeSpacesCount, designPoolName, createHere,
     projectOf, poolLabel, reposFor, defaultRepoFor, filing, launches, designs, rawDesigns, designLibrary,
     selectedIds, quickList, quickBusy, quickError, quickNote, quickFor,
@@ -67,7 +68,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
     primary, sub, primaryBlocked, poolManagerOpen, sheetItem, editor, editorParentLabel, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailSpace, detailOnOpenSpace,
     openDetail, openCreate, createSubtask, openEditor, updateDraft, replaceEditor, closePrimary, cancelEditor,
-    dismissPrimary, closeDesignFocus, openDesignCreate, closeDesignCreate, openPoolManager, closePoolManager,
+    dismissPrimary, openDesignFocus, closeDesignFocus, openDesignCreate, closeDesignCreate, openPoolManager, closePoolManager,
     openArchive, openExport, openQuickPrompts, openLaunch, openOnboarding, openDetailMenu, openConfirmPurge,
     openMove, openReparent, openBindWorkspace, closeSub, setExternalOverlay,
   } = overlay;
@@ -79,6 +80,8 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
 
   const [detailProfileId, setDetailProfileId] = useState<string | null>(null);
   const [cancellingDetail, setCancellingDetail] = useState(false);
+  const [detailNestedOpen, setDetailNestedOpen] = useState(false);
+  const [editorNestedOpen, setEditorNestedOpen] = useState(false);
 
   useEffect(() => { setDetailProfileId(null); }, [sheetItem?.id]);
 
@@ -88,6 +91,8 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
 
   const isDetailPrimary = primary?.kind === "detail";
   const isEditorPrimary = primary?.kind === "editor";
+  useEffect(() => { if (!isDetailPrimary) setDetailNestedOpen(false); }, [isDetailPrimary]);
+  useEffect(() => { if (!isEditorPrimary) setEditorNestedOpen(false); }, [isEditorPrimary]);
   const designFocus = activeDesignFocus(overlay.state);
   const designCreateOverlay = primary?.kind === "designCreate" ? primary : null;
   const archiveOverlay = primary?.kind === "archive" ? primary : null;
@@ -128,12 +133,26 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
     : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
 
   const isSheetItemBusy = Boolean(sheetItem && (pendingKey === itemKey(sheetItem) || busyKeys.has(sheetItem.id) || quickBusy));
+  const detailSpacePages = useMemo<readonly SpacePage[]>(() => {
+    if (!sheetItem || !launches) return [];
+    const records = launches.records(sheetItem.id) ?? [];
+    const dirReady = launches.directory?.ready?.() ?? false;
+    return records.map(record => {
+      const live = record.agentId ? launches.directory?.get?.(record.agentId) : undefined;
+      const liveStatus = live?.status ?? (record.agentId && dirReady ? "closed" : null);
+      return {
+        ...record,
+        liveStatus,
+        queued: record.stage === "queued",
+      };
+    });
+  }, [sheetItem, launches]);
   const compactLaunch = sheetItem ? detailLaunchInfo(launches, sheetItem.id) : null;
   const compactActions = sheetItem && compact && isDetailPrimary ? resolveDetailActions({
     item: sheetItem,
     phase: compactLaunch?.phase === "ended" ? null : compactLaunch?.phase ?? null,
     launchId: compactLaunch?.launchId ?? null,
-    pages: [],
+    pages: detailSpacePages,
     design: designs[sheetItem.id] ?? null,
     startDesign: detailStartDesign,
     blocked: detailBlocked,
@@ -229,48 +248,63 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
     { key: "onboarding", section: t("board.sectionTools"), label: t("onboarding.reopenAction"), icon: "Compass", onPress: openOnboarding },
   ];
 
-  const renderDetailNode = (item: BoardItem, isCompactDetail: boolean) => (
-    <NoteDetail
-      key={itemKey(item)}
-      theme={theme}
-      hostId={hostId}
-      item={item}
-      project={projectOf(item.projectId)}
-      actions={actions}
-      busy={isSheetItemBusy}
-      compact={isCompactDetail}
-      primaryFooter={isCompactDetail}
-      hideStart={isCompactDetail}
-      hideEdit
-      onRestoreVersion={revision => restoreVersion(item, revision)}
-      onRepairHistory={revision => repairHistory(item, revision)}
-      quick={quickFor(item)}
-      launches={launches}
-      design={designs[item.id] ?? null}
-      onOpenDesign={slug => openDesign(item.id, null, slug ?? null)}
-      onRequestNewDesign={() => openNewDesignForTask(item)}
-      onOpenAuthorityDesign={target => openAuthorityDesign(item, target)}
-      onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(item.id, artboardId, slug ?? null)}
-      onOpenDesignReport={(reportId, slug) => openDesignReport(item.id, reportId, slug ?? null)}
-      {...filing(item)}
-      onManage={openPoolManager}
-      onPromoteToTask={isInboxItem(item) && !item.deletedAt ? () => void moveInboxToTodo(item) : undefined}
-      onPromoteToDesign={isInboxItem(item) && !item.deletedAt ? () => promoteToDesign(item) : undefined}
-      onBindWorkspace={() => openBindWorkspace(item)}
-      onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-      onStart={profileId => { setOperationError(null); void startNote(item, undefined, profileId); }}
-      onProfileChange={setDetailProfileId}
-      onOpenSession={openAgent}
-      spaceInfo={detailSpace}
-      onOpenSpace={detailOnOpenSpace}
-      allItems={allItems}
-      onOpenItem={openDetail}
-      onCreateSubtask={createSubtask}
-      onReparent={stableReparent}
-      onPromote={stablePromote}
-      onDemote={stableDemote}
-    />
-  );
+  const renderDetailNode = (item: BoardItem, isCompactDetail: boolean) => {
+    const resolvedRepoId = item.repoId === NO_REPO_ID
+      ? null
+      : item.repoId && item.repoId !== INBOX_PROJECT_ID
+        ? item.repoId
+        : item.projectId !== INBOX_PROJECT_ID
+          ? item.projectId
+          : null;
+    const resolvedRepoName = resolvedRepoId
+      ? (repos.find(repo => repo.id === resolvedRepoId)?.name ?? projectOf(resolvedRepoId).name)
+      : null;
+    return (
+      <NoteDetail
+        key={itemKey(item)}
+        theme={theme}
+        hostId={hostId}
+        item={item}
+        project={projectOf(item.projectId)}
+        repoName={resolvedRepoName}
+        actions={actions}
+        busy={isSheetItemBusy}
+        compact={isCompactDetail}
+        primaryFooter={isCompactDetail}
+        hideStart={isCompactDetail}
+        hideEdit
+        onRestoreVersion={revision => restoreVersion(item, revision)}
+        onRepairHistory={revision => repairHistory(item, revision)}
+        quick={quickFor(item)}
+        launches={launches}
+        design={designs[item.id] ?? null}
+        onOpenDesign={slug => openDesign(item.id, null, slug ?? null)}
+        onRequestNewDesign={() => openNewDesignForTask(item)}
+        onOpenAuthorityDesign={target => openAuthorityDesign(item, target)}
+        onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(item.id, artboardId, slug ?? null)}
+        onOpenDesignReport={(reportId, slug) => openDesignReport(item.id, reportId, slug ?? null)}
+        {...filing(item)}
+        onManage={openPoolManager}
+        onPromoteToTask={isInboxItem(item) && !item.deletedAt ? () => void moveInboxToTodo(item) : undefined}
+        onPromoteToDesign={isInboxItem(item) && !item.deletedAt ? () => promoteToDesign(item) : undefined}
+        onBindWorkspace={() => openBindWorkspace(item)}
+        onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
+        onStart={profileId => { setOperationError(null); void startNote(item, undefined, profileId); }}
+        onProfileChange={setDetailProfileId}
+        onOpenSession={openAgent}
+        spaceInfo={detailSpace}
+        spacePages={detailSpacePages}
+        onOpenSpace={detailOnOpenSpace}
+        allItems={allItems}
+        onOpenItem={openDetail}
+        onCreateSubtask={createSubtask}
+        onReparent={stableReparent}
+        onPromote={stablePromote}
+        onDemote={stableDemote}
+        onNestedOverlayChange={setDetailNestedOpen}
+      />
+    );
+  };
 
   return (
     <>
@@ -283,7 +317,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
           onClose={dismissPrimary}
           size="md"
           compact={compact}
-          disabled={savingEditor || primaryBlocked}
+          disabled={savingEditor || primaryBlocked || editorNestedOpen}
           scroll={false}
         >
           <EditorForm
@@ -307,6 +341,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
             onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)}
             onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
             onLoadLatest={() => { if (latestEditorItem) replaceEditor(editorFor(latestEditorItem)); }}
+            onNestedOverlayChange={setEditorNestedOpen}
           />
         </OverlayModalShell>
       ) : null}
@@ -321,7 +356,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         compact={compact}
         scroll={!compact}
         testID={compact ? "compact-detail" : "task-detail-modal"}
-        disabled={primaryBlocked}
+        disabled={primaryBlocked || detailNestedOpen}
         onMore={sheetItem ? openDetailMenu : undefined}
         moreLabel={t("detail.more")}
         headerActions={sheetItem ? (
@@ -378,10 +413,10 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
       <ActionMenu theme={theme} title={t("board.sectionViewType")} open={viewMenuOpen} onClose={closeSub} actions={viewActions} />
 
       {designFocus !== null ? (
-        <DesignCanvasOverlayHost theme={theme} hostId={hostId} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
+        <DesignCanvasOverlayHost theme={theme} hostId={hostId} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} layer={sub?.kind === "design" ? "PRESENT" : "MODAL"} openAgent={openAgent} onClose={closeDesignFocus} />
       ) : null}
       {designCardMenu !== null ? (
-        <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu.design} initialStep={designCardMenu.step} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
+        <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu.design} initialStep={designCardMenu.step} pools={pools} tasks={activeWorkItems} poolNameOf={designPoolName}
           onClose={closeSub} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
       ) : null}
       {designCreateOverlay !== null ? (
@@ -391,10 +426,10 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
           open={true}
           compact={compact}
           defaultPoolId={designCreateOverlay.prefill?.defaultPoolId !== undefined ? designCreateOverlay.prefill.defaultPoolId : filters.poolId}
+          defaultNoteId={designCreateOverlay.prefill?.defaultNoteId ?? null}
           initialBrief={designCreateOverlay.prefill?.initialBrief}
-          {...(designCreateOverlay.prefill?.defaultNoteId ? ({ defaultNoteId: designCreateOverlay.prefill.defaultNoteId } as Record<string, unknown>) : {})}
           pools={pools}
-          tasks={activeTasks}
+          tasks={activeWorkItems}
           openAgent={openAgent}
           onClose={closeDesignCreate}
         />
@@ -405,10 +440,11 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
       {archiveOverlay !== null ? (
         <ArchivePanel theme={theme} hostId={hostId} compact={compact} open={true} onClose={() => closePrimary(false)} initialTab={archiveOverlay.tab}
           items={allItems} pools={pools} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
-          onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
+          onOpenDesign={itemId => openDesignFocus({ noteId: itemId, slug: null, artboardId: null, reportId: null }, false)}
+          onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
       ) : null}
       {poolManagerOpen ? (
-        <TaxonomyManager theme={theme} compact={compact} open={true} onClose={closePoolManager} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
+        <TaxonomyManager theme={theme} compact={compact} open={true} layer={sub?.kind === "popover" && sub.target === "poolManager" ? "PRESENT" : "MODAL"} onClose={closePoolManager} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
           error={operationError} onDismiss={() => setOperationError(null)} />
       ) : null}
       <OnboardingGuide
@@ -479,29 +515,40 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         ]),
       ] : []} />
 
-      <Modal title={t("board.confirmDoneTitle")} open={confirmDone !== null} onOpenChange={open => { if (!open) closeSub(); }}>
-        <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
-          <Banner theme={theme} tone="warning" message={
-            !confirmDone ? ""
-              : confirmDone.kind === "bulk" ? t("board.confirmDoneBulkWarning", { count: confirmDone.items.length })
-                : t("board.confirmDoneWarning", { title: confirmDone.kind === "single" ? confirmDone.item.title : confirmDone.fields.title })
-          } />
-          <View style={{ flexDirection: "row", gap: space.md }}>
-            <Button theme={theme} label={t("board.cancel")} grow onPress={closeSub} testID="confirm-done-cancel" />
-            <Button theme={theme} label={t("board.confirmDoneAction")} icon="Check" tone="warning" variant="secondary" grow onPress={() => void submitConfirmDone()} testID="confirm-done-submit" />
-          </View>
-        </Modal.Content>
-      </Modal>
+      <AdaptiveModal
+        theme={theme}
+        title={t("board.confirmDoneTitle")}
+        open={confirmDone !== null}
+        onOpenChange={open => { if (!open) closeSub(); }}
+        layer="CONFIRM"
+        contentContainerStyle={{ padding: space.xl, gap: space.lg }}
+      >
+        <Banner theme={theme} tone="warning" message={
+          !confirmDone ? ""
+            : confirmDone.kind === "bulk" ? t("board.confirmDoneBulkWarning", { count: confirmDone.items.length })
+              : t("board.confirmDoneWarning", { title: confirmDone.kind === "single" ? confirmDone.item.title : confirmDone.fields.title })
+        } />
+        <View style={{ flexDirection: "row", gap: space.md }}>
+          <Button theme={theme} label={t("board.cancel")} grow onPress={closeSub} testID="confirm-done-cancel" />
+          <Button theme={theme} label={t("board.confirmDoneAction")} icon="Check" tone="warning" variant="secondary" grow onPress={() => void submitConfirmDone()} testID="confirm-done-submit" />
+        </View>
+      </AdaptiveModal>
 
-      <Modal title={t("board.purgeNote")} open={purgeItem !== null} onOpenChange={open => { if (!open && !purging) closeSub(); }}>
-        <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
-          <Banner theme={theme} tone="danger" message={purgeItem ? t("board.purgeWarning", { title: purgeItem.title }) : ""} />
-          <View style={{ flexDirection: "row", gap: space.md }}>
-            <Button theme={theme} label={t("board.cancel")} disabled={purging} grow onPress={closeSub} />
-            <Button theme={theme} label={t("board.confirmPurge")} icon="Trash2" tone="danger" variant="secondary" busy={purging} grow onPress={() => void confirmPurge()} />
-          </View>
-        </Modal.Content>
-      </Modal>
+      <AdaptiveModal
+        theme={theme}
+        title={t("board.purgeNote")}
+        open={purgeItem !== null}
+        onOpenChange={open => { if (!open && !purging) closeSub(); }}
+        layer="CONFIRM"
+        dismissible={!purging}
+        contentContainerStyle={{ padding: space.xl, gap: space.lg }}
+      >
+        <Banner theme={theme} tone="danger" message={purgeItem ? t("board.purgeWarning", { title: purgeItem.title }) : ""} />
+        <View style={{ flexDirection: "row", gap: space.md }}>
+          <Button theme={theme} label={t("board.cancel")} disabled={purging} grow onPress={closeSub} />
+          <Button theme={theme} label={t("board.confirmPurge")} icon="Trash2" tone="danger" variant="secondary" busy={purging} grow onPress={() => void confirmPurge()} />
+        </View>
+      </AdaptiveModal>
 
       {bindItem !== null ? (
         <WorkspaceBinder theme={theme} hostId={hostId} compact={compact} item={bindItem} open={true} onOpenChange={open => { if (!open) closeSub(); }} />

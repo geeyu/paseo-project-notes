@@ -2,11 +2,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
+import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { INBOX_PROJECT_ID } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { basename, type FileReference } from "../shared/files";
 import { t as translateKey } from "../shared/i18n";
+import { NO_REPO_ID } from "../shared/launch";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
 import type { SpaceInboxDesign, SpaceInboxEntry, SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
@@ -70,6 +72,19 @@ function inboxTaskToNoteItem(task: SpaceInboxTask): NoteItem {
   };
 }
 
+function normalizeRepoId(id: string | null | undefined): string | null {
+  const trimmed = id?.trim();
+  if (!trimmed || trimmed === INBOX_PROJECT_ID || trimmed === NO_REPO_ID) return null;
+  return trimmed;
+}
+
+function isRelativePathRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (!trimmed || /^file:/i.test(trimmed)) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-z]:[\\/]/i.test(trimmed)) return false;
+  return true;
+}
+
 export interface SpaceDetailViewProps {
   theme: PluginTheme;
   compact: boolean;
@@ -95,7 +110,10 @@ export interface SpaceDetailViewProps {
   onReparentTask: (task: SpaceInboxTask, nextParentId: string | null) => void | Promise<void>;
   onUndoTask: (task: SpaceInboxTask) => void;
   onOpenTaskDetail: (task: SpaceInboxTask) => void;
-  onOpenDesign: (design: { key: string; slug: string; taskIds?: readonly string[]; workspaceId?: string | null; multipleInSpace?: boolean }) => void;
+  onEditTask?: (task: SpaceInboxTask) => void;
+  onOpenDesign: (design: { key?: string | null; slug: string; taskIds?: readonly string[]; workspaceId?: string | null; multipleInSpace?: boolean }) => void;
+  onRequestReparent?: (task: SpaceInboxTask) => void;
+  onRequestFilePreview?: (file: FileReference, projectId: string | null, poolId: string | null) => void;
 }
 
 /**
@@ -104,7 +122,8 @@ export interface SpaceDetailViewProps {
 export function SpaceDetailView({
   theme, compact, hostId, workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
   busyIds, poolBusy, undoneTasks, wsLayout, onSelectPool, onOrganize, onCreateTask, onAddSubtask, onSpinoffTask,
-  onCycleTaskStatus, onReparentTask, onUndoTask, onOpenTaskDetail, onOpenDesign,
+  onCycleTaskStatus, onReparentTask, onUndoTask, onOpenTaskDetail, onEditTask, onOpenDesign,
+  onRequestReparent, onRequestFilePreview,
 }: SpaceDetailViewProps) {
   const { colors } = theme;
   const toast = useToast();
@@ -122,7 +141,12 @@ export function SpaceDetailView({
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
   const [reparentTask, setReparentTask] = useState<SpaceInboxTask | null>(null);
   const [pendingDoneTaskId, setPendingDoneTaskId] = useState<string | null>(null);
-  const [filePreview, setFilePreview] = useState<{ file: FileReference; projectId?: string | null } | null>(null);
+  const [filePreview, setFilePreview] = useState<{ file: FileReference; projectId?: string | null; poolId?: string | null } | null>(null);
+  const scrollRef = useRef<{ scrollTo?: (options: { y: number; animated?: boolean }) => void } | null>(null);
+  const taskSectionYRef = useRef(0);
+  const taskListYRef = useRef(0);
+  const taskNodeYRef = useRef<Map<string, number>>(new Map());
+  const pendingScrollTaskIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     setPoolMenuOpen(false);
@@ -131,6 +155,8 @@ export function SpaceDetailView({
     setReparentTask(null);
     setPendingDoneTaskId(null);
     setFilePreview(null);
+    taskNodeYRef.current.clear();
+    pendingScrollTaskIdRef.current = null;
   }, [workspaceId]);
 
   const effectivePoolId = poolIdOverride !== undefined ? poolIdOverride : (metaPoolId ?? entry?.poolId ?? null);
@@ -192,13 +218,29 @@ export function SpaceDetailView({
 
   const toggleCollapse = (id: string) => setCollapsedIds(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 
+  const scrollToTask = (taskId: string): boolean => {
+    const nodeY = taskNodeYRef.current.get(taskId);
+    if (nodeY === undefined) return false;
+    const targetY = Math.max(0, taskSectionYRef.current + taskListYRef.current + nodeY - space.md);
+    scrollRef.current?.scrollTo?.({ y: targetY, animated: true });
+    return true;
+  };
+
   const locateTask = (taskId: string) => {
     const toExpand = new Set<string>();
     let cur = taskById.get(taskId)?.parentId ?? null;
-    for (let g = 0; cur && g < 64; g += 1) { toExpand.add(cur); cur = taskById.get(cur)?.parentId ?? null; }
+    for (let g = 0; cur && g < 64; g += 1) {
+      if (collapsedIds.has(cur)) toExpand.add(cur);
+      cur = taskById.get(cur)?.parentId ?? null;
+    }
     if (toExpand.size > 0) setCollapsedIds(prev => { const next = new Set(prev); for (const id of toExpand) next.delete(id); return next; });
     setExpandedTaskId(taskId);
     setHighlightedTaskId(taskId);
+    if (toExpand.size > 0 || !scrollToTask(taskId)) {
+      pendingScrollTaskIdRef.current = taskId;
+    } else {
+      pendingScrollTaskIdRef.current = null;
+    }
   };
 
   const openCommitDiff = (sha: string) => {
@@ -209,23 +251,35 @@ export function SpaceDetailView({
     });
   };
 
-  const openAuthorityRef = (ref: string, projectId?: string | null) => {
+  const currentSpaceRepoId = normalizeRepoId(entry?.projectId);
+  const projectlessSpace = !currentSpaceRepoId;
+
+  const openAuthorityRef = (ref: string, task: SpaceInboxTask, poolId?: string | null) => {
+    const taskRepoId = task.repoId === NO_REPO_ID ? null : normalizeRepoId(task.repoId ?? task.projectId);
+    const previewProjectId = task.repoId === NO_REPO_ID ? task.projectId : (task.repoId ?? task.projectId);
+    const allowWsLayout = !isRelativePathRef(ref)
+      || (!projectlessSpace && Boolean(currentSpaceRepoId) && (!taskRepoId || taskRepoId === currentSpaceRepoId));
     openTaskAuthorityRef(ref, {
       designs: mergedDesigns,
       onOpenDesign: target => {
-        const key = target.key ?? target.matched?.key;
-        if (key && target.slug) {
+        const matched = target.matched ?? mergedDesigns.find(d => d.slug === target.slug);
+        const key = target.key ?? matched?.key ?? null;
+        if (target.slug) {
           onOpenDesign({
-            key,
+            ...(key ? { key } : {}),
             slug: target.slug,
-            taskIds: target.matched?.taskIds,
+            taskIds: matched?.taskIds,
             workspaceId,
             multipleInSpace: mergedDesigns.length > 1,
           });
         }
       },
-      wsLayout,
-      onPreviewFile: filePath => setFilePreview({ file: { label: basename(filePath), path: filePath }, projectId }),
+      wsLayout: allowWsLayout ? wsLayout : null,
+      onPreviewFile: filePath => {
+        const file: FileReference = { label: basename(filePath), path: filePath };
+        if (onRequestFilePreview) onRequestFilePreview(file, previewProjectId ?? null, poolId ?? null);
+        else setFilePreview({ file, projectId: previewProjectId, poolId });
+      },
       toast,
       copiedMessage: t("board.copied"),
     });
@@ -329,7 +383,7 @@ export function SpaceDetailView({
         </View>
       ) : null}
 
-      <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.md, gap: space.md, paddingBottom: space.xxl }}>
+      <ScrollView ref={scrollRef as never} style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.md, gap: space.md, paddingBottom: space.xxl }}>
         {/* Linked Designs */}
         <View style={{ gap: space.xs + 2 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -410,7 +464,7 @@ export function SpaceDetailView({
         </View>
 
         {/* Infinite-Depth WorkNode Task Tree */}
-        <View style={{ gap: space.xs + 2 }}>
+        <View onLayout={e => { taskSectionYRef.current = e.nativeEvent.layout.y; }} style={{ gap: space.xs + 2 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Icon name="GitFork" size={iconSize.md} color={colors.foregroundMuted} />
             <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.tasksTreeTitle")}</Text>
@@ -432,7 +486,7 @@ export function SpaceDetailView({
               </View>
             </View>
           ) : (
-            <View style={{ gap: 6 }}>
+            <View onLayout={e => { taskListYRef.current = e.nativeEvent.layout.y; }} style={{ gap: 6 }}>
               {flatNodes.map(node => {
                 const task = node.item;
                 const visualDepth = Math.min(node.depth, 5);
@@ -451,7 +505,18 @@ export function SpaceDetailView({
                 const confirmingDone = pendingDoneTaskId === task.itemId && nextStatus === "done";
 
                 return (
-                  <View key={task.itemId} testID={`cockpit-task-node-${task.itemId}`} style={{ paddingLeft: indentPx, position: "relative", minWidth: 0 }}>
+                  <View
+                    key={task.itemId}
+                    testID={`cockpit-task-node-${task.itemId}`}
+                    onLayout={e => {
+                      taskNodeYRef.current.set(task.itemId, e.nativeEvent.layout.y);
+                      if (pendingScrollTaskIdRef.current === task.itemId) {
+                        pendingScrollTaskIdRef.current = null;
+                        scrollToTask(task.itemId);
+                      }
+                    }}
+                    style={{ paddingLeft: indentPx, position: "relative", minWidth: 0 }}
+                  >
                     {visualDepth > 0 ? Array.from({ length: visualDepth }, (_, level) => (
                       <View
                         key={level}
@@ -529,14 +594,28 @@ export function SpaceDetailView({
                             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
                               {task.designRefs.map(ref => {
                                 const info = designTitleByRef.get(ref);
-                                const [keyPart, slugPart] = ref.split("/", 2);
-                                const label = sanitizeDesignLabel({ title: info?.title, ref }, t("boot.designLabel"));
+                                const [keyPart, slugPart] = ref.includes("/") ? ref.split("/", 2) : [undefined, ref];
+                                const matchedDesign = info ?? (slugPart ? mergedDesigns.find(d => d.slug === slugPart) : undefined);
+                                const resolvedKey = keyPart || matchedDesign?.key;
+                                const resolvedSlug = slugPart || matchedDesign?.slug;
+                                const label = sanitizeDesignLabel({ title: matchedDesign?.title, ref }, t("boot.designLabel"));
                                 return (
                                   <Pressable
                                     key={ref}
                                     accessibilityRole="button"
                                     accessibilityLabel={label}
-                                    onPress={e => { e?.stopPropagation?.(); if (keyPart && slugPart) onOpenDesign({ key: keyPart, slug: slugPart, taskIds: [task.itemId], workspaceId, multipleInSpace: mergedDesigns.length > 1 }); }}
+                                    onPress={e => {
+                                      e?.stopPropagation?.();
+                                      if (resolvedSlug) {
+                                        onOpenDesign({
+                                          ...(resolvedKey ? { key: resolvedKey } : {}),
+                                          slug: resolvedSlug,
+                                          taskIds: [task.itemId],
+                                          workspaceId,
+                                          multipleInSpace: mergedDesigns.length > 1,
+                                        });
+                                      }
+                                    }}
                                     hitSlop={pillSlop}
                                     style={state => {
                                       const { pressed, hovered } = hoverable(state);
@@ -615,7 +694,7 @@ export function SpaceDetailView({
 
                       {isExpanded ? (
                         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
-                          <TaskSnapshotCard snapshot={task.snapshot} designTitles={designTitlesMap} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={ref => openAuthorityRef(ref, task.repoId ?? task.projectId)} />
+                          <TaskSnapshotCard snapshot={task.snapshot} designTitles={designTitlesMap} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={ref => openAuthorityRef(ref, task, task.poolId ?? effectivePoolId)} />
                           {task.body?.trim() ? (
                             <View style={{ gap: 3 }}>
                               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.bodyPreview")}</Text>
@@ -632,9 +711,10 @@ export function SpaceDetailView({
                               {canUndo ? <Button theme={theme} size="sm" compact={compact} icon="RotateCcw" label={t("cockpit.undoTransition")} variant="secondary" tone="warning" disabled={taskBusy} onPress={() => onUndoTask(task)} /> : null}
                             </View>
                             <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                              {onEditTask ? <IconButton testID={`cockpit-edit-task-${task.itemId}`} theme={theme} size="sm" compact={compact} icon="Pencil" label={t("peek.editTaskTitle")} disabled={taskBusy} onPress={() => onEditTask(task)} /> : null}
                               {canPromote ? <IconButton theme={theme} size="sm" compact={compact} icon="ArrowLeftToLine" label={t("cockpit.promoteLevel")} disabled={taskBusy} onPress={() => { void onReparentTask(task, promoteParentById.get(task.itemId) ?? null); }} /> : null}
                               {demoteTarget ? <IconButton theme={theme} size="sm" compact={compact} icon="ArrowRightToLine" label={t("cockpit.demoteLevel")} disabled={taskBusy} onPress={() => { void onReparentTask(task, demoteTarget); }} /> : null}
-                              <IconButton theme={theme} size="sm" compact={compact} icon="GitBranch" label={translateKey("reparent.action")} disabled={taskBusy} onPress={() => setReparentTask(task)} />
+                              <IconButton theme={theme} size="sm" compact={compact} icon="GitBranch" label={translateKey("reparent.action")} disabled={taskBusy} onPress={() => { if (onRequestReparent) onRequestReparent(task); else setReparentTask(task); }} />
                             </View>
                           </View>
                         </View>
@@ -648,7 +728,7 @@ export function SpaceDetailView({
         </View>
       </ScrollView>
 
-      {reparentTask ? (
+      {!onRequestReparent && reparentTask ? (
         <ReparentPicker
           itemId={reparentTask.itemId}
           currentParentId={reparentTask.parentId ?? null}
@@ -661,8 +741,15 @@ export function SpaceDetailView({
           onSelectParent={async nextParentId => { await onReparentTask(reparentTask, nextParentId); setReparentTask(null); }}
         />
       ) : null}
-      {filePreview ? (
-        <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview.file} projectId={filePreview.projectId} onClose={() => setFilePreview(null)} />
+      {!onRequestFilePreview && filePreview ? (
+        <FilePreviewDialog
+          theme={theme}
+          hostId={hostId}
+          file={filePreview.file}
+          projectId={filePreview.projectId}
+          poolId={filePreview.poolId && filePreview.poolId !== filePreview.projectId ? filePreview.poolId : undefined}
+          onClose={() => setFilePreview(null)}
+        />
       ) : null}
     </View>
   );

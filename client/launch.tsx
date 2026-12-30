@@ -1,14 +1,14 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { launchOptionsRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
 import { workflowsReadRpc } from "../shared/workflows";
-import { Banner, Button, Chip, Segmented, errorMessage, fontSize, hairline, radius, space } from "./kit";
+import { AdaptiveModal, Banner, Button, Chip, Segmented, errorMessage, fontSize, hairline, radius, space } from "./kit";
 import { designWorkflowId } from "./workflow-form";
 import { AgentPickerList } from "./agent-picker";
 import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
@@ -82,7 +82,7 @@ function LaunchDialogContent({ item, open, onOpenChange, theme, host, layout, na
   const startLabel = designFirst && showModes ? t("launchUi.startDesign") : t("launchUi.start");
 
   const submit = async () => {
-    if (launching) return;
+    if (launching || (designFirst && showModes && workflows.isPending)) return;
     setLaunching(true);
     setError(null);
     const workflow = designFirst && showModes ? designWorkflowId(workflows.data?.config) : undefined;
@@ -132,8 +132,16 @@ function LaunchDialogContent({ item, open, onOpenChange, theme, host, layout, na
     />
   </>;
 
-  return <Modal title={t("launchUi.title")} open={open} onOpenChange={next => { if (!next && launching) return; onOpenChange(next); }}>
-    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+  return <AdaptiveModal
+    theme={theme}
+    title={t("launchUi.title")}
+    open={open}
+    onOpenChange={next => { if (!next && launching) return; onOpenChange(next); }}
+    scrollable={false}
+    layer="MODAL"
+    dismissible={!launching}
+    contentContainerStyle={{ padding: 0, gap: 0 }}
+  >
       <View style={{ flex: 1, minHeight: 0 }}>
         {/* Single vertical scroll layer owned by AgentPickerList to avoid nested vertical ScrollView jitter. */}
         <View style={{ flex: 1, minHeight: 0, padding: space.lg, gap: space.md }}>
@@ -173,9 +181,8 @@ function LaunchDialogContent({ item, open, onOpenChange, theme, host, layout, na
         {error ? <View style={{ flexShrink: 0, paddingHorizontal: space.lg, paddingBottom: space.sm }}><Banner theme={theme} tone="danger" message={error} /></View> : null}
         <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
           <Button theme={theme} label={t("launchUi.cancel")} compact={compact} disabled={launching} onPress={() => onOpenChange(false)} />
-          <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact={compact} grow busy={launching} disabled={launching || options.isPending} onPress={() => void submit()} />
+          <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact={compact} grow busy={launching} disabled={launching || options.isPending || (designFirst && workflows.isPending)} onPress={() => void submit()} />
         </View>
       </View>
-    </Modal.Content>
-  </Modal>;
+  </AdaptiveModal>;
 }

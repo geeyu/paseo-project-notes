@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
@@ -24,6 +24,30 @@ function formatReadableAnchor(anchor: Anchor, t: Translate): string {
     return clipped ? `${t("commentRegion")} · ${clipped}` : t("commentRegion");
   }
   return clipped || t("selectedArea");
+}
+
+const DIALOG_BTN = {
+  minHeight: 44,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+  borderRadius: radius.md,
+};
+
+function commentInputStyle(colors: PluginTheme["colors"], maxHeight: number) {
+  return {
+    minHeight: 76,
+    maxHeight,
+    paddingHorizontal: space.md,
+    paddingTop: 10,
+    paddingBottom: 10,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface1,
+    color: colors.foreground,
+    fontSize: 16,
+    textAlignVertical: "top" as const,
+  };
 }
 
 export interface MobileCommentDraftOverlayProps {
@@ -57,6 +81,31 @@ export function MobileCommentDraftOverlay({
   const anchorText = draft?.anchor.text?.replace(/\s+/g, " ").trim();
   const canShrink = Boolean(draft?.canShrink);
   const canExpand = Boolean(draft?.canExpand);
+  const outlineBtn = { ...DIALOG_BTN, paddingHorizontal: 14, borderWidth: 1, borderColor: colors.border };
+  const renderPickBtn = (testID: string, label: string, step: -1 | 1, enabled: boolean) => (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: saving || !enabled }}
+      disabled={saving || !enabled}
+      hitSlop={8}
+      onPress={() => onPickStep?.(step)}
+      style={({ pressed }) => ({
+        minHeight: 32,
+        paddingHorizontal: space.sm,
+        borderRadius: radius.sm,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: pressed ? colors.surface2 : colors.surface1,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: saving || !enabled ? 0.4 : 1,
+      })}
+    >
+      <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
+  );
   return (
     <MobileOverlay
       open={draft !== null}
@@ -69,21 +118,7 @@ export function MobileCommentDraftOverlay({
       zIndex={50}
       footer={
         <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("cancel")}
-            disabled={saving}
-            onPress={onCancel}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: 14,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
-          >
+          <Pressable accessibilityRole="button" accessibilityLabel={t("cancel")} disabled={saving} onPress={onCancel} style={outlineBtn}>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</Text>
           </Pressable>
           <Pressable
@@ -92,14 +127,7 @@ export function MobileCommentDraftOverlay({
             accessibilityLabel={t("addComment")}
             disabled={disabled}
             onPress={onSubmit}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: space.lg,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.md,
-              backgroundColor: disabled ? colors.surface2 : colors.accent,
-            }}
+            style={{ ...DIALOG_BTN, paddingHorizontal: space.lg, backgroundColor: disabled ? colors.surface2 : colors.accent }}
           >
             <Text style={{ color: disabled ? colors.foregroundMuted : colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
               {saving ? t("savingComment") : t("addComment")}
@@ -116,54 +144,8 @@ export function MobileCommentDraftOverlay({
             </Text>
             {onPickStep ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
-                <Pressable
-                  testID="mobile-pick-shrink"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("mobilePickShrink")}
-                  accessibilityState={{ disabled: saving || !canShrink }}
-                  disabled={saving || !canShrink}
-                  hitSlop={8}
-                  onPress={() => onPickStep(-1)}
-                  style={({ pressed }) => ({
-                    minHeight: 32,
-                    paddingHorizontal: space.sm,
-                    borderRadius: radius.sm,
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: pressed ? colors.surface2 : colors.surface1,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: saving || !canShrink ? 0.4 : 1,
-                  })}
-                >
-                  <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-                    {t("mobilePickShrink")}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  testID="mobile-pick-expand"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("mobilePickExpand")}
-                  accessibilityState={{ disabled: saving || !canExpand }}
-                  disabled={saving || !canExpand}
-                  hitSlop={8}
-                  onPress={() => onPickStep(1)}
-                  style={({ pressed }) => ({
-                    minHeight: 32,
-                    paddingHorizontal: space.sm,
-                    borderRadius: radius.sm,
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: pressed ? colors.surface2 : colors.surface1,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: saving || !canExpand ? 0.4 : 1,
-                  })}
-                >
-                  <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-                    {t("mobilePickExpand")}
-                  </Text>
-                </Pressable>
+                {renderPickBtn("mobile-pick-shrink", t("mobilePickShrink"), -1, canShrink)}
+                {renderPickBtn("mobile-pick-expand", t("mobilePickExpand"), 1, canExpand)}
               </View>
             ) : null}
           </View>
@@ -177,20 +159,7 @@ export function MobileCommentDraftOverlay({
           placeholder={t("commentPlaceholder")}
           placeholderTextColor={colors.foregroundMuted}
           accessibilityLabel={t("commentPlaceholder")}
-          style={{
-            minHeight: 76,
-            maxHeight: 120,
-            paddingHorizontal: space.md,
-            paddingTop: 10,
-            paddingBottom: 10,
-            borderRadius: radius.lg,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface1,
-            color: colors.foreground,
-            fontSize: 16,
-            textAlignVertical: "top",
-          }}
+          style={commentInputStyle(colors, 120)}
         />
         {error ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.small }}>{t("commentFailed", { error })}</Text> : null}
       </View>
@@ -224,15 +193,18 @@ export function MobileCommentDialog({
   const colors = theme.colors;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
   const [editing, setEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [draftBody, setDraftBody] = useState("");
 
   useEffect(() => {
     setEditing(false);
+    setConfirmDelete(false);
     setDraftBody(comment?.body ?? "");
   }, [comment?.id, comment?.body]);
 
   const canMutate = !readOnly && Boolean(comment);
   const saveDisabled = busy || draftBody.trim() === "";
+  const outlineBtn = { ...DIALOG_BTN, paddingHorizontal: space.md, borderWidth: 1, borderColor: colors.border, opacity: busy ? 0.5 : 1 };
 
   const handleSave = async () => {
     if (!comment || !onUpdate || saveDisabled) return;
@@ -241,6 +213,111 @@ export function MobileCommentDialog({
     const result = await onUpdate(comment.id, patch);
     if (result !== false) setEditing(false);
   };
+
+  const footer = comment
+    ? editing
+      ? (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("cancel")}
+            disabled={busy}
+            onPress={() => {
+              setDraftBody(comment.body);
+              setEditing(false);
+            }}
+            style={outlineBtn}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("save")}
+            disabled={saveDisabled}
+            onPress={() => void handleSave()}
+            style={{ ...DIALOG_BTN, paddingHorizontal: space.lg, backgroundColor: saveDisabled ? colors.surface2 : colors.accent }}
+          >
+            <Text style={{ color: saveDisabled ? colors.foregroundMuted : colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
+              {busy ? t("savingComment") : t("save")}
+            </Text>
+          </Pressable>
+        </>
+      )
+      : canMutate && (onUpdate || onDelete)
+        ? confirmDelete && onDelete
+          ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("cancel")}
+                disabled={busy}
+                onPress={() => setConfirmDelete(false)}
+                style={outlineBtn}
+              >
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</Text>
+              </Pressable>
+              <Pressable
+                testID="mobile-comment-delete-confirm"
+                accessibilityRole="button"
+                accessibilityLabel={t("confirmDelete")}
+                disabled={busy}
+                onPress={() => void onDelete(comment.id)}
+                style={{ ...DIALOG_BTN, paddingHorizontal: 14, backgroundColor: colors.statusDanger, opacity: busy ? 0.5 : 1 }}
+              >
+                <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
+                  {t("confirmDelete")}
+                </Text>
+              </Pressable>
+            </>
+          )
+          : (
+            <>
+              {onDelete ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("delete")}
+                  disabled={busy}
+                  onPress={() => setConfirmDelete(true)}
+                  style={outlineBtn}
+                >
+                  <Text style={{ color: colors.statusDanger, fontSize: fontSize.small, fontWeight: "600" }}>{t("delete")}</Text>
+                </Pressable>
+              ) : null}
+              <View style={{ flex: 1 }} />
+              {onUpdate && comment.status !== "resolved" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("edit")}
+                  disabled={busy}
+                  onPress={() => {
+                    setDraftBody(comment.body);
+                    setConfirmDelete(false);
+                    setEditing(true);
+                  }}
+                  style={outlineBtn}
+                >
+                  <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("edit")}</Text>
+                </Pressable>
+              ) : null}
+              {onUpdate ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
+                  disabled={busy}
+                  onPress={() =>
+                    void onUpdate(comment.id, { status: comment.status === "resolved" ? "pending" : "resolved" })
+                  }
+                  style={{ ...DIALOG_BTN, paddingHorizontal: 14, backgroundColor: colors.accent, opacity: busy ? 0.5 : 1 }}
+                >
+                  <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
+                    {comment.status === "resolved" ? t("reopen") : t("resolve")}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          )
+        : undefined
+    : undefined;
 
   return (
     <MobileOverlay
@@ -252,163 +329,37 @@ export function MobileCommentDialog({
       onClose={onClose}
       placement={editing ? "top" : "center"}
       zIndex={50}
+      footer={footer}
     >
-      <View style={{ flexShrink: 1, minHeight: 0, gap: 10 }}>
+      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 10 }}>
         {comment ? (
           <>
             <Text style={muted}>{t(STATUS_LABELS[comment.status])}</Text>
             {editing ? (
-              <>
-                <TextInput
-                  testID="comment-edit-input"
-                  value={draftBody}
-                  onChangeText={setDraftBody}
-                  multiline
-                  autoFocus
-                  editable={!busy}
-                  placeholder={t("commentEditPlaceholder")}
-                  placeholderTextColor={colors.foregroundMuted}
-                  accessibilityLabel={t("commentEditPlaceholder")}
-                  style={{
-                    minHeight: 76,
-                    maxHeight: 140,
-                    paddingHorizontal: space.md,
-                    paddingTop: 10,
-                    paddingBottom: 10,
-                    borderRadius: radius.lg,
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: colors.surface1,
-                    color: colors.foreground,
-                    fontSize: 16,
-                    textAlignVertical: "top",
-                  }}
-                />
-                {error ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.small }}>{error}</Text> : null}
-                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("cancel")}
-                    disabled={busy}
-                    onPress={() => {
-                      setDraftBody(comment.body);
-                      setEditing(false);
-                    }}
-                    style={{
-                      minHeight: 44,
-                      paddingHorizontal: 14,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: radius.md,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                    }}
-                  >
-                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("save")}
-                    disabled={saveDisabled}
-                    onPress={() => void handleSave()}
-                    style={{
-                      minHeight: 44,
-                      paddingHorizontal: space.lg,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: radius.md,
-                      backgroundColor: saveDisabled ? colors.surface2 : colors.accent,
-                    }}
-                  >
-                    <Text style={{ color: saveDisabled ? colors.foregroundMuted : colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
-                      {busy ? t("savingComment") : t("save")}
-                    </Text>
-                  </Pressable>
-                </View>
-              </>
+              <TextInput
+                testID="comment-edit-input"
+                value={draftBody}
+                onChangeText={setDraftBody}
+                multiline
+                autoFocus
+                editable={!busy}
+                placeholder={t("commentEditPlaceholder")}
+                placeholderTextColor={colors.foregroundMuted}
+                accessibilityLabel={t("commentEditPlaceholder")}
+                style={commentInputStyle(colors, 140)}
+              />
             ) : (
               <>
                 <Text style={{ color: colors.foreground, fontSize: fontSize.body, lineHeight: 20 }}>{comment.body}</Text>
                 {comment.resolution ? (
                   <CanvasCommentResolutionBox theme={theme} resolution={`✓ ${comment.resolution}`} />
                 ) : null}
-                {error ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.small }}>{error}</Text> : null}
-                {canMutate && (onUpdate || onDelete) ? (
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.xs }}>
-                    {onDelete ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t("delete")}
-                        disabled={busy}
-                        onPress={() => void onDelete(comment.id)}
-                        style={{
-                          minHeight: 44,
-                          paddingHorizontal: space.md,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          opacity: busy ? 0.5 : 1,
-                        }}
-                      >
-                        <Text style={{ color: colors.statusDanger, fontSize: fontSize.small, fontWeight: "600" }}>{t("delete")}</Text>
-                      </Pressable>
-                    ) : null}
-                    <View style={{ flex: 1 }} />
-                    {onUpdate && comment.status !== "resolved" ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t("edit")}
-                        disabled={busy}
-                        onPress={() => {
-                          setDraftBody(comment.body);
-                          setEditing(true);
-                        }}
-                        style={{
-                          minHeight: 44,
-                          paddingHorizontal: space.md,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          opacity: busy ? 0.5 : 1,
-                        }}
-                      >
-                        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("edit")}</Text>
-                      </Pressable>
-                    ) : null}
-                    {onUpdate ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
-                        disabled={busy}
-                        onPress={() =>
-                          void onUpdate(comment.id, { status: comment.status === "resolved" ? "pending" : "resolved" })
-                        }
-                        style={{
-                          minHeight: 44,
-                          paddingHorizontal: 14,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderRadius: radius.md,
-                          backgroundColor: colors.accent,
-                          opacity: busy ? 0.5 : 1,
-                        }}
-                      >
-                        <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
-                          {comment.status === "resolved" ? t("reopen") : t("resolve")}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ) : null}
               </>
             )}
+            {error ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.small }}>{error}</Text> : null}
           </>
         ) : null}
-      </View>
+      </ScrollView>
     </MobileOverlay>
   );
 }
@@ -457,11 +408,14 @@ export function MobilePendingCommentsSheet({
 }: MobilePendingCommentsSheetProps) {
   const colors = theme.colors;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
+  const accentText = toneColor(theme, "accent", "text");
   const sourceComments = allComments ?? pendingComments;
   const [tab, setTab] = useState<MobileReviewTab>(() => (openTotal > 0 ? "pending" : "all"));
+  const prevOpenRef = useRef(open);
 
   useEffect(() => {
-    if (open) setTab(openTotal > 0 ? "pending" : "all");
+    if (open && !prevOpenRef.current) setTab(openTotal > 0 ? "pending" : "all");
+    prevOpenRef.current = open;
   }, [open, openTotal]);
 
   const counts = useMemo(() => {
@@ -492,6 +446,7 @@ export function MobilePendingCommentsSheet({
   ];
 
   const canSend = openTotal > 0 && agentId !== null && !sendDisabledReason && !sending;
+  const addDisabled = !activeBoard || activeBoard.kind === "image" || sending || isReadOnly;
   return (
     <MobileOverlay
       open={open}
@@ -527,22 +482,10 @@ export function MobilePendingCommentsSheet({
                   gap: space.xs,
                 })}
               >
-                <Text
-                  style={{
-                    color: selected ? toneColor(theme, "accent", "text") : colors.foregroundMuted,
-                    fontSize: fontSize.meta,
-                    fontWeight: selected ? "700" : "600",
-                  }}
-                >
+                <Text style={{ color: selected ? accentText : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: selected ? "700" : "600" }}>
                   {item.label}
                 </Text>
-                <Text
-                  style={{
-                    color: selected ? toneColor(theme, "accent", "text") : colors.foregroundMuted,
-                    fontSize: fontSize.meta,
-                    fontVariant: ["tabular-nums"],
-                  }}
-                >
+                <Text style={{ color: selected ? accentText : colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
                   {item.count}
                 </Text>
               </Pressable>
@@ -591,7 +534,7 @@ export function MobilePendingCommentsSheet({
                       </Text>
                     ) : null}
                     <View style={{ flex: 1 }} />
-                    <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small }}>{t("locate")}</Text>
+                    <Text style={{ color: accentText, fontSize: fontSize.small }}>{t("locate")}</Text>
                   </View>
                   <Text numberOfLines={1} style={muted}>
                     {element}
@@ -619,19 +562,12 @@ export function MobilePendingCommentsSheet({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("addAnotherComment")}
-            disabled={activeBoard?.kind === "image" || sending || isReadOnly}
+            accessibilityState={{ disabled: addDisabled }}
+            disabled={addDisabled}
             onPress={onAddAnother}
-            style={{ minHeight: 44, justifyContent: "center" }}
+            style={{ minHeight: 44, justifyContent: "center", opacity: addDisabled ? 0.5 : 1 }}
           >
-            <Text
-              style={{
-                color:
-                  activeBoard?.kind === "image" || sending || isReadOnly
-                    ? colors.foregroundMuted
-                    : toneColor(theme, "accent", "text"),
-                fontSize: fontSize.small,
-              }}
-            >
+            <Text style={{ color: addDisabled ? colors.foregroundMuted : accentText, fontSize: fontSize.small }}>
               {t("addAnotherComment")}
             </Text>
           </Pressable>

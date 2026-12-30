@@ -4,8 +4,9 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { projectsRpc, writeBoardRpc, type BoardProject } from "../shared/board";
+import { projectsRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { sanitizeDesignLabel } from "../shared/display-labels";
+import type { FileReference } from "../shared/files";
 import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
 import { designLibraryListRpc } from "../shared/report-rpc";
@@ -16,17 +17,20 @@ import { t } from "../shared/text";
 import type { NotesServices } from "./board-controller";
 import { repoOptionsOf } from "./board-selectors";
 import type { CallRpc } from "./canvas/types";
-import { TaskDialog } from "./design-popover";
+import { DesignDialog, TaskDialog } from "./design-popover";
+import { FilePreviewDialog } from "./files";
 import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, errorMessage, fontSize, hairline, iconSize, space } from "./kit";
+import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
 import { createRpcDispatcher, openDesignCanvas, resolveHostId } from "./primitives/host-bridge";
+import { ReparentPicker } from "./primitives/reparent-picker";
 import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation, usePluginQueryClient } from "./queries/keys";
 import { useTaskMutations } from "./queries/use-task-mutations";
 import { SpaceDetailView, undoMarkerKey } from "./space-cockpit-tree";
-import { TaskCreateSheet, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
+import { TaskCreateSheet, TaskInlineEditor, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
 
 export type CockpitNotesServices = NotesServices & {
-  openTaskDialog?: (itemId: string, agentId?: string) => boolean;
+  openTaskDialog?: (itemId: string, agentId?: string, workspaceId?: string) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
 };
 export type SpaceCockpitPanelProps = PluginWorkspacePanelProps & { services?: CockpitNotesServices };
@@ -43,6 +47,31 @@ const useWorkspacePoolId: (workspaceId: string) => string | null = typeof rawUse
   : () => null;
 const useCockpitWorkspaceLayout: (wsId: string) => PluginWorkspaceLayout | null =
   typeof rawUseWorkspaceLayout === "function" ? wsId => rawUseWorkspaceLayout(wsId) : () => null;
+
+function spaceTaskToBoardItem(task: SpaceInboxTask): BoardItem {
+  return {
+    id: task.itemId,
+    projectId: task.projectId,
+    kind: "task",
+    title: task.title,
+    body: task.body,
+    status: task.status,
+    priority: task.priority,
+    pinned: task.pinned,
+    parentId: task.parentId ?? null,
+    poolId: task.poolId ?? null,
+    repoId: task.repoId ?? null,
+    workType: task.workType,
+    snapshot: task.snapshot ?? undefined,
+    autoSummary: task.autoSummary,
+    lastActor: task.lastActor,
+    completedAt: null,
+    revision: task.revision,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    deletedAt: null,
+  };
+}
 
 /**
  * Focused Current Space panel (`project-notes`).
@@ -74,14 +103,20 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const [organizing, setOrganizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [undoneTasks, setUndoneTasks] = useState<Record<string, boolean>>({});
-  const [localTaskDialogId, setLocalTaskDialogId] = useState<string | null>(null);
+  const [localTaskDialog, setLocalTaskDialog] = useState<{ itemId: string; initialEdit?: boolean } | null>(null);
+  const [localDesignDialog, setLocalDesignDialog] = useState<{ designKey?: string; slug: string; itemId?: string; workspaceId?: string } | null>(null);
+  const [reparentTask, setReparentTask] = useState<SpaceInboxTask | null>(null);
+  const [filePreview, setFilePreview] = useState<{ file: FileReference; projectId: string | null; poolId: string | null } | null>(null);
   const [sheet, setSheet] = useState<{ open: boolean; mode: "create" | "subtask" | "spinoff"; workspaceId: string | null; draft?: TaskCreateDraft }>({ open: false, mode: "create", workspaceId });
 
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => {
     setPoolOverride(undefined);
-    setLocalTaskDialogId(null);
+    setLocalTaskDialog(null);
+    setLocalDesignDialog(null);
+    setReparentTask(null);
+    setFilePreview(null);
   }, [workspaceId]);
 
   const projectsKey = useMemo(() => queryKeys.projects(hostId), [hostId]);
@@ -134,6 +169,10 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const repos = useMemo(() => repoOptionsOf(projectsQuery.data?.projects ?? []), [projectsQuery.data?.projects]);
 
   const currentSpaceEntry = useMemo(() => inbox?.spaces.find(e => e.workspaceId === workspaceId) ?? null, [inbox, workspaceId]);
+  const spaceBoardItems = useMemo(
+    () => (currentSpaceEntry?.linkedTasks ?? []).map(spaceTaskToBoardItem),
+    [currentSpaceEntry?.linkedTasks],
+  );
   const needsYouCount = totalsQuery.data?.needsYouCount ?? inbox?.totals.needsYouCount ?? 0;
   const currentActiveTaskCount = useMemo(() => (currentSpaceEntry?.linkedTasks ?? []).filter(task => task.status !== "done").length, [currentSpaceEntry]);
 
@@ -203,25 +242,39 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     }
   }, [mutations, toast]);
 
-  const openDesignTarget = useCallback((design: { key: string; slug: string; taskIds?: readonly string[]; workspaceId?: string | null; multipleInSpace?: boolean }) => {
+  const openDesignTarget = useCallback((design: { key?: string | null; slug: string; taskIds?: readonly string[]; workspaceId?: string | null; multipleInSpace?: boolean }) => {
     const taskId = design.taskIds?.[0] ?? null;
-    const hasMultipleDesigns = Boolean(design.multipleInSpace) || (currentSpaceEntry?.linkedDesigns.length ?? 0) > 1;
+    const normalizedKey = design.key?.trim() || undefined;
+    const normalizedSlug = design.slug.trim();
     const isHostSpace = !design.workspaceId || design.workspaceId === workspaceId;
-    openDesignCanvas({ services, openScreen }, `${design.key}/${design.slug}`, {
-      workspaceId: isHostSpace ? (design.workspaceId ?? workspaceId) : null,
-      taskId: isHostSpace ? taskId : null,
-      agentId: isHostSpace ? workspaceAgentId : null,
-      slug: design.slug,
-      exact: hasMultipleDesigns || !isHostSpace,
-    });
-  }, [currentSpaceEntry, workspaceId, workspaceAgentId, services, openScreen]);
-
-  const openTaskDetail = useCallback((task: SpaceInboxTask) => {
-    if (services?.openTaskDialog?.(task.itemId, workspaceAgentId ?? undefined)) {
+    if (isHostSpace) {
+      setLocalTaskDialog(null);
+      setLocalDesignDialog({
+        designKey: normalizedKey,
+        slug: normalizedSlug,
+        itemId: taskId ?? undefined,
+        workspaceId: design.workspaceId ?? workspaceId,
+      });
       return;
     }
-    setLocalTaskDialogId(task.itemId);
-  }, [services, workspaceAgentId]);
+    openDesignCanvas({ services, openScreen }, normalizedKey ? `${normalizedKey}/${normalizedSlug}` : normalizedSlug, {
+      workspaceId: null,
+      taskId: null,
+      agentId: null,
+      slug: normalizedSlug,
+      exact: true,
+    });
+  }, [workspaceId, services, openScreen]);
+
+  const openTaskDetail = useCallback((task: SpaceInboxTask) => {
+    setLocalDesignDialog(null);
+    setLocalTaskDialog({ itemId: task.itemId });
+  }, []);
+
+  const openTaskEdit = useCallback((task: SpaceInboxTask) => {
+    setLocalDesignDialog(null);
+    setLocalTaskDialog({ itemId: task.itemId, initialEdit: true });
+  }, []);
 
   const openGlobalWorkbench = useCallback(() => {
     openScreen({ screenId: "notes", params: { view: "spaces" } });
@@ -340,47 +393,133 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
         onReparentTask={handleReparentTask}
         onUndoTask={task => { void handleUndoTask(task); }}
         onOpenTaskDetail={openTaskDetail}
+        onEditTask={openTaskEdit}
         onOpenDesign={openDesignTarget}
+        onRequestReparent={setReparentTask}
+        onRequestFilePreview={(file, projectId, poolId) => setFilePreview({ file, projectId, poolId })}
       />
 
-      {localTaskDialogId ? (
-        <TaskDialog
+      <EmbeddedNativeModalHost
+        open={Boolean(localTaskDialog || localDesignDialog || sheet.open || reparentTask || filePreview)}
+        onRequestClose={() => {
+          if (filePreview) setFilePreview(null);
+          else if (reparentTask) setReparentTask(null);
+          else if (localDesignDialog) setLocalDesignDialog(null);
+          else if (localTaskDialog) setLocalTaskDialog(null);
+          else if (sheet.open) setSheet(prev => ({ ...prev, open: false }));
+        }}
+      >
+        {localTaskDialog ? (
+          <TaskDialog
+            theme={theme}
+            host={host}
+            layout={layout}
+            itemId={localTaskDialog.itemId}
+            initialEdit={localTaskDialog.initialEdit}
+            currentAgentId={workspaceAgentId}
+            wsLayout={wsLayout}
+            workspaceProjectId={currentSpaceEntry?.projectId ?? null}
+            openScreen={openScreen}
+            renderEditor={ctx => (
+              <TaskInlineEditor
+                theme={theme}
+                hostId={ctx.hostId}
+                compact={ctx.compact}
+                item={ctx.item}
+                ancestors={ctx.ancestors}
+                pools={pools}
+                repos={repos}
+                allItems={spaceBoardItems}
+                callRpc={ctx.callRpc}
+                onBusyChange={ctx.onBusyChange}
+                onNestedOpenChange={ctx.onNestedOpenChange}
+                onCancel={ctx.onCancel}
+                onSaved={ctx.onSaved}
+              />
+            )}
+            onClose={() => setLocalTaskDialog(null)}
+            onSelectTask={nextId => setLocalTaskDialog({ itemId: nextId })}
+            onOpenDesign={design => {
+              const targetTaskId = localTaskDialog.itemId;
+              setLocalTaskDialog(null);
+              setLocalDesignDialog({
+                designKey: design.key?.trim() || undefined,
+                slug: design.slug,
+                itemId: targetTaskId,
+                workspaceId,
+              });
+            }}
+            onTaskUpdated={() => {
+              void invalidateProjectNotesQueries(queryClient, hostId, { itemId: localTaskDialog.itemId });
+            }}
+          />
+        ) : null}
+
+        {localDesignDialog ? (
+          <DesignDialog
+            theme={theme}
+            host={host}
+            layout={layout}
+            itemId={localDesignDialog.itemId}
+            slug={localDesignDialog.slug}
+            designKey={localDesignDialog.designKey}
+            mode="latest"
+            workspaceId={localDesignDialog.workspaceId ?? workspaceId}
+            currentAgentId={workspaceAgentId}
+            openAgent={agentId => navigation?.openAgent?.({ agentId })}
+            openScreen={openScreen}
+            onClose={() => setLocalDesignDialog(null)}
+          />
+        ) : null}
+
+        {reparentTask ? (
+          <ReparentPicker
+            itemId={reparentTask.itemId}
+            currentParentId={reparentTask.parentId ?? null}
+            items={spaceBoardItems}
+            pools={pools}
+            theme={theme}
+            open
+            compact={layout.compact}
+            busy={mutations.busyIds.has(reparentTask.itemId)}
+            onClose={() => setReparentTask(null)}
+            onSelectParent={async nextParentId => {
+              await handleReparentTask(reparentTask, nextParentId);
+              if (mountedRef.current) setReparentTask(null);
+            }}
+          />
+        ) : null}
+
+        {filePreview ? (
+          <FilePreviewDialog
+            theme={theme}
+            hostId={hostId}
+            file={filePreview.file}
+            projectId={filePreview.projectId}
+            poolId={filePreview.poolId && filePreview.poolId !== filePreview.projectId ? filePreview.poolId : undefined}
+            onClose={() => setFilePreview(null)}
+          />
+        ) : null}
+
+        <TaskCreateSheet
+          open={sheet.open}
+          onClose={() => setSheet(prev => ({ ...prev, open: false }))}
           theme={theme}
-          host={host}
-          layout={layout}
-          itemId={localTaskDialogId}
-          currentAgentId={workspaceAgentId}
-          openScreen={openScreen}
-          onClose={() => setLocalTaskDialogId(null)}
-          onSelectTask={nextId => setLocalTaskDialogId(nextId)}
-          onOpenDesign={design => {
-            const targetTaskId = localTaskDialogId;
-            setLocalTaskDialogId(null);
-            openDesignTarget({ key: design.key, slug: design.slug, taskIds: [targetTaskId], workspaceId });
-          }}
-          onTaskUpdated={() => {
-            void invalidateProjectNotesQueries(queryClient, hostId, { itemId: localTaskDialogId });
-          }}
+          hostId={hostId}
+          compact={layout.compact}
+          pools={pools}
+          repos={repos}
+          allItems={spaceBoardItems}
+          workspaceId={sheet.workspaceId}
+          agentId={sheet.workspaceId ? workspaceAgentId : null}
+          projectlessSpace={sheet.workspaceId ? !currentSpaceEntry?.projectId : false}
+          mode={sheet.mode}
+          initialDraft={sheet.draft}
+          onCreated={() => { void invalidateProjectNotesQueries(queryClient, hostId); }}
+          onOpenAgent={agentId => navigation?.openAgent?.({ agentId })}
+          onOpenWorkspace={wsId => navigation?.openWorkspace?.({ workspaceId: wsId })}
         />
-      ) : null}
-
-      <TaskCreateSheet
-        open={sheet.open}
-        onClose={() => setSheet(prev => ({ ...prev, open: false }))}
-        theme={theme}
-        hostId={hostId}
-        compact={layout.compact}
-        pools={pools}
-        repos={repos}
-        workspaceId={sheet.workspaceId}
-        agentId={sheet.workspaceId ? workspaceAgentId : null}
-        projectlessSpace={sheet.workspaceId ? !currentSpaceEntry?.projectId : false}
-        mode={sheet.mode}
-        initialDraft={sheet.draft}
-        onCreated={() => { void invalidateProjectNotesQueries(queryClient, hostId); }}
-        onOpenAgent={agentId => navigation?.openAgent?.({ agentId })}
-        onOpenWorkspace={wsId => navigation?.openWorkspace?.({ workspaceId: wsId })}
-      />
+      </EmbeddedNativeModalHost>
     </View>
   );
 }

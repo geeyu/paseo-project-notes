@@ -33,7 +33,7 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
 });
 
 const { ChatNoteFooter, disposeDialogQueryClient } = await import("../client/chat-footer");
-const { closeDesignDialog, openLatestDesignDialog } = await import("../client/design-popover");
+const { closeDesignDialog, openLatestDesignDialog, openTaskDialog } = await import("../client/design-popover");
 
 environmentManager.setIsServer(() => false);
 notifyManager.setScheduler(queueMicrotask);
@@ -398,6 +398,61 @@ describe("chat footer", () => {
     }
   });
 
+  it("supports in-place Edit mode and WorkType/pool metadata in TaskDialog from ChatNoteFooter", async () => {
+    const taskWithPool: BoardItem = { ...task, poolId: "pool-web", body: "" };
+    const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
+      if (contract.name === "project-notes.workspace-note") return { note };
+      if (contract.name === "project-notes.design-status") return { [task.id]: null };
+      if (contract.name === "project-notes.taxonomy.read") {
+        return { revision: 1, filters: [], pools: [{ id: "pool-web", name: "Web 应用", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
+      }
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [taskWithPool] }] };
+      if (contract.name === "project-notes.write") {
+        const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+        const updated = { ...taskWithPool, ...fields, revision: 4 };
+        return { board: { projectId: "prj_x", revision: 2, items: [updated] }, item: updated, itemId: task.id, replayed: false };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client: { rpc }, directory: directoryFor("wks_1"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); });
+      await press(tree, "打开任务：登录页崩溃");
+      await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("Web 应用")); });
+      const meta = tree.root.findByProps({ testID: "task-dialog-meta" });
+      const metaText = meta.findAllByType("Text" as never).map(n => n.props.children).join("|");
+      expect(metaText).toContain("缺陷");
+      expect(metaText).toContain("Web 应用");
+
+      // Enter in-place edit mode, update title, save -> footer reflects updated title immediately.
+      const editBtn = tree.root.findByProps({ testID: "task-dialog-edit" });
+      await act(async () => { editBtn.props.onPress(); });
+      await act(async () => { await Promise.resolve(); });
+      const titleInput = tree.root.findAllByType("TextInput" as never)[0]!;
+      await act(async () => { titleInput.props.onChangeText("登录页已定位根因"); });
+      const saveBtn = tree.root.findByProps({ testID: "task-dialog-edit-save" });
+      await act(async () => { saveBtn.props.onPress(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      expect(rpc).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "project-notes.write" }),
+        expect.objectContaining({
+          operation: expect.objectContaining({
+            type: "update",
+            id: task.id,
+            fields: expect.objectContaining({ title: "登录页已定位根因" }),
+          }),
+        }),
+      );
+      expect(text(tree)).toContain("登录页已定位根因");
+    } finally {
+      await act(async () => tree.unmount());
+    }
+  });
+
   it("mounts only one Space-level DesignDialog when multiple ChatNoteFooter tabs share the same workspace", async () => {
     const rpc = vi.fn(async (contract: { name: string }) => {
       if (contract.name === "project-notes.workspace-note") return { note: null };
@@ -422,6 +477,74 @@ describe("chat footer", () => {
       expect(dialogsA + dialogsB).toBe(1);
     } finally {
       await act(async () => { treeA.unmount(); treeB.unmount(); });
+    }
+  });
+
+  it("resets BindPicker state when a task binds externally so it never spontaneously reopens if unbound later", async () => {
+    let currentNote: ChatNote | null = null;
+    let pushWorkspaceState: (() => void) | null = null;
+    const rpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.workspace-note") return { note: currentNote };
+      if (contract.name === "project-notes.design-status") return { [task.id]: null };
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [] };
+      if (contract.name === "project-notes.space-draft") return { title: "草稿", body: "", workType: "requirement" };
+      return {};
+    });
+    const subscribe = vi.fn((contract: { name: string }, _input: unknown, onEvent: () => void) => {
+      if (contract.name === watchWorkspaceStateSub.name) pushWorkspaceState = onEvent;
+      return () => { pushWorkspaceState = null; };
+    });
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client: { rpc, subscribe }, directory: directoryFor("wks_1"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      // Open BindPicker while unbound.
+      await press(tree, "绑定任务");
+      await act(async () => { await Promise.resolve(); });
+      expect(tree.root.findAllByType("Modal" as never)).toHaveLength(1);
+
+      // External push binds a task -> BindPicker closes and resets internal picker flag.
+      currentNote = note;
+      await act(async () => { pushWorkspaceState?.(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(tree.root.findAllByType("Modal" as never)).toHaveLength(0);
+
+      // Later unbinding via push must NOT spontaneously reopen BindPicker.
+      currentNote = null;
+      await act(async () => { pushWorkspaceState?.(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(tree.root.findAllByType("Modal" as never)).toHaveLength(0);
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("scopes agentId-less openTaskDialog requests by workspaceId so unrelated Spaces never open it", async () => {
+    const rpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.workspace-note") return { note };
+      if (contract.name === "project-notes.design-status") return { [task.id]: null };
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [task] }] };
+      return {};
+    });
+    const client = { rpc };
+    const treeTarget = create(createElement(ChatNoteFooter, {
+      agentId: "agent-target", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client, directory: directoryFor("wks_target"),
+    } as never));
+    const treeOther = create(createElement(ChatNoteFooter, {
+      agentId: "agent-other", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client, directory: directoryFor("wks_other"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { openTaskDialog(task.id, undefined, "wks_target"); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(treeTarget.root.findAll(node => node.props.role === "dialog")).toHaveLength(1);
+      expect(treeOther.root.findAll(node => node.props.role === "dialog")).toHaveLength(0);
+    } finally {
+      await act(async () => { treeTarget.unmount(); treeOther.unmount(); });
     }
   });
 });

@@ -9,7 +9,7 @@ export interface OpenDesignDialogTarget {
 /** One big dialog for the current Space: composer pill, chat footer, and cockpit ask this dialog to open a design or a task. */
 export type DialogRequest =
   | { kind: "design"; itemId: string; agentId?: string; slug?: string; designKey?: string; seq: number }
-  | { kind: "task"; itemId: string; agentId?: string; seq: number }
+  | { kind: "task"; itemId: string; agentId?: string; workspaceId?: string; seq: number }
   | { kind: "latest-design"; workspaceId: string; itemId?: string; agentId?: string; slug?: string; designKey?: string; seq: number };
 
 export type DialogHostRegistration = { agentId: string; workspaceId: string | null };
@@ -43,6 +43,11 @@ function matchesDialogHost(host: DialogHostRegistration, target: DialogTarget): 
   if (target.kind === "latest-design") {
     if (target.agentId) return target.agentId === host.agentId;
     return !target.workspaceId || !host.workspaceId || target.workspaceId === host.workspaceId;
+  }
+  if (target.kind === "task") {
+    if (target.agentId) return target.agentId === host.agentId;
+    if (target.workspaceId) return host.workspaceId === target.workspaceId;
+    return true;
   }
   return !target.agentId || target.agentId === host.agentId;
 }
@@ -79,21 +84,37 @@ export function openDesignDialog(itemId: string, agentId?: string, target?: Open
 }
 
 /** The header button's one-step path: opens the newest design belonging to this Space or its bound task (never another Space's). */
-export function openLatestDesignDialog(workspaceId: string, agentId?: string, itemId?: string): void {
+export function openLatestDesignDialog(
+  workspaceId: string,
+  agentId?: string,
+  itemId?: string,
+  designKey?: string,
+  slug?: string,
+): void {
   const bus = getBus();
+  const cleanKey = designKey?.trim() || undefined;
+  const cleanSlug = slug?.trim() || undefined;
   bus.request = {
     kind: "latest-design",
     workspaceId,
     ...(itemId ? { itemId } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(cleanKey ? { designKey: cleanKey } : {}),
+    ...(cleanSlug ? { slug: cleanSlug } : {}),
     seq: ++bus.seq,
   };
   emit();
 }
 
-export function openTaskDialog(itemId: string, agentId?: string): void {
+export function openTaskDialog(itemId: string, agentId?: string, workspaceId?: string): void {
   const bus = getBus();
-  bus.request = { kind: "task", itemId, ...(agentId ? { agentId } : {}), seq: ++bus.seq };
+  bus.request = {
+    kind: "task",
+    itemId,
+    ...(agentId ? { agentId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    seq: ++bus.seq,
+  };
   emit();
 }
 

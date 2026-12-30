@@ -1,13 +1,14 @@
 import { t } from "../shared/text";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem } from "../shared/board";
 import { effectiveItemPoolId } from "../shared/display-labels";
 import { poolColorSchema, taxonomyOperationSchema, type Pool, type TaxonomyOperation } from "../shared/taxonomy";
 import { ActionMenu, Badge, Banner, Button, IconButton, InlineInput, NO_WRAP_LABEL, Spacer, StatusDot, cardElevation, contrastForeground, control, errorMessage, fontSize, hairline, hoverable, hue, iconSize, radius, space, type Hue } from "./kit";
 import { WideSheet } from "./wide-sheet";
+import type { ZIndexLayer } from "./platform/overlay-portal";
 
 export type PoolColor = Pool["color"];
 const POOL_COLORS: readonly PoolColor[] = poolColorSchema.options;
@@ -52,7 +53,7 @@ function BoundRepoRow({ theme, repo, isDefault, canMoveUp, canMoveDown, last = f
 }
 
 type TaxonomyManagerProps = {
-  theme: PluginTheme; open: boolean; compact?: boolean; onClose: () => void;
+  theme: PluginTheme; open: boolean; compact?: boolean; layer?: ZIndexLayer; onClose: () => void;
   pools: readonly Pool[]; repos: readonly { id: string; name: string; path?: string }[];
   stats: { pool: Map<string, number>; totalPool?: Map<string, number> };
   /** All non-deleted board items so deleteCount includes Inbox tasks as well as todo/doing/done. */
@@ -71,7 +72,7 @@ export function TaxonomyManager(props: TaxonomyManagerProps) {
   return <TaxonomyManagerContent {...props} />;
 }
 
-function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: TaxonomyManagerProps) {
+function TaxonomyManagerContent({ theme, open, compact, layer, onClose, pools, repos, stats, items, designCounts, apply, onReorderPool, error, onDismiss }: TaxonomyManagerProps) {
   const { colors } = theme;
   const toast = useToast();
   const [selectedPoolId, setSelectedPoolId] = useState<string | null>(null);
@@ -85,6 +86,11 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localOrderIds, setLocalOrderIds] = useState<string[] | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   // Order pools by local override (when reordered locally) or canonical `pool.order`.
   const orderedPools = useMemo(() => {
@@ -94,7 +100,8 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
     return sorted.sort((a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER) || a.order - b.order);
   }, [pools, localOrderIds]);
 
-  const selectedIndex = orderedPools.findIndex(pool => pool.id === (selectedPoolId ?? orderedPools[0]?.id));
+  const rawSelectedIndex = selectedPoolId ? orderedPools.findIndex(pool => pool.id === selectedPoolId) : -1;
+  const selectedIndex = rawSelectedIndex >= 0 ? rawSelectedIndex : (orderedPools.length > 0 ? 0 : -1);
   const selectedPool = selectedIndex >= 0 ? orderedPools[selectedIndex]! : null;
 
   // Project badge count: ALL non-deleted work items (inbox + todo + doing + done + legacy idea) canonically in each pool.
@@ -129,35 +136,67 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
     return stats.totalPool ?? stats.pool;
   }, [items, stats.totalPool, stats.pool]);
 
-  const submitPool = async () => {
-    if (!poolName.trim() || busy) return;
+  const runMutation = async (operation: TaxonomyOperation, onSuccess?: () => void) => {
+    if (busy) return false;
+    setBusy(true);
     setLocalError(null);
-    if (await apply({ type: "pool.create", name: poolName.trim(), color: newPoolColor })) {
-      setPoolName("");
-      setAddingPool(false);
+    try {
+      const ok = await apply(operation);
+      if (ok && mountedRef.current) onSuccess?.();
+      return ok;
+    } catch (failure) {
+      if (mountedRef.current) setLocalError(errorMessage(failure, t("taxonomyUi.actionFailed")));
+      return false;
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 
+  const submitPool = async () => {
+    const trimmed = poolName.trim();
+    if (!trimmed || busy) return;
+    await runMutation({ type: "pool.create", name: trimmed, color: newPoolColor }, () => {
+      setPoolName("");
+      setAddingPool(false);
+    });
+  };
+
+  const saveRename = async () => {
+    const trimmed = poolRename.trim();
+    if (!selectedPool || !trimmed || busy) return;
+    await runMutation({ type: "pool.update", id: selectedPool.id, name: trimmed }, () => {
+      setRenamingPool(null);
+    });
+  };
+
   const setDefaultRepo = (pool: Pool, index: number) => {
+    if (busy) return;
     const ids = [...(pool.repoIds ?? [])];
     if (index <= 0 || index >= ids.length) return;
     const [picked] = ids.splice(index, 1);
     ids.unshift(picked!);
-    void apply({ type: "pool.update", id: pool.id, repoIds: ids });
+    void runMutation({ type: "pool.update", id: pool.id, repoIds: ids });
   };
 
   const moveRepo = (pool: Pool, index: number, delta: -1 | 1) => {
+    if (busy) return;
     const ids = [...(pool.repoIds ?? [])];
     const target = index + delta;
     if (target < 0 || target >= ids.length) return;
     const [picked] = ids.splice(index, 1);
     ids.splice(target, 0, picked!);
-    void apply({ type: "pool.update", id: pool.id, repoIds: ids });
+    void runMutation({ type: "pool.update", id: pool.id, repoIds: ids });
   };
 
   const toggleRepo = (pool: Pool, repoId: string) => {
+    if (busy) return;
     const ids = pool.repoIds ?? [];
-    void apply({ type: "pool.update", id: pool.id, repoIds: ids.includes(repoId) ? ids.filter(id => id !== repoId) : [...ids, repoId] });
+    void runMutation({ type: "pool.update", id: pool.id, repoIds: ids.includes(repoId) ? ids.filter(id => id !== repoId) : [...ids, repoId] });
+  };
+
+  const pickPoolColor = (pool: Pool, color: PoolColor) => {
+    if (busy || color === pool.color) return;
+    void runMutation({ type: "pool.update", id: pool.id, color });
   };
 
   const movePool = async (pool: Pool, delta: -1 | 1) => {
@@ -170,16 +209,7 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
     // If the shared schema supports `pool.move`, persist directly to taxonomy.json; otherwise update local/callback order cleanly.
     const parsedOp = taxonomyOperationSchema.safeParse({ type: "pool.move", id: pool.id, delta });
     if (parsedOp.success) {
-      setBusy(true);
-      setLocalError(null);
-      try {
-        const ok = await apply(parsedOp.data);
-        if (ok) setLocalOrderIds(null);
-      } catch (failure) {
-        setLocalError(errorMessage(failure, t("taxonomyUi.actionFailed")));
-      } finally {
-        setBusy(false);
-      }
+      await runMutation(parsedOp.data, () => { setLocalOrderIds(null); });
       return;
     }
 
@@ -193,15 +223,14 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
   const deletePool = async (pool: Pool) => {
     const poolBlocking = (blockingWorkByPool.get(pool.id) ?? 0) + (designCounts?.get(pool.id) ?? 0);
     if (busy || poolBlocking > 0) return;
-    setBusy(true); setLocalError(null);
-    try {
-      if (await apply({ type: "pool.delete", id: pool.id })) {
-        setConfirmPoolDelete(null);
-        setLocalOrderIds(current => current ? current.filter(id => id !== pool.id) : null);
-        toast.show(t("taxonomyUi.poolDeleted"), { variant: "success" });
-      }
-    } catch (failure) { setLocalError(errorMessage(failure, t("taxonomyUi.actionFailed"))); }
-    finally { setBusy(false); }
+    const remainingNextId = orderedPools.find(entry => entry.id !== pool.id)?.id ?? null;
+    await runMutation({ type: "pool.delete", id: pool.id }, () => {
+      setConfirmPoolDelete(null);
+      setRenamingPool(current => current === pool.id ? null : current);
+      setLocalOrderIds(current => current ? current.filter(id => id !== pool.id) : null);
+      setSelectedPoolId(current => current === pool.id ? remainingNextId : current);
+      toast.show(t("taxonomyUi.poolDeleted"), { variant: "success" });
+    });
   };
 
   const message = localError ?? error ?? null;
@@ -247,7 +276,7 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
     </View>
   );
 
-  return <WideSheet theme={theme} title={t("taxonomyUi.title")} open={open} compact={compact} onClose={onClose} maxWidth={860}>
+  return <WideSheet theme={theme} title={t("taxonomyUi.title")} open={open} compact={compact} disabled={addRepoOpen || busy} layer={layer} onClose={onClose} maxWidth={860}>
     <View style={{ gap: space.md }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taxonomyUi.manageHint")}</Text>
       {message && !showingDeleteConfirm ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
@@ -256,13 +285,13 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("taxonomyUi.poolsTitle")} ({orderedPools.length})</Text>
           <Spacer />
-          <Button theme={theme} label={t("taxonomyUi.newPool")} icon="Plus" size="sm" compact={compact} variant="secondary" onPress={() => setAddingPool(value => !value)} />
+          <Button theme={theme} label={t("taxonomyUi.newPool")} icon="Plus" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={() => setAddingPool(value => !value)} />
         </View>
         {addingPool ? <View style={{ gap: space.sm, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
             <InlineInput theme={theme} value={poolName} onChangeText={setPoolName} autoFocus placeholder={t("taxonomyUi.poolName")} onSubmitEditing={() => void submitPool()} minHeight={compact ? control.compactMd : 36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
-            <Button theme={theme} label={t("taxonomyUi.createPool")} icon="Plus" size="sm" compact={compact} variant="primary" disabled={!poolName.trim() || busy} onPress={() => void submitPool()} />
-            <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} variant="ghost" onPress={() => { setAddingPool(false); setPoolName(""); }} />
+            <Button theme={theme} label={t("taxonomyUi.createPool")} icon="Plus" size="sm" compact={compact} variant="primary" busy={busy} disabled={!poolName.trim() || busy} onPress={() => void submitPool()} />
+            <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => { setAddingPool(false); setPoolName(""); }} />
           </View>
           {renderColorSwatches(newPoolColor, setNewPoolColor, "new-pool-color")}
         </View> : null}
@@ -306,10 +335,10 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
         </View>
 
         {renamingPool === selectedPool.id ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-          <InlineInput theme={theme} value={poolRename} onChangeText={setPoolRename} autoFocus minHeight={compact ? control.compactMd : 36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
-          <Button theme={theme} label={t("editor.save")} size="sm" compact={compact} variant="primary" disabled={!poolRename.trim() || busy}
-            onPress={() => void apply({ type: "pool.update", id: selectedPool.id, name: poolRename.trim() }).then(ok => { if (ok) setRenamingPool(null); })} />
-          <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} variant="ghost" onPress={() => setRenamingPool(null)} />
+          <InlineInput theme={theme} value={poolRename} onChangeText={setPoolRename} onSubmitEditing={() => void saveRename()} autoFocus minHeight={compact ? control.compactMd : 36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
+          <Button theme={theme} label={t("editor.save")} size="sm" compact={compact} variant="primary" busy={busy} disabled={!poolRename.trim() || busy}
+            onPress={() => void saveRename()} />
+          <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} variant="ghost" disabled={busy} onPress={() => setRenamingPool(null)} />
         </View> : null}
 
         {confirmPoolDelete === selectedPool.id ? <View style={{ gap: space.sm }}>
@@ -318,7 +347,7 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
             : t("taxonomyUi.poolDeleteEmpty", { name: selectedPool.name })} />
           {message ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} onPress={() => { setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }} />
+            <Button theme={theme} label={t("board.cancel")} size="sm" compact={compact} disabled={busy} onPress={() => { setConfirmPoolDelete(null); setLocalError(null); onDismiss?.(); }} />
             <Button theme={theme} label={t("taxonomyUi.poolDeleteConfirm")} tone="danger" size="sm" compact={compact} busy={busy} disabled={busy || deleteCount > 0} onPress={() => void deletePool(selectedPool)} />
           </View>
         </View> : null}
@@ -326,9 +355,7 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
         {/* Color swatch picker */}
         <View style={{ gap: space.xs + 2 }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("taxonomyUi.colorTitle")}</Text>
-          {renderColorSwatches(selectedPool.color, color => {
-            if (color !== selectedPool.color && !busy) void apply({ type: "pool.update", id: selectedPool.id, color });
-          }, "pool-color")}
+          {renderColorSwatches(selectedPool.color, color => pickPoolColor(selectedPool, color), "pool-color")}
         </View>
 
         <View style={{ height: hairline, backgroundColor: colors.border }} />
@@ -342,9 +369,27 @@ function TaxonomyManagerContent({ theme, open, compact, onClose, pools, repos, s
           <View style={{ gap: 0 }}>
             {(selectedPool.repoIds ?? []).map((repoId, index, all) => {
               const repo = repos.find(entry => entry.id === repoId);
-              if (!repo) return null;
+              const last = index === all.length - 1;
+              if (!repo) {
+                return <View key={repoId} testID={`ghost-repo-${repoId}`} style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingVertical: space.sm, paddingHorizontal: space.xs,
+                  borderBottomWidth: last ? 0 : hairline, borderBottomColor: colors.border, opacity: 0.72 }}>
+                  <View style={{ width: compact ? control.compactSm : control.sm, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="FolderX" size={iconSize.md} color={colors.foregroundMuted} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+                    <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>{repoId}</Text>
+                    <Badge theme={theme} label={t("quick.missing")} tone="neutral" />
+                    {index === 0 ? <Badge theme={theme} label={t("library.repoDefault")} tone="warning" /> : null}
+                  </View>
+                  {all.length > 1 ? <>
+                    <IconButton theme={theme} icon="ArrowUp" size="sm" compact={compact} label={t("taxonomyUi.moveUp")} disabled={busy || index === 0} onPress={() => moveRepo(selectedPool, index, -1)} />
+                    <IconButton theme={theme} icon="ArrowDown" size="sm" compact={compact} label={t("taxonomyUi.moveDown")} disabled={busy || last} onPress={() => moveRepo(selectedPool, index, 1)} />
+                  </> : null}
+                  <IconButton theme={theme} icon="X" size="sm" compact={compact} label={t("taxonomyUi.repoRemove", { name: repoId })} disabled={busy} onPress={() => toggleRepo(selectedPool, repoId)} />
+                </View>;
+              }
               return <BoundRepoRow key={repo.id} theme={theme} repo={repo} isDefault={index === 0} compact={compact}
-                canMoveUp={index > 0} canMoveDown={index < all.length - 1} last={index === all.length - 1}
+                canMoveUp={index > 0} canMoveDown={index < all.length - 1} last={last}
                 disabled={busy} onSetDefault={() => setDefaultRepo(selectedPool, index)}
                 onMove={delta => moveRepo(selectedPool, index, delta)}
                 onRemove={() => toggleRepo(selectedPool, repo.id)} />;

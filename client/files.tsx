@@ -1,15 +1,19 @@
+import { addDefaults, t as kitT } from "../shared/i18n";
+import { kitLazy } from "../shared/locales/kit/zh-CN.json";
 import { t } from "../shared/text";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Platform, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { fileReferences, readFileRpc, type FileReference } from "../shared/files";
 import type { CallRpc } from "./canvas/types";
-import { Button, IconButton, fontSize, hairline, hoverable, radius, space, toneColor } from "./kit";
+import { AdaptiveModal, Button, IconButton, errorMessage, fontSize, hairline, hoverable, radius, space, toneColor } from "./kit";
 import { createRpcDispatcher } from "./primitives/host-bridge";
 import { queryKeys } from "./queries/keys";
+
+addDefaults({ kitLazy });
 
 const SIZE_UNITS = ["B", "KB", "MB", "GB"];
 export function fileSize(bytes: number): string {
@@ -19,12 +23,43 @@ export function fileSize(bytes: number): string {
 }
 
 /** One row per file link in a note body; pressing it opens the read-only preview. */
-export function NoteFiles({ theme, body, hostId, projectId, rpc }: { theme: PluginTheme; body: string; hostId: string; projectId?: string | null; rpc?: CallRpc }) {
+export function NoteFiles({
+  theme,
+  body,
+  hostId,
+  projectId,
+  poolId,
+  rpc,
+  onPreviewOpenChange,
+}: {
+  theme: PluginTheme;
+  body: string;
+  hostId: string;
+  projectId?: string | null;
+  poolId?: string | null;
+  rpc?: CallRpc;
+  onPreviewOpenChange?: (open: boolean) => void;
+}) {
   const files = useMemo(() => fileReferences(body), [body]);
   const [open, setOpen] = useState<FileReference | null>(null);
   const toast = useToast();
+  const isOpen = files.length > 0 && open !== null;
+  const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
+  onPreviewOpenChangeRef.current = onPreviewOpenChange;
+  useEffect(() => {
+    onPreviewOpenChange?.(isOpen);
+  }, [isOpen, onPreviewOpenChange]);
+  useEffect(() => () => {
+    onPreviewOpenChangeRef.current?.(false);
+  }, []);
   if (!files.length) return null;
   const { colors } = theme;
+  const copyPath = (targetPath: string) => {
+    void copyText(targetPath).then(
+      () => toast.show(t("files.pathCopied"), { variant: "success" }),
+      error => toast.show(errorMessage(error, t("board.operationFailed")), { variant: "error" }),
+    );
+  };
   return <View style={{ gap: space.sm }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("files.title", { count: files.length })}</Text>
     {files.map(file => <View key={file.path} style={{ flexDirection: "row", alignItems: "center", borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2 }}>
@@ -40,10 +75,10 @@ export function NoteFiles({ theme, body, hostId, projectId, rpc }: { theme: Plug
         <Icon name="ChevronRight" size={15} color={colors.foregroundMuted} />
       </Pressable>
       <View style={{ paddingRight: space.xs }}>
-        <IconButton theme={theme} icon="Copy" size="sm" label={t("files.copyPath")} onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" }), () => undefined); }} />
+        <IconButton theme={theme} icon="Copy" size="sm" label={t("files.copyPath")} onPress={() => copyPath(file.path)} />
       </View>
     </View>)}
-    <FilePreviewDialog theme={theme} hostId={hostId} file={open} projectId={projectId} rpc={rpc} onClose={() => setOpen(null)} />
+    <FilePreviewDialog theme={theme} hostId={hostId} file={open} projectId={projectId} poolId={poolId} rpc={rpc} onClose={() => setOpen(null)} />
   </View>;
 }
 
@@ -52,6 +87,7 @@ export interface FilePreviewDialogProps {
   hostId: string;
   file: FileReference | null;
   projectId?: string | null;
+  poolId?: string | null;
   /** Optional external RPC caller for surfaces mounted outside contributed plugin hooks (e.g. chat footer). */
   rpc?: CallRpc;
   onClose: () => void;
@@ -72,43 +108,76 @@ function FilePreviewDialogWithHostRpc(props: FilePreviewDialogProps) {
   return <FilePreviewDialogBody {...props} callRpc={callRpc} />;
 }
 
-function FilePreviewDialogBody({ theme, hostId, file, projectId, callRpc, onClose }: FilePreviewDialogProps & { callRpc: CallRpc }) {
+function FilePreviewDialogBody({ theme, hostId, file, projectId, poolId, callRpc, onClose }: FilePreviewDialogProps & { callRpc: CallRpc }) {
   const toast = useToast();
   const { colors } = theme;
   const resolvedProjectId = projectId?.trim() || undefined;
+  const resolvedPoolId = poolId?.trim() || undefined;
   const query = useQuery({
-    queryKey: queryKeys.file(hostId, file?.path ?? "", resolvedProjectId ?? ""),
+    queryKey: resolvedPoolId
+      ? [...queryKeys.file(hostId, file?.path ?? "", resolvedProjectId ?? ""), resolvedPoolId]
+      : queryKeys.file(hostId, file?.path ?? "", resolvedProjectId ?? ""),
     queryFn: () => {
-      const input: { path: string; projectId?: string } = {
+      const input: { path: string; projectId?: string; poolId?: string } = {
         path: file!.path,
         ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+        ...(resolvedPoolId ? { poolId: resolvedPoolId } : {}),
       };
       return callRpc(readFileRpc, input);
     },
     enabled: file !== null, retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
   });
   const data = query.data;
-  return <Modal title={file?.label ?? t("files.preview")} open={file !== null} onOpenChange={open => { if (!open) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.md }}>
-      {file ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Text selectable numberOfLines={2} style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{file.path}</Text>
-        <Button theme={theme} label={t("files.copyPath")} icon="Copy" size="sm" variant="ghost" onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" }), () => undefined); }} />
-      </View> : null}
-      {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("files.loading")}</Text> : null}
-      {query.isError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.body }}>{query.error instanceof Error ? query.error.message : t("files.failed")}</Text> : null}
-      {data ? <View style={{ gap: space.sm }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{data.mime} · {fileSize(data.size)}</Text>
-        {data.kind === "text" ? <>
-          <ScrollView style={{ maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
-            contentContainerStyle={{ padding: space.md }}>
-            <Text selectable style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 19, fontFamily: typeof Platform?.select === "function" ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" }) : "Menlo, monospace" }}>{data.text}</Text>
-          </ScrollView>
-          {data.truncated ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
-        </> : null}
-        {data.kind === "image" ? <Image source={{ uri: data.dataUrl }} resizeMode="contain" style={{ width: "100%", height: 380, borderRadius: radius.md, backgroundColor: colors.surface2 }} /> : null}
-        {data.kind === "binary" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 21 }}>{t("files.binary")}</Text> : null}
-        <Button theme={theme} label={t("files.close")} onPress={onClose} />
-      </View> : null}
-    </Modal.Content>
-  </Modal>;
+  const copyPath = (targetPath: string) => {
+    void copyText(targetPath).then(
+      () => toast.show(t("files.pathCopied"), { variant: "success" }),
+      error => toast.show(errorMessage(error, t("board.operationFailed")), { variant: "error" }),
+    );
+  };
+  return (
+    <AdaptiveModal
+      theme={theme}
+      title={file?.label ?? t("files.preview")}
+      open={file !== null}
+      onOpenChange={open => { if (!open) onClose(); }}
+      scrollable={false}
+      layer="CONFIRM"
+      contentContainerStyle={{ padding: 0, gap: 0 }}
+    >
+      <View style={{ flex: 1, minHeight: 0 }}>
+        {file ? (
+          <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm }}>
+            <Text selectable numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{file.path}</Text>
+            <Button theme={theme} label={t("files.copyPath")} icon="Copy" size="sm" variant="ghost" onPress={() => copyPath(file.path)} />
+          </View>
+        ) : null}
+        <View style={{ flex: 1, minHeight: 0, paddingHorizontal: space.lg, paddingBottom: space.md, gap: space.sm }}>
+          {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("files.loading")}</Text> : null}
+          {query.isError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.body }}>{query.error instanceof Error ? query.error.message : t("files.failed")}</Text> : null}
+          {data ? (
+            <View style={{ flex: 1, minHeight: 0, gap: space.sm }}>
+              <Text style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{data.mime} · {fileSize(data.size)}</Text>
+              {data.kind === "text" ? (
+                <>
+                  <ScrollView
+                    style={{ flex: 1, minHeight: 0, maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
+                    contentContainerStyle={{ padding: space.md }}
+                  >
+                    <Text selectable style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 19, fontFamily: typeof Platform?.select === "function" ? Platform.select({ ios: "Menlo", android: "monospace", default: "Menlo, monospace" }) : "Menlo, monospace" }}>{data.text}</Text>
+                  </ScrollView>
+                  {data.truncated ? <Text style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
+                </>
+              ) : null}
+              {data.kind === "image" ? <Image source={{ uri: data.dataUrl }} resizeMode="contain" style={{ width: "100%", height: 380, borderRadius: radius.md, backgroundColor: colors.surface2 }} /> : null}
+              {data.kind === "binary" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 21 }}>{t("files.binary")}</Text> : null}
+            </View>
+          ) : null}
+        </View>
+        <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md, borderTopWidth: hairline, borderTopColor: colors.border }}>
+          {query.isError ? <Button theme={theme} label={kitT("kitLazy.retry")} icon="RotateCw" onPress={() => { void query.refetch(); }} /> : null}
+          <Button theme={theme} label={t("files.close")} onPress={onClose} />
+        </View>
+      </View>
+    </AdaptiveModal>
+  );
 }

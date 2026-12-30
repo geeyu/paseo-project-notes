@@ -153,6 +153,13 @@ export function DesktopWorkspace({
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
   const landed = useRef<string | null>(null);
   const focusedSelectionRef = useRef<string | null>(null);
+  const lightboxCloseRef = useRef<(() => void) | null>(null);
+  const closeLightbox = useCallback(() => {
+    lightboxCloseRef.current?.();
+  }, []);
+  const registerLightboxClose = useCallback((close: (() => void) | null) => {
+    lightboxCloseRef.current = close;
+  }, []);
 
   useEffect(() => {
     setCommandPaletteOpen(false);
@@ -355,6 +362,7 @@ export function DesktopWorkspace({
     KEY_SCOPE_PRIORITY.PANEL,
     (event) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        if (confirm) return false;
         event.preventDefault();
         event.stopPropagation();
         closeMenus();
@@ -367,7 +375,7 @@ export function DesktopWorkspace({
   );
 
   useKeyScope(
-    KEY_SCOPE_PRIORITY.MODAL,
+    KEY_SCOPE_PRIORITY.PRESENT,
     (event) => {
       if (event.key !== "Escape" || mode.kind !== "compare") return false;
       event.preventDefault();
@@ -487,20 +495,23 @@ export function DesktopWorkspace({
 
   const runGateWithDrawer = useCallback(
     (attachReport = false) => {
+      closeLightbox();
       setDrawerTab("gate");
       setDrawerOpen(true);
       void controller.runGate(attachReport);
     },
-    [controller.runGate],
+    [closeLightbox, controller.runGate],
   );
 
   const openShareUrl = useCallback(async (url: string) => {
     try {
       await openExternalLink(url);
     } catch {
-      await copyLinkToClipboard(url);
+      const ok = await copyLinkToClipboard(url);
+      if (ok) toast?.show(t("publishedCopiedToast"), { variant: "success" });
+      else toast?.show(t("linkCopyFailed"), { variant: "error" });
     }
-  }, []);
+  }, [t, toast]);
 
   const showCanvas = mode.kind === "board" && !baselineVersion;
   const selectedReport = mode.kind === "report" ? view?.reports.find((r) => r.id === mode.id) ?? null : null;
@@ -519,31 +530,35 @@ export function DesktopWorkspace({
   }, [showCanvas, view, canvasStatus?.state, canvasHandleRef]);
 
   const openBoard = useCallback((artboardId: string | null = null) => {
+    closeLightbox();
     setBaselineVersion(null);
     setSelectedArtboard(artboardId);
     if (artboardId) setBoardFocusSeq((seq) => seq + 1);
     setMode({ kind: "board" });
-  }, []);
+  }, [closeLightbox]);
 
   const openPresent = useCallback(
     (artboardId: string | null = null) => {
+      closeLightbox();
       setBaselineVersion(null);
       setSelectedArtboard(artboardId ?? selectedArtboard ?? displayedView?.artboards[0]?.id ?? null);
       if (artboardId) setPresentFocusSeq((seq) => seq + 1);
       setMode({ kind: "present" });
     },
-    [displayedView?.artboards, selectedArtboard],
+    [closeLightbox, displayedView?.artboards, selectedArtboard],
   );
 
   const openDemo = useCallback((artboardId: string | null = null) => {
+    closeLightbox();
     setBaselineVersion(null);
     setDrawerOpen(false);
     if (artboardId) setSelectedArtboard(artboardId);
     setMode({ kind: "demo" });
-  }, []);
+  }, [closeLightbox]);
 
   const openCompare = useCallback(
     (version: string) => {
+      closeLightbox();
       const returnTo: "overview" | "present" | "board" =
         mode.kind === "compare"
           ? mode.returnTo
@@ -555,11 +570,12 @@ export function DesktopWorkspace({
       setMoreOpen(false);
       setMode({ kind: "compare", baselineVersion: version, returnTo });
     },
-    [mode],
+    [closeLightbox, mode],
   );
 
   const selectCatalogArtboard = useCallback(
     (artboardId: string) => {
+      closeLightbox();
       if (mode.kind === "present" && !baselineVersion) {
         setSelectedArtboard(artboardId);
         setPresentFocusSeq((seq) => seq + 1);
@@ -567,18 +583,20 @@ export function DesktopWorkspace({
       }
       openBoard(artboardId);
     },
-    [baselineVersion, mode.kind, openBoard],
+    [baselineVersion, closeLightbox, mode.kind, openBoard],
   );
 
   const openOverview = useCallback(() => {
+    closeLightbox();
     setBaselineVersion(null);
     setMode({ kind: "overview" });
-  }, []);
+  }, [closeLightbox]);
 
   const openReport = useCallback((reportId: string) => {
+    closeLightbox();
     setBaselineVersion(null);
     setMode({ kind: "report", id: reportId });
-  }, []);
+  }, [closeLightbox]);
 
   const addCommentForSlide = useCallback(
     (_artboardId: string, body: string, anchor: Anchor): Promise<Comment> =>
@@ -706,8 +724,14 @@ export function DesktopWorkspace({
     openBoard,
     openDemo,
     runGate: () => runGateWithDrawer(false),
-    toggleDrawer: () => setDrawerOpen((v) => !v),
-    publish: () => void controller.publish(),
+    toggleDrawer: () => {
+      closeLightbox();
+      setDrawerOpen((v) => !v);
+    },
+    publish: () => {
+      closeLightbox();
+      void controller.publish();
+    },
   });
   canvasCommandCtxRef.current = {
     t,
@@ -721,8 +745,14 @@ export function DesktopWorkspace({
     openBoard,
     openDemo,
     runGate: () => runGateWithDrawer(false),
-    toggleDrawer: () => setDrawerOpen((v) => !v),
-    publish: () => void controller.publish(),
+    toggleDrawer: () => {
+      closeLightbox();
+      setDrawerOpen((v) => !v);
+    },
+    publish: () => {
+      closeLightbox();
+      void controller.publish();
+    },
   };
 
   const canvasCommands = useMemo<readonly CommandDescriptor[]>(() => [
@@ -824,22 +854,37 @@ export function DesktopWorkspace({
             selectCatalogArtboard,
             openReport,
             openDecisionsDrawer: () => {
+              closeLightbox();
               setDrawerTab("decisions");
               setDrawerOpen(true);
             },
             locateCommentInDrawer: (commentId, artboardId) => {
+              closeLightbox();
               setPendingCommentFocus(commentId);
               openBoard(artboardId);
               setDrawerTab("comments");
               setDrawerOpen(true);
             },
             runGate: () => runGateWithDrawer(false),
-            toggleDrawer: () => setDrawerOpen((v) => !v),
-            publish: () => void controller.publish(),
-          })
+            toggleDrawer: () => {
+              closeLightbox();
+              setDrawerOpen((v) => !v);
+            },
+            publish: () => {
+              closeLightbox();
+              void controller.publish();
+            },
+          }).map((item) => ({
+            ...item,
+            onSelect: () => {
+              closeLightbox();
+              item.onSelect();
+            },
+          }))
         : EMPTY_COMMAND_ITEMS,
     [
       availableBaselines,
+      closeLightbox,
       commandPaletteOpen,
       controller.publish,
       displayedView,
@@ -926,8 +971,14 @@ export function DesktopWorkspace({
       mutateComment: (id, action) => void controller.mutateComment(id, action),
       sendPendingComments: () => void sendPendingCommentsAction(),
       runGate: runGateWithDrawer,
-      publish: () => void controller.publish(),
-      publishDemoLink: () => void controller.publish({ preferDemo: true }),
+      publish: () => {
+        closeLightbox();
+        void controller.publish();
+      },
+      publishDemoLink: () => {
+        closeLightbox();
+        void controller.publish({ preferDemo: true });
+      },
       refresh: () => void controller.refreshAfterMutation(),
     }),
     [
@@ -939,6 +990,7 @@ export function DesktopWorkspace({
       agentId,
       availableBaselines,
       callRpc,
+      closeLightbox,
       controller.deleteCommentInPlace,
       controller.mutateComment,
       controller.publish,
@@ -1053,6 +1105,7 @@ export function DesktopWorkspace({
         copyUrl: (url, demo) => {
           void copyLinkToClipboard(url).then((ok) => {
             if (ok) toast?.show(demo ? t("demoLinkCopiedToast") : t("publishedCopiedToast"), { variant: "success" });
+            else toast?.show(t("linkCopyFailed"), { variant: "error" });
           });
         },
         openShareUrl: (url) => void openShareUrl(url),
@@ -1062,6 +1115,7 @@ export function DesktopWorkspace({
         closeMenus,
         toggleGate: () => {
           closeMenus();
+          closeLightbox();
           if (mode.kind === "demo") setMode({ kind: "present" });
           if (drawerOpen && drawerTab === "gate" && mode.kind !== "demo") setDrawerOpen(false);
           else {
@@ -1072,6 +1126,7 @@ export function DesktopWorkspace({
         },
         toggleDrawer: () => {
           closeMenus();
+          closeLightbox();
           if (mode.kind === "demo") {
             setMode({ kind: "present" });
             setDrawerOpen(true);
@@ -1081,6 +1136,7 @@ export function DesktopWorkspace({
         },
         share: () => {
           closeMenus();
+          closeLightbox();
           void controller.publish();
         },
         openOverview,
@@ -1105,6 +1161,7 @@ export function DesktopWorkspace({
       baselineVersion,
       cancelConfirm,
       changedTweaks,
+      closeLightbox,
       closeMenus,
       commandPaletteOpen,
       commentFilter,
@@ -1368,6 +1425,7 @@ export function DesktopWorkspace({
                       onAddComment={addCommentForSlide}
                       onUpdateComment={updateCommentForSlide}
                       onDeleteComment={controller.deleteCommentInPlace}
+                      registerLightboxClose={registerLightboxClose}
                       onOpenCommandPalette={() => setCommandPaletteOpen(true)}
                     />
                   ) : (
@@ -1401,12 +1459,12 @@ export function DesktopWorkspace({
                   )}
                 </View>
               ) : null}
-
-              <DesktopConfirmCard />
             </View>
 
             {drawerOpen ? <DesktopDrawer /> : null}
           </View>
+
+          <DesktopConfirmCard />
 
           {commandPaletteOpen ? (
             <DesktopCommandPalette

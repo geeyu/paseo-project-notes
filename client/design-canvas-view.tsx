@@ -10,10 +10,11 @@ import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-man
 import { getClientChunk } from "../shared/ui-chunk";
 import { addDefaults, t } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
+import { t as pluginT } from "../shared/text";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
 import { currentTextSource } from "./i18n-client";
 import type { CallRpc } from "./canvas/types";
-import { toneColor } from "./kit";
+import { IconButton, hairline, space, toneColor } from "./kit";
 import { getWebViewportSize, isWeb } from "./platform/capabilities";
 import { createRpcDispatcher } from "./primitives/host-bridge";
 
@@ -216,20 +217,48 @@ function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc
   const activeError = state.variant === variant ? state.error : undefined;
   const colors = props.theme.colors;
   return (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
-      {activeError ? (
-        <>
-          <Text style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: manifest.name, error: activeError })}</Text>
-          <Pressable accessibilityRole="button" onPress={() => { setState({ variant }); setAttempt((n) => n + 1); }}>
-            <Text style={{ color: toneColor(props.theme, "accent", "text") }}>{t("kitLazy.retry")}</Text>
-          </Pressable>
-        </>
-      ) : (
-        <>
-          <ActivityIndicator color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: manifest.name })}</Text>
-        </>
-      )}
+    <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+      {props.onClose ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            minHeight: 44,
+            paddingHorizontal: space.md,
+            borderBottomWidth: hairline,
+            borderBottomColor: colors.border,
+          }}
+        >
+          <IconButton
+            theme={props.theme}
+            icon="X"
+            compact
+            label={pluginT("spacePanelUi.close")}
+            onPress={props.onClose}
+          />
+        </View>
+      ) : null}
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
+        {activeError ? (
+          <>
+            <Text style={{ color: colors.foreground, textAlign: "center" }}>{t("kitLazy.failed", { label: manifest.name, error: activeError })}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("kitLazy.retry")}
+              onPress={() => { setState({ variant }); setAttempt((n) => n + 1); }}
+              style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" }}
+            >
+              <Text style={{ color: toneColor(props.theme, "accent", "text") }}>{t("kitLazy.retry")}</Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <ActivityIndicator color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: manifest.name })}</Text>
+          </>
+        )}
+      </View>
     </View>
   );
 }

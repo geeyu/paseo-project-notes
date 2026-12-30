@@ -94,6 +94,7 @@ describe("client/platform/key-scope LIFO keyboard manager", () => {
       PANEL: 10,
       DRAWER: 20,
       MODAL: 30,
+      SUB_MODAL: 35,
       PRESENT: 40,
       POPOVER: 50,
       CONFIRM: 60,

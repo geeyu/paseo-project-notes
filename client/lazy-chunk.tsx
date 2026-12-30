@@ -1,12 +1,15 @@
 import { createElement, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest, createClientChunkRpc } from "../shared/client-chunk";
 import { addDefaults, t, translator, type TextSource } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
+import { t as pluginT } from "../shared/text";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
 import { useI18n } from "./i18n-client";
-import { toneColor } from "./kit";
+import { IconButton, space, toneColor } from "./kit";
+import { safeAreaComponent } from "./platform/overlay-portal";
 
 addDefaults({ kitLazy });
 
@@ -83,6 +86,73 @@ function useTextVersion(): string {
 
 export type LazySurfaceFactory = ((id: string) => ComponentType<any>) & { dispose(): void };
 
+type DismissibleLazyProps = {
+  open?: boolean;
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  theme?: PluginTheme;
+};
+
+function resolveLazyDismiss(props: DismissibleLazyProps | null | undefined): (() => void) | null {
+  if (!props) return null;
+  if (typeof props.onClose === "function") return () => props.onClose!();
+  if (typeof props.onOpenChange === "function") return () => props.onOpenChange!(false);
+  return null;
+}
+
+/** Safe dismissible loading fallback for lazy dialogs/modals so native users are never trapped while a chunk loads. */
+export function LazyDialogLoadingFallback({
+  theme,
+  label,
+  open,
+  onClose,
+  onOpenChange,
+}: {
+  theme?: PluginTheme;
+  label?: string;
+  open?: boolean;
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  if (open === false) return null;
+  const SafeContainer = safeAreaComponent();
+  const colors = theme?.colors;
+  const dismiss = resolveLazyDismiss({ onClose, onOpenChange });
+  const closeLabel = pluginT("spacePanelUi.close");
+  return (
+    <SafeContainer style={{ flex: 1, backgroundColor: colors?.surface0 }}>
+      {dismiss ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            minHeight: 44,
+            paddingHorizontal: space.md,
+          }}
+        >
+          {theme ? (
+            <IconButton theme={theme} icon="X" compact label={closeLabel} onPress={dismiss} />
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={closeLabel}
+              onPress={dismiss}
+              style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+            >
+              <Text style={{ color: colors?.foregroundMuted }}>{closeLabel}</Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
+        <ActivityIndicator color={colors?.foregroundMuted} />
+        {label ? <Text style={{ color: colors?.foregroundMuted }}>{t("kitLazy.loading", { label })}</Text> : null}
+      </View>
+    </SafeContainer>
+  );
+}
+
 /** Ordinary function components: screens, panels and timeline renderers all accept these without Suspense. */
 export function lazySurfaces(client: PluginClientContext, options: Options): LazySurfaceFactory {
   const loader = createChunkLoader(client, options);
@@ -99,12 +169,66 @@ export function lazySurfaces(client: PluginClientContext, options: Options): Laz
       return () => { live = false; };
     }, [attempt]);
     if (state.Component) return createElement(state.Component, props);
-    const colors = props.theme?.colors ?? {};
-    return <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
-      {state.error ? <><Text selectable style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: loader.label(), error: state.error })}</Text>
-        <Pressable accessibilityRole="button" onPress={() => { setState({}); setAttempt((value) => value + 1); }}><Text style={{ color: props.theme ? toneColor(props.theme, "accent", "text") : colors.accent }}>{t("kitLazy.retry")}</Text></Pressable></>
-        : options.fallback ? options.fallback(id, props) : <><ActivityIndicator color={colors.foregroundMuted} /><Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: loader.label() })}</Text></>}
-    </View>;
+    const dismissibleProps = props as DismissibleLazyProps | undefined;
+    const dismiss = resolveLazyDismiss(dismissibleProps);
+    const colors = dismissibleProps?.theme?.colors ?? ({} as Partial<PluginTheme["colors"]>);
+    if (state.error) {
+      if (dismissibleProps?.open === false) return null;
+      const SafeContainer = safeAreaComponent();
+      const closeLabel = pluginT("spacePanelUi.close");
+      return (
+        <SafeContainer style={{ flex: 1, backgroundColor: colors.surface0 }}>
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 16 }}>
+            <Text selectable style={{ color: colors.foreground, textAlign: "center" }}>
+              {t("kitLazy.failed", { label: loader.label(), error: state.error })}
+            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("kitLazy.retry")}
+                onPress={() => { setState({}); setAttempt((value) => value + 1); }}
+                style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" }}
+              >
+                <Text style={{ color: dismissibleProps?.theme ? toneColor(dismissibleProps.theme, "accent", "text") : colors.accent }}>
+                  {t("kitLazy.retry")}
+                </Text>
+              </Pressable>
+              {dismiss ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={closeLabel}
+                  onPress={dismiss}
+                  style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Text style={{ color: colors.foregroundMuted ?? colors.foreground }}>{closeLabel}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        </SafeContainer>
+      );
+    }
+    if (options.fallback) {
+      const custom = options.fallback(id, props);
+      return custom === null || custom === undefined ? null : <>{custom}</>;
+    }
+    if (dismiss) {
+      return (
+        <LazyDialogLoadingFallback
+          theme={dismissibleProps?.theme}
+          label={loader.label()}
+          open={dismissibleProps?.open}
+          onClose={dismissibleProps?.onClose}
+          onOpenChange={dismissibleProps?.onOpenChange}
+        />
+      );
+    }
+    return (
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
+        <ActivityIndicator color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: loader.label() })}</Text>
+      </View>
+    );
   };
   return Object.assign(surface, { dispose: loader.dispose });
 }

@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../../shared/board";
@@ -10,10 +10,11 @@ import { readTaxonomyRpc, type Pool } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
 import { useI18n } from "../i18n-client";
 import {
-  Badge, Banner, Button, InlineInput, NO_WRAP_LABEL, SearchField,
+  AdaptiveModal, Badge, Banner, Button, InlineInput, NO_WRAP_LABEL, SearchField,
   control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor,
 } from "../kit";
 import { isIos } from "../platform/capabilities";
+import { useInsideNativeOverlayBoundary } from "../platform/overlay-portal";
 import { statusColorToken, statusLabel } from "../primitives/task-status";
 import { TYPE_ICON, TYPE_LABEL, TYPE_TONE, type FooterNote } from "./design-pill";
 
@@ -42,6 +43,8 @@ export function BindPicker({
 }: BindPickerProps) {
   useI18n({ full: open });
   const { colors } = theme;
+  const toast = useToast();
+  const insideNativeOverlayBoundary = useInsideNativeOverlayBoundary();
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");
@@ -161,6 +164,7 @@ export function BindPicker({
         ...(agentId ? { agentId } : {}), ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}),
       });
       if (!mountedRef.current) return;
+      toast?.show?.(t("launchStatus.bound"), { variant: "success" });
       onBound({ projectId: item.projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null });
       onOpenChange(false);
     } catch (failure) {
@@ -182,6 +186,7 @@ export function BindPicker({
       });
       if (!mountedRef.current) return;
       if (!record.itemId) throw new Error(t("launchUi.requestFailed"));
+      toast?.show?.(t("cockpit.taskCreatedAndBound"), { variant: "success" });
       onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "doing", workType });
       onOpenChange(false);
     } catch (failure) {
@@ -198,9 +203,18 @@ export function BindPicker({
   };
 
   return (
-    <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}>
-      <Modal.Content>
-        <AvoidView behavior={isIos() ? "padding" : undefined} style={{ gap: space.md, paddingBottom: space.sm }}>
+    <AdaptiveModal
+      theme={theme}
+      open={open}
+      title={t("boot.chatFooterBindTitle")}
+      onOpenChange={next => { if (!next && busy) return; onOpenChange(next); }}
+      scrollable={false}
+      layer="MODAL"
+      dismissible={!busy}
+      contentContainerStyle={{ padding: 0, gap: 0 }}
+    >
+      <AvoidView behavior={isIos() && !insideNativeOverlayBoundary ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
+        <View style={{ flexShrink: 0, paddingHorizontal: space.lg, paddingTop: space.md, gap: space.sm }}>
           <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
             {([
               { id: "new", label: t("boot.chatFooterTabNew"), icon: "Sparkles", count: null },
@@ -237,9 +251,11 @@ export function BindPicker({
               <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "500", flex: 1, minWidth: 0 }}>{t("boot.chatFooterSyncDesigns", { count: spaceDesignCount })}</Text>
             </View>
           ) : null}
+        </View>
 
-          {tab === "new" ? (
-            <View style={{ gap: space.md }}>
+        {tab === "new" ? (
+          <View style={{ flex: 1, minHeight: 0 }}>
+            <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.md, gap: space.md }}>
               {loadingDraft ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
                   <ActivityIndicator size="small" color={accentMark} />
@@ -339,69 +355,71 @@ export function BindPicker({
                   </View>
                 </View>
               </View>
+            </ScrollView>
 
-              <View style={{ flexDirection: "row", paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border }}>
-                <Button theme={theme} compact={compact} label={t("boot.chatFooterNewAction")} icon="Link2" variant="primary" size="lg" grow busy={busy} disabled={!draftTitle.trim()} onPress={() => void create()} />
-              </View>
+            <View style={{ flexShrink: 0, flexDirection: "row", paddingHorizontal: space.lg, paddingVertical: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
+              <Button theme={theme} compact={compact} label={t("boot.chatFooterNewAction")} icon="Link2" variant="primary" size="lg" grow busy={busy} disabled={!draftTitle.trim()} onPress={() => void create()} />
             </View>
-          ) : (
-            <View style={{ gap: space.sm + 2 }}>
+          </View>
+        ) : (
+          <View style={{ flex: 1, minHeight: 0 }}>
+            <View style={{ flexShrink: 0, paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm }}>
               <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("boot.chatFooterBindSearch")} accessibilityLabel={t("boot.chatFooterBindSearch")} grow={false} />
-              <ScrollView nestedScrollEnabled style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
-                {loadingItems && items === null && !error ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, paddingVertical: space.xl }}>
-                    <ActivityIndicator size="small" color={colors.foregroundMuted} />
-                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterBindLoading")}</Text>
-                  </View>
-                ) : null}
-                {items !== null && !rows.length ? (
-                  <View style={{ alignItems: "center", gap: space.md, paddingVertical: space.xl, paddingHorizontal: space.md, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-                    <Icon name="NotebookPen" size={20} color={colors.foregroundMuted} />
-                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterBindEmpty")}</Text>
-                    <Button theme={theme} compact={compact} label={t("boot.chatFooterTabNew")} icon="Sparkles" tone="accent" size="sm" onPress={() => setTab("new")} />
-                  </View>
-                ) : null}
-                {rows.map(item => {
-                  const itemType = item.workType ?? "requirement";
-                  const statusDot = statusColorToken(item.status, theme);
-                  const poolLabel = item.poolId ? poolNames.get(item.poolId) : null;
-                  const updated = relativeTime(item.updatedAt);
-                  return (
-                    <Pressable
-                      key={item.id} accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })} disabled={busy}
-                      onPress={() => void bind(item)}
-                      style={state => {
-                        const { pressed, hovered } = hoverable(state);
-                        return {
-                          width: "100%", alignSelf: "stretch", flexDirection: "row", alignItems: "center", gap: space.sm + 2,
-                          paddingHorizontal: space.md, paddingVertical: space.sm + 2, borderRadius: radius.lg,
-                          borderWidth: hairline, borderColor: colors.border,
-                          backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
-                          opacity: busy ? 0.55 : 1,
-                        };
-                      }}
-                    >
-                      <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
-                        <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }}>{item.title}</Text>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <Badge theme={theme} label={t(TYPE_LABEL[itemType])} tone={TYPE_TONE[itemType]} />
-                          {poolLabel ? <Text numberOfLines={1} style={{ fontSize: fontSize.meta, color: colors.foregroundMuted, flexShrink: 1, minWidth: 0 }}>{poolLabel}</Text> : null}
-                          <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 4 }}>
-                            <View style={{ width: 6, height: 6, flexShrink: 0, borderRadius: radius.full, backgroundColor: statusDot }} />
-                            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{statusLabel(item.status)}</Text>
-                          </View>
-                          {updated ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{`· ${updated}`}</Text> : null}
-                        </View>
-                      </View>
-                      <Icon name="Link2" size={iconSize.lg} color={accentMark} />
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
             </View>
-          )}
-        </AvoidView>
-      </Modal.Content>
-    </Modal>
+            <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.lg, gap: space.sm }}>
+              {loadingItems && items === null && !error ? (
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, paddingVertical: space.xl }}>
+                  <ActivityIndicator size="small" color={colors.foregroundMuted} />
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterBindLoading")}</Text>
+                </View>
+              ) : null}
+              {items !== null && !rows.length ? (
+                <View style={{ alignItems: "center", gap: space.md, paddingVertical: space.xl, paddingHorizontal: space.md, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                  <Icon name="NotebookPen" size={20} color={colors.foregroundMuted} />
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("boot.chatFooterBindEmpty")}</Text>
+                  <Button theme={theme} compact={compact} label={t("boot.chatFooterTabNew")} icon="Sparkles" tone="accent" size="sm" onPress={() => setTab("new")} />
+                </View>
+              ) : null}
+              {rows.map(item => {
+                const itemType = item.workType ?? "requirement";
+                const statusDot = statusColorToken(item.status, theme);
+                const poolLabel = item.poolId ? poolNames.get(item.poolId) : null;
+                const updated = relativeTime(item.updatedAt);
+                return (
+                  <Pressable
+                    key={item.id} accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })} disabled={busy}
+                    onPress={() => void bind(item)}
+                    style={state => {
+                      const { pressed, hovered } = hoverable(state);
+                      return {
+                        width: "100%", alignSelf: "stretch", flexDirection: "row", alignItems: "center", gap: space.sm + 2,
+                        paddingHorizontal: space.md, paddingVertical: space.sm + 2, borderRadius: radius.lg,
+                        borderWidth: hairline, borderColor: colors.border,
+                        backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                        opacity: busy ? 0.55 : 1,
+                      };
+                    }}
+                  >
+                    <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                      <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }}>{item.title}</Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <Badge theme={theme} label={t(TYPE_LABEL[itemType])} tone={TYPE_TONE[itemType]} />
+                        {poolLabel ? <Text numberOfLines={1} style={{ fontSize: fontSize.meta, color: colors.foregroundMuted, flexShrink: 1, minWidth: 0 }}>{poolLabel}</Text> : null}
+                        <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 4 }}>
+                          <View style={{ width: 6, height: 6, flexShrink: 0, borderRadius: radius.full, backgroundColor: statusDot }} />
+                          <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{statusLabel(item.status)}</Text>
+                        </View>
+                        {updated ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{`· ${updated}`}</Text> : null}
+                      </View>
+                    </View>
+                    <Icon name="Link2" size={iconSize.lg} color={accentMark} />
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+      </AvoidView>
+    </AdaptiveModal>
   );
 }

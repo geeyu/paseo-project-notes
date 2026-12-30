@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract, PluginTheme } from "@getpaseo/plugin";
@@ -21,7 +21,10 @@ const harness = vi.hoisted(() => {
   const toastError = vi.fn();
   const wsLayoutOpen = vi.fn();
   const wsLayoutClose = vi.fn();
+  const scrollToCalls: Array<{ y: number; animated?: boolean }> = [];
+  const canvasEntries: Array<{ key?: string; slug?: string; title?: string; live?: boolean }> = [];
   return {
+    platform: "web" as string,
     rpcHandler: null as null | ((contract: PluginRpcContract, input: unknown) => Promise<unknown>),
     rpcCalls,
     rpcCache: new Map<string, (input: unknown) => Promise<unknown>>(),
@@ -35,6 +38,8 @@ const harness = vi.hoisted(() => {
     openExternalUrl: vi.fn(async (_url: string) => undefined),
     wsLayoutOpen,
     wsLayoutClose,
+    scrollToCalls,
+    canvasEntries,
     stableWsLayout: {
       open: (...args: unknown[]) => wsLayoutOpen(...args),
       close: (...args: unknown[]) => wsLayoutClose(...args),
@@ -56,7 +61,8 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
   SafeAreaView: "SafeAreaView",
   KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" },
+  Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? createElement("RNModal", null, children) : null,
+  Platform: { get OS() { return harness.platform; }, select: (spec: Record<string, unknown>) => spec[harness.platform] ?? spec.default },
   Dimensions: { get: () => ({ width: 1280, height: 800 }), addEventListener: () => ({ remove: () => undefined }) },
   useWindowDimensions: () => ({ width: 1280, height: 800 }),
   StyleSheet: { hairlineWidth: 1, create: <T,>(styles: T) => styles },
@@ -94,10 +100,16 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
     return createElement("AgentChat", { testID: `embedded-agent-chat-${props.agentId}`, agentId: props.agentId, hostId: props.hostId });
   };
   const Markdown = ({ children }: { children?: ReactNode }) => createElement("Markdown", null, children);
+  const ScrollView = forwardRef((props: Record<string, unknown>, ref) => {
+    useImperativeHandle(ref, () => ({
+      scrollTo: (opts: { y: number; animated?: boolean }) => { harness.scrollToCalls.push(opts); },
+    }), []);
+    return createElement("ScrollView", props, props.children as ReactNode);
+  });
   return {
     Icon: "Icon",
     Modal,
-    ScrollView: "ScrollView",
+    ScrollView,
     TextInput: "TextInput",
     AgentChat,
     Markdown,
@@ -105,6 +117,22 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
     useToast: () => harness.stableToast,
   };
 });
+
+vi.mock("../client/design-canvas-view", () => ({
+  DesignCanvasView: (props: { entry?: { key?: string; slug?: string; title?: string; live?: boolean } }) => {
+    harness.canvasEntries.push({
+      key: props.entry?.key,
+      slug: props.entry?.slug,
+      title: props.entry?.title,
+      live: props.entry?.live,
+    });
+    return createElement("MockDesignCanvas", {
+      testID: "mock-design-canvas",
+      designKey: props.entry?.key,
+      designSlug: props.entry?.slug,
+    });
+  },
+}));
 
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: PluginRpcContract) => {
@@ -129,6 +157,14 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 
 const { SpaceCockpitPanel } = await import("../client/space-cockpit");
+const { DesignDialog, DesignPopover, TaskDialog } = await import("../client/design-popover");
+const { TaskInlineEditor } = await import("../client/task-create-sheet");
+const { ProjectTreeSidebarView } = await import("../client/sidebar-view");
+const { EmbeddedNativeModalHost } = await import("../client/platform/overlay-portal");
+const { FilePreviewDialog } = await import("../client/files");
+const { ReparentPicker } = await import("../client/primitives/reparent-picker");
+const { queryKeys } = await import("../client/queries/keys");
+const { NewDesignDialog } = await import("../client/design-gallery-dialogs");
 const { contributeNativeHooks } = await import("../client/paseo-native-hooks");
 
 const theme: PluginTheme = {
@@ -459,6 +495,7 @@ function track(renderer: ReactTestRenderer): ReactTestRenderer {
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
+  harness.platform = "web";
   harness.rpcCalls.length = 0;
   harness.rpcHandler = null;
   harness.toastShow.mockReset();
@@ -467,6 +504,8 @@ beforeEach(() => {
   harness.openExternalUrl.mockClear();
   harness.wsLayoutOpen.mockReset();
   harness.wsLayoutClose.mockReset();
+  harness.scrollToCalls.length = 0;
+  harness.canvasEntries.length = 0;
   harness.workspaceMeta = {};
   harness.subscriptionCallbacks.length = 0;
   harness.agentChatMounts.length = 0;
@@ -494,6 +533,22 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
         return { projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false }] };
       }
       if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      if (contract.name === "project-notes.task-context") {
+        const req = input as { itemId: string };
+        const allBoardItems = toBoardItems(inbox.spaces.flatMap(sp => sp.linkedTasks));
+        const found = allBoardItems.find(item => item.id === req.itemId) ?? null;
+        return {
+          task: found,
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [{ workspaceId: "ws-current", title: "当前工作窗口", archived: false, agentStatus: "idle", poolId: "pool-core", poolName: "核心平台" }],
+          linkedDesigns: inbox.spaces[0]?.linkedDesigns ?? [],
+        };
+      }
+      if (contract.name === "project-notes.file.read") {
+        const req = input as { path: string };
+        return { kind: "text", name: req.path.split("/").at(-1) ?? req.path, path: req.path, size: 12, mime: "text/plain", text: "file content", truncated: false };
+      }
       if (contract.name === "project-notes.write") {
         const req = input as { projectId: string; operation: { id?: string } };
         return { board: { projectId: req.projectId, revision: 10, items: [] }, itemId: req.operation.id ?? ID_ROOT, replayed: false };
@@ -572,9 +627,19 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect(shown).toContain("系统架构图");
     expect(shown).toContain("1 待拍板");
 
-    // Clicking the design micro-pill on the task opens the interactive design dialog.
+    // Clicking the design micro-pill on the task opens in-place DesignDialog directly (never dropping explicit key/slug into openLatestDesignDialog).
     await pressByLabel(tree.root, "系统架构图");
-    expect(openLatestDesignDialog).toHaveBeenCalledWith("ws-current", "agent-current", ID_ROOT);
+    await flush();
+    const openedDesignDialog = tree.root.findByType(DesignDialog);
+    expect(openedDesignDialog.props).toMatchObject({
+      designKey: `note-${ID_ROOT}`,
+      slug: "arch-v1",
+      itemId: ID_ROOT,
+      workspaceId: "ws-current",
+    });
+    expect(openLatestDesignDialog).not.toHaveBeenCalled();
+    await act(async () => { openedDesignDialog.props.onClose?.(); });
+    await flush();
 
     // Collapse the root node -> hides child, grandchild, and deep nodes; expand again -> restores them.
     const rootButtons = tree.root.findAll(
@@ -704,7 +769,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     await pressByTestId(tree.root, "cockpit-open-global-workbench");
     expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { view: "spaces" } });
 
-    // Expand the root task card and click "打开任务" -> opens centered TaskDialog (never page-peek).
+    // Expand the root task card and click "打开任务" -> opens SpaceCockpit's in-place TaskDialog with renderEditor & wsLayout (never page-peek or degraded footer dialog).
     const rootRowBtn = tree.root.findAll(
       node => node.props.accessibilityLabel === "顶层需求：重构工作区闭环" && typeof node.props.onPress === "function",
     ).at(-1)!;
@@ -713,7 +778,14 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     });
     await flush();
     await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
-    expect(openTaskDialog).toHaveBeenCalledWith(ID_ROOT, "agent-current");
+    await flush();
+    const openedTaskDialog = tree.root.findByType(TaskDialog);
+    expect(openedTaskDialog.props).toMatchObject({
+      itemId: ID_ROOT,
+      wsLayout: harness.stableWsLayout,
+    });
+    expect(typeof openedTaskDialog.props.renderEditor).toBe("function");
+    expect(openTaskDialog).not.toHaveBeenCalled();
     expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
   });
 
@@ -816,7 +888,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect("syncDesigns" in ((bindCall?.input ?? {}) as Record<string, unknown>)).toBe(false);
   });
 
-  it("opens exact design via openScreen when a Space has multiple linked designs instead of jumping to latest", async () => {
+  it("opens exact design in-place via DesignDialog when a Space has multiple linked designs instead of leaving the Space", async () => {
     const inbox = makeSampleInbox();
     inbox.spaces[0]!.linkedDesigns = [
       {
@@ -850,18 +922,245 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
 
     // There are two "打开画布" buttons (index 0 = latest-v2, index 1 = legacy-v1). Click index 1 (non-latest).
     await pressByLabel(tree.root, "打开画布", 1);
+    await flush();
 
-    expect(openScreen).toHaveBeenCalledWith({
-      screenId: "notes",
-      params: {
-        view: "design",
-        design: "dsn-11111111/legacy-v1",
-        slug: "legacy-v1",
-        itemId: ID_ROOT,
-      },
+    const designDialog = tree.root.findByType(DesignDialog);
+    expect(designDialog.props).toMatchObject({
+      designKey: "dsn-11111111",
+      slug: "legacy-v1",
+      itemId: ID_ROOT,
+      workspaceId: "ws-current",
     });
+    expect(openScreen).not.toHaveBeenCalled();
     expect(openLatestDesignDialog).not.toHaveBeenCalled();
     expect(openDesignDialog).not.toHaveBeenCalled();
+  });
+
+  it("TaskCreateSheet subtask mode shows parentLabel (no contradictory top-level row), filters repos on pool switch, and respects cleared parentId", async () => {
+    const inbox = makeSampleInbox();
+    const poolsWithRepos = [
+      { id: "pool-core", name: "核心平台", color: "blue" as const, repoIds: ["repo-1"], createdAt: "2026-12-01T00:00:00.000Z" },
+      { id: "pool-growth", name: "增长中台", color: "green" as const, repoIds: ["repo-2"], createdAt: "2026-12-02T00:00:00.000Z" },
+    ];
+    const createdId = "00000000-0000-4000-8000-000000000098";
+    harness.rpcHandler = async (contract, input) => {
+      if (contract.name === "project-notes.space.inbox") return inbox;
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: poolsWithRepos };
+      if (contract.name === "project-notes.projects") {
+        return {
+          projects: [
+            { id: "repo-1", name: "core-repo", path: "/core", retired: false },
+            { id: "repo-2", name: "growth-repo", path: "/growth", retired: false },
+          ],
+        };
+      }
+      if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      if (contract.name === "project-notes.launch-options") return { projects: [], project: null, providers: [], agents: [] };
+      if (contract.name === "project-notes.write") {
+        const req = input as { projectId: string };
+        return { board: { projectId: req.projectId, revision: 15, items: [] }, itemId: createdId, replayed: false };
+      }
+      if (contract.name === "project-notes.bind-workspace") {
+        return { launchId: "launch-002", itemId: createdId, stage: "started", workspaceId: "ws-current", agentId: "agent-current", error: null, at: "2026-12-25T10:25:00.000Z" };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+
+    const { tree } = renderCockpit({ openTaskDialog: vi.fn(() => false) });
+    await flush();
+
+    // Expand ID_ROOT and click "子任务" (cockpit.addSubtask).
+    await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
+    await pressByLabel(tree.root, "子任务");
+    await flush();
+
+    const modal = tree.root.findByType("Modal" as never);
+    const parentBanner = modal.findByProps({ testID: "editor-parent-banner" });
+    expect(collectText(parentBanner)).toContain("顶层需求：重构工作区闭环");
+    // No contradictory disabled "顶层任务" / "顶级任务" parent value while creating a subtask.
+    expect(collectText(modal)).not.toContain("顶层任务");
+    expect(collectText(modal)).not.toContain("顶级任务");
+
+    // Switch project pool to pool-growth -> repo options dynamically filter to growth-repo.
+    await pressByLabel(modal, "更改");
+    await pressByLabel(modal, "增长中台");
+    await pressByLabel(modal, "选择代码仓库");
+    const repoMenuText = collectText(modal);
+    expect(repoMenuText).toContain("growth-repo");
+    expect(repoMenuText).not.toContain("core-repo");
+
+    // Clear parent via X button on editor-parent-banner, fill title, save -> parentId must stay null (not overwritten back).
+    const clearBtn = parentBanner.find(node => typeof node.props.onPress === "function");
+    await act(async () => { clearBtn.props.onPress(); });
+    const titleInput = modal.findAllByType("TextInput" as never)[0]!;
+    await act(async () => { titleInput.props.onChangeText("解除父级后的任务"); });
+    await pressByLabel(modal, "创建");
+    await flush();
+
+    const writeCall = harness.rpcCalls.find(call => call.name === "project-notes.write");
+    expect(writeCall?.input).toMatchObject({
+      operation: {
+        type: "create",
+        fields: {
+          title: "解除父级后的任务",
+          poolId: "pool-growth",
+          repoId: "repo-2",
+          parentId: null,
+        },
+      },
+    });
+  });
+
+  it("does not silently swallow design:<slug> authority refs and supports TaskDialog in-place edit, image preview, wsLayout, and poolId", async () => {
+    const mediaRef = `media/${"b".repeat(64)}.png`;
+    const inbox = makeSampleInbox();
+    const rootTask = inbox.spaces[0]!.linkedTasks[0]!;
+    rootTask.repoId = null;
+    rootTask.body = `详见 [规格.md](</tmp/spec.md>)\n![架构预览图](${mediaRef})`;
+    rootTask.snapshot = {
+      ...rootTask.snapshot!,
+      authorityRefs: ["design:solo-spec", "client/space-cockpit.tsx"],
+    };
+
+    const boardItems = toBoardItems(inbox.spaces[0]!.linkedTasks);
+    harness.rpcHandler = async (contract, input) => {
+      if (contract.name === "project-notes.space.inbox") return inbox;
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
+      if (contract.name === "project-notes.projects") {
+        return { projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false }] };
+      }
+      if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      if (contract.name === "project-notes.launch-options") return { projects: [], project: null, providers: [], agents: [] };
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: boardItems[0],
+          ancestors: [],
+          linkedSpaces: [{ workspaceId: "ws-current", archived: false, agentStatus: "idle", poolId: "pool-core", poolName: "核心平台" }],
+          linkedDesigns: [],
+        };
+      }
+      if (contract.name === "project-notes.media.read") {
+        return { images: [{ ref: mediaRef, dataUrl: "data:image/png;base64,AAAA", width: 120, height: 80 }] };
+      }
+      if (contract.name === "project-notes.file.read") {
+        return { content: "# spec", path: "/tmp/spec.md", size: 6, truncated: false };
+      }
+      if (contract.name === "project-notes.write") {
+        const req = input as { projectId: string; operation: { id: string; fields: Partial<BoardItem> } };
+        const updated = { ...boardItems[0]!, ...req.operation.fields, revision: 4 };
+        boardItems[0] = updated;
+        return { board: { projectId: req.projectId, revision: 11, items: [updated] }, item: updated, itemId: req.operation.id, replayed: false };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+
+    const { tree } = renderCockpit({ openTaskDialog: vi.fn(() => false) });
+    await flush();
+
+    // 1) Authority ref `design:solo-spec` (without key/) opens DesignDialog in-place instead of silent no-op.
+    await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
+    await flush();
+    const designRefBtn = tree.root.find(node => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityLabel.includes("solo-spec") && typeof node.props.onPress === "function");
+    await act(async () => { designRefBtn.props.onPress(); });
+    await flush();
+    const openedDesign = tree.root.findByType(DesignDialog);
+    expect(openedDesign.props.slug).toBe("solo-spec");
+    expect(openedDesign.props.designKey).toBeUndefined();
+    await act(async () => { openedDesign.props.onClose?.(); });
+    await flush();
+
+    // 2) Open local TaskDialog -> passes wsLayout, renders WorkType + pool metadata, forwards poolId to file preview, supports image preview & in-place Edit.
+    await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
+    await flush(10);
+
+    const taskDialog = tree.root.findByType(TaskDialog);
+    expect(taskDialog.props.wsLayout).toBe(harness.stableWsLayout);
+    const meta = tree.root.findByProps({ testID: "task-dialog-meta" });
+    expect(collectText(meta)).toContain("需求");
+    expect(collectText(meta)).toContain("核心平台");
+
+    // Previewing a file in __inbox__ task forwards poolId: "pool-core".
+    await pressByLabel(tree.root, "预览 规格.md");
+    await flush();
+    const fileReadCall = harness.rpcCalls.find(call => call.name === "project-notes.file.read");
+    expect(fileReadCall?.input).toMatchObject({ path: "/tmp/spec.md", projectId: "__inbox__", poolId: "pool-core" });
+    await pressByLabel(tree.root, "关闭");
+    await flush();
+
+    // Clicking inline image triggers onOpenImage and renders AdaptiveModal image preview.
+    const imageWrapper = tree.root.find(node => node.props.accessibilityLabel === "架构预览图");
+    const imageBtn = imageWrapper.find(node => typeof node.props.onPress === "function");
+    await act(async () => { imageBtn.props.onPress(); });
+    await flush();
+    expect(tree.root.findAll(node => node.props.title === "文件预览").length).toBeGreaterThan(0);
+    await pressByLabel(tree.root, "关闭");
+    await flush();
+
+    // Clicking Edit (Pencil) enters in-place edit mode using EditorForm inside the SAME OverlayModalShell, saves, and returns to View mode.
+    await pressByTestId(tree.root, "task-dialog-edit");
+    await flush();
+    const editTitleInput = tree.root.findAllByType("TextInput" as never)[0]!;
+    await act(async () => { editTitleInput.props.onChangeText("已原地编辑的标题"); });
+    await pressByLabel(tree.root, "保存");
+    await flush();
+
+    const editWrite = harness.rpcCalls.find(call => call.name === "project-notes.write");
+    expect(editWrite?.input).toMatchObject({
+      operation: {
+        type: "update",
+        id: ID_ROOT,
+        fields: { title: "已原地编辑的标题" },
+      },
+    });
+    expect(harness.toastShow).toHaveBeenCalledWith("已保存修改", { variant: "success" });
+    // Returned back to View mode showing the updated title.
+    expect(collectText(tree.root)).toContain("已原地编辑的标题");
+  });
+
+  it("NewDesignDialog honors defaultNoteId on initial mount and submits it to start-design RPC", async () => {
+    const tasks = toBoardItems(makeSampleTasks());
+    const openAgent = vi.fn();
+    const onClose = vi.fn();
+    harness.rpcHandler = async (contract) => {
+      if (contract.name === "project-notes.launch-options") {
+        return { projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo" }], project: null, providers: [], agents: [] };
+      }
+      if (contract.name === "project-notes.design-library.start-design") {
+        return { agentId: "agent-design-1", workspaceId: "ws-design-1" };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+
+    const tree = track(mountWithQuery(createElement(NewDesignDialog, {
+      theme,
+      hostId: "host-1",
+      open: true,
+      compact: false,
+      defaultPoolId: "pool-core",
+      defaultNoteId: ID_ROOT,
+      pools: POOLS.map((pool, order) => ({ ...pool, order })),
+      tasks,
+      openAgent,
+      onClose,
+    })));
+    await flush();
+
+    // Pre-selected task title is immediately reflected in the task picker trigger.
+    expect(collectText(tree.root)).toContain("顶层需求：重构工作区闭环");
+
+    const briefInput = tree.root.findAllByType("TextInput" as never)[0]!;
+    await act(async () => { briefInput.props.onChangeText("画一版工作区闭环流程图"); });
+    await pressByLabel(tree.root, "让 Agent 开始设计");
+    await flush();
+
+    const startCall = harness.rpcCalls.find(call => call.name === "project-notes.design-library.start-design");
+    expect(startCall?.input).toMatchObject({
+      brief: "画一版工作区闭环流程图",
+      poolId: "pool-core",
+      noteId: ID_ROOT,
+    });
+    expect(openAgent).toHaveBeenCalledWith("agent-design-1");
+    expect(onClose).toHaveBeenCalled();
   });
 
   it("keeps compact (390px) controls visually crisp (<= 36px) while preserving >= 44px touch targets via hitSlop", async () => {
@@ -892,6 +1191,251 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect(visualH).toBeLessThanOrEqual(36);
     expect(visualH + top + bottom).toBeGreaterThanOrEqual(44);
     expect(visualW + left + right).toBeGreaterThanOrEqual(44);
+  });
+
+  it("opens explicit unlinked (designKey, slug) authorityRefs in DesignPopover without itemId/onlyWorkspace pushdown and synthesizes live entry if absent", async () => {
+    const listInputs: unknown[] = [];
+    const rpc = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      if (contract.name === "project-notes.design-library.list") {
+        listInputs.push(input);
+        return { designs: [] };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+
+    const tree = track(mountWithQuery(createElement(DesignPopover, {
+      theme,
+      host: { id: "host-1", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      itemId: ID_ROOT,
+      workspaceId: "ws-current",
+      mode: "latest",
+      designKey: "dsn-dcac466a",
+      slug: "can-word-admin-design",
+      close: () => undefined,
+      rpc: rpc as never,
+    })));
+    await flush();
+
+    // Explicit target omits itemId and onlyWorkspace pushdown filters so cross-task/unlinked designs are discoverable.
+    expect(listInputs).toHaveLength(1);
+    expect(listInputs[0]).toEqual({
+      filter: "designs",
+      includeComments: false,
+      workspaceId: "ws-current",
+    });
+    // Synthesizes live entry even when the library list does not index the design yet.
+    expect(harness.canvasEntries.at(-1)).toEqual({
+      key: "dsn-dcac466a",
+      slug: "can-word-admin-design",
+      title: "can-word-admin-design",
+      live: true,
+    });
+    expect(tree.root.findAllByProps({ testID: "mock-design-canvas" })).toHaveLength(1);
+  });
+
+  it("shares queryKeys.taskContext seamlessly with NoteDetail ({ task } cache shape) and renders raw Markdown body in TaskDialog", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const markdownBody = "## 验收清单\n- **高亮条目**\n- 见 [spec.md](</tmp/spec.md>)";
+    const warmedTask: BoardItem = {
+      ...toBoardItems(makeSampleTasks())[0]!,
+      body: markdownBody,
+    };
+    // Simulate NoteDetail warming `queryKeys.taskContext` with raw `{ task }` shape (no `.item` key).
+    queryClient.setQueryData(queryKeys.taskContext("host-1", ID_ROOT), {
+      task: warmedTask,
+      ancestors: [],
+      descendants: [],
+      linkedSpaces: [{ workspaceId: "ws-current", title: "当前工作窗口", archived: false, agentStatus: "idle", poolId: "pool-core", poolName: "核心平台" }],
+      linkedDesigns: [],
+    });
+
+    const rpc = vi.fn(async (contract: PluginRpcContract) => {
+      throw new Error(`should read warmed cache without refetching: ${contract.name}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = track(create(createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(TaskDialog, {
+          theme,
+          host: { id: "host-1", label: "Paseo" },
+          layout: { compact: false, platform: "web" },
+          itemId: ID_ROOT,
+          rpc: rpc as never,
+        }),
+      )));
+    });
+    await flush();
+
+    // Renders warmed task cleanly (no "记录暂时无法读取" collision!).
+    const shown = collectText(renderer.root);
+    expect(shown).toContain("顶层需求：重构工作区闭环");
+    expect(shown).not.toContain("记录暂时无法读取");
+    expect(rpc).not.toHaveBeenCalled();
+
+    // Renders raw Markdown via host <Markdown> (not readableBody-stripped!).
+    const markdownNodes = renderer.root.findAllByType("Markdown" as never);
+    expect(markdownNodes.length).toBeGreaterThan(0);
+    const mdText = markdownNodes.map(n => String(n.props.children ?? "")).join("\n");
+    expect(mdText).toContain("## 验收清单");
+    expect(mdText).toContain("**高亮条目**");
+  });
+
+  it("lifts ReparentPicker & FilePreviewDialog into EmbeddedNativeModalHost, stays in localDesignDialog from localTaskDialog, scopes relative file refs by repo, and scrolls immediately for already-expanded subtasks", async () => {
+    const inbox = makeSampleInbox();
+    // Space is bound to repo-1, while ID_ROOT points to cross-repo repo-2 and design links to an already-expanded subtask ID_CHILD.
+    inbox.spaces[0]!.projectId = "repo-1";
+    inbox.spaces[0]!.linkedTasks[0]!.repoId = "repo-2";
+    inbox.spaces[0]!.linkedDesigns[0]!.taskIds = [ID_ROOT, ID_CHILD];
+    setupCockpitRpc({ inbox });
+    const openLatestDesignDialog = vi.fn(() => true);
+    const { tree } = renderCockpit({ openLatestDesignDialog });
+    await flush();
+
+    // 1) localTaskDialog -> onOpenDesign stays inside SpaceCockpitPanel's EmbeddedNativeModalHost (never delegates to openLatestDesignDialog).
+    await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
+    await flush();
+    await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
+    await flush();
+    const taskDialog = tree.root.findByType(TaskDialog);
+    await act(async () => {
+      taskDialog.props.onOpenDesign?.({ key: `note-${ID_ROOT}`, slug: "arch-v1", title: "系统架构图" });
+    });
+    await flush();
+    expect(tree.root.findAllByType(TaskDialog)).toHaveLength(0);
+    const modalHost = tree.root.findByType(EmbeddedNativeModalHost);
+    expect(modalHost.props.open).toBe(true);
+    expect(modalHost.findByType(DesignDialog).props).toMatchObject({
+      designKey: `note-${ID_ROOT}`,
+      slug: "arch-v1",
+      itemId: ID_ROOT,
+      workspaceId: "ws-current",
+    });
+    expect(openLatestDesignDialog).not.toHaveBeenCalled();
+    await act(async () => { modalHost.findByType(DesignDialog).props.onClose?.(); });
+    await flush();
+
+    // 2) Cross-repo relative authorityRef opens FilePreviewDialog LIFTED inside EmbeddedNativeModalHost (NOT wsLayout.open on repo-1!).
+    await pressByTestId(tree.root, "snapshot-ref-0");
+    await flush();
+    expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
+    expect(modalHost.props.open).toBe(true);
+    const liftedPreview = modalHost.findByType(FilePreviewDialog);
+    expect(liftedPreview.props.projectId).toBe("repo-2");
+    expect(liftedPreview.props.file).toEqual({ label: "space-cockpit.tsx", path: "client/space-cockpit.tsx" });
+    await act(async () => { liftedPreview.props.onClose(); });
+    await flush();
+
+    // 3) Reparent button opens ReparentPicker LIFTED inside EmbeddedNativeModalHost.
+    await pressByLabel(tree.root, "移动层级");
+    await flush();
+    expect(modalHost.props.open).toBe(true);
+    const liftedReparent = modalHost.findByType(ReparentPicker);
+    expect(liftedReparent.props.itemId).toBe(ID_ROOT);
+    await act(async () => { liftedReparent.props.onClose(); });
+    await flush();
+
+    // 4) locateTask on an ALREADY-EXPANDED subtask (ID_CHILD) immediately scrolls without stalling for a new onLayout.
+    const childNode = tree.root.findByProps({ testID: `cockpit-task-node-${ID_CHILD}` });
+    await act(async () => {
+      childNode.props.onLayout({ nativeEvent: { layout: { y: 320 } } });
+    });
+    harness.scrollToCalls.length = 0;
+    // First button labelled with ID_CHILD's title is the linked-task pill inside the design card.
+    await pressByLabel(tree.root, "子任务：重构底栏胶囊", 0);
+    expect(harness.scrollToCalls.length).toBeGreaterThan(0);
+    expect(harness.scrollToCalls.at(-1)?.y).toBe(308);
+  });
+
+  it("TaskInlineEditor forwards kind change when promoting a legacy idea to a task", async () => {
+    const legacyIdea: BoardItem = {
+      ...toBoardItems(makeSampleTasks())[0]!,
+      kind: "idea",
+      status: "inbox",
+      workType: "requirement",
+    };
+    const writeCalls: unknown[] = [];
+    const rpc = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      if (contract.name === "project-notes.write") {
+        writeCalls.push(input);
+        const req = input as { projectId: string; operation: { id: string; fields: Partial<BoardItem> } };
+        const updated = { ...legacyIdea, ...req.operation.fields, revision: legacyIdea.revision + 1 };
+        return { board: { projectId: req.projectId, revision: 9, items: [updated] }, item: updated, itemId: req.operation.id, replayed: false };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const onSaved = vi.fn();
+    const tree = track(mountWithQuery(createElement(TaskInlineEditor, {
+      theme,
+      hostId: "host-1",
+      compact: false,
+      item: legacyIdea,
+      pools: POOLS.map((p, order) => ({ ...p, order })),
+      repos: [{ id: "repo-1", name: "paseo-project-notes" }],
+      callRpc: rpc as never,
+      onCancel: vi.fn(),
+      onSaved,
+    })));
+    await flush();
+
+    // Changing status on an idea in EditorForm promotes fields.kind to "task"; saving must forward kind: "task".
+    await pressByLabel(tree.root, "待办");
+    await pressByLabel(tree.root, "保存");
+    await flush();
+
+    expect(writeCalls).toHaveLength(1);
+    expect(writeCalls[0]).toMatchObject({
+      operation: {
+        type: "update",
+        id: legacyIdea.id,
+        fields: expect.objectContaining({ kind: "task", status: "todo" }),
+      },
+    });
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ kind: "task", status: "todo" }));
+  });
+
+  it("ProjectTreeSidebarView dismisses drawer first and defers openTaskPeek on compact native iOS with workspaceId", async () => {
+    vi.useFakeTimers();
+    try {
+      harness.platform = "ios";
+      const events: string[] = [];
+      const dismiss = vi.fn(() => { events.push("dismiss"); });
+      const openTaskDialog = vi.fn(() => { events.push("openTaskDialog"); return true; });
+      const inbox = makeSampleInbox();
+      const client = {
+        rpc: vi.fn(async (contract: PluginRpcContract) => {
+          if (contract.name === "project-notes.space.inbox") return inbox;
+          if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
+          return {};
+        }),
+        openScreen: vi.fn(),
+      };
+      const tree = track(mountWithQuery(createElement(ProjectTreeSidebarView, {
+        theme,
+        layout: { compact: true, platform: "ios" },
+        active: { workspace: { id: "ws-current", hostId: "host-1" } },
+        navigation: { openWorkspace: vi.fn(), openAgent: vi.fn() },
+        dismiss,
+        client,
+        directory: { ready: () => true, get: () => undefined, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined },
+        services: { openTaskDialog },
+      } as never)));
+      await flush();
+
+      await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
+      // Dismiss happens immediately BEFORE TaskDialog modal presentation on iOS.
+      expect(events).toEqual(["dismiss"]);
+      expect(openTaskDialog).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(260); });
+      expect(events).toEqual(["dismiss", "openTaskDialog"]);
+      expect(openTaskDialog).toHaveBeenCalledWith(ID_ROOT, "agent-current", "ws-current");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

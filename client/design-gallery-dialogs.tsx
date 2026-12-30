@@ -2,7 +2,7 @@ import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
@@ -15,11 +15,12 @@ import { launchOptionsRpc } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import type { Pool } from "../shared/taxonomy";
-import { Banner, Button, EmptyState, ProjectMark, SearchField, TextField, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
+import { AdaptiveModal, Banner, Button, EmptyState, ProjectMark, SearchField, TextField, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { agentDisplayName, agentMetaLine } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
 import { isWeb } from "./platform/capabilities";
+import type { ZIndexLayer } from "./platform/overlay-portal";
 import { queryKeys } from "./queries/keys";
 import type { DesignFocusRequest } from "./board-controller";
 
@@ -30,6 +31,33 @@ function designDisplayTitle(design: Pick<DesignLibraryEntryView, "title" | "slug
   );
 }
 
+/** Shared rename persistence helper reused by DesignCanvasOverlayHost and DesignPopover. */
+export async function saveDesignRename(input: {
+  design: Pick<DesignLibraryEntryView, "key" | "slug">;
+  title: string;
+  hostId: string;
+  updateMeta: (req: { key: string; slug: string; title: string }) => Promise<unknown>;
+  queryClient: ReturnType<typeof useQueryClient>;
+  toast: ReturnType<typeof useToast>;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const next = input.title.trim();
+  if (!next) return { ok: false, error: t("designLibrary.nameRequired") };
+  try {
+    await input.updateMeta({ key: input.design.key, slug: input.design.slug, title: next });
+    const resolvedHostId = input.hostId || "default";
+    await Promise.all([
+      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
+      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
+      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", resolvedHostId] }),
+      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
+    ]);
+    input.toast.show(t("designLibrary.renamed"), { variant: "success" });
+    return { ok: true };
+  } catch (failure) {
+    return { ok: false, error: errorMessage(failure, t("designLibrary.renameFailed")) };
+  }
+}
+
 export function DesignRenameModal({ theme, target, error, busy, onClose, onTitleChange, onSave }: {
   theme: PluginTheme;
   target: { design: DesignLibraryEntryView; title: string } | null;
@@ -37,16 +65,24 @@ export function DesignRenameModal({ theme, target, error, busy, onClose, onTitle
   onClose(): void; onTitleChange(title: string): void; onSave(): void;
 }) {
   if (!target) return null;
-  return <Modal title={t("designLibrary.renameDesign")} open onOpenChange={value => { if (!value && !busy) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+  return (
+    <AdaptiveModal
+      theme={theme}
+      title={t("designLibrary.renameDesign")}
+      open
+      onOpenChange={value => { if (!value && !busy) onClose(); }}
+      layer="CONFIRM"
+      dismissible={!busy}
+      contentContainerStyle={{ padding: space.lg, gap: space.md }}
+    >
       {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
       <TextField theme={theme} label={t("designLibrary.renameDesign")} value={target.title} onChangeText={onTitleChange} placeholder={t("designLibrary.renameDesign")} />
       <View style={{ flexDirection: "row", gap: space.sm }}>
         <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy} onPress={onClose} />
         <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy} disabled={busy} onPress={onSave} />
       </View>
-    </Modal.Content>
-  </Modal>;
+    </AdaptiveModal>
+  );
 }
 
 type DesignCardMenuProps = {
@@ -77,14 +113,20 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
   const cleanDesign = useRpc(designLibraryCleanRpc);
   const [step, setStep] = useState<"menu" | "status" | "rename" | "project" | "task" | "delete">(initialStep);
   const [title, setTitle] = useState(() => designDisplayTitle(design));
+  const [taskSearch, setTaskSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const designId = `${design.key}/${design.slug}`;
   useEffect(() => {
-    setStep(initialStep); setTitle(designDisplayTitle(design)); setBusy(false); setError(null);
+    setStep(initialStep); setTitle(designDisplayTitle(design)); setTaskSearch(""); setBusy(false); setError(null);
   }, [designId, initialStep]);
 
   const sortTasks = useMemo(() => [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [tasks]);
+  const filteredTasks = useMemo(() => {
+    const needle = taskSearch.trim().toLowerCase();
+    if (!needle) return sortTasks;
+    return sortTasks.filter(task => task.title.toLowerCase().includes(needle));
+  }, [sortTasks, taskSearch]);
   const invalidate = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
     queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
@@ -208,8 +250,16 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
   const projectName = sanitizeDisplayTitle(poolNameOf(design)) ?? t("designGallery.unassigned");
   const taskTitle = sanitizeDisplayTitle(design.noteTitle) ?? (design.noteId ? t("designGallery.linkedTask") : "");
 
-  return <Modal title={titleText} open onOpenChange={value => { if (!value && !busy) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.sm, gap: space.xs }}>
+  return (
+    <AdaptiveModal
+      theme={theme}
+      title={titleText}
+      open
+      onOpenChange={value => { if (!value && !busy) onClose(); }}
+      layer="POPOVER"
+      dismissible={!busy}
+      contentContainerStyle={{ padding: space.sm, gap: space.xs }}
+    >
       {backBar}
       {error ? <View style={{ paddingHorizontal: space.sm, paddingBottom: space.xs }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
       {step === "menu" ? <>
@@ -222,7 +272,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { setError(null); setStep("status"); }, { trailing: currentStatusLabel })}
         {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(displayTitle); setStep("rename"); })}
         {row("project", t("designGallery.changeProject"), "FolderInput", () => { setError(null); setStep("project"); }, { trailing: projectName })}
-        {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
+        {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setTaskSearch(""); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
         {row("export", t("designGallery.exportShare"), "Share2", () => { onClose(); onExport(design); })}
         <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
         {row("delete", t("designGallery.deleteDesign"), "Trash2", () => { setError(null); setStep("delete"); }, { tone: "danger" })}
@@ -274,8 +324,11 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         {pools.map(pool => option(`pool:${pool.id}`, pool.name, design.poolId === pool.id, () => void runMeta({ poolId: pool.id }, "designGallery.metaUpdated"), undefined, <ProjectMark theme={theme} name={pool.name} size={16} />))}
       </View> : null}
       {step === "task" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
+        {sortTasks.length > 8 ? (
+          <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
+        ) : null}
         {option("task:none", t("designGallery.noTask"), !design.noteId, () => void runMeta({ noteId: null, ...(design.poolId ? { poolId: design.poolId } : {}) }, "designGallery.metaUpdated"))}
-        {sortTasks.map(task => option(`task:${task.id}`, task.title, design.noteId === task.id, () => void runMeta({ noteId: task.id }, "designGallery.metaUpdated")))}
+        {filteredTasks.slice(0, 30).map(task => option(`task:${task.id}`, task.title, design.noteId === task.id, () => void runMeta({ noteId: task.id }, "designGallery.metaUpdated")))}
       </View> : null}
       {step === "delete" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.md }}>
         <Banner theme={theme} tone="danger" message={t("designGallery.deleteMessage", { title: displayTitle })} />
@@ -285,8 +338,8 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
           <Button theme={theme} label={t("designGallery.deleteConfirm")} icon="Trash2" tone="danger" grow busy={busy} disabled={busy} onPress={() => void removeDesign()} />
         </View>
       </View> : null}
-    </Modal.Content>
-  </Modal>;
+    </AdaptiveModal>
+  );
 }
 
 type NewDesignDialogProps = {
@@ -295,6 +348,7 @@ type NewDesignDialogProps = {
   open: boolean;
   compact?: boolean;
   defaultPoolId: string | null;
+  defaultNoteId?: string | null;
   initialBrief?: string;
   pools: readonly Pool[];
   tasks: readonly BoardItem[];
@@ -307,7 +361,7 @@ export function NewDesignDialog(props: NewDesignDialogProps) {
   return <NewDesignDialogContent {...props} />;
 }
 
-function NewDesignDialogContent({ theme, hostId = "default", open, compact, defaultPoolId, initialBrief, pools, tasks, openAgent, onClose }: NewDesignDialogProps) {
+function NewDesignDialogContent({ theme, hostId = "default", open, compact, defaultPoolId, defaultNoteId = null, initialBrief, pools, tasks, openAgent, onClose }: NewDesignDialogProps) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const { width } = useWindowDimensions();
@@ -323,7 +377,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
   const [pureDraw, setPureDraw] = useState(false);
   const [pureDrawTouched, setPureDrawTouched] = useState(false);
   const [poolId, setPoolId] = useState<string | null>(defaultPoolId);
-  const [noteId, setNoteId] = useState<string | null>(null);
+  const [noteId, setNoteId] = useState<string | null>(defaultNoteId ?? null);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [agentOpen, setAgentOpen] = useState(false);
   const [taskPickerOpen, setTaskPickerOpen] = useState(false);
@@ -333,8 +387,8 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setAdvancedOpen(false); setBusy(false); setError(null);
-  }, [open, defaultPoolId, initialBrief]);
+    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(defaultNoteId ?? null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setAdvancedOpen(false); setBusy(false); setError(null);
+  }, [open, defaultPoolId, defaultNoteId, initialBrief]);
   const inferred = useMemo(
     () => inferDesignIntent(brief, {
       ...(archetypeOverride !== "auto" ? { archetype: archetypeOverride } : {}),
@@ -613,8 +667,17 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
       </View> : null}
     </View>
   </>;
-  return <Modal title={t("designGallery.newDesignTitle")} open={open} onOpenChange={value => { if (!value && !busy) onClose(); }}>
-    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+  return (
+    <AdaptiveModal
+      theme={theme}
+      title={t("designGallery.newDesignTitle")}
+      open={open}
+      onOpenChange={value => { if (!value && !busy) onClose(); }}
+      scrollable={false}
+      layer="MODAL"
+      dismissible={!busy}
+      contentContainerStyle={{ padding: 0, gap: 0 }}
+    >
       <View style={{ flex: 1, minHeight: 0 }}>
         {/* Single vertical ScrollView for the entire form; task & agent pickers expand inline to prevent nested-scroll jank. */}
         <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.lg }}>
@@ -661,8 +724,8 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
           <Button theme={theme} label={t("designGallery.newDesignSubmit")} size="lg" variant="primary" compact={isCompact} grow busy={busy} disabled={busy || !brief.trim()} onPress={() => void submit()} />
         </View>
       </View>
-    </Modal.Content>
-  </Modal>;
+    </AdaptiveModal>
+  );
 }
 
 function resolveDesign(focus: DesignFocusRequest, designs: readonly DesignLibraryEntryView[]): DesignLibraryEntryView | null {
@@ -687,6 +750,7 @@ type DesignCanvasOverlayHostProps = {
   designs: readonly DesignLibraryEntryView[];
   pending: boolean;
   compact?: boolean;
+  layer?: ZIndexLayer;
   openAgent?(agentId: string): void;
   onClose(): void;
 };
@@ -697,7 +761,7 @@ export function DesignCanvasOverlayHost(props: DesignCanvasOverlayHostProps) {
   return <DesignCanvasOverlayHostContent {...props} focus={props.focus} />;
 }
 
-function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, designs, pending, compact, openAgent, onClose }: Omit<DesignCanvasOverlayHostProps, "focus"> & { focus: DesignFocusRequest }) {
+function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, designs, pending, compact, layer, openAgent, onClose }: Omit<DesignCanvasOverlayHostProps, "focus"> & { focus: DesignFocusRequest }) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const toast = useToast();
@@ -718,6 +782,7 @@ function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, desi
         title={t("boot.designTitle")}
         icon="Palette"
         size="canvas"
+        layer={layer}
         compact={narrow}
         open
         onClose={onClose}
@@ -743,21 +808,18 @@ function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, desi
   }
   const saveRename = async () => {
     if (!renameTarget || busy) return;
-    const next = renameTarget.title.trim();
-    if (!next) { setError(t("designLibrary.nameRequired")); return; }
     setBusy(true); setError(null);
     try {
-      await updateMeta({ key: renameTarget.design.key, slug: renameTarget.design.slug, title: next });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
-      ]);
-      setRenameTarget(null);
-      toast.show(t("designLibrary.renamed"), { variant: "success" });
-    } catch (failure) {
-      setError(errorMessage(failure, t("designLibrary.renameFailed")));
+      const outcome = await saveDesignRename({
+        design: renameTarget.design,
+        title: renameTarget.title,
+        hostId: resolvedHostId,
+        updateMeta,
+        queryClient,
+        toast,
+      });
+      if (outcome.ok) setRenameTarget(null);
+      else setError(outcome.error);
     } finally { setBusy(false); }
   };
   const canvasTitle = designDisplayTitle(design);
@@ -774,6 +836,7 @@ function DesignCanvasOverlayHostContent({ theme, hostId = "default", focus, desi
       theme={theme}
       title={canvasTitle}
       size="canvas"
+      layer={layer}
       bare
       compact={narrow}
       fullscreen={fullscreen}

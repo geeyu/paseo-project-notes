@@ -3,12 +3,20 @@ import type { ReactNode } from "react";
 import * as ReactNative from "react-native";
 import { t } from "../shared/text";
 import { OverlayModalShell } from "./design-modal-shell";
+import type { ZIndexLayer } from "./platform/overlay-portal";
 
 const COMPACT_WIDTH_THRESHOLD = 560;
 
-const rawUseWindowDimensions = typeof (ReactNative as { useWindowDimensions?: unknown }).useWindowDimensions === "function"
-  ? (ReactNative as { useWindowDimensions: typeof ReactNative.useWindowDimensions }).useWindowDimensions
-  : null;
+function resolveUseWindowDimensions(): (() => { width: number }) | null {
+  try {
+    const candidate = (ReactNative as { useWindowDimensions?: unknown }).useWindowDimensions;
+    return typeof candidate === "function" ? (candidate as () => { width: number }) : null;
+  } catch {
+    return null;
+  }
+}
+
+const rawUseWindowDimensions = resolveUseWindowDimensions();
 const useSafeWindowWidth = rawUseWindowDimensions ? () => rawUseWindowDimensions().width : () => 1024;
 
 /**
@@ -27,6 +35,8 @@ export function WideSheet({
   maxWidth = 860,
   scroll = true,
   compact,
+  disabled = false,
+  layer,
   children,
 }: {
   theme: PluginTheme;
@@ -40,6 +50,8 @@ export function WideSheet({
   maxWidth?: number;
   scroll?: boolean;
   compact?: boolean;
+  disabled?: boolean;
+  layer?: ZIndexLayer;
   children: ReactNode;
 }) {
   const width = useSafeWindowWidth();
@@ -52,8 +64,10 @@ export function WideSheet({
       open={open}
       onClose={onClose}
       size={maxWidth >= 880 ? "lg" : "md"}
+      layer={layer}
       maxWidth={maxWidth}
       compact={isCompact}
+      disabled={disabled}
       headerActions={actions}
       onMore={onMore}
       moreLabel={moreLabel ?? t("detail.more")}

@@ -1,3 +1,5 @@
+import { act, createElement } from "react";
+import { create, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 // Registration tests isolate catalog I/O; the i18n suite exercises the real locale store.
@@ -29,13 +31,14 @@ const designDialogs = vi.hoisted(() => ({
   closeDesignDialog: vi.fn(),
 }));
 vi.mock("../client/design-popover", () => designDialogs);
-vi.mock("@getpaseo/plugin/client/ui", () => ({ SidebarRow: () => null, Icon: () => null, useToast: () => ({ show: vi.fn() }) }));
+const toastShow = vi.hoisted(() => vi.fn());
+vi.mock("@getpaseo/plugin/client/ui", () => ({ SidebarRow: () => null, Icon: () => null, useToast: () => ({ show: toastShow }) }));
 // The window: wide unless a test turns it into a phone; `turn` stands for rotation or a resized window.
 const screen = vi.hoisted(() => ({ width: 1280, listeners: new Set<() => void>(), turn(width: number) { screen.width = width; for (const listener of screen.listeners) listener(); } }));
 vi.mock("react-native", () => ({ SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" }, Dimensions: { get: () => ({ width: screen.width, height: 800 }), addEventListener: (_: string, listener: () => void) => { screen.listeners.add(listener); return { remove: () => screen.listeners.delete(listener) }; } } }));
 import contribute from "../index.client";
 import { contributePromptPills } from "../client/composer-pills";
-import { onComposerNotice } from "../client/composer-notice";
+import { onComposerNotice, showComposerNotice } from "../client/composer-notice";
 import { createAgentDirectory } from "../client/agent-directory";
 import { createQuickStore } from "../client/quick-store";
 import { createQuickSender } from "../client/quick-send";
@@ -76,8 +79,10 @@ function host() {
 }
 describe("composer contributions", () => {
   beforeEach(() => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     screen.width = 1280;
     screen.listeners.clear();
+    toastShow.mockReset();
   });
 
   it("registers Paseo 0.22 native screens, focused project-notes cockpit panel (no page-peek), optional project-tree sidebar view, actions, and command center items", async () => {
@@ -371,7 +376,7 @@ describe("composer contributions", () => {
       { kind: "project-action", version: 1 },
     ]);
     for (const renderer of timelineRenderers) expect(renderer.kind).toMatch(KEBAB_RE);
-    expect(pillItems).toEqual([]);
+    expect(pillItems).toEqual(["composer-notice"]);
     expect(rowBadges).toEqual(["space-status"]);
     expect(newWorkspaceItems).toEqual(["space-project-pool"]);
     expect(keybindings).toEqual([{ action: "toggle-space-cockpit", combo: "Mod+Shift+L" }]);
@@ -384,5 +389,52 @@ describe("composer contributions", () => {
     for (const panel of h.panels) expect(panel.id).toMatch(KEBAB_RE);
     for (const view of h.sidebarViews) expect(view.id).toMatch(KEBAB_RE);
     stop();
+  });
+
+  it("surfaces showComposerNotice via ComposerNoticeBridge even when prompt count is 0 (including pre-mount queued notices)", async () => {
+    const h = host();
+    h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
+      ? { items: [], truncated: false, unavailable: 0 } : {});
+    let bridgeComponent: ((props: Record<string, unknown>) => unknown) | null = null;
+    const removeBridge = vi.fn();
+    const clientWithBridge = {
+      ...h.client,
+      addComposerPillItem: vi.fn((contribution: { id: string; Component: (props: Record<string, unknown>) => unknown }) => {
+        if (contribution.id === "composer-notice") bridgeComponent = contribution.Component;
+        return removeBridge;
+      }),
+    };
+    const shared = services(h);
+    const { stop } = contributePromptPills(clientWithBridge as unknown as PluginClientContext, () => null, shared, noActions);
+    await flush();
+
+    // 0 prompts: no visible note-prompts pill, yet notice bridge is registered.
+    expect(h.pills.filter(pill => pill.id === "note-prompts" && !pill.registration.remove.mock.calls.length)).toHaveLength(0);
+    expect(bridgeComponent).toBeTypeOf("function");
+
+    // Notice fired before the bridge mounts is queued and flushed on mount.
+    showComposerNotice(h.client.paseo, "已记到项目");
+    expect(toastShow).not.toHaveBeenCalled();
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(bridgeComponent as never, {}));
+    });
+    expect(renderer.toJSON()).toBeNull();
+    expect(toastShow).toHaveBeenCalledWith("已记到项目", { variant: "success" });
+
+    // Notice fired while mounted at 0 prompts surfaces immediately.
+    showComposerNotice(h.client.paseo, "已完成本窗口状态归纳");
+    expect(toastShow).toHaveBeenCalledWith("已完成本窗口状态归纳", { variant: "success" });
+
+    await act(async () => { renderer.unmount(); });
+    stop();
+    shared.directory.dispose();
+    shared.quick.dispose();
+    expect(removeBridge).toHaveBeenCalledTimes(1);
+
+    toastShow.mockClear();
+    showComposerNotice(h.client.paseo, "after-stop");
+    expect(toastShow).not.toHaveBeenCalled();
   });
 });

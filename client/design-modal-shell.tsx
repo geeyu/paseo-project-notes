@@ -1,22 +1,36 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useRef, type ReactNode } from "react";
+import { useCallback, useId, useRef, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { t } from "../shared/text";
 import { IconButton, backdropColor, elevationStyle, fontSize, hairline, iconSize, radius, space } from "./kit";
 import { isSingleLayerModal, isWeb } from "./platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "./platform/key-scope";
 import {
+  NativeOverlayBoundary,
   WebOverlayPortal,
   Z_INDEX,
   hostModalComponent,
   portal,
   safeAreaComponent,
+  useInsideNativeOverlayBoundary,
+  useNativeOverlaySlot,
+  type ZIndexLayer,
 } from "./platform/overlay-portal";
 
 export { WebOverlayPortal, portal };
 
 const SIZE_WIDTHS: Record<"md" | "lg" | "canvas", number> = { md: 780, lg: 920, canvas: 1440 };
+
+function escapePriorityForLayer(layer: ZIndexLayer): number {
+  switch (layer) {
+    case "DRAWER": return KEY_SCOPE_PRIORITY.DRAWER;
+    case "PRESENT": return KEY_SCOPE_PRIORITY.SUB_MODAL;
+    case "POPOVER": return KEY_SCOPE_PRIORITY.POPOVER;
+    case "CONFIRM": return KEY_SCOPE_PRIORITY.CONFIRM;
+    default: return KEY_SCOPE_PRIORITY.MODAL;
+  }
+}
 
 /**
  * Registers a LIFO Escape handler on the shared keyboard scope stack (`KEY_SCOPE_PRIORITY.MODAL`).
@@ -48,6 +62,7 @@ export interface OverlayModalShellProps {
   onClose(): void;
   /** md: 780px 任务详情/编辑器；lg: 920px 管理台；canvas: 1440px 设计画布 */
   size?: "md" | "lg" | "canvas";
+  layer?: ZIndexLayer;
   compact?: boolean;
   fullscreen?: boolean;
   disabled?: boolean;
@@ -74,6 +89,7 @@ export function OverlayModalShell({
   open,
   onClose,
   size = "md",
+  layer = "MODAL",
   compact = false,
   fullscreen = false,
   disabled = false,
@@ -86,18 +102,22 @@ export function OverlayModalShell({
   testID,
   children,
 }: OverlayModalShellProps) {
-  useEscape(onClose, open && !disabled);
-  if (!open) return null;
+  const slotId = useId();
+  const web = isWeb();
+  const insideBoundary = useInsideNativeOverlayBoundary();
+  const useInTreeSlot = !web && insideBoundary;
+  const innerDismissTopRef = useRef<(() => boolean) | null>(null);
+  const registerInnerDismiss = useCallback((fn: (() => boolean) | null) => {
+    innerDismissTopRef.current = fn;
+  }, []);
+  useEscape(onClose, open && !disabled, escapePriorityForLayer(layer));
 
   const { colors } = theme;
-  const web = isWeb();
   const isCompactLayer = isSingleLayerModal(compact);
   const resolvedMaxWidth = maxWidth ?? SIZE_WIDTHS[size];
   const SafeContainer = safeAreaComponent();
-  const modalElevation = elevationStyle("lg", theme);
-  const scrim = backdropColor(theme);
 
-  const header = bare ? null : (
+  const header = !open || bare ? null : (
     <View
       style={{
         flexDirection: "row",
@@ -135,7 +155,7 @@ export function OverlayModalShell({
     </View>
   );
 
-  const body = bare ? (
+  const body = !open ? null : bare ? (
     children
   ) : scroll ? (
     <ScrollView
@@ -149,17 +169,41 @@ export function OverlayModalShell({
     <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
   );
 
+  const compactContent = open && isCompactLayer ? (
+    <SafeContainer
+      testID={testID}
+      {...({ role: "dialog", "aria-modal": "true", "aria-label": title, "data-fullscreen": "true" } as object)}
+      style={{ flex: 1, backgroundColor: colors.surface0 }}
+    >
+      {header}
+      {body}
+    </SafeContainer>
+  ) : null;
+
+  const fullScreenInTreeLayer = open && useInTreeSlot ? (
+    <View
+      style={{
+        position: "absolute",
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        zIndex: Z_INDEX[layer],
+        backgroundColor: colors.surface0,
+      }}
+    >
+      {compactContent}
+    </View>
+  ) : null;
+
+  useNativeOverlaySlot(slotId, open && useInTreeSlot, layer, fullScreenInTreeLayer, {
+    onDismiss: () => { if (!disabled) onClose(); },
+    dismissible: !disabled,
+  });
+
+  if (!open || useInTreeSlot) return null;
+
   if (isCompactLayer) {
-    const content = (
-      <SafeContainer
-        testID={testID}
-        {...({ role: "dialog", "aria-modal": "true", "aria-label": title, "data-fullscreen": "true" } as object)}
-        style={{ flex: 1, backgroundColor: colors.surface0 }}
-      >
-        {header}
-        {body}
-      </SafeContainer>
-    );
     if (web) {
       return portal(
         <View
@@ -169,24 +213,34 @@ export function OverlayModalShell({
             right: 0,
             bottom: 0,
             left: 0,
-            zIndex: Z_INDEX.MODAL,
+            zIndex: Z_INDEX[layer],
             backgroundColor: colors.surface0,
           }}
         >
-          {content}
+          {compactContent}
         </View>,
-        "MODAL",
+        layer,
       );
     }
     const HostModal = hostModalComponent();
-    if (!HostModal) return content;
+    if (!HostModal) return <NativeOverlayBoundary>{compactContent}</NativeOverlayBoundary>;
     return (
-      <HostModal visible animationType="slide" transparent={false} onRequestClose={() => { if (!disabled) onClose(); }}>
-        {content}
+      <HostModal
+        visible
+        animationType="slide"
+        transparent={false}
+        onRequestClose={() => {
+          if (innerDismissTopRef.current?.()) return;
+          if (!disabled) onClose();
+        }}
+      >
+        <NativeOverlayBoundary onRegisterDismiss={registerInnerDismiss}>{compactContent}</NativeOverlayBoundary>
       </HostModal>
     );
   }
 
+  const modalElevation = elevationStyle("lg", theme);
+  const scrim = backdropColor(theme);
   const isCanvas = size === "canvas";
   const outerPadding = fullscreen
     ? { paddingTop: 0, paddingBottom: 0, paddingHorizontal: 0 }
@@ -216,7 +270,7 @@ export function OverlayModalShell({
         right: 0,
         bottom: 0,
         left: 0,
-        zIndex: Z_INDEX.MODAL,
+        zIndex: Z_INDEX[layer],
         alignItems: "center",
         justifyContent: "center",
         ...outerPadding,
@@ -245,7 +299,7 @@ export function OverlayModalShell({
         {body}
       </View>
     </View>,
-    "MODAL",
+    layer,
   );
 }
 

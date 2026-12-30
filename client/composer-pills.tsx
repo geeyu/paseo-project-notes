@@ -66,29 +66,55 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const { directory, quick: store } = services;
   let activeHostId = resolveClientHostId(client, hostId);
   const activeToasts = new Set<(message: string) => void>();
-  let stopNotice: (() => void) | null = null;
-  function PromptIcon({ theme, size, color }: PluginButtonIconProps) {
-    useI18n();
+  const pendingNotices: string[] = [];
+  const flushPendingNotices = () => {
+    const latest = [...activeToasts].at(-1);
+    if (!latest || pendingNotices.length === 0) return;
+    const queued = pendingNotices.splice(0, pendingNotices.length);
+    for (const message of queued) latest(message);
+  };
+  let stopNotice: (() => void) | null = onComposerNotice(client.paseo, message => {
+    const latest = [...activeToasts].at(-1);
+    if (latest) {
+      latest(message);
+      return;
+    }
+    pendingNotices.push(message);
+    if (pendingNotices.length > 8) pendingNotices.shift();
+  });
+  function useNoticeForwarder() {
     const toast = useToast();
     const showRef = useRef(toast.show);
     showRef.current = toast.show;
     useEffect(() => {
       const forward = (message: string) => showRef.current(message, { variant: "success" });
       activeToasts.add(forward);
-      if (!stopNotice) {
-        stopNotice = onComposerNotice(client.paseo, message => {
-          const latest = [...activeToasts].at(-1);
-          latest?.(message);
-        });
-      }
+      flushPendingNotices();
       return () => {
         activeToasts.delete(forward);
-        if (activeToasts.size === 0 && stopNotice) {
-          stopNotice();
-          stopNotice = null;
-        }
       };
     }, []);
+  }
+  /** Invisible composer-level bridge so slash-command & timeline notices surface even at 0 prompts. */
+  function ComposerNoticeBridge() {
+    useNoticeForwarder();
+    return null;
+  }
+  let removeNoticeBridge: (() => void) | null = null;
+  if (typeof client.addComposerPillItem === "function") {
+    try {
+      removeNoticeBridge = client.addComposerPillItem({
+        id: "composer-notice",
+        title: t("boot.pillTitle"),
+        Component: ComposerNoticeBridge,
+      });
+    } catch {
+      removeNoticeBridge = null;
+    }
+  }
+  function PromptIcon({ theme, size, color }: PluginButtonIconProps) {
+    useI18n();
+    useNoticeForwarder();
     return <Icon name="Terminal" color={color ?? theme.colors.foregroundMuted} size={size} />;
   }
   // One stable fill form per prompt: the prompt picker opened on it.
@@ -239,8 +265,11 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     stop: () => {
       stopped = true;
       activeToasts.clear();
+      pendingNotices.length = 0;
       stopNotice?.();
       stopNotice = null;
+      removeNoticeBridge?.();
+      removeNoticeBridge = null;
       probe.listeners.delete(reconcileLibrary);
       stopText(); stopStore(); stopDirectory(); resized?.remove();
       quick.removeAll();

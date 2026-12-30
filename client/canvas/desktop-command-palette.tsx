@@ -288,12 +288,12 @@ export function DesktopCommandPalette({ theme, t, items, onClose }: DesktopComma
     <View
       testID="command-palette"
       style={{
-        position: "absolute" as never,
+        position: (isWeb() ? "fixed" : "absolute") as never,
         top: 0,
         right: 0,
         bottom: 0,
         left: 0,
-        zIndex: 90,
+        zIndex: 140,
         alignItems: "center",
         paddingTop: 64,
         backgroundColor: backdropColor(theme),

@@ -649,6 +649,77 @@ describe("prompt picker", () => {
     expect(json()).toContain("评审方案");
     expect(json()).toContain("每日站会");
   });
+
+  it("keeps PromptStore edit/pin/quick/delete controls on warm cache and surfaces toggleQuickPrompt conflict/invalid errors", async () => {
+    const storePrompt = {
+      id: plainNote.id,
+      title: plainNote.title,
+      body: plainNote.body,
+      tags: ["ops"],
+      pinned: false,
+      revision: 1,
+      createdAt: "2026-10-01",
+      updatedAt: "2026-10-01",
+      deletedAt: null,
+    };
+    writePromptCache("zh-CN", { items: [plainNote], truncated: false, unavailable: 0 }, "host-1");
+    let resolvePrompts!: (value: unknown) => void;
+    host.rpc.set("project-notes.prompts.read", () => new Promise(resolve => { resolvePrompts = resolve; }));
+    host.rpc.set("project-notes.prompts.write", async () => ({ file: { version: 1, revision: 1, prompts: [storePrompt] }, promptId: storePrompt.id, replayed: false }));
+    host.rpc.set("settings.quick-prompts.read", async () => ({ status: "ready", revision: "rev-1", values: { prompts: [] } }));
+    let writeResult: unknown = { status: "conflict", revision: "rev-2", values: { prompts: [] } };
+    host.rpc.set("settings.quick-prompts.write", async () => writeResult);
+
+    await mountWithQueryClient(
+      createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, agentId: "agent-1", presentation: "screen", manageable: true }),
+    );
+    // Warm cache keeps store controls immediately without vanishing before live RPC resolves.
+    expect(renderer.root.findAll(node => is(node, "Pressable") && node.props?.testID === "prompt-create-button")).toHaveLength(1);
+    expect(labels()).toContain("设为一键发送");
+    expect(labels()).toContain("编辑指令");
+    expect(labels()).toContain("删除指令");
+
+    await act(async () => {
+      resolvePrompts({ version: 1, revision: 1, prompts: [storePrompt] });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+
+    await press("设为一键发送");
+    await settle();
+    expect(json()).toContain("一键发送列表正被其他设备修改，请稍后再试。");
+
+    writeResult = { status: "invalid", error: "bad quick payload" };
+    await press("设为一键发送");
+    await settle();
+    expect(json()).toContain("bad quick payload");
+  });
+
+  it("renders preview-mode delete confirmation in a fixed zone outside ScrollView", async () => {
+    const storePrompt = {
+      id: plainNote.id,
+      title: plainNote.title,
+      body: plainNote.body,
+      tags: [],
+      pinned: false,
+      revision: 1,
+      createdAt: "2026-10-01",
+      updatedAt: "2026-10-01",
+      deletedAt: null,
+    };
+    host.rpc.set("project-notes.prompts.read", async () => ({ version: 1, revision: 1, prompts: [storePrompt] }));
+    host.rpc.set("project-notes.prompts.write", async () => ({ file: { version: 1, revision: 2, prompts: [] }, promptId: storePrompt.id, replayed: false }));
+    host.rpc.set("settings.quick-prompts.read", async () => ({ status: "ready", revision: "rev-1", values: { prompts: [] } }));
+    await mount("screen");
+    await press(`选择指令：${plainNote.title}`);
+    await press("删除指令");
+    const confirmBox = renderer.root.find(node => node.props?.testID === "prompt-delete-confirm");
+    let ancestor: ReactTestInstance | null = confirmBox;
+    while (ancestor) {
+      expect(ancestor.type).not.toBe("ScrollView");
+      ancestor = ancestor.parent;
+    }
+    expect(renderer.root.findAll(node => is(node, "ScrollView") && node.props.testID === "prompt-picker-scroll")).toHaveLength(1);
+  });
 });
 
 describe("one-tap prompt with variables", () => {
@@ -677,9 +748,21 @@ describe("one-tap prompt with variables", () => {
     await press("发送给当前 Agent");
     expect(sends()).toMatchObject([{ agentId: "agent-1", text: noteContext(note, "请检查 示例应用 的实现"), consent: null }]);
   });
-  it("says so when the prompt is gone", async () => {
-    host.rpc.set("project-notes.quick.note", async () => null);
-    await mountPopover();
+  it("says so when the prompt is gone and offers Retry and Close buttons", async () => {
+    const close = vi.fn();
+    let reads = 0;
+    host.rpc.set("project-notes.quick.note", async () => {
+      reads += 1;
+      return null;
+    });
+    await mountWithQueryClient(createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close, quick: { projectId: note.projectId, itemId: note.id } } as never));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     expect(JSON.stringify(renderer.toJSON())).toContain("这条指令已删除、在回收站里，或已不是指令。");
+    expect(reads).toBe(1);
+    await press("重试");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(reads).toBe(2);
+    await press("关闭");
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

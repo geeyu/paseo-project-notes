@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Comment, DesignWorkflowFile } from "../../shared/canvas/design";
 import type { DesignView, RunDesignGateOutput } from "../../shared/canvas/rpc";
@@ -62,6 +63,7 @@ export function DesktopCommentsTab({
   t,
   view,
   isReadOnly,
+  actionBusy = null,
   selectedArtboard,
   commentFilter,
   openComments,
@@ -79,6 +81,7 @@ export function DesktopCommentsTab({
   t: WorkflowTranslate;
   view: DesignView | null;
   isReadOnly: boolean;
+  actionBusy?: string | null;
   selectedArtboard: string | null;
   commentFilter: DesktopCommentFilter;
   openComments: readonly Comment[];
@@ -98,6 +101,14 @@ export function DesktopCommentsTab({
   const warning = colors.statusWarning ?? accentText;
   const success = colors.statusSuccess ?? accentText;
   const danger = colors.statusDanger ?? accentText;
+  const busy = actionBusy !== null;
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isReadOnly || (confirmDeleteId && !filteredComments.some((c) => c.id === confirmDeleteId))) {
+      setConfirmDeleteId(null);
+    }
+  }, [confirmDeleteId, filteredComments, isReadOnly]);
 
   return (
     <>
@@ -294,6 +305,8 @@ export function DesktopCommentsTab({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
+                    accessibilityState={{ disabled: busy }}
+                    disabled={busy}
                     onPress={() => onMutateComment(comment.id, comment.status === "resolved" ? "reopen" : "resolve")}
                     style={{
                       flexShrink: 0,
@@ -303,6 +316,7 @@ export function DesktopCommentsTab({
                       borderRadius: radius.sm,
                       borderWidth: 1,
                       borderColor: colors.border,
+                      opacity: busy ? 0.5 : 1,
                     }}
                   >
                     <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
@@ -311,24 +325,77 @@ export function DesktopCommentsTab({
                   </Pressable>
                 ) : null}
                 {!isReadOnly ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("delete")}
-                    onPress={() => onMutateComment(comment.id, "delete")}
-                    style={{
-                      flexShrink: 0,
-                      minHeight: 26,
-                      paddingHorizontal: space.sm,
-                      justifyContent: "center",
-                      borderRadius: radius.sm,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                    }}
-                  >
-                    <SingleLineText style={{ color: danger, fontSize: fontSize.meta, fontWeight: "600" }}>
-                      {t("delete")}
-                    </SingleLineText>
-                  </Pressable>
+                  confirmDeleteId === comment.id ? (
+                    <>
+                      <Pressable
+                        testID={`comment-delete-confirm-${comment.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={t("confirmDelete")}
+                        accessibilityState={{ disabled: busy }}
+                        disabled={busy}
+                        onPress={() => {
+                          setConfirmDeleteId(null);
+                          onMutateComment(comment.id, "delete");
+                        }}
+                        style={{
+                          flexShrink: 0,
+                          minHeight: 26,
+                          paddingHorizontal: space.sm,
+                          justifyContent: "center",
+                          borderRadius: radius.sm,
+                          backgroundColor: danger,
+                          opacity: busy ? 0.5 : 1,
+                        }}
+                      >
+                        <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.meta, fontWeight: "600" }}>
+                          {t("confirmDelete")}
+                        </SingleLineText>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("cancel")}
+                        accessibilityState={{ disabled: busy }}
+                        disabled={busy}
+                        onPress={() => setConfirmDeleteId(null)}
+                        style={{
+                          flexShrink: 0,
+                          minHeight: 26,
+                          paddingHorizontal: space.sm,
+                          justifyContent: "center",
+                          borderRadius: radius.sm,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          opacity: busy ? 0.5 : 1,
+                        }}
+                      >
+                        <SingleLineText style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                          {t("cancel")}
+                        </SingleLineText>
+                      </Pressable>
+                    </>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("delete")}
+                      accessibilityState={{ disabled: busy }}
+                      disabled={busy}
+                      onPress={() => setConfirmDeleteId(comment.id)}
+                      style={{
+                        flexShrink: 0,
+                        minHeight: 26,
+                        paddingHorizontal: space.sm,
+                        justifyContent: "center",
+                        borderRadius: radius.sm,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        opacity: busy ? 0.5 : 1,
+                      }}
+                    >
+                      <SingleLineText style={{ color: danger, fontSize: fontSize.meta, fontWeight: "600" }}>
+                        {t("delete")}
+                      </SingleLineText>
+                    </Pressable>
+                  )
                 ) : null}
               </View>
             </View>

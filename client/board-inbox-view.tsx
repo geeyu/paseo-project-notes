@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { FlatList, Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { Pressable, Text, View, type TextInput as NativeTextInput } from "react-native";
 import type { BoardItem } from "../shared/board";
@@ -9,6 +9,7 @@ import { t } from "../shared/text";
 import type { WorkTreeRollup } from "../shared/tree";
 import {
   ActionMenu,
+  AdaptiveModal,
   Button,
   EmptyState,
   IconButton,
@@ -37,21 +38,19 @@ export function MoveDialog({ theme, open, count, pools, onClose, onMove }: {
 }) {
   if (!open) return null;
   const { colors } = theme;
-  return <Modal title={t("library.moveTo", { count })} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
-      <Pressable key="__unassigned__" testID="move-to-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")} onPress={() => onMove(null)}
-        style={({ pressed }) => ({ width: "100%", alignSelf: "stretch", minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-        <Icon name="Inbox" size={15} color={colors.foregroundMuted} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{t("boot.moveToUnassigned")}</Text>
-      </Pressable>
-      {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => onMove(pool.id)}
-        style={({ pressed }) => ({ width: "100%", alignSelf: "stretch", minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{pool.name}</Text>
-      </Pressable>)}
-      <Button theme={theme} label={t("board.cancel")} onPress={onClose} />
-    </Modal.Content>
-  </Modal>;
+  return <AdaptiveModal theme={theme} title={t("library.moveTo", { count })} open={open} onOpenChange={value => { if (!value) onClose(); }} layer="POPOVER" contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
+    <Pressable key="__unassigned__" testID="move-to-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")} onPress={() => onMove(null)}
+      style={({ pressed }) => ({ width: "100%", alignSelf: "stretch", minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+      <Icon name="Inbox" size={15} color={colors.foregroundMuted} />
+      <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{t("boot.moveToUnassigned")}</Text>
+    </Pressable>
+    {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => onMove(pool.id)}
+      style={({ pressed }) => ({ width: "100%", alignSelf: "stretch", minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{pool.name}</Text>
+    </Pressable>)}
+    <Button theme={theme} label={t("board.cancel")} onPress={onClose} />
+  </AdaptiveModal>;
 }
 
 export interface InboxViewProps {
@@ -76,6 +75,8 @@ export interface InboxViewProps {
   onToDesign: (item: BoardItem) => void;
   onChangePool: (item: BoardItem, poolId: string | null) => Promise<boolean> | void;
   onAttachParent: (item: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
+  onEdit?: (item: BoardItem) => void;
+  onDelete?: (item: BoardItem) => void;
   onMore: (item: BoardItem) => void;
   /** Notifies the parent workbench when an internal Inbox picker/dialog opens or closes so global shortcuts stay muted. */
   onOverlayOpenChange?: (open: boolean) => void;
@@ -473,6 +474,8 @@ export function InboxView({
   onToDesign,
   onChangePool,
   onAttachParent,
+  onEdit,
+  onDelete,
   onMore,
   onOverlayOpenChange,
 }: InboxViewProps) {
@@ -481,7 +484,12 @@ export function InboxView({
   const [parentPickerItem, setParentPickerItem] = useState<BoardItem | null>(null);
   const [compactMenuItem, setCompactMenuItem] = useState<BoardItem | null>(null);
   const poolPickerOpen = poolPickerItem !== null && (pools.length > 0 || effectiveItemPoolId(poolPickerItem) !== null);
-  const internalOverlayOpen = poolPickerOpen || parentPickerItem !== null || compactMenuItem !== null;
+  const compactMenuOpen = compact && compactMenuItem !== null;
+  const internalOverlayOpen = poolPickerOpen || parentPickerItem !== null || compactMenuOpen;
+
+  useEffect(() => {
+    if (!compact && compactMenuItem !== null) setCompactMenuItem(null);
+  }, [compact, compactMenuItem]);
 
   useEffect(() => {
     onOverlayOpenChange?.(internalOverlayOpen);
@@ -592,31 +600,57 @@ export function InboxView({
         const target = compactMenuItem;
         const targetProject = asProject(target);
         const menuActions: MenuAction[] = [
+          {
+            key: "move-to-todo",
+            section: t("board.sectionContent"),
+            label: t("inboxView.moveToTodo"),
+            icon: "CheckSquare",
+            onPress: () => onMoveToTodo(target),
+          },
+          {
+            key: "start-now",
+            section: t("board.sectionContent"),
+            label: t("inboxView.startNow"),
+            icon: "Play",
+            onPress: () => onStartNow(target),
+          },
+          {
+            key: "to-design",
+            section: t("board.sectionContent"),
+            label: t("inboxView.toDesign"),
+            icon: "Palette",
+            onPress: () => onToDesign(target),
+          },
+          ...(onEdit ? [{
+            key: "edit",
+            section: t("board.sectionContent"),
+            label: t("detail.edit"),
+            icon: "Pencil",
+            onPress: () => onEdit(target),
+          }] : []),
           ...(pools.length > 0 || effectiveItemPoolId(target) !== null ? [{
             key: "project",
+            section: t("board.sectionManage"),
             label: t("inboxView.pickProjectTitle", { name: targetProject.name }),
             icon: "Folder",
             onPress: () => setPoolPickerItem(target),
           }] : []),
           {
             key: "attach-parent",
+            section: t("board.sectionManage"),
             label: t("inboxView.attachParent"),
             icon: "CornerDownRight",
             onPress: () => setParentPickerItem(target),
           },
-          {
-            key: "to-design",
-            label: t("inboxView.toDesign"),
-            icon: "Palette",
-            onPress: () => onToDesign(target),
-          },
-          {
-            key: "more",
-            label: t("board.more"),
-            icon: "Ellipsis",
+          ...(onDelete ? [{
+            key: "delete",
+            section: t("board.sectionManage"),
+            label: t("detail.delete"),
+            icon: "Trash2",
+            tone: "danger" as const,
             divider: true,
-            onPress: () => onMore(target),
-          },
+            onPress: () => onDelete(target),
+          }] : []),
         ];
         return (
           <ActionMenu

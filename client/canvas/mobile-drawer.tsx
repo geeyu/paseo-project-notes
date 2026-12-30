@@ -52,7 +52,7 @@ export function MobileOverlay({
   children,
 }: MobileOverlayProps) {
   useKeyScope(
-    KEY_SCOPE_PRIORITY.MODAL,
+    zIndex >= 50 ? KEY_SCOPE_PRIORITY.CONFIRM : KEY_SCOPE_PRIORITY.POPOVER,
     (event) => {
       if (event.key !== "Escape") return false;
       event.preventDefault();

@@ -1,14 +1,14 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { repoOptionsOf } from "./board-selectors";
-import { Banner, Button, Skeleton, errorMessage, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
+import { AdaptiveModal, Banner, Button, Skeleton, errorMessage, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
 import { readPref, writePref } from "./prefs";
 
 const ONBOARDED_KEY = "project-notes.onboarded";
@@ -30,11 +30,10 @@ interface CheckLine {
 }
 
 /** Repository binding checklist in the first-run guide: shows readiness and direct entry to project management (or projectless start on 0-repo hosts). */
-export function ConfigChecklist({ theme, hostId = "default", compact = false, onManage, hasRepos = true, onStartSpace }: {
+export function ConfigChecklist({ theme, hostId = "default", compact = false, hasRepos = true, onStartSpace }: {
   theme: PluginTheme;
   hostId?: string;
   compact?: boolean;
-  onManage?(): void;
   hasRepos?: boolean;
   onStartSpace?(): void;
 }) {
@@ -180,7 +179,7 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
       icon: "ListTree",
       title: t("onboarding.v2Step2Title"),
       body: t("onboarding.v2Step2Body"),
-      actions: [{ label: t("onboarding.step3Action"), onPress: () => { dismiss(); onNewTask?.(); } }],
+      ...(onNewTask ? { actions: [{ label: t("onboarding.step3Action"), onPress: () => { dismiss(); onNewTask(); } }] } : {}),
     },
     {
       icon: "LayoutDashboard",
@@ -190,8 +189,7 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
     },
   ];
 
-  return <Modal title={t("onboarding.title")} open={visible} onOpenChange={value => { if (!value) dismiss(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+  return <AdaptiveModal theme={theme} title={t("onboarding.title")} open={visible} onOpenChange={value => { if (!value) dismiss(); }} layer="MODAL" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("onboarding.v2Subtitle")}</Text>
       <View style={{ gap: space.xs }}>
         {steps.map((step, index) => <View key={step.title} style={{ flexDirection: "row", gap: space.sm, paddingVertical: space.xs + 2, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
@@ -218,6 +216,5 @@ export function OnboardingGuide({ theme, hostId = "default", compact = false, on
           <Button theme={theme} label={t("onboarding.dismiss")} variant="primary" compact={compact} grow onPress={dismiss} />
         )}
       </View>
-    </Modal.Content>
-  </Modal>;
+  </AdaptiveModal>;
 }

@@ -1,4 +1,4 @@
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { fontSize, radius, SingleLineText, space } from "../kit";
@@ -74,7 +74,7 @@ export function DesktopDrawer() {
   } = ui;
 
   useKeyScope(
-    KEY_SCOPE_PRIORITY.DRAWER,
+    KEY_SCOPE_PRIORITY.PRESENT,
     (event) => {
       if (event.key !== "Escape") return false;
       event.preventDefault();
@@ -85,6 +85,7 @@ export function DesktopDrawer() {
     drawerOpen,
   );
 
+  const toast = useToast();
   const { colors } = theme;
   const muted = colors.foregroundMuted;
 
@@ -151,6 +152,8 @@ export function DesktopDrawer() {
     if (ok) {
       setSummaryCopied(true);
       onSummaryCopied();
+    } else {
+      toast?.show(t("drawerSummaryCopyFailed"), { variant: "error" });
     }
   };
 
@@ -248,6 +251,7 @@ export function DesktopDrawer() {
             t={t}
             view={view}
             isReadOnly={isReadOnly}
+            actionBusy={actionBusy}
             selectedArtboard={selectedArtboard}
             commentFilter={commentFilter}
             openComments={openComments}

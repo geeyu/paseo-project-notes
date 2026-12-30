@@ -53,7 +53,7 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allItems, submitLabel, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allItems, submitLabel, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest, avoidKeyboard = true, onNestedOverlayChange }: {
   theme: PluginTheme; hostId: string; editor: Editor; poolName?: string;
   /** Optional parent WorkNode title shown as a context bar when creating/editing a subtask. */
   parentLabel?: string;
@@ -72,10 +72,22 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   /** The repository a pool starts in when the person files the note under it. */
   defaultRepo?: (poolId: string) => string | null;
   onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
+  /** Enables iOS KeyboardAvoidingView padding; disable when an outer AdaptiveModal already provides KAV padding. */
+  avoidKeyboard?: boolean;
+  /** Notifies an outer modal host when a nested picker inside EditorForm opens or closes. */
+  onNestedOverlayChange?: (open: boolean) => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
   const [explicitUnassigned, setExplicitUnassigned] = useState(false);
   const [parentPickerOpen, setParentPickerOpen] = useState(false);
+  const onNestedOverlayChangeRef = useRef(onNestedOverlayChange);
+  onNestedOverlayChangeRef.current = onNestedOverlayChange;
+  useEffect(() => {
+    onNestedOverlayChangeRef.current?.(parentPickerOpen);
+  }, [parentPickerOpen]);
+  useEffect(() => () => {
+    onNestedOverlayChangeRef.current?.(false);
+  }, []);
   const [agentOpen, setAgentOpen] = useState(false);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
   const loadLaunchOptions = useRpc(launchOptionsRpc);
@@ -238,14 +250,14 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     finally { if (mounted.current) setEnhancing(false); }
   }
   const { colors } = theme;
+  const isWorkKind = fields.kind === "task" || fields.kind === "idea";
+  const currentWorkStatus = fields.kind === "idea" && fields.status === "todo" ? "inbox" : fields.status;
   const poolLookup = useMemo(() => new Map(pools.map(entry => [entry.id, entry.name])), [pools]);
-  const resolvedPoolId = explicitUnassigned
-    ? null
-    : fields.poolId === null
-      ? (pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? null)
-      : (fields.poolId ?? pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? (editor.projectId !== INBOX_PROJECT_ID ? editor.projectId : null));
-  const pool = resolvedPoolId ? pools.find(value => value.id === resolvedPoolId) ?? null : null;
   const originalPoolId = editor.original ? effectiveItemPoolId(editor.original) : null;
+  const resolvedPoolId = explicitUnassigned || fields.poolId === null
+    ? null
+    : (fields.poolId ?? pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? (editor.projectId !== INBOX_PROJECT_ID ? editor.projectId : null));
+  const pool = resolvedPoolId ? pools.find(value => value.id === resolvedPoolId) ?? null : null;
   const poolLabel = resolvedPoolId === null
     ? t("board.inbox")
     : (resolvePoolDisplayName(resolvedPoolId, {
@@ -261,7 +273,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     if (fromAll) return fromAll;
     return pid === editor.fields.parentId ? parentLabel : undefined;
   }, [fields.parentId, allItems, editor.fields.parentId, parentLabel]);
-  const showParentRow = fields.kind === "task" && (allItems !== undefined || Boolean(fields.parentId));
+  const showParentRow = isWorkKind && (allItems !== undefined || Boolean(fields.parentId));
   const selectedAgent = agents.find(agent => agent.id === profileId);
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
@@ -298,7 +310,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const rowMinHeight = compact ? control.compactLg : control.md;
   const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");
-  return <AvoidView behavior={isIos() ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
+  return <AvoidView behavior={avoidKeyboard && isIos() ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
       {resolvedParentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: accentSoft }}>
@@ -320,9 +332,33 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
         />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
       </View> : null}
-      <FormField theme={theme} compact={compact} autoFocus={creating && !compact} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
-      {bodyField}
-      {fields.kind === "task" ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+      <FormField theme={theme} compact={compact} autoFocus={creating && !compact} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} />
+      <View testID="editor-meta-strip" style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.md }}>
+        {isWorkKind && !creating ? <View style={{ gap: space.xs + 2 }}>
+          <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
+          <StatusSegmented theme={theme} value={currentWorkStatus} disabled={busy} compact={compact} onChange={status => {
+            if (busy) return;
+            update({
+              status,
+              ...(fields.kind === "idea" && status !== "inbox" ? { kind: "task", workType: fields.workType ?? "requirement" } : {}),
+            });
+          }} />
+        </View> : null}
+        {isWorkKind ? <View style={{ gap: space.xs + 2 }}>
+          <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
+          <Segmented theme={theme} size="sm" compact={compact} value={fields.workType ?? "requirement"} accessibilityLabel={t("editor.workType")}
+            options={WORK_TYPES.map(value => ({ value, label: WORK_TYPE_LABELS[value], tone: WORK_TYPE_TONES[value] }))}
+            onChange={workType => { if (!busy) update({ workType }); }} />
+        </View> : null}
+        <View style={{ gap: space.xs + 2 }}>
+          <FieldLabel theme={theme}>{t("editor.marks")}</FieldLabel>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: control.md }}>
+            <Chip theme={theme} icon="Flag" label={t("editor.priority")} compact={compact} selected={fields.priority === "high"} tone={fields.priority === "high" ? MARK_HUES.high : undefined} onPress={() => { if (!busy) update({ priority: fields.priority === "high" ? "normal" : "high" }); }} />
+            <Chip theme={theme} icon="Pin" label={t("editor.pin")} compact={compact} selected={fields.pinned} tone={fields.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) update({ pinned: !fields.pinned }); }} />
+          </View>
+        </View>
+      </View>
+      {isWorkKind ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
           {(() => {
             const unassignedOptionLabel = creating || resolvedPoolId === null ? t("board.inbox") : t("boot.moveToUnassigned");
@@ -499,39 +535,23 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
           </View>
         </> : null}
       </View> : null}
-      <View style={{ gap: space.sm }}>
+      {bodyField}
+      {fields.kind === "prompt" || enhanceNotice ? <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
           {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" compact={compact} busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
         </View>
         {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}
-
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg }}>
-        {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
-          <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
-          <Segmented theme={theme} size="sm" compact={compact} value={fields.workType ?? "requirement"} accessibilityLabel={t("editor.workType")}
-            options={WORK_TYPES.map(value => ({ value, label: WORK_TYPE_LABELS[value], tone: WORK_TYPE_TONES[value] }))}
-            onChange={workType => { if (!busy) update({ workType }); }} />
-        </View> : null}
-        {fields.kind === "task" && !creating ? <View style={{ gap: space.xs + 2 }}>
-          <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
-          <StatusSegmented theme={theme} value={fields.status} disabled={busy} compact={compact} onChange={status => { if (!busy) update({ status }); }} />
-        </View> : null}
-        <View style={{ gap: space.xs + 2 }}>
-          <FieldLabel theme={theme}>{t("editor.marks")}</FieldLabel>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: control.md }}>
-            <Chip theme={theme} icon="Flag" label={t("editor.priority")} compact={compact} selected={fields.priority === "high"} tone={fields.priority === "high" ? MARK_HUES.high : undefined} onPress={() => { if (!busy) update({ priority: fields.priority === "high" ? "normal" : "high" }); }} />
-            <Chip theme={theme} icon="Pin" label={t("editor.pin")} compact={compact} selected={fields.pinned} tone={fields.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) update({ pinned: !fields.pinned }); }} />
-          </View>
-        </View>
-      </View>
+      </View> : null}
       {compact && creating && fields.kind !== "task" ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}</View> : null}
     </ScrollView>
-    {compact ? <View style={[bar, { borderTopWidth: hairline, paddingHorizontal: space.lg, paddingVertical: space.sm }]}>
+    {compact ? <View testID="compact-editor-footer" style={{ padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         {creating && fields.kind === "task" ? <>
           <Button theme={theme} label={resolvedSubmitLabel} variant="secondary" compact grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
           {onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null}
+        </> : !creating ? <>
+          <Button theme={theme} label={t("editor.cancel")} variant="secondary" compact grow disabled={busy} onPress={onCancel} />
+          <Button theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
         </> : <Button theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
       </View>
     </View> : <View style={[bar, { borderTopWidth: hairline }]}>

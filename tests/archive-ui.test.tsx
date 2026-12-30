@@ -62,6 +62,12 @@ const trashed: BoardItem = {
   createdAt: "2026-12-18T09:00:00.000Z", updatedAt: "2026-12-18T10:00:00.000Z", deletedAt: "2026-12-18T10:00:00.000Z",
 };
 
+const doneTask: BoardItem = {
+  id: "note-done-1", projectId: "prj-notes", revision: 1, kind: "task", title: "已完成任务", body: "",
+  status: "done", priority: "normal", pinned: false,
+  createdAt: "2026-12-18T08:00:00.000Z", updatedAt: "2026-12-18T09:00:00.000Z", completedAt: "2026-12-18T09:00:00.000Z", deletedAt: null,
+};
+
 beforeEach(() => {
   host.handlers.clear(); host.calls.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -69,19 +75,23 @@ beforeEach(() => {
   host.handlers.set("project-notes.workflows.read", async () => ({ revision: 0, config: { space: { mode: "per-pool" } }, defaults: { space: { mode: "per-pool" } }, issues: [] }));
 });
 
-async function mount(onPurge: (item: BoardItem) => void = vi.fn()) {
+async function mount(
+  onPurge: (item: BoardItem) => void = vi.fn(),
+  extra: Record<string, unknown> = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const actions = {
     open: vi.fn(), start: vi.fn(), edit: vi.fn(), copy: vi.fn(),
     remove: vi.fn(), restore: vi.fn(), status: vi.fn(), update: vi.fn(),
   };
+  const onClose = (extra.onClose as ReturnType<typeof vi.fn> | undefined) ?? vi.fn();
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(createElement(QueryClientProvider, { client },
-      createElement(ArchivePanel, { theme, open: true, onClose: vi.fn(), items: [trashed], poolLabel: () => "项目", actions, onPurge } as never)));
+      createElement(ArchivePanel, { theme, open: true, onClose, items: [trashed], poolLabel: () => "项目", actions, onPurge, ...extra } as never)));
   });
   await flush();
-  return { renderer, actions, onPurge };
+  return { renderer, actions, onPurge, onClose };
 }
 
 describe("archive and trash panel", () => {
@@ -109,6 +119,49 @@ describe("archive and trash panel", () => {
     expect(onPurge).toHaveBeenCalledTimes(1);
     expect(onPurge).toHaveBeenCalledWith(trashed);
     expect(renderer.root.findAll(node => is(node, "Modal"))).toHaveLength(1);
+    await act(async () => renderer.unmount());
+  });
+
+  it("closes the Archive modal when opening an agent session from a done task", async () => {
+    const openAgent = vi.fn();
+    const onClose = vi.fn();
+    const directory = {
+      ready: () => true,
+      list: () => [],
+      get: () => undefined,
+      subscribe: () => () => undefined,
+      version: () => 0,
+      dispose: () => undefined,
+    };
+    const launches = {
+      directory,
+      records: (itemId: string) => itemId === doneTask.id
+        ? [{ launchId: "l-1", itemId: doneTask.id, sourceProjectId: doneTask.projectId, projectId: doneTask.projectId, workspaceId: "wks-1", agentId: "agent-42", createdAt: "2026-12-18T09:00:00.000Z", updatedAt: "2026-12-18T09:00:00.000Z", state: "started" }]
+        : [],
+      open: openAgent,
+    };
+    const { renderer } = await mount(vi.fn(), { items: [doneTask], onClose, launches });
+    await press(renderer, t("archivePage.openSession"), "button");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(openAgent).toHaveBeenCalledWith("agent-42");
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows a Clear filters button on filtered empty states in both Done and Trash tabs", async () => {
+    const { renderer } = await mount(vi.fn(), { items: [doneTask, trashed] });
+    const searchInput = () => renderer.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === t("archivePage.searchPlaceholder"));
+
+    await act(async () => { searchInput().props.onChangeText("不存在的关键词"); });
+    expect(textOf(renderer)).toContain(t("boardShell.emptyFiltered"));
+    await press(renderer, t("filters.clearAll"), "button");
+    expect(textOf(renderer)).toContain(doneTask.title);
+
+    await pressTab(renderer, t("archive.tabTrash"));
+    await act(async () => { searchInput().props.onChangeText("不存在的回收站项"); });
+    expect(textOf(renderer)).toContain(t("boardShell.emptyFiltered"));
+    await press(renderer, t("filters.clearAll"), "button");
+    expect(textOf(renderer)).toContain(trashed.title);
+
     await act(async () => renderer.unmount());
   });
 });

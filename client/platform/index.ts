@@ -36,14 +36,24 @@ export {
   type SyncKeyValueBackend,
 } from "./storage";
 export {
+  AdaptiveModalContext,
+  EmbeddedNativeModalHost,
+  NativeOverlayBoundary,
+  NativeOverlayContext,
   OverlayPortal,
   WebOverlayPortal,
   Z_INDEX,
   hostModalComponent,
+  keyboardAvoidingComponent,
   portal,
   safeAreaComponent,
+  useInsideAdaptiveModal,
+  useInsideNativeOverlayBoundary,
+  useNativeOverlaySlot,
   zIndexFor,
   type HostModalProps,
+  type NativeOverlayBoundaryProps,
+  type NativeOverlaySlotOptions,
   type ZIndexLayer,
 } from "./overlay-portal";
 export {
