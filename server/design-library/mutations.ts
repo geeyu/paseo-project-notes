@@ -229,6 +229,14 @@ async function createLibraryDesignUnlocked(folderKey: string, title: string, env
     await rm(source, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
+  const dataRoot = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(dataRoot, env);
+  await enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(dataRoot, env);
+    withUnifiedTx(db, () => {
+      updateDesignMetaInTx(db, key, slug, { archived: false, workflowState: "drafting" });
+    });
+  }).catch(() => undefined);
   return { key, slug, title: clean };
 }
 

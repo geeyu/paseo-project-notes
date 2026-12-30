@@ -408,8 +408,10 @@ function ChatNoteFooterInner({
     prevDialogKind.current = dialog ? dialog.kind : null;
     if (previous && !dialog) {
       if (previous === "task") {
-        // TaskDialog already syncs updated task fields via onTaskUpdated; only refresh fallback design status if needed.
-        if (activeNoteRef.current && !inlineDesignRef.current.resolved) {
+        // Refresh inline linked designs / fallback design status when TaskDialog closes (e.g. after link/unlink/new design).
+        if (inlineDesignRef.current.resolved) {
+          scheduleRefresh(true);
+        } else if (activeNoteRef.current) {
           refetchFallbackDesign();
         }
       } else if (
@@ -499,6 +501,14 @@ function ChatNoteFooterInner({
     };
   }, [client, hostId, workspaceId, scheduleRefresh]);
 
+  const wsLayout = useMemo(() => {
+    if (!workspaceId || typeof client.workspaceLayout !== "function") return null;
+    try {
+      return client.workspaceLayout(workspaceId) ?? null;
+    } catch {
+      return null;
+    }
+  }, [client, workspaceId]);
   const compact = layout.compact === true;
   if (!workspaceId) return null;
 
@@ -547,6 +557,8 @@ function ChatNoteFooterInner({
           layout={layout}
           itemId={dialog.itemId}
           currentAgentId={agentId}
+          wsLayout={wsLayout}
+          openAgent={openAgentTab}
           openScreen={openScreen}
           onClose={closeDesignDialog}
           rpc={callRpc}

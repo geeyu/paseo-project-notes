@@ -1,6 +1,6 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isMachineNoiseSummary } from "../shared/schema";
+import { INBOX_PROJECT_ID, isMachineNoiseSummary } from "../shared/schema";
 import { pluginDataRoot } from "./store";
 import { openUnifiedDb, unifiedDbPath } from "./unified-db";
 
@@ -78,6 +78,23 @@ function scanDiskDesigns(designsRoot: string): Set<string> {
   return found;
 }
 
+function normalizeDoctorPoolId(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed && trimmed !== INBOX_PROJECT_ID ? trimmed : null;
+}
+
+function readDiskWorkflowState(designsRoot: string, key: string, slug: string): string {
+  const wfFile = path.join(designsRoot, key, slug, "workflow.json");
+  if (!existsSync(wfFile)) return "drafting";
+  try {
+    const parsed = JSON.parse(readFileSync(wfFile, "utf8")) as { state?: unknown };
+    return typeof parsed?.state === "string" && parsed.state.trim() ? parsed.state.trim() : "drafting";
+  } catch {
+    return "drafting";
+  }
+}
+
 /**
  * Read-only SQLite + design-library invariant auditor (`notes doctor`).
  * Verifies AC-D1~D4, AC-T1, AC-G1~G2 without mutating user data.
@@ -128,13 +145,14 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
 
   const tasks = tables.has("tasks")
     ? (db
-        .prepare("SELECT id, parent_id, title, auto_summary, status FROM tasks WHERE deleted_at IS NULL")
+        .prepare("SELECT id, parent_id, title, auto_summary, status, pool_id FROM tasks WHERE deleted_at IS NULL")
         .all() as Array<{
         id: string;
         parent_id: string | null;
         title: string;
         auto_summary: string | null;
         status: string;
+        pool_id: string | null;
       }>)
     : [];
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -164,9 +182,19 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   const projects = tables.has("projects")
     ? (db.prepare("SELECT id, name FROM projects").all() as Array<{ id: string; name: string }>)
     : [];
+  const projectIds = new Set(projects.map((p) => p.id));
   const garbagePools = projects
     .filter((p) => GARBAGE_POOL_NAME_RE.test(p.name.trim()))
     .map((p) => `${p.id} (${p.name})`);
+
+  // AC-D1: tasks.pool_id referencing deleted/missing project pools (excluding null & inbox)
+  const danglingTaskPools: string[] = [];
+  for (const task of tasks) {
+    const taskPool = normalizeDoctorPoolId(task.pool_id);
+    if (taskPool && !projectIds.has(taskPool)) {
+      danglingTaskPools.push(`task:${task.id.slice(0, 8)} -> missing project ${taskPool}`);
+    }
+  }
 
   // AC-T1: machine-noise summaries audit
   const noisySummaries: string[] = [];
@@ -191,17 +219,33 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   // AC-D2: design_records vs disk designs drift (both DB -> disk ghost records and disk -> DB orphan folders)
   const designRecords = tables.has("design_records")
     ? (db
-        .prepare("SELECT id, design_key, slug, archived FROM design_records")
-        .all() as Array<{ id: string; design_key: string; slug: string | null; archived: number | null }>)
+        .prepare("SELECT id, design_key, slug, pool_id, archived, workflow_state FROM design_records")
+        .all() as Array<{
+        id: string;
+        design_key: string;
+        slug: string | null;
+        pool_id: string | null;
+        archived: number | null;
+        workflow_state: string | null;
+      }>)
     : [];
   const indexedDesignRefs = new Set<string>();
   const ghostDesignRecords: string[] = [];
+  const workflowStateDrift: string[] = [];
   for (const rec of designRecords) {
     if (!rec.slug) continue; // folder-level entry
     const ref = `${rec.design_key}/${rec.slug}`;
     indexedDesignRefs.add(ref);
     if (!diskDesigns.has(ref)) {
       ghostDesignRecords.push(`ghost db record: ${ref}`);
+    } else if (!ref.startsWith("reports/")) {
+      const diskState = readDiskWorkflowState(designsRoot, rec.design_key, rec.slug);
+      if (
+        (rec.workflow_state !== null && rec.workflow_state !== diskState)
+        || (rec.workflow_state === null && diskState !== "drafting")
+      ) {
+        workflowStateDrift.push(`${ref} (workflow.json=${diskState}, design_records=${rec.workflow_state ?? "null"})`);
+      }
     }
   }
   const orphanDiskDesigns: string[] = [];
@@ -213,7 +257,7 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   }
   const designDrift = [...ghostDesignRecords, ...orphanDiskDesigns];
 
-  // AC-D1/G2: entity_links dangling task edges
+  // AC-D1/G2: entity_links dangling task/design/project edges & design_records.pool_id parity
   const links = tables.has("entity_links")
     ? (db
         .prepare("SELECT id, relation, from_type, from_id, to_type, to_id FROM entity_links")
@@ -229,13 +273,36 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   const allTaskIds = tables.has("tasks")
     ? new Set((db.prepare("SELECT id FROM tasks").all() as Array<{ id: string }>).map((r) => r.id))
     : new Set<string>();
+  const linkProjectByDesign = new Map<string, string>();
   const danglingLinks: string[] = [];
   for (const edge of links) {
+    if (edge.relation === "design_project" && edge.from_type === "design") {
+      const normalized = normalizeDoctorPoolId(edge.to_id);
+      if (normalized) linkProjectByDesign.set(edge.from_id, normalized);
+    }
     if (edge.to_type === "task" && !allTaskIds.has(edge.to_id)) {
       danglingLinks.push(`${edge.relation}: ${edge.from_id} -> missing task ${edge.to_id.slice(0, 8)}`);
     }
     if (edge.from_type === "design" && edge.from_id.includes("/") && !diskDesigns.has(edge.from_id)) {
       danglingLinks.push(`${edge.relation}: missing design ${edge.from_id}`);
+    }
+    if (edge.to_type === "project") {
+      const targetPool = normalizeDoctorPoolId(edge.to_id);
+      if (targetPool && !projectIds.has(targetPool)) {
+        danglingLinks.push(`${edge.relation}: ${edge.from_id} -> missing project ${targetPool}`);
+      }
+    }
+  }
+
+  const designPoolDrift: string[] = [];
+  for (const rec of designRecords) {
+    if (!rec.slug) continue;
+    const ref = `${rec.design_key}/${rec.slug}`;
+    if (ref.startsWith("reports/")) continue;
+    const dbPool = normalizeDoctorPoolId(rec.pool_id);
+    const linkPool = linkProjectByDesign.get(ref) ?? null;
+    if (dbPool !== linkPool) {
+      designPoolDrift.push(`${ref} (design_records.pool_id=${dbPool ?? "null"}, entity_links=${linkPool ?? "null"})`);
     }
   }
 
@@ -278,12 +345,36 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
       details: designDrift.slice(0, 20),
     },
     {
+      id: "design-state-consistency",
+      criterion: "AC-D2",
+      title: "Design workflow.json state matches design_records.workflow_state",
+      status: workflowStateDrift.length > 0 ? "fail" : "pass",
+      count: workflowStateDrift.length,
+      details: workflowStateDrift.slice(0, 20),
+    },
+    {
+      id: "design-pool-consistency",
+      criterion: "AC-D2",
+      title: "Design design_records.pool_id matches entity_links(design_project)",
+      status: designPoolDrift.length > 0 ? "fail" : "pass",
+      count: designPoolDrift.length,
+      details: designPoolDrift.slice(0, 20),
+    },
+    {
       id: "entity-links-integrity",
       criterion: "AC-D1",
       title: "Entity links free of dangling references",
       status: danglingLinks.length > 0 ? "fail" : "pass",
       count: danglingLinks.length,
       details: danglingLinks.slice(0, 20),
+    },
+    {
+      id: "task-pool-integrity",
+      criterion: "AC-D1",
+      title: "Active tasks reference existing project pools",
+      status: danglingTaskPools.length > 0 ? "fail" : "pass",
+      count: danglingTaskPools.length,
+      details: danglingTaskPools.slice(0, 20),
     },
     {
       id: "legacy-zombie-tables",

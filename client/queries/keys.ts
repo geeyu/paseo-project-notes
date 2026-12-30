@@ -187,6 +187,8 @@ export async function invalidateProjectNotesQueries(
       queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", hostId] }),
       queryClient.invalidateQueries({ queryKey: ["project-notes", "design", hostId] }),
       queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "chat-footer", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "chat-footer-design", hostId] }),
     );
   } else if (opts?.includeCanvasDesignsOnly) {
     tasks.push(

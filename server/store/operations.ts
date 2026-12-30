@@ -427,22 +427,32 @@ export function applyBoardOperation(params: ApplyBoardOperationParams): ApplyBoa
         const isNonUserActor = patch.lastActor === "reconciler" || patch.lastActor === "agent";
         const forced = options?.force === true;
 
-        // Enforce human-owned `lockedFields` inside the atomic write boundary.
-        if (isNonUserActor && !forced && existing.lockedFields && existing.lockedFields.length > 0) {
-          const lockedSet = new Set<LockableTaskField>(existing.lockedFields);
-          if (lockedSet.has("title")) delete patch.title;
-          if (lockedSet.has("poolId")) delete patch.poolId;
-          if (lockedSet.has("repoId")) delete patch.repoId;
-          if (lockedSet.has("workType")) delete patch.workType;
-          if (lockedSet.has("priority")) delete patch.priority;
-          if (lockedSet.has("status")) {
-            delete patch.status;
-            if (patch.lastAutoTransition && patch.lastAutoTransition.to !== existing.status) {
-              delete patch.lastAutoTransition;
+        // Enforce human-owned `lockedFields` and protect human-authored `body` inside the atomic write boundary.
+        if (isNonUserActor && !forced) {
+          if (existing.lockedFields && existing.lockedFields.length > 0) {
+            const lockedSet = new Set<LockableTaskField>(existing.lockedFields);
+            if (lockedSet.has("title")) delete patch.title;
+            if (lockedSet.has("poolId")) delete patch.poolId;
+            if (lockedSet.has("repoId")) delete patch.repoId;
+            if (lockedSet.has("workType")) delete patch.workType;
+            if (lockedSet.has("priority")) delete patch.priority;
+            if (lockedSet.has("status")) {
+              delete patch.status;
+              if (patch.lastAutoTransition && patch.lastAutoTransition.to !== existing.status) {
+                delete patch.lastAutoTransition;
+              }
+            }
+            if (patch.lockedFields !== undefined) {
+              patch.lockedFields = [...new Set<LockableTaskField>([...existing.lockedFields, ...patch.lockedFields])];
             }
           }
-          if (patch.lockedFields !== undefined) {
-            patch.lockedFields = [...new Set<LockableTaskField>([...existing.lockedFields, ...patch.lockedFields])];
+          if (
+            patch.body !== undefined
+            && patch.body !== existing.body
+            && existing.body.trim().length > 0
+            && (existing.lastActor === "user" || existing.origin === "user")
+          ) {
+            delete patch.body;
           }
         }
 

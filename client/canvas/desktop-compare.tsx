@@ -140,36 +140,18 @@ function CompareArtboardPane({
     if (onScaledHeight && scaledH > 0) onScaledHeight(scaledH);
   }, [onScaledHeight, scaledH]);
 
-  if (!artboard) {
-    return (
-      <View style={{ padding: space.xxl, alignItems: "center", justifyContent: "center" }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("pageMissing")}</Text>
-      </View>
-    );
-  }
-
+  const fallbackText = (msg: string, pad: number = space.xl) => (
+    <View style={{ padding: pad, alignItems: "center", justifyContent: "center" }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{msg}</Text>
+    </View>
+  );
+  if (!artboard) return fallbackText(t("pageMissing"), space.xxl);
   if (artboard.image && !artboard.html) {
-    if (!hasWebDocument()) {
-      return (
-        <View style={{ padding: space.xl }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.title}</Text>
-        </View>
-      );
-    }
-    return createElement("img", {
-      src: artboard.image,
-      alt: artboard.title,
-      style: { width: "100%", height: "auto", display: "block" },
-    });
+    return hasWebDocument()
+      ? createElement("img", { src: artboard.image, alt: artboard.title, style: { width: "100%", height: "auto", display: "block" } })
+      : fallbackText(artboard.title);
   }
-
-  if (!srcDoc || !hasWebDocument()) {
-    return (
-      <View style={{ padding: space.xl }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{artboard.error ?? artboard.title}</Text>
-      </View>
-    );
-  }
+  if (!srcDoc || !hasWebDocument()) return fallbackText(artboard.error ?? artboard.title);
 
   return createElement(
     "div",
@@ -487,7 +469,8 @@ export function DesktopCompare({
                           top: 32,
                           left: 0,
                           minWidth: 180,
-                          maxHeight: 260,
+                          maxHeight: 280,
+                          ...WEB_SCROLL_Y,
                           padding: 5,
                           gap: 2,
                           borderRadius: radius.md,
@@ -533,57 +516,27 @@ export function DesktopCompare({
 
         <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
 
-        {artboardEntries.length > 1 ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("artboardPrev")}
-              disabled={activeIdx <= 0}
-              onPress={() => {
-                const prev = artboardEntries[activeIdx - 1];
-                if (prev) setSelectedId(prev.id);
-              }}
-              style={{
-                flexShrink: 0,
-                width: 26,
-                height: 26,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: colors.border,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: activeIdx <= 0 ? 0.4 : 1,
-              }}
-            >
-              <Icon name="ChevronLeft" size={14} color={colors.foreground} />
-            </Pressable>
-            <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-              {`${activeIdx + 1}/${artboardEntries.length} · ${activeEntry?.title ?? ""}`}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("artboardNext")}
-              disabled={activeIdx >= artboardEntries.length - 1}
-              onPress={() => {
-                const next = artboardEntries[activeIdx + 1];
-                if (next) setSelectedId(next.id);
-              }}
-              style={{
-                flexShrink: 0,
-                width: 26,
-                height: 26,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: colors.border,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: activeIdx >= artboardEntries.length - 1 ? 0.4 : 1,
-              }}
-            >
-              <Icon name="ChevronRight" size={14} color={colors.foreground} />
-            </Pressable>
-          </View>
-        ) : activeEntry ? (
+        {artboardEntries.length > 1 ? (() => {
+          const stepBtn = (delta: -1 | 1) => {
+            const disabled = delta < 0 ? activeIdx <= 0 : activeIdx >= artboardEntries.length - 1;
+            return (
+              <Pressable accessibilityRole="button" accessibilityLabel={t(delta < 0 ? "artboardPrev" : "artboardNext")} disabled={disabled}
+                onPress={() => { const next = artboardEntries[activeIdx + delta]; if (next) setSelectedId(next.id); }}
+                style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.4 : 1 }}>
+                <Icon name={delta < 0 ? "ChevronLeft" : "ChevronRight"} size={14} color={colors.foreground} />
+              </Pressable>
+            );
+          };
+          return (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
+              {stepBtn(-1)}
+              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
+                {`${activeIdx + 1}/${artboardEntries.length} · ${activeEntry?.title ?? ""}`}
+              </Text>
+              {stepBtn(1)}
+            </View>
+          );
+        })() : activeEntry ? (
           <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
             {activeEntry.title}
           </Text>
@@ -737,68 +690,24 @@ export function DesktopCompare({
         </View>
       ) : compareMode === "side" ? (
         <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          <View style={{ flex: 1, minWidth: 0, minHeight: 0, borderRightWidth: 1, borderRightColor: colors.border }}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.border,
-                backgroundColor: colors.surface1,
-              }}
-            >
-              <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                {leftPaneTitle}
-              </Text>
-            </View>
-            {hasWebDocument() ? (
-              createElement(
-                "div",
-                {
-                  ref: leftScrollRef,
-                  onScroll: () => syncScroll("left"),
-                  style: { flex: 1, minHeight: 0, height: "calc(100% - 30px)", overflowY: "auto", overflowX: "hidden", padding: "14px" },
-                },
-                <CompareArtboardPane theme={theme} t={t} artboard={activeEntry.baseline} widthHint={sharedWidth} hideProtoNav={hideProtoNavBaseline} />,
-              )
-            ) : (
-              <CompareArtboardPane theme={theme} t={t} artboard={activeEntry.baseline} widthHint={sharedWidth} hideProtoNav={hideProtoNavBaseline} />
-            )}
-          </View>
-          <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.border,
-                backgroundColor: colors.surface1,
-              }}
-            >
-              <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                {rightPaneTitle}
-              </Text>
-            </View>
-            {hasWebDocument() ? (
-              createElement(
-                "div",
-                {
-                  ref: rightScrollRef,
-                  onScroll: () => syncScroll("right"),
-                  style: { flex: 1, minHeight: 0, height: "calc(100% - 30px)", overflowY: "auto", overflowX: "hidden", padding: "14px" },
-                },
-                <CompareArtboardPane theme={theme} t={t} artboard={activeEntry.working} widthHint={sharedWidth} hideProtoNav={hideProtoNavWorking} />,
-              )
-            ) : (
-              <CompareArtboardPane theme={theme} t={t} artboard={activeEntry.working} widthHint={sharedWidth} hideProtoNav={hideProtoNavWorking} />
-            )}
-          </View>
+          {(
+            [
+              { side: "left" as const, title: leftPaneTitle, color: muted, artboard: activeEntry.baseline, hideProtoNav: hideProtoNavBaseline, scrollRef: leftScrollRef, bordered: true },
+              { side: "right" as const, title: rightPaneTitle, color: accentText, artboard: activeEntry.working, hideProtoNav: hideProtoNavWorking, scrollRef: rightScrollRef, bordered: false },
+            ]
+          ).map((pane) => {
+            const content = <CompareArtboardPane theme={theme} t={t} artboard={pane.artboard} widthHint={sharedWidth} hideProtoNav={pane.hideProtoNav} />;
+            return (
+              <View key={pane.side} style={{ flex: 1, minWidth: 0, minHeight: 0, ...(pane.bordered ? { borderRightWidth: 1, borderRightColor: colors.border } : {}) }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+                  <Text style={{ color: pane.color, fontSize: fontSize.meta, fontWeight: "600" }}>{pane.title}</Text>
+                </View>
+                {hasWebDocument()
+                  ? createElement("div", { ref: pane.scrollRef, onScroll: () => syncScroll(pane.side), style: { flex: 1, minHeight: 0, height: "calc(100% - 30px)", overflowY: "auto", overflowX: "hidden", padding: "14px" } }, content)
+                  : content}
+              </View>
+            );
+          })}
         </View>
       ) : (
         <View style={{ flex: 1, minHeight: 0, padding: 14, ...WEB_SCROLL_Y }}>

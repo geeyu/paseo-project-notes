@@ -54,7 +54,11 @@ export interface PaseoArchiveCheckHost {
   agents?: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     list?: (opts?: any) => Promise<unknown> | unknown;
-    ref?: (id: string) => { current?: () => unknown; refresh?: () => Promise<unknown> | unknown } | null | undefined;
+    ref?: (id: string) => {
+      current?: () => unknown;
+      refresh?: () => Promise<unknown> | unknown;
+      get?: () => Promise<unknown> | unknown;
+    } | null | undefined;
   };
 }
 export interface ResolveWorkspaceCwdOptions {
@@ -343,8 +347,10 @@ async function probeGitWorkspaceCleanUncached(
     }
 
     const allStashes = splitNonEmptyLines(await runGit(trimmed, ["stash", "list", "--format=%gd: %s"], rem(), config));
-    const branchStashRe = branch && branch !== "HEAD" ? new RegExp(`(?:^|:\\s+)(?:WIP on|On)\\s+${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`) : null;
-    const relevantStashes = isLinkedWorktree ? (branchStashRe ? allStashes.filter(l => branchStashRe.test(l)) : []) : allStashes;
+    const branchStashRe = branch && branch !== "HEAD"
+      ? new RegExp(`(?:^|:\\s+)(?:WIP on|On)\\s+${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`)
+      : /(?:^|:\s+)(?:WIP on|On)\s+(?:\(no branch\)|HEAD):/;
+    const relevantStashes = isLinkedWorktree ? allStashes.filter(l => branchStashRe.test(l)) : allStashes;
     stashCount = relevantStashes.length;
     stashes = relevantStashes.slice(0, 20);
   } catch (error) {
@@ -491,10 +497,28 @@ export class ActiveAgentsGuard implements ArchiveGuard {
       if (seen.has(agentId)) continue;
       const snap = await gateway.inspectAgent(ctx.paseo, agentId, { timeoutMs: PASEO_LOOKUP_TIMEOUT_MS, fallbackToList: false });
       if (snap) { if (!snap.workspaceId || snap.workspaceId === ctx.workspaceId) record(snap); continue; }
-      const agentRef = typeof ctx.paseo.agents.ref === "function" ? ctx.paseo.agents.ref(agentId) : null;
-      if (agentRef && typeof agentRef.refresh === "function") {
-        try { await withTimeout(Promise.resolve(agentRef.refresh()), PASEO_LOOKUP_TIMEOUT_MS); }
-        catch (err) { warnings.push(warn(this.id, "active_agent_probe_failed", `Unable to verify active turn for agent ${agentId} before archive: ${errorMessage(err)}`, { agentId })); }
+      if (typeof ctx.paseo.agents.ref === "function") {
+        let agentRef: { current?: () => unknown; refresh?: () => Promise<unknown> | unknown; get?: () => Promise<unknown> | unknown } | null | undefined;
+        try {
+          agentRef = ctx.paseo.agents.ref(agentId);
+        } catch (err) {
+          warnings.push(warn(this.id, "active_agent_probe_failed", `Unable to verify active turn for agent ${agentId} before archive: ${errorMessage(err)}`, { agentId }));
+          continue;
+        }
+        let probeFailed = false;
+        if (agentRef && typeof agentRef.refresh === "function") {
+          try { await withTimeout(Promise.resolve().then(() => agentRef!.refresh!()), PASEO_LOOKUP_TIMEOUT_MS); }
+          catch (err) {
+            probeFailed = true;
+            warnings.push(warn(this.id, "active_agent_probe_failed", `Unable to verify active turn for agent ${agentId} before archive: ${errorMessage(err)}`, { agentId }));
+          }
+        }
+        if (!probeFailed && agentRef && typeof agentRef.get === "function") {
+          try { await withTimeout(Promise.resolve().then(() => agentRef!.get!()), PASEO_LOOKUP_TIMEOUT_MS); }
+          catch (err) {
+            warnings.push(warn(this.id, "active_agent_probe_failed", `Unable to verify active turn for agent ${agentId} before archive: ${errorMessage(err)}`, { agentId }));
+          }
+        }
       }
     }
     if (ctx.activeTurnAgents.length > 0) {

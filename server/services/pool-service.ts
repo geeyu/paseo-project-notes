@@ -12,7 +12,7 @@ import type { SpaceStore } from "../space-store";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot, type BoardStore } from "../store";
 import { applyTaxonomyOperation, type TaxonomyStore } from "../taxonomy";
-import { openUnifiedDb, registerAfterCommit, withUnifiedTx } from "../unified-db";
+import { enqueueUnifiedDbWrite, openUnifiedDb, registerAfterCommit, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import {
   OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
   syncWorkspaceMetadataSafe,
@@ -62,12 +62,12 @@ export class PoolService {
     }
   }
 
-  private syncDeletedPoolSpaces(
+  private async syncDeletedPoolSpaces(
     affectedSpaces: readonly string[],
     paseo: unknown,
     extraBroadcasts: ReadonlyArray<"board" | "design"> = [],
     options?: { alreadyEnqueued?: ReadonlySet<string>; alreadyEmittedLink?: boolean },
-  ): void {
+  ): Promise<void> {
     const cleanSpaces = [...new Set(affectedSpaces.filter(ws => ws && ws !== "*"))];
     const remainingSpaces = cleanSpaces.filter(wsId => !options?.alreadyEnqueued?.has(wsId));
     for (const wsId of cleanSpaces) invalidateDaemonWorkspaceCache(wsId);
@@ -85,16 +85,21 @@ export class PoolService {
     if (paseo && this.deps.outbox && remainingSpaces.length > 0) {
       for (const wsId of remainingSpaces) this.deps.onHostObserved?.(paseo, wsId);
       try {
-        const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(this.env()), this.env());
-        withUnifiedTx(db, () => {
-          for (const wsId of remainingSpaces) {
-            this.deps.outbox!.enqueue(
-              OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
-              { workspaceId: wsId, patch: { [WORKSPACE_META_KEYS.POOL_ID]: null } },
-              { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_METADATA}:pool_clear:${wsId}`, db },
-            );
-          }
-          registerAfterCommit(db, emitAll);
+        const env = this.env();
+        const dataRoot = this.deps.rootDir ?? pluginDataRoot(env);
+        const dbPath = unifiedDbPath(dataRoot, env);
+        await enqueueUnifiedDbWrite(dbPath, async () => {
+          const db = this.deps.db ?? openUnifiedDb(dataRoot, env);
+          withUnifiedTx(db, () => {
+            for (const wsId of remainingSpaces) {
+              this.deps.outbox!.enqueue(
+                OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
+                { workspaceId: wsId, patch: { [WORKSPACE_META_KEYS.POOL_ID]: null } },
+                { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_METADATA}:pool_clear:${wsId}`, db },
+              );
+            }
+            registerAfterCommit(db, emitAll);
+          });
         });
         return;
       } catch {
@@ -193,7 +198,7 @@ export class PoolService {
         await this.deps.onPoolDeleted(operation.id, input.paseo);
       }
       const affectedSpaces = [...new Set([...preDeleteAffectedSpaces, ...cleaned.affectedSpaces])];
-      this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, [], {
+      await this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, [], {
         alreadyEnqueued: enqueuedInTx,
         alreadyEmittedLink: emittedLinkInTx,
       });
@@ -355,7 +360,7 @@ export class PoolService {
     const extraBroadcasts: Array<"board" | "design"> = [];
     if (cleanup.clearedTasks > 0) extraBroadcasts.push("board");
     if (cleanup.clearedDesigns > 0) extraBroadcasts.push("design");
-    this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, extraBroadcasts, {
+    await this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, extraBroadcasts, {
       alreadyEnqueued: enqueuedInTx,
       alreadyEmittedLink: emittedLinkInTx,
     });

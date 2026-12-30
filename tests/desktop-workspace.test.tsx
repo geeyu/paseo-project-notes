@@ -7,7 +7,10 @@ import type { DesignVersionNode } from "../shared/canvas/design";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
+import { bindCanvasInteractions } from "../client/canvas/canvas-interactions";
+import { PROTOCOL_MARK } from "../shared/canvas/runtime-protocol";
 import { KEY_SCOPE_PRIORITY, registerKeyScope, resetKeyScopes } from "../client/platform/key-scope";
+import { queryKeys } from "../client/queries/keys";
 
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
@@ -1267,5 +1270,259 @@ describe("presentation ink (perfect-freehand) and converged workbench/notes stor
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Red Team Beta regression suite (B-P0-1, B-P0-2, B-P1-7)", () => {
+  it("B-P0-1: propagates readOnly to mountCanvas & setReadOnly on archive toggle and blocks canvas editing/commenting when readOnly", async () => {
+    const setReadOnlyCalls: boolean[] = [];
+    let mountedReadOnly: boolean | undefined;
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    host.handlers.set("project-notes.design-library.update-meta", async (input) => ({
+      key: entry.key,
+      slug: entry.slug,
+      ...(input as object),
+    }));
+    (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+      mountCanvas: (options: { api: unknown; readOnly?: boolean }) => {
+        host.mount = options;
+        mountedReadOnly = options.readOnly;
+        return {
+          destroy: () => undefined,
+          setTheme: () => undefined,
+          setAgentStatus: () => undefined,
+          setReadOnly: (ro: boolean) => { setReadOnlyCalls.push(ro); },
+        };
+      },
+    };
+
+    const renderer = await mount({ archived: false });
+    await press(renderer, "白板");
+    expect(mountedReadOnly).toBe(false);
+    setReadOnlyCalls.length = 0;
+
+    // Archive design -> setReadOnly(true) immediately synced to canvas handle.
+    await press(renderer, "更多操作");
+    await press(renderer, "归档设计稿");
+    await waitFor(() => setReadOnlyCalls.includes(true));
+    expect(setReadOnlyCalls.at(-1)).toBe(true);
+
+    // Unarchive design -> setReadOnly(false) synced back.
+    await press(renderer, "更多操作");
+    await press(renderer, "取消归档");
+    await waitFor(() => setReadOnlyCalls.at(-1) === false);
+    await act(async () => renderer.unmount());
+
+    // Canvas interactions engine blocks pick/pin/moved/text-edited/undo when isReadOnly() === true.
+    const listeners = new Map<string, (ev: unknown) => void>();
+    const fakeEl = () => ({
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      classList: { toggle: () => undefined },
+      setAttribute: () => undefined,
+      replaceChildren: () => undefined,
+      append: () => undefined,
+      contains: () => false,
+      hidden: false,
+    });
+    const fakeWin = {
+      addEventListener: (type: string, fn: (ev: unknown) => void) => listeners.set(`win:${type}`, fn),
+      removeEventListener: () => undefined,
+      HTMLElement: class {},
+      HTMLIFrameElement: class {},
+      Node: class {},
+    };
+    const fakeDoc = {
+      addEventListener: (type: string, fn: (ev: unknown) => void) => listeners.set(`doc:${type}`, fn),
+      removeEventListener: () => undefined,
+      activeElement: null,
+    };
+    const frameSource = { postMessage: vi.fn() };
+    const board = { view: { id: "main-flow", file: "main-flow.html" }, frame: { contentWindow: frameSource }, ready: false, editing: false };
+    const openPopover = vi.fn();
+    const queueMove = vi.fn();
+    const textEdited = vi.fn();
+    const undo = vi.fn();
+    const post = vi.fn();
+
+    const ctrl = bindCanvasInteractions({
+      win: fakeWin as never,
+      doc: fakeDoc as never,
+      root: fakeEl() as never,
+      dom: { el: fakeEl as never, button: fakeEl as never },
+      t: (k) => k,
+      boards: new Map([["main-flow", board as never]]),
+      controls: {
+        floatDock: fakeEl() as never,
+        floatCamera: fakeEl() as never,
+        floatInspect: fakeEl() as never,
+        minimapButton: fakeEl() as never,
+        laserButton: fakeEl() as never,
+        penButton: fakeEl() as never,
+        dockInk: fakeEl() as never,
+      },
+      viewportCtrl: {
+        getView: () => ({ x: 0, y: 0, zoom: 1 }),
+        resizeBoard: () => undefined,
+        toScreen: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+        wheel: () => undefined,
+        panFrom: () => undefined,
+        stopMiddlePanIfActive: () => undefined,
+        focusBoard: () => undefined,
+        setSpaceHeld: () => undefined,
+        isSpaceHeld: () => false,
+      } as never,
+      minimapCtrl: null,
+      storyCtrl: { toggle: () => undefined, isActive: () => false, step: () => undefined, fitOverview: () => undefined } as never,
+      popoverCtrl: { open: openPopover, isOpen: () => false, isNew: () => false, close: () => undefined } as never,
+      menuCtrl: { openShortcuts: () => undefined, isModalOpen: () => false, closeModal: () => undefined } as never,
+      history: { queueMove, textEdited, undo, redo: vi.fn() } as never,
+      ink: { getTool: () => "off", setTool: () => undefined, hasStrokes: () => false, getColor: () => "#000", setColor: () => undefined, undo: () => undefined, clear: () => undefined } as never,
+      getDesign: () => makeView() as never,
+      isReadOnly: () => true,
+      getMode: () => "preview",
+      setMode: vi.fn(),
+      togglePreview: vi.fn(),
+      getGuides: () => false,
+      setGuides: vi.fn(),
+      getGrayscale: () => false,
+      setGrayscale: vi.fn(),
+      getInteractHeld: () => false,
+      setInteractHeld: vi.fn(),
+      post,
+      broadcast: vi.fn(),
+      linkTitles: () => [],
+      sendTweaks: vi.fn(),
+      sendPins: vi.fn(),
+      toast: vi.fn(),
+    });
+    const onMsg = listeners.get("win:message")!;
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "ready", height: 600 } });
+    expect(post).toHaveBeenCalledWith(board, expect.objectContaining({ type: "host-options", metaAnnotate: false }));
+    expect(post).toHaveBeenCalledWith(board, { type: "mode", mode: "preview" });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "pick", picked: { path: "body", tag: "div", text: "x", html: "<div/>", rect: { x: 0, y: 0, width: 10, height: 10 } }, viewport: { x: 0, y: 0, width: 10, height: 10 } } });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "pin", id: "c-aaaa", viewport: { x: 0, y: 0, width: 10, height: 10 } } });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "moved", dcId: "btn", before: { left: "0px" }, after: { left: "10px" } } });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "text-edited", target: { path: [0], index: 0 }, before: "a", after: "b" } });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "z", meta: true, shift: false } });
+    expect(openPopover).not.toHaveBeenCalled();
+    expect(queueMove).not.toHaveBeenCalled();
+    expect(textEdited).not.toHaveBeenCalled();
+    expect(undo).not.toHaveBeenCalled();
+    ctrl.destroy();
+  });
+
+  it("B-P0-2: exits historical snapshot preview and syncs canvas view when switching or forking a version", async () => {
+    const versionNodes: DesignVersionNode[] = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: true, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+    ];
+    let currentWorkflow = { ...workflowBase, versions: versionNodes, currentVersionId: "v2", primaryVersionId: "v2" };
+    let liveVersion = "v2";
+    const syncedViews: string[] = [];
+    host.handlers.set("project-notes.canvas.get_design", async (input) => {
+      const req = input as { versionId?: string; baselineVersion?: string };
+      if (req.versionId === "v1" || req.baselineVersion === "v1") {
+        return makeView({ version: "snap-v1", workflow: currentWorkflow });
+      }
+      return makeView({ version: liveVersion, workflow: currentWorkflow });
+    });
+    host.handlers.set("project-notes.canvas.switch_version", async (input) => {
+      const req = input as { versionId: string };
+      const active = currentWorkflow.versions.find(v => v.id === req.versionId)!;
+      currentWorkflow = { ...currentWorkflow, currentVersionId: active.id };
+      liveVersion = "v2-switched";
+      return { activeVersion: active, autoSavedVersion: null, workflow: currentWorkflow };
+    });
+    host.handlers.set("project-notes.canvas.fork_version", async (input) => {
+      const req = input as { fromVersionId?: string; branch: string };
+      const forked = { id: "v1-exp", label: "v1-exp", parentId: req.fromVersionId ?? "v1", branch: req.branch, snapshotRef: "versions/v1-exp", fingerprint: "ccccccc", approved: false, createdAt: "2026-12-20T10:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, forked], currentVersionId: forked.id };
+      liveVersion = "v2-forked";
+      return { versionNode: forked, workflow: currentWorkflow };
+    });
+    (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+      mountCanvas: (options: { api: unknown }) => {
+        host.mount = options;
+        return {
+          destroy: () => undefined,
+          setTheme: () => undefined,
+          setAgentStatus: () => undefined,
+          setReadOnly: () => undefined,
+          syncDesign: (v: { version: string }) => { syncedViews.push(v.version); },
+        };
+      },
+    };
+
+    const renderer = await mount();
+    await press(renderer, "白板");
+    await press(renderer, "评审面板");
+    await press(renderer, "修订历史");
+
+    // Enter historical snapshot preview for v1
+    await press(renderer, "查看此正式版 v1");
+    await waitFor(() => allText(renderer).includes("返回工作版"));
+    expect(allText(renderer)).toContain("返回工作版");
+
+    // Switch to v1 while previewing -> must immediately exit snapshot preview and sync the refreshed live design.
+    const switchBtn = renderer.root.find(node => node.props?.testID === "version-switch-v1");
+    await act(async () => { switchBtn.props.onPress(); });
+    await waitFor(() => !allText(renderer).includes("返回工作版"));
+    expect(syncedViews).toContain("v2-switched");
+
+    // Enter snapshot preview again and fork from v2 -> must exit snapshot preview and sync.
+    await press(renderer, "查看此正式版 v2");
+    await waitFor(() => allText(renderer).includes("返回工作版"));
+    const forkOpen = renderer.root.find(node => node.props?.testID === "version-fork-v2");
+    await act(async () => { forkOpen.props.onPress(); });
+    const forkInput = renderer.root.find(node => node.props?.testID === "version-fork-input-v2");
+    await act(async () => { forkInput.props.onChangeText("exp-b"); });
+    const forkSubmit = renderer.root.find(node => node.props?.testID === "version-fork-submit-v2");
+    await act(async () => { forkSubmit.props.onPress(); });
+    await waitFor(() => !allText(renderer).includes("返回工作版"));
+    expect(syncedViews).toContain("v2-forked");
+    await act(async () => renderer.unmount());
+  });
+
+  it("B-P1-7: resolves multi-task titles from dashboard cache and never leaks raw task UUIDs in Overview or Drawer", async () => {
+    const uuidA = "11111111-1111-4111-8111-11111111111a";
+    const uuidB = "22222222-2222-4222-8222-22222222222b";
+    const uuidMissing = "33333333-3333-4333-8333-33333333333c";
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(queryKeys.dashboard("default"), {
+      unchanged: false,
+      boards: [{
+        projectId: "prj_1",
+        revision: 1,
+        items: [
+          { id: uuidA, title: "需求一：登录页改版" },
+          { id: uuidB, title: "需求二：支付闭环" },
+        ],
+      }],
+    });
+    const multiEntry: DesignLibraryEntryView = {
+      ...entry,
+      poolId: "pool-core",
+      poolName: "核心体验",
+      noteId: uuidA,
+      noteTitle: "需求一：登录页改版",
+      taskIds: [uuidA, uuidB, uuidMissing],
+    };
+    const renderer = await act(async () => create(canvasElement(client, multiEntry) as never, { createNodeMock: () => ({}) }));
+    await waitFor(() => allText(renderer).includes("设计目标与范围"));
+
+    const overviewText = allText(renderer);
+    expect(overviewText).toContain("需求一：登录页改版");
+    expect(overviewText).toContain("需求二：支付闭环");
+    expect(overviewText).not.toContain(uuidA);
+    expect(overviewText).not.toContain(uuidB);
+    expect(overviewText).not.toContain(uuidMissing);
+
+    await press(renderer, "评审面板");
+    const drawerText = allText(renderer);
+    expect(drawerText).toContain("需求二：支付闭环");
+    expect(drawerText).not.toContain(uuidMissing);
+    await act(async () => renderer.unmount());
   });
 });

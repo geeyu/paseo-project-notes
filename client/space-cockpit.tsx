@@ -4,7 +4,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { projectsRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
+import { projectsRpc, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { sanitizeDesignLabel } from "../shared/display-labels";
 import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
@@ -89,6 +89,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const setSpaceProject = paseoClient.useRpc(spaceSetProjectRpc);
   const readTaxonomy = paseoClient.useRpc(readTaxonomyRpc);
   const readProjects = paseoClient.useRpc(projectsRpc);
+  const readDashboard = paseoClient.useRpc(readDashboardRpc);
   const writeBoard = paseoClient.useRpc(writeBoardRpc);
   const reconcileNow = paseoClient.useRpc(reconcileNowRpc);
   const undoTaskTransition = paseoClient.useRpc(undoTaskTransitionRpc);
@@ -169,6 +170,30 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     () => (currentSpaceEntry?.linkedTasks ?? []).map(spaceTaskToBoardItem),
     [currentSpaceEntry?.linkedTasks],
   );
+  const globalTasksQuery = useQuery({
+    queryKey: ["project-notes", "cockpit-global-tasks", hostId],
+    enabled: reparentTask !== null || sheet.open,
+    queryFn: async () => {
+      try {
+        const res = await readDashboard({});
+        if (res && !("unchanged" in res && res.unchanged)) {
+          return (res.boards ?? []).flatMap(b => b?.items ?? []).filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null);
+        }
+      } catch {
+        // Fall back to dashboard cache or current Space tasks.
+      }
+      return null;
+    },
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const globalBoardItems = useMemo(() => {
+    if (globalTasksQuery.data && globalTasksQuery.data.length > 0) return globalTasksQuery.data;
+    const cached = queryClient.getQueryData<{ boards?: Array<{ items?: BoardItem[] }> }>(queryKeys.dashboard(hostId));
+    const cachedItems = cached?.boards?.flatMap(b => b?.items ?? []).filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null) ?? [];
+    return cachedItems.length > 0 ? cachedItems : spaceBoardItems;
+  }, [globalTasksQuery.data, queryClient, hostId, spaceBoardItems]);
   const needsYouCount = totalsQuery.data?.needsYouCount ?? inbox?.totals.needsYouCount ?? 0;
   const currentActiveTaskCount = useMemo(() => (currentSpaceEntry?.linkedTasks ?? []).filter(task => task.status !== "done").length, [currentSpaceEntry]);
 
@@ -413,10 +438,10 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
             currentAgentId={workspaceAgentId}
             wsLayout={wsLayout}
             workspaceProjectId={currentSpaceEntry?.projectId ?? null}
+            openAgent={agentId => navigation?.openAgent?.({ agentId })}
             openScreen={openScreen}
             pools={pools}
             repos={repos}
-            allItems={spaceBoardItems}
             onClose={() => setLocalTaskDialog(null)}
             onSelectTask={nextId => setLocalTaskDialog({ itemId: nextId })}
             onOpenDesign={design => {
@@ -456,7 +481,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
           <ReparentPicker
             itemId={reparentTask.itemId}
             currentParentId={reparentTask.parentId ?? null}
-            items={spaceBoardItems}
+            items={globalBoardItems}
             pools={pools}
             theme={theme}
             open
@@ -478,7 +503,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
           compact={layout.compact}
           pools={pools}
           repos={repos}
-          allItems={spaceBoardItems}
+          allItems={globalBoardItems}
           workspaceId={sheet.workspaceId}
           agentId={sheet.workspaceId ? workspaceAgentId : null}
           projectlessSpace={sheet.workspaceId ? !currentSpaceEntry?.projectId : false}

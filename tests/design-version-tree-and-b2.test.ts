@@ -1,28 +1,50 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addComment,
   addManualArtboard,
+  deleteComment,
+  editText,
+  exportDesign,
   forkDesignVersion,
   getDesign,
+  importDesign,
+  moveArtboard,
+  moveElement,
   saveDesignVersion,
+  saveTweaks,
   setPrimaryDesignVersion,
   switchDesignVersion,
+  updateComment,
 } from "../shared/canvas/rpc";
 import { INBOX_PROJECT_ID } from "../shared/schema";
-import { AdminService } from "../server/admin-service";
+import { AdminService, getAdminSchemaManifest } from "../server/admin-service";
 import { computeDesignDiffForDir } from "../server/canvas/baseline-diff";
 import { registerHandlers } from "../server/canvas/handlers";
-import { approveDesign, readWorkflowFromDir } from "../server/canvas/workflow-store";
+import { createDesignTools } from "../server/canvas/tools";
+import {
+  addDecision,
+  approveDesign,
+  readWorkflowFromDir,
+  reconcileDesignWorkflow,
+  reopenDecision,
+  resolveDecision,
+} from "../server/canvas/workflow-store";
+import { runCli } from "../server/cli";
 import {
   captureRevisionSnapshot,
   copyDesignTree,
   createBlankDesignInLibrary,
+  createLibraryDesign,
   designLibraryRoot,
   fingerprintDesignDir,
   forkVersionNode,
   readDesignMeta,
+  resolveRevisionSnapshotDir,
   resolveVersionSnapshotDir,
   restoreDesignSnapshot,
   saveVersionNode,
@@ -30,16 +52,21 @@ import {
   snapshotDesign,
   switchVersionNode,
 } from "../server/design-library";
+import { resolveSafeSubdir } from "../server/design-library/version-tree";
 import { runDataDoctor } from "../server/doctor";
 import { buildDesignLibraryView } from "../server/design-library-view";
+import { ActiveAgentsGuard, checkGitWorkspaceClean } from "../server/git-gate";
 import { LaunchService } from "../server/launch";
 import { LinkStore } from "../server/links";
 import { resolveEffectiveDesignArchived } from "../server/projections/design-catalog-projection";
+import { createRuntimeConfig } from "../server/runtime-config";
 import { DesignWorkflowService } from "../server/services/design-workflow-service";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore, pluginDataRoot } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
-import { closeUnifiedDb } from "../server/unified-db";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
+
+const execFileAsync = promisify(execFile);
 
 const dirs: string[] = [];
 
@@ -450,9 +477,11 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       };
       expect(forked.versionNode.branch).toBe("exp-a");
 
-      const primary = await admin.mutateDesign({ op: "set_primary_version", designId: d.designId, versionId: forked.versionNode.id }) as {
-        primaryVersionId: string;
-      };
+      // A-P0-1: Agents cannot change canonical primary version via design_mutate; only users can.
+      await expect(
+        admin.mutateDesign({ op: "set_primary_version", designId: d.designId, versionId: forked.versionNode.id }),
+      ).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+      const primary = await setPrimaryVersionNode(d.directory, forked.versionNode.id, { createdBy: "user", env });
       expect(primary.primaryVersionId).toBe(forked.versionNode.id);
 
       const switched = await admin.mutateDesign({ op: "switch_version", designId: d.designId, versionId: "v1" }) as {
@@ -565,6 +594,538 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       const driftCheck = doctorAfterOrphan.checks.find(c => c.id === "design-disk-consistency");
       expect(driftCheck?.status).toBe("fail");
       expect(doctorAfterOrphan.passed).toBe(false);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Blue-Team A-P0-1 & A-P0-4: blocks agent version-tree privilege escalation, syncs stateHistory+SQLite on fork/switch downgrade, enforces approve preconditions & lock TOCTOU", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-blue-p0-14-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const boards = new BoardStore(path.join(dataRoot, "boards"));
+      const taxonomy = new TaxonomyStore(dataRoot);
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const admin = new AdminService({ env, boards, taxonomy, links });
+      const workflowSvc = new DesignWorkflowService({ links, env, rootDir: dataRoot });
+
+      const created = await createBlankDesignInLibrary({ title: "Lock Guard Design", archetype: "ui" }, { env, links });
+      const ref = `${created.key}/${created.slug}`;
+      const dir = created.directory;
+
+      // A-P0-4a: Open blocking decision blocks saveVersionNode({ approved: true }) and updateMeta({ lifecycleState: "approved" })
+      await addDecision(
+        dir,
+        created.slug,
+        {
+          id: "d-block1",
+          title: "Choose auth mode",
+          blocking: true,
+          options: [{ id: "oauth", label: "OAuth", recommended: true }],
+          status: "open",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        },
+        "2026-12-30T00:00:00.000Z",
+        created.key,
+        env,
+      );
+      await expect(saveVersionNode(dir, { approved: true, env, designKey: created.key, slug: created.slug })).rejects.toThrow("BLOCKING_DECISIONS_OPEN");
+      await expect(workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "approved" })).rejects.toThrow("BLOCKING_DECISIONS_OPEN");
+
+      // Resolve blocking decision -> AC-G4 direct approval succeeds and concurrent calls produce only 1 approved version/baseline (zero TOCTOU).
+      await resolveDecision(dir, created.slug, { decisionId: "d-block1", chosenOptionId: "oauth" }, "2026-12-30T00:01:00.000Z", created.key, env);
+      const [r1, r2] = await Promise.all([
+        workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "approved" }),
+        workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "approved" }),
+      ]);
+      expect(r1.lifecycleState).toBe("approved");
+      expect(r2.lifecycleState).toBe("approved");
+      const wfApproved = await readWorkflowFromDir(dir);
+      expect(wfApproved.baselines).toHaveLength(1);
+      expect((wfApproved.versions ?? []).filter(v => v.approved)).toHaveLength(1);
+
+      // A-P0-4b: NO_ARTBOARDS blocks saveVersionNode({ approved: true })
+      const emptyDesign = await createBlankDesignInLibrary({ title: "No Boards", archetype: "ui" }, { env, links });
+      await writeFile(path.join(emptyDesign.directory, "design.json"), JSON.stringify({ version: 1, title: "No Boards", kind: "prototype", artboards: [] }), "utf8");
+      await expect(saveVersionNode(emptyDesign.directory, { approved: true, env })).rejects.toThrow("NO_ARTBOARDS");
+
+      // A-P0-1a: Agent cannot set_primary_version, fork_version, or switch_version on an approved design!
+      await expect(setPrimaryVersionNode(dir, "v1", { createdBy: "agent", env })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+      await expect(admin.mutateDesign({ op: "set_primary_version", designId: ref, versionId: "v1" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+      await expect(admin.mutateDesign({ op: "fork_version", designId: ref, branch: "agent-bypass" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+      await expect(admin.mutateDesign({ op: "switch_version", designId: ref, versionId: "v1" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+
+      // A-P0-1b: User fork/switch from approved -> drafting records stateHistory AND mirrors to SQLite design_records.workflow_state!
+      const userSwitched = await switchVersionNode(dir, "v1", { createdBy: "user", env, designKey: created.key, slug: created.slug, upsertDbState: true });
+      expect(userSwitched.workflow.state).toBe("drafting");
+      expect(userSwitched.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
+      const metasAfterSwitch = await readDesignMeta(env);
+      expect(metasAfterSwitch[ref]?.workflowState).toBe("drafting");
+
+      // Approve again, then user fork -> drafting also updates stateHistory & SQLite!
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "approved" });
+      const userForked = await forkVersionNode(dir, { branch: "user-alt", createdBy: "user", env, designKey: created.key, slug: created.slug, upsertDbState: true });
+      expect(userForked.workflow.state).toBe("drafting");
+      expect(userForked.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
+      expect((await readDesignMeta(env))[ref]?.workflowState).toBe("drafting");
+
+      // A-P0-1c: Agent is also blocked on userLockedState === true (even when drafting!)
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "drafting" });
+      expect((await readWorkflowFromDir(dir)).userLockedState).toBe(true);
+      await expect(admin.mutateDesign({ op: "fork_version", designId: ref, branch: "locked-bypass" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+      await expect(admin.mutateDesign({ op: "switch_version", designId: ref, versionId: "v1" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Blue-Team A-P0-2: blocks symlinked snapshot/parent dirs & symlink checkout targets, and rolls back failed checkout atomically", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-blue-p0-2-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const created = await createBlankDesignInLibrary({ title: "Symlink Shield", archetype: "ui" }, { env, links });
+      const dir = created.directory;
+
+      // Outside target directory for symlink escape attempts
+      const outsideDir = path.join(home, "outside-secret");
+      await mkdir(path.join(outsideDir, "v1"), { recursive: true });
+      await writeFile(path.join(outsideDir, "v1", "design.json"), JSON.stringify({ version: 1, title: "Pwned", kind: "prototype", artboards: [{ id: "a", title: "A", file: "a.html", width: 1440 }] }), "utf8");
+      await writeFile(path.join(outsideDir, "v1", "a.html"), "<h1>SECRET</h1>", "utf8");
+      await mkdir(path.join(outsideDir, "r-20260101-000000-abcd"), { recursive: true });
+
+      // 1. Replace `baselines/` and `revisions/` with symlinks to outsideDir -> all resolvers must reject!
+      await symlink(outsideDir, path.join(dir, "baselines"));
+      await symlink(outsideDir, path.join(dir, "revisions"));
+      expect(await resolveSafeSubdir(dir, "baselines", "v1")).toBeNull();
+      expect(await resolveRevisionSnapshotDir(dir, "r-20260101-000000-abcd")).toBeNull();
+      await expect(
+        restoreDesignSnapshot({ key: created.key, slug: created.slug, version: "v1.0", targetDir: dir }, { env }),
+      ).rejects.toThrow();
+
+      // Also verify symlinked `versions/` parent is rejected by resolveVersionSnapshotDir
+      const dir2 = (await createBlankDesignInLibrary({ title: "Symlink Versions", archetype: "ui" }, { env, links })).directory;
+      await rm(path.join(dir2, "versions"), { recursive: true, force: true });
+      await symlink(outsideDir, path.join(dir2, "versions"));
+      expect(await resolveVersionSnapshotDir(dir2, "versions/v1")).toBeNull();
+      expect(await resolveVersionSnapshotDir(dir2, "v1")).toBeNull();
+
+      // 2. checkoutSnapshotToWorkingDir refuses writing through a symlink in working directory!
+      const dir3 = (await createBlankDesignInLibrary({ title: "Checkout Symlink", archetype: "ui" }, { env, links })).directory;
+      const outsideFile = path.join(home, "outside-victim.html");
+      await writeFile(outsideFile, "ORIGINAL_OUTSIDE_CONTENT", "utf8");
+      await writeFile(path.join(dir3, "board-1.html"), "<!doctype html><h1>V2</h1>", "utf8");
+      await saveVersionNode(dir3, { label: "v2", env });
+      await rm(path.join(dir3, "board-1.html"));
+      await symlink(outsideFile, path.join(dir3, "board-1.html"));
+      await expect(switchVersionNode(dir3, "v1", { env })).rejects.toThrow(/symlink/i);
+      expect(await readFile(outsideFile, "utf8")).toBe("ORIGINAL_OUTSIDE_CONTENT");
+
+      // 3. Rollback on mid-checkout failure: create a conflicting directory at a target file path in v2!
+      const dir4 = (await createBlankDesignInLibrary({ title: "Checkout Rollback", archetype: "ui" }, { env, links })).directory;
+      await writeFile(path.join(dir4, "extra.html"), "<!doctype html><p>EXTRA</p>", "utf8");
+      await saveVersionNode(dir4, { label: "v2-extra", env });
+      // Switch back to v1 (clean), then put a directory named `extra.html` in working dir so checkout to v2 fails validation without corrupting board-1.html
+      await switchVersionNode(dir4, "v1", { env });
+      const origBoard = await readFile(path.join(dir4, "board-1.html"), "utf8");
+      await mkdir(path.join(dir4, "extra.html"), { recursive: true });
+      await expect(switchVersionNode(dir4, "v2", { env })).rejects.toThrow(/directory/i);
+      expect(await readFile(path.join(dir4, "board-1.html"), "utf8")).toBe(origBoard);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Blue-Team A-P0-3: reopenDecision locks implementing state and reconciler convergeRemainingOpen skips human-reopened open decisions", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-blue-p0-3-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const created = await createBlankDesignInLibrary({ title: "Reopen Shield", archetype: "ui" }, { env, links });
+      const dir = created.directory;
+
+      await addDecision(
+        dir,
+        created.slug,
+        {
+          id: "d-reopen1",
+          title: "Payment provider",
+          blocking: false,
+          options: [{ id: "stripe", label: "Stripe", recommended: true }],
+          status: "open",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        },
+        "2026-12-30T00:00:00.000Z",
+        created.key,
+        env,
+      );
+      await addDecision(
+        dir,
+        created.slug,
+        {
+          id: "d-auto1",
+          title: "Auto settle ok",
+          blocking: false,
+          options: [{ id: "yes", label: "Yes", recommended: true }],
+          status: "open",
+          createdAt: "2026-12-30T00:00:00.000Z",
+        },
+        "2026-12-30T00:00:00.000Z",
+        created.key,
+        env,
+      );
+      await resolveDecision(dir, created.slug, { decisionId: "d-reopen1", chosenOptionId: "stripe" }, "2026-12-30T00:01:00.000Z", created.key, env);
+      await saveVersionNode(dir, { approved: true, env, designKey: created.key, slug: created.slug });
+      await reconcileDesignWorkflow(dir, created.slug, { targetState: "implementing", actor: "reconciler", reason: "Coding started" }, "2026-12-30T00:02:00.000Z", created.key, env);
+
+      // Reopen while in `implementing` -> MUST set userLockedState = true AND mark decision.actor = "user"
+      const reopened = await reopenDecision(dir, created.slug, "d-reopen1", "2026-12-30T00:03:00.000Z", created.key, env);
+      expect(reopened.workflow.userLockedState).toBe(true);
+      expect(reopened.decision).toMatchObject({ status: "open", actor: "user" });
+
+      // Even with `force: true` on a reconciler delivery, convergeRemainingOpen MUST skip human-reopened `d-reopen1` while settling `d-auto1`!
+      const delivered = await reconcileDesignWorkflow(
+        dir,
+        created.slug,
+        {
+          targetState: "delivered",
+          actor: "reconciler",
+          reason: "Task done",
+          convergeRemainingOpen: true,
+          force: true,
+        },
+        "2026-12-30T00:04:00.000Z",
+        created.key,
+        env,
+      );
+      expect(delivered.settledDecisionIds).toEqual(["d-auto1"]);
+      expect(delivered.workflow.decisions.find(d => d.id === "d-reopen1")?.status).toBe("open");
+      expect(delivered.workflow.decisions.find(d => d.id === "d-auto1")?.status).toBe("resolved");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Blue-Team B-P0-1 (server): blocks all 2D canvas/comment/version writes on archived designs while allowing unarchive", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-blue-bp0-1-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const workflowSvc = new DesignWorkflowService({ links, env, rootDir: dataRoot });
+      const created = await createBlankDesignInLibrary({ title: "Archive Lock", archetype: "ui" }, { env, links });
+
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      const server = {
+        handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => {
+          handlers.set(contract.name, fn);
+        },
+      };
+      registerHandlers(server as never, () => 1_700_000_000_000, { links, env });
+      const wsId = `pn:key:${created.key}`;
+
+      // Archive the design
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, archived: true });
+
+      const anchor = {
+        artboardId: "board-1",
+        path: "body > h1",
+        tag: "h1",
+        text: "Archive Lock",
+        html: "<h1>Archive Lock</h1>",
+        rect: { x: 0, y: 0, width: 100, height: 24 },
+      };
+
+      // Every write RPC must fail with DESIGN_ARCHIVED
+      await expect(handlers.get(editText.name)!({ workspaceId: wsId, slug: created.slug, artboardId: "board-1", target: { path: [0], index: 0 }, before: "a", after: "b", expected: "x" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(moveElement.name)!({ workspaceId: wsId, slug: created.slug, artboardId: "board-1", dcId: "x", style: { left: "10px" }, expected: "x" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(moveArtboard.name)!({ workspaceId: wsId, slug: created.slug, artboardId: "board-1", position: { x: 10, y: 20 } }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(addManualArtboard.name)!({ workspaceId: wsId, slug: created.slug, title: "Blocked Board" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(addComment.name)!({ workspaceId: wsId, slug: created.slug, body: "hi", anchor }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(updateComment.name)!({ workspaceId: wsId, slug: created.slug, id: "c-1234", body: "hi" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(deleteComment.name)!({ workspaceId: wsId, slug: created.slug, id: "c-1234" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(saveTweaks.name)!({ workspaceId: wsId, slug: created.slug, values: {} }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(saveDesignVersion.name)!({ workspaceId: wsId, slug: created.slug, label: "v2" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(forkDesignVersion.name)!({ workspaceId: wsId, slug: created.slug, branch: "alt" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(switchDesignVersion.name)!({ workspaceId: wsId, slug: created.slug, versionId: "v1" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+      await expect(handlers.get(setPrimaryDesignVersion.name)!({ workspaceId: wsId, slug: created.slug, versionId: "v1" }, { paseo: {} })).rejects.toThrow("DESIGN_ARCHIVED");
+
+      // Unarchiving works and unlocks writes cleanly
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, archived: false });
+      const added = await handlers.get(addManualArtboard.name)!({ workspaceId: wsId, slug: created.slug, title: "Unlocked Board" }, { paseo: {} }) as { artboard: { id: string } };
+      expect(added.artboard.id).toBe("unlocked-board");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Blue-Team A-P1-1, A-P1-2, A-P1-3, A-P1-4, A-P1-6, A-P1-8 & A-P2-1/2 regressions", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-blue-p12-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const boards = new BoardStore(path.join(dataRoot, "boards"));
+      const taxonomy = new TaxonomyStore(dataRoot);
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const admin = new AdminService({ env, boards, taxonomy, links });
+      const workflowSvc = new DesignWorkflowService({ links, env, rootDir: dataRoot });
+
+      // A-P2-1: MCP schema manifest exposes all 4 version-tree ops on design_mutate
+      const manifest = getAdminSchemaManifest();
+      const mutateTool = manifest.agentTools.find(t => t.name === "design_mutate");
+      const schemaStr = JSON.stringify(mutateTool?.inputJsonSchema ?? {});
+      expect(schemaStr).toContain("save_version");
+      expect(schemaStr).toContain("fork_version");
+      expect(schemaStr).toContain("switch_version");
+      expect(schemaStr).toContain("set_primary_version");
+
+      // A-P1-1: Reserved "working" rejected as explicit id and sanitized as branch slug
+      const d1 = await createBlankDesignInLibrary({ title: "Reserved Test", archetype: "ui" }, { env, links });
+      await expect(saveVersionNode(d1.directory, { id: "working", env })).rejects.toThrow(/VALIDATION_ERROR/);
+      await expect(saveVersionNode(d1.directory, { id: "versions", env })).rejects.toThrow(/VALIDATION_ERROR/);
+      const workingFork = await forkVersionNode(d1.directory, { branch: "working", env });
+      expect(workingFork.versionNode.branch).toBe("branch-working");
+      expect(workingFork.versionNode.id).toBe("branch-working");
+
+      // A-P1-6: 200-node limit checked BEFORE creating snapshot directory + orphan rollback on writeWorkflowSafe failure
+      const wfPath = path.join(d1.directory, "workflow.json");
+      const wf200 = JSON.parse(await readFile(wfPath, "utf8"));
+      wf200.versions = Array.from({ length: 200 }, (_, i) => ({
+        id: `v${i + 1}`,
+        label: `v${i + 1}`,
+        parentId: i === 0 ? null : `v${i}`,
+        branch: "main",
+        snapshotRef: "versions/v1",
+        fingerprint: "1234567890ab",
+        approved: false,
+        createdAt: "2026-12-30T00:00:00.000Z",
+        createdBy: "user",
+      }));
+      wf200.currentVersionId = "v200";
+      await writeFile(wfPath, JSON.stringify(wf200, null, 2), "utf8");
+      const beforeVersionsDir = await readdir(path.join(d1.directory, "versions"));
+      await expect(saveVersionNode(d1.directory, { env })).rejects.toThrow("VERSION_LIMIT_EXCEEDED");
+      await expect(forkVersionNode(d1.directory, { branch: "overflow", env })).rejects.toThrow("VERSION_LIMIT_EXCEEDED");
+      expect(await readdir(path.join(d1.directory, "versions"))).toEqual(beforeVersionsDir);
+
+      // Orphan cleanup when writeWorkflowSafe fails (e.g. unwritable workflow.json replaced by a directory)
+      const dOrphan = await createBlankDesignInLibrary({ title: "Orphan Rollback", archetype: "ui" }, { env, links });
+      const beforeOrphan = await readdir(path.join(dOrphan.directory, "versions"));
+      // Replace workflow.json with a directory so atomicWriteJson rename fails cleanly
+      await rm(path.join(dOrphan.directory, "workflow.json"), { force: true });
+      await mkdir(path.join(dOrphan.directory, "workflow.json"), { recursive: true });
+      try {
+        await expect(saveVersionNode(dOrphan.directory, { label: "fail-write", env })).rejects.toThrow();
+        expect(await readdir(path.join(dOrphan.directory, "versions"))).toEqual(beforeOrphan);
+      } finally {
+        await rm(path.join(dOrphan.directory, "workflow.json"), { recursive: true, force: true });
+      }
+
+      // A-P1-4a: createLibraryDesign & importDesign both upsert SQLite design_records (zero doctor orphan drift)
+      const libCreated = await createLibraryDesign("ws-sync1234", "Lib Sync", env);
+      expect((await readDesignMeta(env))[`${libCreated.key}/${libCreated.slug}`]).toMatchObject({ archived: false, workflowState: "drafting" });
+
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      const server = {
+        handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => {
+          handlers.set(contract.name, fn);
+        },
+      };
+      registerHandlers(server as never, () => 1_700_000_000_000, { links, env });
+      const exported = (await handlers.get(exportDesign.name)!({ workspaceId: `pn:key:${libCreated.key}`, slug: libCreated.slug }, { paseo: {} })) as { base64: string };
+      const imported = (await handlers.get(importDesign.name)!({ workspaceId: `pn:key:${libCreated.key}`, base64: exported.base64 }, { paseo: {} })) as { slug: string };
+      expect((await readDesignMeta(env))[`${libCreated.key}/${imported.slug}`]).toMatchObject({ archived: false, workflowState: "drafting" });
+
+      // A-P1-3: `notes design create` without --project/--task triggers AC-G2 Space auto-binding
+      const pool = (await admin.mutateProject({ action: "create", name: "CLI Pool", color: "green", repoIds: [] })) as { project: { id: string } };
+      const poolId = pool.project.id;
+      const wsCli = "wks_cli_autobind";
+      await links.setSpaceProject(wsCli, poolId);
+      const cliDoingTask = await admin.mutateTask({ action: "create", title: "CLI Active Task", status: "doing", projectId: poolId, bindCurrentSpace: true }, { workspaceId: wsCli });
+      const outChunks: string[] = [];
+      const exitCode = await runCli(["design", "create", "--slug", "cli-auto-1", "--title", "CLI Auto", "--json"], {
+        store: boards,
+        loadProjects: async () => [],
+        env: { ...env, PASEO_WORKSPACE_ID: wsCli },
+        stdout: (s) => { outChunks.push(s); },
+        readStdin: async () => "",
+        cwd: home,
+      });
+      expect(exitCode).toBe(0);
+      const cliCreated = JSON.parse(outChunks.join("")) as { links: { projectId: string | null; taskIds: string[] } };
+      expect(cliCreated.links.projectId).toBe(poolId);
+      expect(cliCreated.links.taskIds).toEqual([cliDoingTask.task!.id]);
+
+      // A-P1-2: updateMeta normalizes INBOX_PROJECT_ID -> null; TaskService & SpaceBindingService keep design_records.pool_id in lockstep with entity_links(design_project)
+      await workflowSvc.updateMeta({ key: libCreated.key, slug: libCreated.slug, poolId: INBOX_PROJECT_ID });
+      expect((await readDesignMeta(env))[`${libCreated.key}/${libCreated.slug}`]?.poolId).toBeNull();
+      expect((await links.snapshotIndex()).projectByDesign.get(`${libCreated.key}/${libCreated.slug}`)).toBeUndefined();
+
+      const pool2 = (await admin.mutateProject({ action: "create", name: "CLI Pool 2", color: "blue", repoIds: [] })) as { project: { id: string } };
+      const pool2Id = pool2.project.id;
+      const dSync = await createBlankDesignInLibrary({ title: "Pool Sync Design", archetype: "ui" }, { env, links });
+      const dSyncRef = `${dSync.key}/${dSync.slug}`;
+      const linkedTask = await admin.mutateTask({
+        action: "create",
+        title: "Pool Sync Task",
+        projectId: poolId,
+        linkDesignIds: [dSyncRef],
+      });
+      expect((await readDesignMeta(env))[dSyncRef]?.poolId).toBe(poolId);
+      expect((await links.snapshotIndex()).projectByDesign.get(dSyncRef)).toBe(poolId);
+
+      // Moving task to pool2 updates BOTH design_records.pool_id and entity_links(design_project) atomically!
+      await admin.mutateTask({ action: "update", id: linkedTask.task!.id, projectId: pool2Id });
+      expect((await readDesignMeta(env))[dSyncRef]?.poolId).toBe(pool2Id);
+      expect((await links.snapshotIndex()).projectByDesign.get(dSyncRef)).toBe(pool2Id);
+
+      // SpaceBindingService sync_space_to_task also aligns design_project & design_records.pool_id!
+      const dSpaceSync = await createBlankDesignInLibrary({ title: "Space Sync Design", archetype: "ui" }, { env, links });
+      const dSpaceRef = `${dSpaceSync.key}/${dSpaceSync.slug}`;
+      await links.bindDesignToSpace(dSpaceRef, "wks_space_sync_pool");
+      await admin.mutateLink({ action: "sync_space_to_task", workspaceId: "wks_space_sync_pool", taskId: linkedTask.task!.id });
+      expect((await readDesignMeta(env))[dSpaceRef]?.poolId).toBe(pool2Id);
+      expect((await links.snapshotIndex()).projectByDesign.get(dSpaceRef)).toBe(pool2Id);
+
+      // SpaceBindingService unlink removes design_project & clears design_records.pool_id atomically!
+      await admin.mutateLink({ action: "unlink", relation: "design_project", fromType: "design", fromId: dSpaceRef });
+      expect((await readDesignMeta(env))[dSpaceRef]?.poolId).toBeNull();
+      expect((await links.snapshotIndex()).projectByDesign.get(dSpaceRef)).toBeUndefined();
+
+      // A-P1-4b: runDataDoctor catches all 4 new drift classes cleanly
+      const cleanDoctor = runDataDoctor(env);
+      expect(cleanDoctor.passed).toBe(true);
+
+      const db = openUnifiedDb(dataRoot, env);
+      // 1) workflow.json vs design_records.workflow_state drift
+      db.prepare("UPDATE design_records SET workflow_state = 'delivered' WHERE id = ?").run(`${libCreated.key}/${libCreated.slug}`);
+      // 2) design_records.pool_id vs entity_links(design_project) drift
+      db.prepare("UPDATE design_records SET pool_id = ? WHERE id = ?").run(poolId, `${libCreated.key}/${imported.slug}`);
+      // 3) dangling entity_links(to_type="project")
+      db.prepare("INSERT INTO entity_links (id, relation, from_type, from_id, to_type, to_id, created_at, updated_at) VALUES (?, 'space_project', 'space', 'wks_ghost', 'project', 'pool:deleted', ?, ?)").run("space_project:wks_ghost->pool:deleted", "2026-12-30T00:00:00.000Z", "2026-12-30T00:00:00.000Z");
+      // 4) dangling tasks.pool_id
+      db.prepare("UPDATE tasks SET pool_id = 'pool:deleted-task-pool' WHERE id = ?").run(cliDoingTask.task!.id);
+
+      const driftDoctor = runDataDoctor(env);
+      expect(driftDoctor.passed).toBe(false);
+      expect(driftDoctor.checks.find(c => c.id === "design-state-consistency")?.status).toBe("fail");
+      expect(driftDoctor.checks.find(c => c.id === "design-pool-consistency")?.status).toBe("fail");
+      expect(driftDoctor.checks.find(c => c.id === "entity-links-integrity")?.status).toBe("fail");
+      expect(driftDoctor.checks.find(c => c.id === "task-pool-integrity")?.status).toBe("fail");
+
+      // A-P1-8a: design_add_reference blocks sensitive paths & symlink to sensitive paths
+      const tools = createDesignTools();
+      const addRefTool = tools.find(t => t.name === "design_add_reference")!;
+      const secretEnvPath = path.join(home, ".env.png");
+      await writeFile(secretEnvPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]));
+      const envRes = await addRefTool.execute(
+        { slug: `${d1.key}/${d1.slug}`, title: "Secret", source: secretEnvPath },
+        { agent: { id: "agt_1", workspaceId: null, cwd: home }, paseo: {} } as never,
+      );
+      expect(envRes.isError).toBe(true);
+      const sshDir = path.join(home, ".ssh");
+      await mkdir(sshDir, { recursive: true });
+      const sshTarget = path.join(sshDir, "id_rsa");
+      await writeFile(sshTarget, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]));
+      const symlinkImg = path.join(home, "innocent.png");
+      await symlink(sshTarget, symlinkImg);
+      const symRes = await addRefTool.execute(
+        { slug: `${d1.key}/${d1.slug}`, title: "Symlink Secret", source: symlinkImg },
+        { agent: { id: "agt_1", workspaceId: null, cwd: home }, paseo: {} } as never,
+      );
+      expect(symRes.isError).toBe(true);
+
+      // A-P1-8b: Human-authored task body protected from silent agent overwrite (unless force=true or empty body)
+      const humanTask = await boards.write(
+        {
+          projectId: INBOX_PROJECT_ID,
+          requestId: "human-body-1",
+          operation: {
+            type: "create",
+            fields: { kind: "task", title: "Human Spec", body: "用户亲手写的正文", status: "todo", priority: "normal", pinned: false, lastActor: "user" },
+          },
+        },
+        { deriveUserLocks: true },
+      );
+      await expect(
+        admin.mutateTask({ action: "update", id: humanTask.itemId, body: "Agent wiped it" }, { agentId: "agt_worker" }),
+      ).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
+      // Direct low-level BoardStore write by agent without force also preserves human body
+      const directAgent = await boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "direct-agent-body-1",
+        operation: { type: "update", id: humanTask.itemId, expectedRevision: 1, fields: { body: "Direct wipe", lastActor: "agent" } },
+      });
+      expect(directAgent.item?.body).toBe("用户亲手写的正文");
+      // Agent CAN overwrite when force=true
+      await admin.mutateTask({ action: "update", id: humanTask.itemId, body: "Forced update", force: true }, { agentId: "agt_worker" });
+      expect((await boards.getItem(humanTask.itemId))?.item.body).toBe("Forced update");
+      // Agent CAN fill an initially empty body without force
+      const emptyBodyTask = await boards.write({
+        projectId: INBOX_PROJECT_ID,
+        requestId: "empty-body-1",
+        operation: { type: "create", fields: { kind: "task", title: "Empty Body", body: "", status: "todo", priority: "normal", pinned: false, lastActor: "user" } },
+      });
+      await admin.mutateTask({ action: "update", id: emptyBodyTask.itemId, body: "Filled initial spec" }, { agentId: "agt_worker" });
+      expect((await boards.getItem(emptyBodyTask.itemId))?.item.body).toBe("Filled initial spec");
+
+      // A-P2-2a: Detached HEAD stash in a linked worktree is detected!
+      const gitRepo = path.join(home, "repo-detached");
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+        GIT_TERMINAL_PROMPT: "0",
+      };
+      await mkdir(gitRepo, { recursive: true });
+      await execFileAsync("git", ["init", "--initial-branch=main"], { cwd: gitRepo, env: gitEnv });
+      await writeFile(path.join(gitRepo, "a.txt"), "v1\n", "utf8");
+      await execFileAsync("git", ["add", "a.txt"], { cwd: gitRepo, env: gitEnv });
+      await execFileAsync("git", ["commit", "-m", "init"], { cwd: gitRepo, env: gitEnv });
+      const detachedWt = path.join(home, "wt-detached");
+      await execFileAsync("git", ["worktree", "add", "--detach", detachedWt, "HEAD"], { cwd: gitRepo, env: gitEnv });
+      await writeFile(path.join(detachedWt, "a.txt"), "v2-stashed\n", "utf8");
+      await execFileAsync("git", ["stash", "push", "-m", "detached-wip"], { cwd: detachedWt, env: gitEnv });
+      const detachedCheck = await checkGitWorkspaceClean(detachedWt, { bypassCache: true });
+      expect(detachedCheck.isLinkedWorktree).toBe(true);
+      expect(detachedCheck.clean).toBe(false);
+      expect(detachedCheck.stashCount).toBe(1);
+
+      // A-P2-2b: ActiveAgentsGuard fails closed when agents.ref(id).get() throws!
+      const guard = new ActiveAgentsGuard();
+      const verdict = await guard.evaluate({
+        workspaceId: "wks_guard_test",
+        bound: false,
+        paseo: {
+          agents: {
+            list: async () => ({ entries: [] }),
+            ref: () => ({
+              get: async () => { throw new Error("RPC connection refused"); },
+            }),
+          },
+        },
+        candidateAgentIds: ["agt_err_get"],
+        checkActiveTurns: true,
+        checkGit: async cwd => ({ isGitRepo: false, isLinkedWorktree: false, clean: true, cwd, branch: null, dirtyFiles: [], untrackedFiles: [], unpushedCommits: [], compareRef: null, stashCount: 0, stashes: [], reasons: [] }),
+        config: createRuntimeConfig(env),
+        blockOnPendingReviewDesigns: false,
+        cwd: null,
+        resolvedCwd: null,
+        git: null,
+        activeTurnAgents: [],
+      });
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.warnings.some(w => w.code === "active_agent_probe_failed")).toBe(true);
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

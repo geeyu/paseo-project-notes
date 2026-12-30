@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
 import {
@@ -23,6 +23,7 @@ import {
   fingerprintCache,
   isInside,
   isSafeRelative,
+  resolveSafeSubdir,
   resolveTargetDesignDir,
   REVISION_CONTENT_IGNORE,
   REVISION_MERGE_WINDOW_MS,
@@ -90,14 +91,10 @@ export async function listRevisionSnapshots(dir: string): Promise<DesignRevision
   return snapshots;
 }
 
-/** Resolves `<designDir>/revisions/<revisionId>` strictly inside the revisions folder, or null if absent/invalid. */
+/** Resolves `<designDir>/revisions/<revisionId>` strictly inside the revisions folder, rejecting symlinks, or null if absent/invalid. */
 export async function resolveRevisionSnapshotDir(dir: string, revisionId: string): Promise<string | null> {
   if (!revisionIdSchema.safeParse(revisionId).success) return null;
-  const revisionsRoot = path.resolve(dir, REVISIONS_DIR);
-  const target = path.resolve(revisionsRoot, revisionId);
-  if (!isInside(revisionsRoot, target) || target === revisionsRoot) return null;
-  const info = await stat(target).catch(() => null);
-  return info?.isDirectory() ? target : null;
+  return resolveSafeSubdir(dir, REVISIONS_DIR, revisionId);
 }
 
 export interface CaptureRevisionInput {
@@ -315,11 +312,19 @@ export async function restoreDesignSnapshot(
   if (!/^v\d+\.\d+$/.test(version)) {
     throw new Error(t("serverDesign.invalidSegment", { label: t("serverDesign.segmentBaselineVersion"), value: input.version }));
   }
-  const source = path.join(root, key, slug, BASELINES_DIR, version);
-  if (!isInside(root, source)) throw new Error(t("serverDesign.pathOutOfBounds", { path: `${key}/${slug}/${version}` }));
+  const designDirPath = path.join(root, key, slug);
+  if (!isInside(root, designDirPath)) throw new Error(t("serverDesign.pathOutOfBounds", { path: `${key}/${slug}/${version}` }));
   return withLibraryLock(root, async (owned) => {
-    const info = await stat(source).catch(() => null);
-    if (!info?.isDirectory()) throw new Error(t("serverDesign.baselineNotFound", { version, design: `${key}/${slug}` }));
+    const [realRoot, designLinfo, realDesignDir] = await Promise.all([
+      realpath(root).catch(() => null),
+      lstat(designDirPath).catch(() => null),
+      realpath(designDirPath).catch(() => null),
+    ]);
+    if (!realRoot || !designLinfo || designLinfo.isSymbolicLink() || !designLinfo.isDirectory() || !realDesignDir || !isInside(realRoot, realDesignDir)) {
+      throw new Error(t("serverDesign.baselineNotFound", { version, design: `${key}/${slug}` }));
+    }
+    const source = await resolveSafeSubdir(designDirPath, BASELINES_DIR, version);
+    if (!source) throw new Error(t("serverDesign.baselineNotFound", { version, design: `${key}/${slug}` }));
     const entries = await workingFiles(source);
     if (!entries.length) throw new Error(t("serverDesign.baselineEmpty", { version, design: `${key}/${slug}` }));
     for (const entry of entries) {

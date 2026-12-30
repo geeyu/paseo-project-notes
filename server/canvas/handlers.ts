@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
@@ -59,8 +59,10 @@ import {
   snapshotDesign,
   switchVersionNode,
   trashLibraryDesign,
+  updateDesignMetaInTx,
 } from "../design-library";
 import { deleteDesignMeta } from "../design-library/meta";
+import { resolveSafeSubdir } from "../design-library/version-tree";
 import {
   ITEM_LABEL,
   resolveTaskDevAgents,
@@ -75,7 +77,7 @@ import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { pluginDataRoot, type BoardStore } from "../store";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
-import { unifiedDbPath } from "../unified-db";
+import { enqueueUnifiedDbWrite, openUnifiedDb, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
@@ -192,7 +194,12 @@ function noteIdFromDesignKey(key: string | null): string | null {
 }
 
 /** Resolves task ids linked to a design: links.json -> design-meta.json -> legacy note-<itemId> key. */
-async function resolveLinkedTaskIds(key: string | null, slug: string, links?: Pick<LinkStore, "snapshotIndex">): Promise<string[]> {
+async function resolveLinkedTaskIds(
+  key: string | null,
+  slug: string,
+  links?: Pick<LinkStore, "snapshotIndex">,
+  env?: Record<string, string | undefined>,
+): Promise<string[]> {
   if (!key) return [];
   const ref = designRef(key, slug);
   if (links) {
@@ -203,7 +210,7 @@ async function resolveLinkedTaskIds(key: string | null, slug: string, links?: Pi
       return [...new Set(ordered.map((entry) => entry.taskId))];
     }
   }
-  const meta = await readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>));
+  const meta = await readDesignMeta(env).catch(() => ({} as Record<string, { noteId?: string | null }>));
   const metaNoteId = meta[ref]?.noteId?.trim();
   if (metaNoteId) return [metaNoteId];
   const fallback = noteIdFromDesignKey(key);
@@ -425,33 +432,43 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   }
   const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords(options.env)).catch(() => []);
   const deferredSend: Pick<DeferredSend, "enqueue"> = options.deferredSend ?? new DeferredSend({
-    file: path.join(pluginDataRoot(), "deferred-send.json"),
+    file: path.join(pluginDataRoot(options.env), "deferred-send.json"),
     capabilities: (paseo) => readSendCapabilitiesFromPaseo(paseo),
   });
+
+  const assertDesignNotArchived = async (root: string, workspaceId: string, slug: string): Promise<void> => {
+    const key = libraryKeyFor(root, workspaceId);
+    if (!key) return;
+    const ref = designRef(key, slug);
+    const meta = await readDesignMeta(options.env).catch(() => ({} as Record<string, { archived?: boolean }>));
+    if (meta[ref]?.archived === true) {
+      throw new Error(`DESIGN_ARCHIVED: Design ${ref} is archived and read-only; unarchive it before editing`);
+    }
+  };
 
   server.handle(listDesigns, async ({ workspaceId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const [initialized, slugs, version] = await Promise.all([
-      store.isInitialized(root),
-      store.listSlugs(root),
-      store.listVersion(root),
+      store.isInitialized(root, undefined, options.env),
+      store.listSlugs(root, undefined, options.env),
+      store.listVersion(root, undefined, options.env),
     ]);
     const limit = pLimit(10);
-    const designs = await Promise.all(slugs.map((slug) => limit(() => store.summarize(root, slug))));
+    const designs = await Promise.all(slugs.map((slug) => limit(() => store.summarize(root, slug, undefined, options.env))));
     return { initialized, designs, version };
   });
 
   server.handle(getDesign, async ({ workspaceId, slug, baselineVersion, versionId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     // Agents read the guide; keep it current when the plugin is updated, once per workspace that has one.
-    if (!guided.has(root) && (await store.isInitialized(root))) {
+    if (!guided.has(root) && (await store.isInitialized(root, undefined, options.env))) {
       guided.set(root, true);
-      await store.refreshGuide(root).catch(() => {});
+      await store.refreshGuide(root, undefined, options.env).catch(() => {});
     }
     if (versionId && !baselineVersion) {
-      const liveDir = designDir(root, slug);
+      const liveDir = designDir(root, slug, undefined, options.env);
       const [liveWorkflow, liveRevisions, snapshotDir] = await Promise.all([
-        store.readWorkflow(root, slug),
+        store.readWorkflow(root, slug, undefined, options.env),
         listRevisionSnapshots(liveDir).catch(() => []),
         resolveVersionSnapshotDir(liveDir, versionId),
       ]);
@@ -468,9 +485,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       };
     }
     if (baselineVersion) {
-      const liveDir = designDir(root, slug);
+      const liveDir = designDir(root, slug, undefined, options.env);
       const [liveWorkflow, liveRevisions] = await Promise.all([
-        store.readWorkflow(root, slug),
+        store.readWorkflow(root, slug, undefined, options.env),
         listRevisionSnapshots(liveDir).catch(() => []),
       ]);
       if (revisionIdSchema.safeParse(baselineVersion).success) {
@@ -490,8 +507,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       const key = libraryKeyFor(root, workspaceId);
       if (!key) throw new Error(t("serverCanvas.baselineLibraryMissing", { version: baselineVersion }));
       const version = assertSafeSegment(baselineVersion, t("serverDesign.segmentBaselineVersion"));
-      const baselineDir = path.join(designLibraryRoot(), key, slug, "baselines", version);
-      if (!(await stat(baselineDir).catch(() => null))?.isDirectory()) {
+      const libDesignDir = path.join(designLibraryRoot(options.env), key, slug);
+      const baselineDir = await resolveSafeSubdir(libDesignDir, "baselines", version);
+      if (!baselineDir) {
         throw new Error(t("serverCanvas.baselineSnapshotMissing", { version: baselineVersion }));
       }
       const snapshot = await store.viewDesignFromDir(baselineDir, slug, liveDir);
@@ -512,8 +530,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         },
       };
     }
-    const view = await store.viewDesign(root, slug);
-    const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links);
+    const view = await store.viewDesign(root, slug, undefined, options.env);
+    const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links, options.env);
     const devAgents = (await resolveDevAgentsForTasks(itemIds, paseo, launchRecords, options.listActiveAgentIds)).map((agent) => ({
       agentId: agent.agentId,
       title: sanitizeDisplayTitle(agent.title) ?? (t("boot.unnamedAgent") || "Session agent"),
@@ -525,8 +543,10 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(watchDesign, async ({ workspaceId, slug }, { paseo, push, signal }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const dirs = slug ? [designDir(root, slug)] : [designRoot(root)];
-    const version = slug ? () => store.designVersion(root, slug) : () => store.workspacesVersion([root]);
+    const dirs = slug ? [designDir(root, slug, undefined, options.env)] : [designRoot(root, undefined, options.env)];
+    const version = slug
+      ? () => store.designVersion(root, slug, undefined, options.env)
+      : () => store.workspacesVersion([root], undefined, options.env);
     const feed = changeFeed(push);
     const stop = watchVersions(
       { dirs, version },
@@ -546,7 +566,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   });
 
   server.handle(getDesignVersion, async ({ workspaceId, slug }, { paseo }) => ({
-    version: await store.designVersion(await workspaceRoot(paseo, workspaceId), slug),
+    version: await store.designVersion(await workspaceRoot(paseo, workspaceId), slug, undefined, options.env),
   }));
 
   const collectDesignWorkspaces = async (root: string, workspaceId: string, slug: string): Promise<Set<string>> => {
@@ -588,7 +608,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(addComment, async ({ workspaceId, slug, body, anchor }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const comment = await store.addComment(root, slug, body, anchor, now());
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const comment = await store.addComment(root, slug, body, anchor, now(), undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug);
 
     return { comment };
@@ -596,7 +617,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(updateComment, async ({ workspaceId, slug, id, body, status }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const comment = await store.editComment(root, slug, id, { body, status }, now());
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const comment = await store.editComment(root, slug, id, { body, status }, now(), undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug);
 
     return { comment };
@@ -604,7 +626,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(deleteComment, async ({ workspaceId, slug, id }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    await store.deleteComment(root, slug, id);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    await store.deleteComment(root, slug, id, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug);
 
     return {};
@@ -612,7 +635,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(markCommentsSent, async ({ workspaceId, slug, ids }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    await store.markSent(root, slug, ids, now());
+    await assertDesignNotArchived(root, workspaceId, slug);
+    await store.markSent(root, slug, ids, now(), undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return {};
@@ -620,7 +644,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(moveElement, async ({ workspaceId, slug, artboardId, dcId, style, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const result = await store.moveElement(root, slug, artboardId, dcId, style, expected);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const result = await store.moveElement(root, slug, artboardId, dcId, style, expected, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return result;
@@ -628,7 +653,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(moveArtboard, async ({ workspaceId, slug, artboardId, position }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    await store.moveArtboard(root, slug, artboardId, position);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    await store.moveArtboard(root, slug, artboardId, position, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return {};
@@ -636,7 +662,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(renameDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const result = await store.renameDesign(root, slug, title);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const result = await store.renameDesign(root, slug, title, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug);
 
     return result;
@@ -665,7 +692,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   });
 
   server.handle(exportDesign, async ({ workspaceId, slug }, { paseo }) => {
-    const { fileName, zip } = await store.exportDesign(await workspaceRoot(paseo, workspaceId), slug);
+    const { fileName, zip } = await store.exportDesign(await workspaceRoot(paseo, workspaceId), slug, undefined, options.env);
     return { fileName, base64: zip.toString("base64") };
   });
 
@@ -674,7 +701,18 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     // The imported design belongs to this workspace's own folder in the repository.
     // A synthetic workspace id is already resolved to its folder; no workspace metadata is involved.
     if (!workspaceId.startsWith("pn:")) await store.initCanvas(root, { paseo, workspaceId });
-    const result = await store.importDesign(root, Buffer.from(base64, "base64"));
+    const result = await store.importDesign(root, Buffer.from(base64, "base64"), undefined, options.env);
+    const key = libraryKeyFor(root, workspaceId);
+    if (key) {
+      const dataRoot = pluginDataRoot(options.env);
+      const dbPath = unifiedDbPath(dataRoot, options.env);
+      await enqueueUnifiedDbWrite(dbPath, async () => {
+        const db = openUnifiedDb(dataRoot, options.env);
+        withUnifiedTx(db, () => {
+          updateDesignMetaInTx(db, key, result.slug, { archived: false, workflowState: "drafting" });
+        });
+      }).catch(() => undefined);
+    }
     await emitDesignChanged(root, workspaceId, result.slug, paseo);
 
     return result;
@@ -682,7 +720,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(editText, async ({ workspaceId, slug, artboardId, target, before, after, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const result = await store.editText(root, slug, artboardId, target, before, after, expected);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const result = await store.editText(root, slug, artboardId, target, before, after, expected, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return result;
@@ -690,7 +729,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(saveTweaks, async ({ workspaceId, slug, values }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const result = await store.saveTweaks(root, slug, values);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const result = await store.saveTweaks(root, slug, values, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
 
     return result;
@@ -716,13 +756,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(handoffDesign, async ({ workspaceId, slug, reportUrl }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const read = await store.readManifest(root, slug);
-    const workflow = await store.readWorkflow(root, slug).catch(() => null);
+    const read = await store.readManifest(root, slug, undefined, options.env);
+    const workflow = await store.readWorkflow(root, slug, undefined, options.env).catch(() => null);
     const comments: Comment[] = await store
-      .readComments(root, slug)
+      .readComments(root, slug, undefined, options.env)
       .then((file) => file.comments)
       .catch(() => []);
-    const directory = designDir(root, slug);
+    const directory = designDir(root, slug, undefined, options.env);
     const realDesignDir = await realpath(directory).catch(() => null);
     const linkLimit = pLimit(10);
     const links = await Promise.all(
@@ -748,7 +788,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const skillGuidance = formatSkillGuidance(resolveHandoffSkills(workflowConfig), workflowConfig.skills.mode);
     return {
       prompt: handoffPrompt({
-        slug, directory: designRoot(root), manifest: read.manifest, manifestError: read.error,
+        slug, directory: designRoot(root, undefined, options.env), manifest: read.manifest, manifestError: read.error,
         links, comments, reportUrl, workflow, ...(skillGuidance ? { skillGuidance } : {}),
       }),
     };
@@ -756,16 +796,18 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(submitReview, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const ts = now();
-    const workflow = await store.submitReview(root, slug, new Date(ts).toISOString());
-    await store.captureRevisionSnapshot(root, slug, { trigger: "review", now: ts }).catch(() => null);
+    const workflow = await store.submitReview(root, slug, new Date(ts).toISOString(), undefined, options.env);
+    await store.captureRevisionSnapshot(root, slug, { trigger: "review", now: ts }, undefined, options.env).catch(() => null);
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { workflow };
   });
 
   server.handle(approveDesign, async ({ workspaceId, slug, note, acceptRecommendedDefaults, requestId, syncedAgentId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const read = await store.readManifest(root, slug);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const read = await store.readManifest(root, slug, undefined, options.env);
     if (!read.manifest) throw new Error(read.error);
     const key = libraryKeyFor(root, workspaceId);
     if (!key) throw new Error(t("serverCanvas.missingLibraryKeyApprove"));
@@ -784,6 +826,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         }, { env: options.env });
         return { commit: snapshot.commit };
       },
+      undefined,
+      options.env,
     );
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
@@ -791,13 +835,15 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(startRevision, async ({ workspaceId, slug, reason }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const workflow = await store.startRevision(root, slug, reason, new Date(now()).toISOString());
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const workflow = await store.startRevision(root, slug, reason, new Date(now()).toISOString(), undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { workflow };
   });
 
   server.handle(discardRevision, async ({ workspaceId, slug, requestId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const key = libraryKeyFor(root, workspaceId);
     if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDiscard"));
     const workflow = await store.discardRevision(
@@ -808,6 +854,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       async (version) => {
         await restoreDesignSnapshot({ key, slug, version, targetDir: designDir(root, slug, undefined, options.env) }, { env: options.env });
       },
+      undefined,
+      options.env,
     );
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { workflow };
@@ -815,6 +863,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(resolveDecision, async ({ workspaceId, slug, decisionId, chosenOptionId, resolutionNote }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const result = await store.resolveDecision(
       root,
       slug,
@@ -824,6 +873,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         ...(resolutionNote !== undefined ? { resolutionNote } : {}),
       },
       new Date(now()).toISOString(),
+      undefined,
+      options.env,
     );
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
@@ -831,18 +882,22 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(reopenDecisionRpc, async ({ workspaceId, slug, decisionId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const result = await store.reopenDecision(root, slug, decisionId, new Date(now()).toISOString());
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const result = await store.reopenDecision(root, slug, decisionId, new Date(now()).toISOString(), undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { decisionId: result.decision.id, status: "open" as const };
   });
 
   server.handle(undoReconcileDesignRpc, async ({ workspaceId, slug, reopenDecisions }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const result = await store.undoLastReconcile(
       root,
       slug,
       { reopenDecisions },
       new Date(now()).toISOString(),
+      undefined,
+      options.env,
     );
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { restoredState: result.restoredState, reopenedDecisions: result.reopenedDecisions };
@@ -851,10 +906,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(syncRevisionToDev, async ({ workspaceId, slug, baselineVersion, targetAgentId, requestId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId);
-    const itemIds = await resolveLinkedTaskIds(key, slug, options.links);
-    const lockFile = externalLockFile(designDir(root, slug, key ?? undefined), "revision-sync");
+    const itemIds = await resolveLinkedTaskIds(key, slug, options.links, options.env);
+    const lockFile = externalLockFile(designDir(root, slug, key ?? undefined, options.env), "revision-sync", options.env);
     const result = await withPathLock(lockFile, async () => {
-      const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
+      const [workflow, read] = await Promise.all([
+        store.readWorkflow(root, slug, undefined, options.env),
+        store.readManifest(root, slug, undefined, options.env),
+      ]);
       if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {
         throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", t("serverCanvas.baselineNotFound", { version: baselineVersion }));
       }
@@ -891,6 +949,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         slug,
         { baselineVersion, agentId: targetId, requestId },
         new Date(now()).toISOString(),
+        undefined,
+        options.env,
       );
       return { syncedAgentId: targetId, sentMessagePreview: message, workflow: next, changed: true as const };
     });
@@ -906,11 +966,12 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(getReport, async ({ workspaceId, slug, reportId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    return store.readReportContent(root, slug, reportId);
+    return store.readReportContent(root, slug, reportId, undefined, options.env);
   });
 
   server.handle(saveDesignVersion, async ({ workspaceId, slug, label, note, approved, branch }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const dir = designDir(root, slug, undefined, options.env);
     const result = await saveVersionNode(dir, {
       ...(label !== undefined ? { label } : {}),
@@ -922,6 +983,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       env: options.env,
       designKey: libraryKeyFor(root, workspaceId),
       slug,
+      upsertDbState: true,
     });
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
@@ -929,6 +991,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(forkDesignVersion, async ({ workspaceId, slug, fromVersionId, branch, label, note }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const dir = designDir(root, slug, undefined, options.env);
     const result = await forkVersionNode(dir, {
       ...(fromVersionId !== undefined ? { fromVersionId } : {}),
@@ -938,6 +1001,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       createdBy: "user",
       nowIso: new Date(now()).toISOString(),
       env: options.env,
+      designKey: libraryKeyFor(root, workspaceId),
+      slug,
+      upsertDbState: true,
     });
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { versionNode: result.versionNode, workflow: result.workflow };
@@ -945,11 +1011,15 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(switchDesignVersion, async ({ workspaceId, slug, versionId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const dir = designDir(root, slug, undefined, options.env);
     const result = await switchVersionNode(dir, versionId, {
       createdBy: "user",
       nowIso: new Date(now()).toISOString(),
       env: options.env,
+      designKey: libraryKeyFor(root, workspaceId),
+      slug,
+      upsertDbState: true,
     });
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
@@ -957,8 +1027,10 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(setPrimaryDesignVersion, async ({ workspaceId, slug, versionId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const dir = designDir(root, slug, undefined, options.env);
     const result = await setPrimaryVersionNode(dir, versionId, {
+      createdBy: "user",
       nowIso: new Date(now()).toISOString(),
       env: options.env,
     });
@@ -968,6 +1040,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(addManualArtboard, async ({ workspaceId, slug, title, description, layout, stageId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
     const { artboard } = await store.addManualArtboard(
       root,
       slug,
@@ -980,7 +1053,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       undefined,
       options.env,
     );
-    const version = await store.designVersion(root, slug);
+    const version = await store.designVersion(root, slug, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { artboard, version };
   });

@@ -1,12 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useMemo } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
-import type {
-  Comment,
-  DesignBaseline,
-  DesignDecision,
-  DesignRevisionSnapshot,
-  DesignWorkflowFile,
+import {
+  deriveVersionTree,
+  type Comment,
+  type DesignBaseline,
+  type DesignDecision,
+  type DesignRevisionSnapshot,
+  type DesignWorkflowFile,
 } from "../../shared/canvas/design";
 import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { groupRevisionRounds } from "../../shared/canvas/view";
@@ -200,8 +201,20 @@ export function MobileHistoryDialog({
 }: MobileHistoryDialogProps) {
   const colors = theme.colors;
   const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
+  const versionTree = useMemo(() => deriveVersionTree(workflow), [workflow]);
+  const hasVersions = Boolean(workflow?.versions && workflow.versions.length > 0);
   const baselines = workflow?.baselines ?? [];
   const rounds = useMemo(() => groupRevisionRounds(comments, revisions), [comments, revisions]);
+  const viewingLabel = useMemo(() => {
+    if (!viewingVersion) return null;
+    const matched = versionTree.versions.find((node) => node.id === viewingVersion || node.label === viewingVersion);
+    return matched?.label ?? viewingVersion;
+  }, [versionTree.versions, viewingVersion]);
+  const hasPrimaryList = hasVersions ? versionTree.versions.length > 0 : baselines.length > 0;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentSoft = toneColor(theme, "accent", "soft");
+  const successText = toneColor(theme, "success", "text");
+  const successSoft = toneColor(theme, "success", "soft");
 
   const chooseVersion = (version: string | null) => {
     if (!onSelectVersion) return;
@@ -217,7 +230,7 @@ export function MobileHistoryDialog({
           accessibilityLabel={t("mobileHistoryReturn")}
           onPress={() => chooseVersion(null)}
           style={({ pressed }) => ({
-            minHeight: 40,
+            minHeight: 44,
             paddingHorizontal: space.md,
             borderRadius: radius.md,
             borderWidth: 1,
@@ -229,19 +242,126 @@ export function MobileHistoryDialog({
           })}
         >
           <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-            {t("mobileHistoryViewing", { version: viewingVersion })}
+            {t("mobileHistoryViewing", { version: viewingLabel ?? viewingVersion })}
           </Text>
-          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
+          <Text style={{ color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
             {t("mobileHistoryReturn")}
           </Text>
         </Pressable>
       ) : null}
       <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
-        {baselines.length === 0 && rounds.length === 0 ? (
+        {!hasPrimaryList && rounds.length === 0 ? (
           <Text style={muted}>{t("historyEmpty")}</Text>
         ) : (
           <>
-            {baselines.length > 0 ? (
+            {hasVersions ? (
+              <View testID="mobile-version-tree" style={{ gap: 6 }}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                  {t("versionTreeTitle", { count: versionTree.versions.length })}
+                </Text>
+                {[...versionTree.versions].reverse().map((node) => {
+                  const isCurrent = node.id === versionTree.currentVersionId;
+                  const isPrimary = node.id === versionTree.primaryVersionId;
+                  const viewing = viewingVersion === node.id || viewingVersion === node.label;
+                  const interactive = Boolean(onSelectVersion);
+                  const ts = Date.parse(node.createdAt);
+                  const metaLine = [Number.isFinite(ts) ? formatShortTime(ts) : "", node.fingerprint ? node.fingerprint.slice(0, 7) : ""].filter(Boolean).join(" · ");
+                  const cardBody = (
+                    <>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "700" }}>
+                          {node.label}
+                        </Text>
+                        <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
+                          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+                            {node.branch}
+                          </Text>
+                        </View>
+                        {isCurrent ? (
+                          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: accentSoft }}>
+                            <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                              {t("versionCurrentBadge")}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {isPrimary ? (
+                          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: successSoft }}>
+                            <Text style={{ color: successText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                              {t("versionPrimaryBadge")}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {node.approved ? (
+                          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                            <Text style={{ color: successText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                              {t("versionApprovedBadge")}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <View style={{ flex: 1 }} />
+                        {viewing ? (
+                          <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "700" }}>
+                            {t("desktopHistoryViewingSnapshot")}
+                          </Text>
+                        ) : interactive ? (
+                          <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                            {t("desktopViewBaseline")}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {metaLine ? <Text style={muted}>{metaLine}</Text> : null}
+                      {node.note ? (
+                        <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>
+                          {node.note}
+                        </Text>
+                      ) : null}
+                    </>
+                  );
+                  if (!interactive) {
+                    return (
+                      <View
+                        key={node.id}
+                        testID={`mobile-version-node-${node.id}`}
+                        style={{
+                          gap: space.xxs,
+                          padding: space.sm,
+                          minHeight: 44,
+                          justifyContent: "center",
+                          borderRadius: radius.md,
+                          borderWidth: 1,
+                          borderColor: isCurrent ? colors.accent : colors.border,
+                          backgroundColor: colors.surface1,
+                        }}
+                      >
+                        {cardBody}
+                      </View>
+                    );
+                  }
+                  return (
+                    <Pressable
+                      key={node.id}
+                      testID={`mobile-version-node-${node.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={node.label}
+                      accessibilityState={{ selected: viewing }}
+                      onPress={() => chooseVersion(viewing ? null : node.id)}
+                      style={({ pressed }) => ({
+                        gap: space.xxs,
+                        padding: space.sm,
+                        minHeight: 44,
+                        justifyContent: "center",
+                        borderRadius: radius.md,
+                        borderWidth: 1,
+                        borderColor: viewing || isCurrent ? colors.accent : colors.border,
+                        backgroundColor: viewing || pressed ? colors.surface2 : colors.surface1,
+                      })}
+                    >
+                      {cardBody}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : baselines.length > 0 ? (
               <View style={{ gap: 6 }}>
                 <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t("desktopHistoryBaselinesSection", { count: baselines.length })}
@@ -309,7 +429,7 @@ export function MobileHistoryDialog({
             ) : null}
 
             {rounds.length > 0 ? (
-              <View style={{ gap: 6, marginTop: baselines.length > 0 ? space.xs : 0 }}>
+              <View style={{ gap: 6, marginTop: hasPrimaryList ? space.xs : 0 }}>
                 <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
                   {t("mobileHistoryRevisions")}
                 </Text>

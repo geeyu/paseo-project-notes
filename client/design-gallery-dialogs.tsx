@@ -382,6 +382,7 @@ type NewDesignDialogProps = {
   initialMode?: "manual" | "ai";
   defaultPoolId: string | null;
   defaultNoteId?: string | null;
+  initialTitle?: string;
   initialBrief?: string;
   pools: readonly Pool[];
   tasks: readonly BoardItem[];
@@ -395,7 +396,7 @@ export function NewDesignDialog(props: NewDesignDialogProps) {
   return <NewDesignDialogContent {...props} />;
 }
 
-function NewDesignDialogContent({ theme, hostId = "default", open, compact, initialMode, defaultPoolId, defaultNoteId = null, initialBrief, pools, tasks, openAgent, onCreatedDesign, onClose }: NewDesignDialogProps) {
+function NewDesignDialogContent({ theme, hostId = "default", open, compact, initialMode, defaultPoolId, defaultNoteId = null, initialTitle, initialBrief, pools, tasks, openAgent, onCreatedDesign, onClose }: NewDesignDialogProps) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const { width } = useWindowDimensions();
@@ -405,8 +406,14 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   const startDesign = useRpc(designLibraryStartDesignRpc);
   const createBlank = useRpc(designLibraryCreateBlankRpc);
   const optionsRpc = useRpc(launchOptionsRpc);
+  const prefilledManualTitle = useMemo(() => {
+    const direct = initialTitle?.trim();
+    if (direct) return direct;
+    const fromTask = defaultNoteId ? tasks.find(task => task.id === defaultNoteId)?.title?.trim() : "";
+    return fromTask || "";
+  }, [initialTitle, defaultNoteId, tasks]);
   const [createMode, setCreateMode] = useState<"manual" | "ai">(initialMode ?? "ai");
-  const [manualTitle, setManualTitle] = useState("");
+  const [manualTitle, setManualTitle] = useState(prefilledManualTitle);
   const [manualBoardTitle, setManualBoardTitle] = useState("");
   const [manualArchetype, setManualArchetype] = useState<DesignArchetype>("ui");
   const [manualTaskIds, setManualTaskIds] = useState<string[]>(() => (defaultNoteId ? [defaultNoteId] : []));
@@ -429,13 +436,13 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   useEffect(() => {
     if (!open) return;
     setCreateMode(initialMode ?? "ai");
-    setManualTitle("");
+    setManualTitle(prefilledManualTitle);
     setManualBoardTitle("");
     setManualArchetype("ui");
     setManualTaskIds(defaultNoteId ? [defaultNoteId] : []);
     setManualTaskPickerOpen(false);
     setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(defaultNoteId ?? null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setAdvancedOpen(false); setBusy(false); setError(null);
-  }, [open, initialMode, defaultPoolId, defaultNoteId, initialBrief]);
+  }, [open, initialMode, defaultPoolId, defaultNoteId, initialBrief, prefilledManualTitle]);
   const inferred = useMemo(
     () => inferDesignIntent(brief, {
       ...(archetypeOverride !== "auto" ? { archetype: archetypeOverride } : {}),

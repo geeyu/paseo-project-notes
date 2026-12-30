@@ -12,10 +12,11 @@ import {
 import { needsMacTrafficLightPadding } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import { useCanvasSession, useCanvasUi } from "./canvas-context";
-import { CanvasConfirmBody, CanvasCountBadge } from "./shared-views";
+import { CanvasConfirmBody, CanvasCountBadge, WEB_SCROLL_Y } from "./shared-views";
 import { formatShortTime } from "./use-design-workflow";
 
 export type { DesktopMoreItem } from "./canvas-context";
+const ABS_FILL = { position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0 };
 
 export function DesktopTopbar() {
   const session = useCanvasSession();
@@ -117,16 +118,26 @@ export function DesktopTopbar() {
     else openDemo(selectedArtboard);
   };
 
+  const dropdownBase = {
+    position: "absolute" as never, top: 36, padding: 6, gap: space.xxs,
+    borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 60,
+  };
+  const menuRowBase = { flexDirection: "row" as const, alignItems: "center" as const, gap: space.sm, paddingHorizontal: 10, minHeight: 34, borderRadius: radius.sm };
+  const iconBtnStyle = (pressed: boolean) => ({
+    flexShrink: 0, width: 30, height: 30, alignItems: "center" as const, justifyContent: "center" as const,
+    borderRadius: radius.md, backgroundColor: pressed ? colors.surface2 : "transparent",
+  });
+  const noticePill = (label: string, onPress: () => void, opts?: { color?: string; accent?: boolean }) => (
+    <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+      style={{ flexShrink: 0, minHeight: 24, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: opts?.accent ? accentLine : colors.border, backgroundColor: opts?.accent ? accentSoft : colors.surface0 }}>
+      <SingleLineText style={{ color: opts?.color ?? accentText, fontSize: fontSize.meta, fontWeight: "600" }}>{label}</SingleLineText>
+    </Pressable>
+  );
+
   return (
     <>
       {menuOpen ? (
-        <Pressable
-          testID="topbar-menu-backdrop"
-          accessibilityRole="button"
-          accessibilityLabel={t("close")}
-          onPress={closeMenus}
-          style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 45 }}
-        />
+        <Pressable testID="topbar-menu-backdrop" accessibilityRole="button" accessibilityLabel={t("close")} onPress={closeMenus} style={{ ...ABS_FILL, zIndex: 45 }} />
       ) : null}
       <View
         style={{
@@ -201,22 +212,7 @@ export function DesktopTopbar() {
               {baselineMenuOpen ? (
                 <View
                   testID="baseline-dropdown"
-                  style={[
-                    {
-                      position: "absolute" as never,
-                      top: 36,
-                      left: 0,
-                      minWidth: 288,
-                      padding: 6,
-                      gap: space.xxs,
-                      borderRadius: radius.lg,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      backgroundColor: colors.surface1,
-                      zIndex: 60,
-                    },
-                    dropdownShadow,
-                  ]}
+                  style={[{ ...dropdownBase, left: 0, minWidth: 288, maxHeight: 280, ...WEB_SCROLL_Y }, dropdownShadow]}
                 >
                   <Pressable
                     accessibilityRole="button"
@@ -531,127 +527,37 @@ export function DesktopTopbar() {
               ) : null}
             </Pressable>
             {moreOpen ? (
-              <View
-                testID="more-dropdown"
-                style={[
-                  {
-                    position: "absolute" as never,
-                    top: 36,
-                    right: 0,
-                    minWidth: 212,
-                    padding: 6,
-                    gap: space.xxs,
-                    borderRadius: radius.lg,
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: colors.surface1,
-                    zIndex: 60,
-                  },
-                  dropdownShadow,
-                ]}
-              >
-                <Pressable
-                  testID="more-command-palette-item"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("commandPaletteOpen")}
-                  onPress={() => {
-                    closeMenus();
-                    openCommandPalette();
-                  }}
-                  style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: space.sm,
-                    paddingHorizontal: 10,
-                    minHeight: 34,
-                    borderRadius: radius.sm,
-                    backgroundColor: pressed ? colors.surface2 : "transparent",
-                  })}
-                >
+              <View testID="more-dropdown" style={[{ ...dropdownBase, right: 0, minWidth: 212 }, dropdownShadow]}>
+                <Pressable testID="more-command-palette-item" accessibilityRole="button" accessibilityLabel={t("commandPaletteOpen")}
+                  onPress={() => { closeMenus(); openCommandPalette(); }}
+                  style={({ pressed }) => ({ ...menuRowBase, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
                   <Icon name="Search" size={14} color={muted} />
-                  <SingleLineText style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                    {t("commandPaletteOpen")}
-                  </SingleLineText>
+                  <SingleLineText style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("commandPaletteOpen")}</SingleLineText>
                 </Pressable>
-                <Pressable
-                  testID="more-gate-item"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("desktopGateShort")}
-                  disabled={!hasManifest || actionBusy !== null}
-                  onPress={() => {
-                    closeMenus();
-                    toggleGate();
-                  }}
+                <Pressable testID="more-gate-item" accessibilityRole="button" accessibilityLabel={t("desktopGateShort")} disabled={!hasManifest || actionBusy !== null}
+                  onPress={() => { closeMenus(); toggleGate(); }}
                   style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: space.sm,
-                    paddingHorizontal: 10,
-                    minHeight: 34,
-                    borderRadius: radius.sm,
-                    backgroundColor: drawerGateActive
-                      ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "soft")
-                      : pressed
-                        ? colors.surface2
-                        : "transparent",
+                    ...menuRowBase,
+                    backgroundColor: drawerGateActive ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "soft") : pressed ? colors.surface2 : "transparent",
                     opacity: !hasManifest || actionBusy !== null ? 0.5 : 1,
-                  })}
-                >
+                  })}>
                   <Icon name="ShieldCheck" size={14} color={gateResult ? (gateResult.passed ? success : danger) : muted} />
-                  <SingleLineText style={{ flex: 1, color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                    {t("desktopGateShort")}
-                  </SingleLineText>
+                  <SingleLineText style={{ flex: 1, color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("desktopGateShort")}</SingleLineText>
                   {gateResult ? (
-                    <View
-                      style={{
-                        flexShrink: 0,
-                        minWidth: 18,
-                        height: 18,
-                        paddingHorizontal: 5,
-                        borderRadius: radius.full,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
-                      }}
-                    >
-                      {gateResult.passed && gateResult.warnings === 0 ? (
-                        <Icon name="Check" size={12} color={success} />
-                      ) : (
-                        <SingleLineText style={{ color: gateResult.passed ? success : danger, fontSize: fontSize.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
-                          {gateResult.passed ? String(gateResult.warnings) : String(gateResult.errors)}
-                        </SingleLineText>
-                      )}
+                    <View style={{ flexShrink: 0, minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, gateResult.passed ? "success" : "danger", "soft") }}>
+                      {gateResult.passed && gateResult.warnings === 0
+                        ? <Icon name="Check" size={12} color={success} />
+                        : <SingleLineText style={{ color: gateResult.passed ? success : danger, fontSize: fontSize.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{String(gateResult.passed ? gateResult.warnings : gateResult.errors)}</SingleLineText>}
                     </View>
                   ) : null}
                 </Pressable>
-                {moreItems.length > 0 ? (
-                  <View style={{ height: 1, backgroundColor: colors.border, marginVertical: space.xs, marginHorizontal: 6 }} />
-                ) : null}
+                {moreItems.length > 0 ? <View style={{ height: 1, backgroundColor: colors.border, marginVertical: space.xs, marginHorizontal: 6 }} /> : null}
                 {moreItems.map((item) => (
-                  <Pressable
-                    key={item.key}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.label}
-                    disabled={item.disabled}
-                    onPress={() => {
-                      closeMenus();
-                      item.onPress();
-                    }}
-                    style={({ pressed }) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: space.sm,
-                      paddingHorizontal: 10,
-                      minHeight: 34,
-                      borderRadius: radius.sm,
-                      backgroundColor: pressed ? colors.surface2 : "transparent",
-                      opacity: item.disabled ? 0.5 : 1,
-                    })}
-                  >
+                  <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.label} disabled={item.disabled}
+                    onPress={() => { closeMenus(); item.onPress(); }}
+                    style={({ pressed }) => ({ ...menuRowBase, backgroundColor: pressed ? colors.surface2 : "transparent", opacity: item.disabled ? 0.5 : 1 })}>
                     <Icon name={item.icon} size={14} color={item.danger ? danger : muted} />
-                    <SingleLineText style={{ color: item.danger ? danger : colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                      {item.label}
-                    </SingleLineText>
+                    <SingleLineText style={{ color: item.danger ? danger : colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{item.label}</SingleLineText>
                   </Pressable>
                 ))}
               </View>
@@ -661,39 +567,13 @@ export function DesktopTopbar() {
             <>
               <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
               {onToggleFullscreen ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen")}
-                  onPress={onToggleFullscreen}
-                  style={({ pressed }) => ({
-                    flexShrink: 0,
-                    width: 30,
-                    height: 30,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: radius.md,
-                    backgroundColor: pressed ? colors.surface2 : "transparent",
-                  })}
-                >
-                  <Icon name={fullscreen ? "Minimize2" : "Maximize2"} size={15} color={colors.foregroundMuted} />
+                <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen")} onPress={onToggleFullscreen} style={({ pressed }) => iconBtnStyle(pressed)}>
+                  <Icon name={fullscreen ? "Minimize2" : "Maximize2"} size={15} color={muted} />
                 </Pressable>
               ) : null}
               {onClose ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("close")}
-                  onPress={onClose}
-                  style={({ pressed }) => ({
-                    flexShrink: 0,
-                    width: 30,
-                    height: 30,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: radius.md,
-                    backgroundColor: pressed ? colors.surface2 : "transparent",
-                  })}
-                >
-                  <Icon name="X" size={16} color={colors.foregroundMuted} />
+                <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose} style={({ pressed }) => iconBtnStyle(pressed)}>
+                  <Icon name="X" size={16} color={muted} />
                 </Pressable>
               ) : null}
             </>
@@ -702,91 +582,19 @@ export function DesktopTopbar() {
       </View>
 
       {notice || actionError ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: space.sm,
-            paddingHorizontal: space.md,
-            paddingVertical: 6,
-            borderBottomWidth: 1,
-            borderBottomColor: colors.border,
-            backgroundColor: colors.surface1,
-          }}
-        >
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.md, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
           <Text selectable style={{ flex: 1, flexShrink: 1, minWidth: 180, color: actionError ? danger : colors.foreground, fontSize: fontSize.meta }}>
             {actionError ?? notice}
           </Text>
           {!actionError && publishedUrl ? (
             <>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("copyReportLink")}
-                onPress={() => copyUrl(publishedUrl, false)}
-                style={{
-                  flexShrink: 0,
-                  minHeight: 24,
-                  justifyContent: "center",
-                  paddingHorizontal: space.sm,
-                  borderRadius: radius.sm,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface0,
-                }}
-              >
-                <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("copyReportLink")}
-                </SingleLineText>
-              </Pressable>
-              {publishedDemoUrl ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("demoCopyLink")}
-                  onPress={() => copyUrl(publishedDemoUrl, true)}
-                  style={{
-                    flexShrink: 0,
-                    minHeight: 24,
-                    justifyContent: "center",
-                    paddingHorizontal: space.sm,
-                    borderRadius: radius.sm,
-                    borderWidth: 1,
-                    borderColor: accentLine,
-                    backgroundColor: accentSoft,
-                  }}
-                >
-                  <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                    {t("demoCopyLink")}
-                  </SingleLineText>
-                </Pressable>
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("openReportLink")}
-                onPress={() => openShareUrl(publishedUrl)}
-                style={{
-                  flexShrink: 0,
-                  minHeight: 24,
-                  justifyContent: "center",
-                  paddingHorizontal: space.sm,
-                  borderRadius: radius.sm,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  backgroundColor: colors.surface0,
-                }}
-              >
-                <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("openReportLink")}
-                </SingleLineText>
-              </Pressable>
+              {noticePill(t("copyReportLink"), () => copyUrl(publishedUrl, false))}
+              {publishedDemoUrl ? noticePill(t("demoCopyLink"), () => copyUrl(publishedDemoUrl, true), { accent: true }) : null}
+              {noticePill(t("openReportLink"), () => openShareUrl(publishedUrl), { color: colors.foreground })}
             </>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("close")}
-            onPress={dismissNotice}
-            style={{ flexShrink: 0, width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: radius.sm }}
-          >
+          <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={dismissNotice}
+            style={{ flexShrink: 0, width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: radius.sm }}>
             <Icon name="X" size={14} color={muted} />
           </Pressable>
         </View>
@@ -821,118 +629,28 @@ export function DesktopConfirmCard() {
   const accentText = toneColor(theme, "accent", "text");
   const danger = colors.statusDanger ?? accentText;
 
+  const confirmBtn = { flexShrink: 0, paddingHorizontal: space.md, minHeight: 32, justifyContent: "center" as const, borderRadius: radius.md };
+  const outlineBtn = { ...confirmBtn, borderWidth: 1, borderColor: colors.border };
+
   return (
-    <View
-      testID="desktop-confirm-overlay"
-      style={{
-        position: "absolute",
-        top: 0,
-        right: 0,
-        bottom: 0,
-        left: 0,
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 130,
-        backgroundColor: backdropColor(theme),
-      }}
-    >
-      <Pressable
-        testID="confirm-backdrop"
-        accessibilityRole="button"
-        accessibilityLabel={t("cancel")}
-        onPress={uiCtx.cancelConfirm}
-        style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
-      />
-      <View
-        style={[
-          {
-            width: 420,
-            maxWidth: "92%",
-            padding: space.lg,
-            gap: 10,
-            borderRadius: radius.lg,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface1,
-          },
-          elevationStyle("lg", theme),
-        ]}
-      >
-        <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>
-          {presentation.title}
-        </Text>
-        <CanvasConfirmBody
-          theme={theme}
-          t={t}
-          confirm={confirm}
-          activeBaseline={activeBaseline}
-          activeBaselineRecord={activeBaselineRecord}
-          blocking={blockingDecisions}
-          error={null}
-        />
+    <View testID="desktop-confirm-overlay" style={{ ...ABS_FILL, alignItems: "center", justifyContent: "center", zIndex: 130, backgroundColor: backdropColor(theme) }}>
+      <Pressable testID="confirm-backdrop" accessibilityRole="button" accessibilityLabel={t("cancel")} onPress={uiCtx.cancelConfirm} style={ABS_FILL} />
+      <View style={[{ width: 420, maxWidth: "92%", padding: space.lg, gap: 10, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }, elevationStyle("lg", theme)]}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{presentation.title}</Text>
+        <CanvasConfirmBody theme={theme} t={t} confirm={confirm} activeBaseline={activeBaseline} activeBaselineRecord={activeBaselineRecord} blocking={blockingDecisions} error={null} />
         {actionError ? <Text style={{ color: danger, fontSize: fontSize.meta }}>{actionError}</Text> : null}
         <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: space.sm }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("cancel")}
-            disabled={actionBusy !== null}
-            onPress={uiCtx.cancelConfirm}
-            style={{
-              flexShrink: 0,
-              paddingHorizontal: space.md,
-              minHeight: 32,
-              justifyContent: "center",
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
-          >
-            <SingleLineText style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
-              {t("cancel")}
-            </SingleLineText>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("cancel")} disabled={actionBusy !== null} onPress={uiCtx.cancelConfirm} style={outlineBtn}>
+            <SingleLineText style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</SingleLineText>
           </Pressable>
           {presentation.showGoResolveDecisions ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("goResolveDecisions")}
-              disabled={actionBusy !== null}
-              onPress={() => {
-                uiCtx.cancelConfirm();
-                ui.openOverview();
-              }}
-              style={{
-                flexShrink: 0,
-                paddingHorizontal: space.md,
-                minHeight: 32,
-                justifyContent: "center",
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            >
-              <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                {t("goResolveDecisions")}
-              </SingleLineText>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("goResolveDecisions")} disabled={actionBusy !== null} onPress={() => { uiCtx.cancelConfirm(); ui.openOverview(); }} style={outlineBtn}>
+              <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("goResolveDecisions")}</SingleLineText>
             </Pressable>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={presentation.primaryLabel}
-            disabled={actionBusy !== null}
-            onPress={() => uiCtx.executeConfirm(confirm)}
-            style={{
-              flexShrink: 0,
-              paddingHorizontal: space.md,
-              minHeight: 32,
-              justifyContent: "center",
-              borderRadius: radius.md,
-              backgroundColor: presentation.isDestructive ? danger : colors.accent,
-              opacity: actionBusy ? 0.5 : 1,
-            }}
-          >
-            <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
-              {presentation.primaryLabel}
-            </SingleLineText>
+          <Pressable accessibilityRole="button" accessibilityLabel={presentation.primaryLabel} disabled={actionBusy !== null} onPress={() => uiCtx.executeConfirm(confirm)}
+            style={{ ...confirmBtn, backgroundColor: presentation.isDestructive ? danger : colors.accent, opacity: actionBusy ? 0.5 : 1 }}>
+            <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>{presentation.primaryLabel}</SingleLineText>
           </Pressable>
         </View>
       </View>

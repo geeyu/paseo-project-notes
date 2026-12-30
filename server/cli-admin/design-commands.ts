@@ -106,15 +106,19 @@ export async function runDesignCommand(args: ParsedArgs, commandCtx: AdminComman
     if (!slug || !title) throw new CliError(t("cli.adminRequires", { command: "design create", arg: "--slug <slug> --title <title>" }));
     const archetype = args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram";
     const theme = args.values.has("theme") ? uiTokenThemeSchema.parse(args.values.get("theme")) : undefined;
-    const taskIds = splitCsv(args.values.get("task"));
+    const hasProjectFlag = args.values.has("pool") || args.values.has("project");
+    const projectId = hasProjectFlag
+      ? nullableOption(args.values.get("pool") ?? args.values.get("project"))
+      : undefined;
+    const taskIds = args.values.has("task") ? splitCsv(args.values.get("task")) : undefined;
     const data = await service.createDesign({
       slug,
       title,
       archetype,
       ...(theme ? { theme } : {}),
       description: await readBody(args, deps),
-      projectId: nullableOption(args.values.get("pool") ?? args.values.get("project")),
-      taskIds,
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(taskIds !== undefined ? { taskIds } : {}),
       bindCurrentSpace: !args.flags.has("no-bind-space"),
       artboards: [{ id: "main", title, width: 1440, layout: archetype === "diagram" ? "diagram" : "flow" }],
     }, ctx);

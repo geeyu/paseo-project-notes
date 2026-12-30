@@ -25,6 +25,7 @@ export interface CanvasViewportDeps {
   api: CanvasApi;
   t: Translate;
   isDestroyed(): boolean;
+  isReadOnly?(): boolean;
   getSlug(): string | null;
   getDesign(): DesignView | null;
   broadcast(message: RuntimeCommand): void;
@@ -414,6 +415,10 @@ export function createCanvasViewport(deps: CanvasViewportDeps): CanvasViewportCo
     if (event.button !== 0) return;
     event.stopPropagation();
     if (!board.placed || spaceHeld) return;
+    if (deps.isReadOnly?.()) {
+      focusBoard(board.view.id);
+      return;
+    }
     event.preventDefault();
     const start = { x: board.placed.x, y: board.placed.y };
     const before =

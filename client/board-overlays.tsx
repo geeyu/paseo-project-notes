@@ -415,41 +415,51 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu.design} initialStep={designCardMenu.step} pools={pools} tasks={activeWorkItems} poolNameOf={designPoolName}
           onClose={closeSub} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
       ) : null}
-      {designCreateOverlay !== null ? (
-        <NewDesignDialog
-          theme={theme}
-          hostId={hostId}
-          open={true}
-          compact={compact}
-          defaultPoolId={designCreateOverlay.prefill?.defaultPoolId !== undefined ? designCreateOverlay.prefill.defaultPoolId : filters.poolId}
-          defaultNoteId={designCreateOverlay.prefill?.defaultNoteId ?? null}
-          initialBrief={designCreateOverlay.prefill?.initialBrief}
-          pools={pools}
-          tasks={activeWorkItems}
-          openAgent={openAgent}
-          onCreatedDesign={created => {
-            openDesignEntry({
-              key: created.key,
-              slug: created.slug,
-              title: created.title,
-              commit: "",
-              createdAt: new Date().toISOString(),
-              live: true,
-              archived: false,
-              artboards: [],
-              artboardRefs: [],
-              poolId: created.poolId,
-              ...(created.taskIds[0] ? { noteId: created.taskIds[0] } : {}),
-              ...(created.taskIds.length ? { taskIds: created.taskIds } : {}),
-              lifecycleState: "drafting",
-              versionCount: 1,
-              branchCount: 1,
-              currentVersionId: created.versionId,
-            });
-          }}
-          onClose={closeDesignCreate}
-        />
-      ) : null}
+      {designCreateOverlay !== null ? (() => {
+        const prefillTask = designCreateOverlay.prefill?.defaultNoteId
+          ? activeWorkItems.find(item => item.id === designCreateOverlay.prefill?.defaultNoteId) ?? null
+          : null;
+        return (
+          <NewDesignDialog
+            theme={theme}
+            hostId={hostId}
+            open={true}
+            compact={compact}
+            defaultPoolId={designCreateOverlay.prefill?.defaultPoolId !== undefined ? designCreateOverlay.prefill.defaultPoolId : filters.poolId}
+            defaultNoteId={designCreateOverlay.prefill?.defaultNoteId ?? null}
+            initialTitle={prefillTask?.title}
+            initialBrief={designCreateOverlay.prefill?.initialBrief}
+            pools={pools}
+            tasks={activeWorkItems}
+            openAgent={openAgent}
+            onCreatedDesign={created => {
+              const matchedPool = created.poolId ? pools.find(p => p.id === created.poolId) ?? null : null;
+              const matchedTask = created.taskIds[0] ? activeWorkItems.find(item => item.id === created.taskIds[0]) ?? null : null;
+              openDesignEntry({
+                key: created.key,
+                slug: created.slug,
+                title: created.title,
+                commit: "",
+                createdAt: new Date().toISOString(),
+                live: true,
+                archived: false,
+                artboards: [],
+                artboardRefs: [],
+                poolId: created.poolId,
+                ...(matchedPool ? { poolName: matchedPool.name } : {}),
+                ...(created.taskIds[0] ? { noteId: created.taskIds[0] } : {}),
+                ...(matchedTask ? { noteTitle: matchedTask.title } : {}),
+                ...(created.taskIds.length ? { taskIds: created.taskIds } : {}),
+                lifecycleState: "drafting",
+                versionCount: 1,
+                branchCount: 1,
+                currentVersionId: created.versionId,
+              });
+            }}
+            onClose={closeDesignCreate}
+          />
+        );
+      })() : null}
       {exportOverlay !== null ? (
         <ExportPanel theme={theme} hostId={hostId} compact={compact} open={true} singleDesign={exportOverlay.preset} onClose={() => closePrimary(false)} />
       ) : null}

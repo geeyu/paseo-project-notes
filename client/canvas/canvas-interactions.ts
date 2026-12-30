@@ -144,6 +144,7 @@ export interface CanvasInteractionsDeps {
   history: CanvasHistoryController;
   ink: PresentationInkController;
   getDesign(): DesignView | null;
+  isReadOnly(): boolean;
   getMode(): ActiveCanvasMode;
   setMode(next: ActiveCanvasMode): void;
   togglePreview(): void;
@@ -249,8 +250,8 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
     else if (meta && key === "0") viewportCtrl.fit();
     else if (shift && (key === "G" || key === "g")) deps.setGuides(!deps.getGuides());
     else if (shift && (key === "M" || key === "m")) deps.setGrayscale(!deps.getGrayscale());
-    else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
-    else if (!meta && !shift && key.toLowerCase() === "p") deps.togglePreview();
+    else if (meta && (key === "z" || key === "Z")) { if (!deps.isReadOnly()) void (shift ? history.redo() : history.undo()); }
+    else if (!meta && !shift && key.toLowerCase() === "p") { if (!deps.isReadOnly()) deps.togglePreview(); }
     else if (!meta && !shift && key.toLowerCase() === "s") storyCtrl.toggle();
     else if (!meta && !shift && key.toLowerCase() === "l") toggleInkTool("laser");
     else if (!meta && !shift && key.toLowerCase() === "d") toggleInkTool("pen");
@@ -264,7 +265,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
       else if (storyCtrl.isActive()) storyCtrl.toggle(false);
       else if (menuCtrl.isModalOpen()) menuCtrl.closeModal();
       else if (popoverCtrl.isOpen()) popoverCtrl.close();
-      else if (deps.getMode() === "preview") deps.setMode("comment");
+      else if (!deps.isReadOnly() && deps.getMode() === "preview") deps.setMode("comment");
       else return false;
     } else return false;
     return true;
@@ -283,11 +284,12 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
       case "hello":
         deps.post(board, { type: "welcome", rev: RUNTIME_REV, caps: [...HOST_CAPS] });
         break;
-      case "ready":
+      case "ready": {
         board.ready = true;
-        deps.post(board, { type: "host-options", metaAnnotate: true, hideProtoNav: effectiveDesignArchetype(design?.manifest) !== "ui" });
-        deps.post(board, { type: "mode", mode: deps.getMode() });
-        if (deps.getInteractHeld()) deps.post(board, { type: "interact-hold", on: true });
+        const ro = deps.isReadOnly();
+        deps.post(board, { type: "host-options", metaAnnotate: !ro, hideProtoNav: effectiveDesignArchetype(design?.manifest) !== "ui" });
+        deps.post(board, { type: "mode", mode: ro ? "preview" : deps.getMode() });
+        if (!ro && deps.getInteractHeld()) deps.post(board, { type: "interact-hold", on: true });
         deps.post(board, { type: "guides", on: deps.getGuides() });
         deps.post(board, { type: "zoom", zoom: viewportCtrl.getView().zoom });
         deps.post(board, { type: "link-titles", entries: deps.linkTitles() });
@@ -296,11 +298,12 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         viewportCtrl.resizeBoard(board, message.height);
         deps.onBoardReady?.(board);
         break;
+      }
       case "size":
         viewportCtrl.resizeBoard(board, message.height);
         break;
       case "pick":
-        if (!board.editing) {
+        if (!deps.isReadOnly() && !board.editing) {
           popoverCtrl.open({
             kind: "new", boardId: board.view.id, picked: message.picked,
             viewport: message.viewport, canExpand: message.canExpand, canShrink: message.canShrink,
@@ -308,7 +311,9 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         }
         break;
       case "pin":
-        popoverCtrl.open({ kind: "existing", id: message.id, boardId: board.view.id, viewport: message.viewport, editing: false });
+        if (!deps.isReadOnly()) {
+          popoverCtrl.open({ kind: "existing", id: message.id, boardId: board.view.id, viewport: message.viewport, editing: false });
+        }
         break;
       case "wheel": {
         const screen = viewportCtrl.toScreen(board.view.id, { x: message.x, y: message.y, width: 0, height: 0 });
@@ -332,22 +337,25 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         }
         break;
       case "moved":
-        if (deps.getMode() === "comment") history.queueMove(board, message.dcId, message.before, message.after);
+        if (!deps.isReadOnly() && deps.getMode() === "comment") history.queueMove(board, message.dcId, message.before, message.after);
         break;
       case "text-edited":
-        if (deps.getMode() === "comment") void history.textEdited(board, message.target, message.before, message.after);
+        if (!deps.isReadOnly() && deps.getMode() === "comment") void history.textEdited(board, message.target, message.before, message.after);
         break;
       case "editing":
+        if (deps.isReadOnly()) break;
         board.editing = message.on;
         if (message.on && popoverCtrl.isNew()) popoverCtrl.close(false);
         break;
       case "uneditable": {
+        if (deps.isReadOnly()) break;
         const now = Date.now();
         if (now - unmovableToastAt > 3000) deps.toast(t(message.reason === "svg" ? "notEditableSvg" : "notEditable"));
         unmovableToastAt = now;
         break;
       }
       case "interact-hold":
+        if (deps.isReadOnly()) break;
         deps.setInteractHeld(message.on, false);
         for (const other of boards.values()) {
           if (other !== board) deps.post(other, { type: "interact-hold", on: message.on });
@@ -413,7 +421,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
   };
 
   const onWinKeyDown = (event: KeyboardEvent) => {
-    if (!typing(event.target) && (event.key === "Meta" || event.key === "Control") && !event.repeat) deps.setInteractHeld(true);
+    if (!deps.isReadOnly() && !typing(event.target) && (event.key === "Meta" || event.key === "Control") && !event.repeat) deps.setInteractHeld(true);
   };
 
   const onWinKeyUp = (event: KeyboardEvent) => {

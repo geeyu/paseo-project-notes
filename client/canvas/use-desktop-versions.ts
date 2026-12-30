@@ -38,10 +38,13 @@ export function useDesktopVersionActions(opts: {
   setActionError(err: string | null): void;
   setNotice(msg: string | null): void;
   refreshAfterMutation(): Promise<void>;
+  onExitSnapshotPreview?(): void;
+  onSyncView?(view: DesignView): void;
 }) {
   const {
     hostId, workspaceId, slug, workflow, callRpc, t, session, toast,
     actionBusy, setActionBusy, setActionError, setNotice, refreshAfterMutation,
+    onExitSnapshotPreview, onSyncView,
   } = opts;
   const resolvedHostId = resolveCanvasHostId(hostId);
   const queryClient = usePluginQueryClient();
@@ -90,12 +93,18 @@ export function useDesktopVersionActions(opts: {
       run(busyKey, () =>
         call().then((out) => {
           session.updateWorkflow(out.workflow, slug);
+          if (refetch) onExitSnapshotPreview?.();
           if (msg) notifyOk(msg(out));
-          const sync = refetch ? session.refetch().then(refreshAfterMutation) : refreshAfterMutation();
+          const sync = refetch
+            ? session.refetch().then((nextView) => {
+                if (nextView) onSyncView?.(nextView);
+                return refreshAfterMutation();
+              })
+            : refreshAfterMutation();
           return sync.then(() => true);
         }),
       ).then((r) => r === true),
-    [notifyOk, refreshAfterMutation, run, session.refetch, session.updateWorkflow, slug],
+    [notifyOk, onExitSnapshotPreview, onSyncView, refreshAfterMutation, run, session.refetch, session.updateWorkflow, slug],
   );
 
   const saveVersion = useCallback(

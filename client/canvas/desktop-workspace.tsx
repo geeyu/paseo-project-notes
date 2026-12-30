@@ -12,12 +12,13 @@ import {
   deriveInitialLanding,
   deriveSnapshotBannerText,
 } from "../../shared/canvas/workflow-presenter";
+import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import type { DesignLibraryEntryView } from "../../shared/report";
 import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
 import { useCommandRegistration, type CommandDescriptor } from "../platform/command-registry";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
-import { usePluginQueryClient } from "../queries/keys";
+import { queryKeys, usePluginQueryClient } from "../queries/keys";
 import { canvasUpdateDesignMetaRpc, invalidateCanvasMetaQueries } from "./desktop-meta-rpc";
 import {
   CanvasSessionProvider,
@@ -57,6 +58,7 @@ import { useDesktopVersionActions } from "./use-desktop-versions";
 
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
 const EMPTY_COMMAND_ITEMS: CommandPaletteItem[] = [];
+const ABS_FILL = { position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0 };
 
 export interface DesktopWorkspaceProps {
   theme: PluginTheme;
@@ -90,12 +92,15 @@ export interface DesktopWorkspaceProps {
   onRetryCanvas?(): void;
   /** Reports whether the 2D whiteboard stage is actively visible so the host mounts/destroys its iframes on demand. */
   onCanvasActiveChange?(active: boolean): void;
+  /** Reports effective read-only state changes (archived, snapshot, or historical version preview) to the canvas host. */
+  onReadOnlyChange?(readOnly: boolean): void;
   /** Optional handle to the mounted canvas stage for transform-based focus, comment reveal, and design sync. */
   canvasHandleRef?: RefObject<{
     focusBoard?(artboardId: string): void;
     revealComment?(commentId: string): void;
     syncComments?(comments: readonly DesignView["comments"][number][]): void;
     syncDesign?(view: DesignView): void;
+    setReadOnly?(ro: boolean): void;
   } | null>;
   /**
    * Optional bridge ref populated by DesktopWorkspace so the imperative canvas host (`mountCanvas`)
@@ -132,6 +137,7 @@ export function DesktopWorkspace({
   canvasStatus,
   onRetryCanvas,
   onCanvasActiveChange,
+  onReadOnlyChange,
   canvasHandleRef,
   workspaceBridgeRef,
 }: DesktopWorkspaceProps) {
@@ -195,9 +201,15 @@ export function DesktopWorkspace({
   }, []);
 
   const effectiveArchived = archivedOverride ?? Boolean(entry.archived);
+  const baseReadOnly = entry.live === false || workspaceId.startsWith("pn:snap:");
   const isReadOnly = archivedOverride !== null
-    ? (archivedOverride || workspaceId.startsWith("pn:snap:"))
-    : (readOnly ?? workspaceId.startsWith("pn:snap:"));
+    ? (archivedOverride || baseReadOnly)
+    : (readOnly ?? (Boolean(entry.archived) || baseReadOnly));
+  const effectiveReadOnly = isReadOnly || Boolean(baselineVersion);
+  useEffect(() => {
+    onReadOnlyChange?.(effectiveReadOnly);
+    canvasHandleRef?.current?.setReadOnly?.(effectiveReadOnly);
+  }, [effectiveReadOnly, onReadOnlyChange, canvasHandleRef, canvasStatus?.state]);
   const session = useDesignSession({
     hostId: resolvedHostId,
     workspaceId,
@@ -274,6 +286,11 @@ export function DesktopWorkspace({
     gateResult,
   } = controller;
 
+  const exitSnapshotPreview = useCallback(() => setBaselineVersion(null), []);
+  const syncCanvasView = useCallback((nextView: DesignView) => {
+    canvasHandleRef?.current?.syncDesign?.(nextView);
+  }, [canvasHandleRef]);
+
   const desktopVersions = useDesktopVersionActions({
     hostId: resolvedHostId,
     workspaceId,
@@ -288,6 +305,8 @@ export function DesktopWorkspace({
     setActionError,
     setNotice,
     refreshAfterMutation: controller.refreshAfterMutation,
+    onExitSnapshotPreview: exitSnapshotPreview,
+    onSyncView: syncCanvasView,
   });
   const {
     versionNodes,
@@ -665,17 +684,38 @@ export function DesktopWorkspace({
   }, [actionBusy, callRpc, effectiveArchived, effectiveDesignKey, entry.slug, queryClient, resolvedHostId, setActionBusy, setActionError, t, toast]);
 
   const metaInfo = useMemo(() => {
-    if (metaOverride) return metaOverride;
+    if (metaOverride) {
+      return {
+        ...metaOverride,
+        poolName: sanitizeDisplayTitle(metaOverride.poolName),
+        taskLabels: metaOverride.taskLabels.map((l) => sanitizeDisplayTitle(l) ?? t("metaTasksLabel")),
+      };
+    }
     const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
     const taskIds = [...new Set(rawIds.filter(Boolean))];
-    const taskLabels = taskIds.map((id, idx) => (idx === 0 && entry.noteTitle ? entry.noteTitle : id));
-    return {
-      poolId: entry.poolId ?? null,
-      poolName: entry.poolName ?? null,
-      taskIds,
-      taskLabels,
-    };
-  }, [entry.noteId, entry.noteTitle, entry.poolId, entry.poolName, entry.taskIds, metaOverride]);
+    const dash = queryClient.getQueryData<{ boards?: Array<{ items?: Array<{ id?: string; title?: string }> }> }>(
+      queryKeys.dashboard(resolvedHostId),
+    );
+    const titleById = new Map<string, string>();
+    for (const b of dash?.boards ?? []) {
+      for (const it of b?.items ?? []) {
+        if (it?.id && it.title) titleById.set(it.id, it.title);
+      }
+    }
+    const tax = queryClient.getQueryData<{ pools?: Array<{ id: string; name: string }> }>(
+      queryKeys.taxonomy(resolvedHostId),
+    );
+    const poolName =
+      sanitizeDisplayTitle(entry.poolName)
+      ?? (entry.poolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === entry.poolId)?.name) : null);
+    const taskLabels = taskIds.map((id, idx) =>
+      sanitizeDisplayTitle(titleById.get(id))
+      ?? (idx === 0 ? sanitizeDisplayTitle(entry.noteTitle) : null)
+      ?? sanitizeDisplayTitle(id)
+      ?? t("metaTasksLabel"),
+    );
+    return { poolId: entry.poolId ?? null, poolName, taskIds, taskLabels };
+  }, [entry.noteId, entry.noteTitle, entry.poolId, entry.poolName, entry.taskIds, metaOverride, queryClient, resolvedHostId, t]);
 
   const selectCatalogArtboard = useCallback(
     (artboardId: string) => {
@@ -727,94 +767,21 @@ export function DesktopWorkspace({
     [activeRevisionRound, baselineVersion, t],
   );
 
-  const moreItems = useMemo<DesktopMoreItem[]>(
-    () => [
-      {
-        key: "refresh",
-        label: t("menuRefresh"),
-        icon: "RefreshCw",
-        danger: false,
-        disabled: actionBusy !== null,
-        onPress: () => void controller.refreshAfterMutation(),
-      },
-      ...(workflowMenuFlags.showConfirmDesignInMenu
-        ? [
-            {
-              key: "confirm-design",
-              label: t("actionConfirmDesign"),
-              icon: "CheckCircle2" as const,
-              danger: false,
-              disabled: actionBusy !== null,
-              onPress: () => openConfirm("approve"),
-            },
-          ]
-        : []),
-      ...(manifest && canPickFiles
-        ? [
-            {
-              key: "export-zip",
-              label: t("deliverExportZip"),
-              icon: "Download" as const,
-              danger: false,
-              disabled: actionBusy !== null,
-              onPress: () => void exportZipAction(),
-            },
-          ]
-        : []),
-      ...(onRenameDesign
-        ? [
-            {
-              key: "rename",
-              label: t("renameDesign"),
-              icon: "Pencil" as const,
-              danger: false,
-              disabled: false,
-              onPress: onRenameDesign,
-            },
-          ]
-        : []),
-      {
-        key: "edit-links",
-        label: t("metaEditLinks"),
-        icon: "Link" as const,
-        danger: false,
-        disabled: actionBusy !== null,
-        onPress: openMetaLinks,
-      },
-      {
-        key: "toggle-archive",
-        label: effectiveArchived ? t("menuUnarchive") : t("menuArchive"),
-        icon: effectiveArchived ? ("ArchiveRestore" as const) : ("Archive" as const),
-        danger: false,
-        disabled: actionBusy !== null,
-        onPress: () => void toggleArchiveAction(),
-      },
-      ...(workflowMenuFlags.showStartRevision
-        ? [
-            {
-              key: "start-revision",
-              label: t("desktopStartRevision"),
-              icon: "GitBranch" as const,
-              danger: false,
-              disabled: actionBusy !== null,
-              onPress: () => void controller.startRevision(),
-            },
-          ]
-        : []),
-      ...(workflowMenuFlags.showDiscardRevision
-        ? [
-            {
-              key: "discard-revision",
-              label: t("menuDiscardRevision"),
-              icon: "RotateCcw" as const,
-              danger: true,
-              disabled: actionBusy !== null,
-              onPress: () => openConfirm("discard"),
-            },
-          ]
-        : []),
-    ],
-    [
+  const moreItems = useMemo<DesktopMoreItem[]>(() => {
+    const busy = actionBusy !== null;
+    const mi = (key: string, label: string, icon: DesktopMoreItem["icon"], onPress: () => void, danger = false, disabled = busy): DesktopMoreItem =>
+      ({ key, label, icon, danger, disabled, onPress });
+    return [
+      mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
+      ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
+      ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
+      ...(onRenameDesign ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
+      mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks),
+      mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction()),
+      ...(workflowMenuFlags.showStartRevision ? [mi("start-revision", t("desktopStartRevision"), "GitBranch", () => void controller.startRevision())] : []),
+      ...(workflowMenuFlags.showDiscardRevision ? [mi("discard-revision", t("menuDiscardRevision"), "RotateCcw", () => openConfirm("discard"), true)] : []),
+    ];
+  }, [
       actionBusy,
       controller.refreshAfterMutation,
       controller.startRevision,
@@ -835,7 +802,7 @@ export function DesktopWorkspace({
   const totalArtboards = displayedView?.artboards.length ?? 0;
   const reports = view?.reports ?? [];
 
-  const canvasCommandCtxRef = useRef({
+  const canvasCommandCtx = {
     t,
     hasManifest: Boolean(manifest),
     hasDemo: Boolean(displayedView && totalArtboards > 0),
@@ -847,108 +814,27 @@ export function DesktopWorkspace({
     openBoard,
     openDemo,
     runGate: () => runGateWithDrawer(false),
-    toggleDrawer: () => {
-      closeLightbox();
-      setDrawerOpen((v) => !v);
-    },
-    publish: () => {
-      closeLightbox();
-      void controller.publish();
-    },
-  });
-  canvasCommandCtxRef.current = {
-    t,
-    hasManifest: Boolean(manifest),
-    hasDemo: Boolean(displayedView && totalArtboards > 0),
-    fullscreen,
-    selectedArtboard,
-    onToggleFullscreen,
-    openOverview,
-    openPresent,
-    openBoard,
-    openDemo,
-    runGate: () => runGateWithDrawer(false),
-    toggleDrawer: () => {
-      closeLightbox();
-      setDrawerOpen((v) => !v);
-    },
-    publish: () => {
-      closeLightbox();
-      void controller.publish();
-    },
+    toggleDrawer: () => { closeLightbox(); setDrawerOpen((v) => !v); },
+    publish: () => { closeLightbox(); void controller.publish(); },
   };
+  const canvasCommandCtxRef = useRef(canvasCommandCtx);
+  canvasCommandCtxRef.current = canvasCommandCtx;
 
-  const canvasCommands = useMemo<readonly CommandDescriptor[]>(() => [
-    {
-      id: "mode-overview",
-      title: t("modeOverviewShort"),
-      group: "mode",
-      icon: "FileText",
-      scope: "canvas",
-      execute: () => canvasCommandCtxRef.current.openOverview(),
-    },
-    {
-      id: "mode-present",
-      title: t("modePresentShort"),
-      group: "mode",
-      icon: "Presentation",
-      scope: "canvas",
-      execute: () => canvasCommandCtxRef.current.openPresent(),
-    },
-    {
-      id: "mode-board",
-      title: t("modeBoardShort"),
-      group: "mode",
-      icon: "LayoutGrid",
-      scope: "canvas",
-      execute: () => canvasCommandCtxRef.current.openBoard(null),
-    },
-    {
-      id: "mode-demo",
-      title: t("desktopDemoShort"),
-      group: "mode",
-      icon: "Play",
-      scope: "canvas",
-      when: () => canvasCommandCtxRef.current.hasDemo,
-      execute: () => canvasCommandCtxRef.current.openDemo(canvasCommandCtxRef.current.selectedArtboard),
-    },
-    {
-      id: "act-gate",
-      title: t("desktopGateShort"),
-      group: "action",
-      icon: "ShieldCheck",
-      scope: "canvas",
-      when: () => canvasCommandCtxRef.current.hasManifest,
-      execute: () => canvasCommandCtxRef.current.runGate(),
-    },
-    {
-      id: "act-drawer",
-      title: t("desktopDrawerToggle"),
-      group: "action",
-      icon: "PanelRight",
-      scope: "canvas",
-      when: () => canvasCommandCtxRef.current.hasManifest,
-      execute: () => canvasCommandCtxRef.current.toggleDrawer(),
-    },
-    {
-      id: "act-share",
-      title: t("desktopShare"),
-      group: "action",
-      icon: "Share2",
-      scope: "canvas",
-      when: () => canvasCommandCtxRef.current.hasManifest,
-      execute: () => canvasCommandCtxRef.current.publish(),
-    },
-    {
-      id: "act-fullscreen",
-      title: fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen"),
-      group: "action",
-      icon: fullscreen ? "Minimize2" : "Maximize2",
-      scope: "canvas",
-      when: () => Boolean(canvasCommandCtxRef.current.onToggleFullscreen),
-      execute: () => canvasCommandCtxRef.current.onToggleFullscreen?.(),
-    },
-  ], [fullscreen, t]);
+  const canvasCommands = useMemo<readonly CommandDescriptor[]>(() => {
+    const c = canvasCommandCtxRef;
+    const cmd = (id: string, title: string, group: CommandDescriptor["group"], icon: string, execute: () => void, when?: () => boolean): CommandDescriptor =>
+      ({ id, title, group, icon, scope: "canvas", ...(when ? { when } : {}), execute });
+    return [
+      cmd("mode-overview", t("modeOverviewShort"), "mode", "FileText", () => c.current.openOverview()),
+      cmd("mode-present", t("modePresentShort"), "mode", "Presentation", () => c.current.openPresent()),
+      cmd("mode-board", t("modeBoardShort"), "mode", "LayoutGrid", () => c.current.openBoard(null)),
+      cmd("mode-demo", t("desktopDemoShort"), "mode", "Play", () => c.current.openDemo(c.current.selectedArtboard), () => c.current.hasDemo),
+      cmd("act-gate", t("desktopGateShort"), "action", "ShieldCheck", () => c.current.runGate(), () => c.current.hasManifest),
+      cmd("act-drawer", t("desktopDrawerToggle"), "action", "PanelRight", () => c.current.toggleDrawer(), () => c.current.hasManifest),
+      cmd("act-share", t("desktopShare"), "action", "Share2", () => c.current.publish(), () => c.current.hasManifest),
+      cmd("act-fullscreen", fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen"), "action", fullscreen ? "Minimize2" : "Maximize2", () => c.current.onToggleFullscreen?.(), () => Boolean(c.current.onToggleFullscreen)),
+    ];
+  }, [fullscreen, t]);
 
   useCommandRegistration(canvasCommands);
 
@@ -1387,152 +1273,41 @@ export function DesktopWorkspace({
               <View ref={hostRef as never} style={{ flex: 1, minHeight: 0, display: showCanvas ? "flex" : "none" }} />
 
               {showCanvas && canvasStatus && canvasStatus.state !== "ready" && canvasStatus.state !== "idle" ? (
-                <View
-                  style={{
-                    position: "absolute" as never,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                    left: 0,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 10,
-                    backgroundColor: colors.surface0,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: canvasStatus.state === "error" ? danger : muted,
-                      fontSize: fontSize.small,
-                      maxWidth: 420,
-                      textAlign: "center",
-                    }}
-                  >
+                <View style={{ ...ABS_FILL, alignItems: "center", justifyContent: "center", gap: 10, backgroundColor: colors.surface0 }}>
+                  <Text style={{ color: canvasStatus.state === "error" ? danger : muted, fontSize: fontSize.small, maxWidth: 420, textAlign: "center" }}>
                     {canvasStatus.state === "error" ? t("error", { error: canvasStatus.error ?? "" }) : t("loading")}
                   </Text>
                   {canvasStatus.state === "error" && onRetryCanvas ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t("retry")}
-                      onPress={onRetryCanvas}
-                      style={{
-                        flexShrink: 0,
-                        minHeight: 32,
-                        justifyContent: "center",
-                        paddingHorizontal: space.md,
-                        borderRadius: radius.md,
-                        borderWidth: 1,
-                        borderColor: colors.border,
-                        backgroundColor: colors.surface1,
-                      }}
-                    >
-                      <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-                        {t("retry")}
-                      </SingleLineText>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetryCanvas}
+                      style={{ flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                      <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("retry")}</SingleLineText>
                     </Pressable>
                   ) : null}
                 </View>
               ) : null}
 
               {!showCanvas ? (
-                <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0 }}>
+                <View style={{ ...ABS_FILL, backgroundColor: colors.surface0 }}>
                   {baselineVersion ? (
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: space.sm,
-                        paddingHorizontal: space.lg,
-                        paddingVertical: 7,
-                        borderBottomWidth: 1,
-                        borderBottomColor: colors.border,
-                        backgroundColor: colors.surface1,
-                      }}
-                    >
-                      <Text
-                        numberOfLines={1}
-                        style={{ flex: 1, flexShrink: 1, minWidth: 120, color: accentText, fontSize: fontSize.small, fontWeight: "600" }}
-                      >
+                    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+                      <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 120, color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
                         {snapshotBannerText}
                       </Text>
-                      <View
-                        style={{
-                          flexShrink: 0,
-                          flexDirection: "row",
-                          gap: space.xxs,
-                          padding: space.xxs,
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface0,
-                        }}
-                      >
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t("desktopSnapshotViewOverview")}
-                          onPress={() => setMode({ kind: "overview" })}
-                          style={{
-                            flexShrink: 0,
-                            minHeight: 24,
-                            paddingHorizontal: space.sm,
-                            justifyContent: "center",
-                            borderRadius: radius.sm,
-                            backgroundColor: mode.kind !== "present" ? colors.surface2 : "transparent",
-                          }}
-                        >
-                          <SingleLineText
-                            style={{
-                              color: mode.kind !== "present" ? colors.foreground : muted,
-                              fontSize: fontSize.meta,
-                              fontWeight: mode.kind !== "present" ? "600" : "400",
-                            }}
-                          >
-                            {t("desktopSnapshotViewOverview")}
-                          </SingleLineText>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t("desktopSnapshotViewPresent")}
-                          onPress={() => setMode({ kind: "present" })}
-                          style={{
-                            flexShrink: 0,
-                            minHeight: 24,
-                            paddingHorizontal: space.sm,
-                            justifyContent: "center",
-                            borderRadius: radius.sm,
-                            backgroundColor: mode.kind === "present" ? colors.surface2 : "transparent",
-                          }}
-                        >
-                          <SingleLineText
-                            style={{
-                              color: mode.kind === "present" ? colors.foreground : muted,
-                              fontSize: fontSize.meta,
-                              fontWeight: mode.kind === "present" ? "600" : "400",
-                            }}
-                          >
-                            {t("desktopSnapshotViewPresent")}
-                          </SingleLineText>
-                        </Pressable>
+                      <View style={{ flexShrink: 0, flexDirection: "row", gap: space.xxs, padding: space.xxs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                        {(["overview", "present"] as const).map((kind) => {
+                          const on = kind === "present" ? mode.kind === "present" : mode.kind !== "present";
+                          const lbl = t(kind === "present" ? "desktopSnapshotViewPresent" : "desktopSnapshotViewOverview");
+                          return (
+                            <Pressable key={kind} accessibilityRole="button" accessibilityLabel={lbl} onPress={() => setMode({ kind })}
+                              style={{ flexShrink: 0, minHeight: 24, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.sm, backgroundColor: on ? colors.surface2 : "transparent" }}>
+                              <SingleLineText style={{ color: on ? colors.foreground : muted, fontSize: fontSize.meta, fontWeight: on ? "600" : "400" }}>{lbl}</SingleLineText>
+                            </Pressable>
+                          );
+                        })}
                       </View>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t("desktopBackToWorking")}
-                        onPress={() => setBaselineVersion(null)}
-                        style={{
-                          flexShrink: 0,
-                          minHeight: 28,
-                          justifyContent: "center",
-                          paddingHorizontal: space.sm,
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface0,
-                        }}
-                      >
-                        <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-                          {t("desktopBackToWorking")}
-                        </SingleLineText>
+                      <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBackToWorking")} onPress={() => setBaselineVersion(null)}
+                        style={{ flexShrink: 0, minHeight: 28, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                        <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</SingleLineText>
                       </Pressable>
                     </View>
                   ) : null}

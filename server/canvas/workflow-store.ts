@@ -579,7 +579,10 @@ export function reopenDecision(
     };
     const decisions = [...file.decisions];
     decisions[index] = decision;
-    const lockState = file.state === "approved" || file.state === "delivered" ? true : file.userLockedState;
+    const lockState =
+      file.state === "approved" || file.state === "delivered" || file.state === "implementing"
+        ? true
+        : file.userLockedState;
     const next: DesignWorkflowFile = { ...file, decisions, ...(lockState !== undefined ? { userLockedState: lockState } : {}), updatedAt: nowIso };
     return { file: next, result: { decision, workflow: next } };
   }, designKey, env);
@@ -718,7 +721,12 @@ export function reconcileDesignWorkflow(
           resolvedAt: nowIso,
         };
       }
-      if (input.convergeRemainingOpen && input.targetState === "delivered" && decision.status === "open") {
+      if (
+        input.convergeRemainingOpen
+        && input.targetState === "delivered"
+        && decision.status === "open"
+        && !(input.actor !== "user" && decision.actor === "user")
+      ) {
         const chosen = decision.options.find(opt => opt.recommended)?.id ?? decision.chosenOptionId ?? null;
         decisionsChanged = true;
         settledDecisionIds.push(decision.id);

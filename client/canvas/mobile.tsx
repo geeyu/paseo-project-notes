@@ -3,7 +3,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, Text, View } from "react-native";
-import type { Comment } from "../../shared/canvas/design";
+import { deriveVersionTree, type Comment } from "../../shared/canvas/design";
 import { getReport } from "../../shared/canvas/rpc";
 import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
 import { fontSize, space } from "../kit";
@@ -518,13 +518,17 @@ function MobileCanvasPanelBody({
   const historyRevisions = liveView?.revisions ?? current?.revisions ?? [];
   const viewingVersionLabel = useMemo(() => {
     if (!viewingVersion) return null;
+    const matchedNode = deriveVersionTree(historyWorkflow).versions.find(
+      (node) => node.id === viewingVersion || node.label === viewingVersion,
+    );
+    if (matchedNode) return matchedNode.label;
     if (isRevisionSnapshotId(viewingVersion)) {
       const rounds = groupRevisionRounds(historyComments, historyRevisions);
       const matched = rounds.find((round) => round.snapshot?.id === viewingVersion);
       if (matched) return t("desktopHistoryRoundTitle", { round: matched.round });
     }
     return viewingVersion;
-  }, [historyComments, historyRevisions, t, viewingVersion]);
+  }, [historyComments, historyRevisions, historyWorkflow, t, viewingVersion]);
 
   const moreActions = useMemo(
     () =>

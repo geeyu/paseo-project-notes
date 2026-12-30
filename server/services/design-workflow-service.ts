@@ -7,6 +7,7 @@ import {
 } from "../../shared/admin-contract";
 import type { DesignLifecycleState } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
+import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { t } from "../../shared/text";
 import {
   AdminError,
@@ -22,7 +23,6 @@ import * as canvasStore from "../canvas/store";
 import {
   cleanDesign as cleanDesignFiles,
   designLibraryRoot,
-  fingerprintDesignWorkingTree,
   renameLibraryDesign,
   saveVersionNode,
   setLibraryDesignState,
@@ -49,6 +49,13 @@ export interface DesignWorkflowServiceDeps {
   env?: Record<string, string | undefined>;
   onHostObserved?: (paseo: unknown, workspaceId?: string | null) => void;
   syncSpaceTaskStats?: (paseo: unknown, workspaceId: string, cwd?: string | null) => void;
+}
+
+function normalizeDesignPoolId(poolId: string | null | undefined): string | null | undefined {
+  if (poolId === undefined) return undefined;
+  if (poolId === null) return null;
+  const trimmed = poolId.trim();
+  return trimmed && trimmed !== INBOX_PROJECT_ID ? trimmed : null;
 }
 
 /**
@@ -94,11 +101,11 @@ export class DesignWorkflowService {
     return [...spaces];
   }
 
-  private emitAndSyncSpaces(
+  private async emitAndSyncSpaces(
     affectedSpaces: Iterable<string>,
     paseo?: unknown,
     options?: { alreadyEnqueued?: ReadonlySet<string>; alreadyEmitted?: boolean },
-  ): void {
+  ): Promise<void> {
     const cleanSpaces = [...new Set([...affectedSpaces].filter(ws => ws && ws !== "*"))];
     const remainingSpaces = cleanSpaces.filter(wsId => !options?.alreadyEnqueued?.has(wsId));
     const shouldEmit = !options?.alreadyEmitted || remainingSpaces.length > 0;
@@ -106,20 +113,25 @@ export class DesignWorkflowService {
     if (paseo && this.deps.outbox && remainingSpaces.length > 0) {
       for (const wsId of remainingSpaces) this.deps.onHostObserved?.(paseo, wsId);
       try {
-        const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(this.env()), this.env());
-        withUnifiedTx(db, () => {
-          for (const wsId of remainingSpaces) {
-            this.deps.outbox!.enqueue(
-              OUTBOX_KIND_WORKSPACE_SYNC_STATS,
-              { workspaceId: wsId },
-              { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
-            );
-          }
-          if (shouldEmit && this.deps.stateBus) {
-            registerAfterCommit(db, () => {
-              this.deps.stateBus!.emit([...cleanSpaces, "*"], "design");
-            });
-          }
+        const env = this.env();
+        const dataRoot = this.deps.rootDir ?? pluginDataRoot(env);
+        const dbPath = unifiedDbPath(dataRoot, env);
+        await enqueueUnifiedDbWrite(dbPath, async () => {
+          const db = this.deps.db ?? openUnifiedDb(dataRoot, env);
+          withUnifiedTx(db, () => {
+            for (const wsId of remainingSpaces) {
+              this.deps.outbox!.enqueue(
+                OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+                { workspaceId: wsId },
+                { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
+              );
+            }
+            if (shouldEmit && this.deps.stateBus) {
+              registerAfterCommit(db, () => {
+                this.deps.stateBus!.emit([...cleanSpaces, "*"], "design");
+              });
+            }
+          });
         });
         return;
       } catch {
@@ -148,7 +160,8 @@ export class DesignWorkflowService {
     paseo?: unknown;
   }) {
     const env = this.env();
-    const { key, slug, poolId, noteId, taskIds, title, lifecycleState, archived, paseo } = input;
+    const { key, slug, noteId, taskIds, title, lifecycleState, archived, paseo } = input;
+    const poolId = normalizeDesignPoolId(input.poolId);
     assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
     assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title, env) : null;
@@ -156,38 +169,20 @@ export class DesignWorkflowService {
     let state: { state: DesignLifecycleState; updatedAt: string } | null = null;
     if (lifecycleState !== undefined) {
       if (lifecycleState === "approved") {
-        // AC-G4: Selecting `approved` from the status menu never throws VALIDATION_ERROR.
-        // If no baseline exists or working edits are unlocked, save & lock an approved version snapshot first.
+        // AC-G4: Selecting `approved` from the status menu auto-locks a version + baseline snapshot
+        // inside the workflow lock (eliminating TOCTOU races), while enforcing NO_ARTBOARDS and BLOCKING_DECISIONS_OPEN.
         const designDir = path.join(designLibraryRoot(env), key, slug);
-        const currentWorkflow = await canvasStore.readWorkflowFromDir(designDir);
-        const activeVersion = currentWorkflow.currentVersionId
-          ? currentWorkflow.versions?.find(v => v.id === currentWorkflow.currentVersionId)
-          : undefined;
-        const activeBaselineObj = currentWorkflow.activeBaseline
-          ? currentWorkflow.baselines.find(b => b.version === currentWorkflow.activeBaseline)
-          : undefined;
-        const liveFp = await fingerprintDesignWorkingTree(designDir);
-        const expectedLockedFp = activeVersion?.approved
-          ? activeVersion.fingerprint
-          : activeBaselineObj?.commit;
-        const alreadyApprovedAndClean =
-          currentWorkflow.state === "approved"
-          && Boolean(currentWorkflow.activeBaseline)
-          && Boolean(expectedLockedFp && expectedLockedFp === liveFp);
-        if (alreadyApprovedAndClean) {
-          state = { state: "approved", updatedAt: currentWorkflow.updatedAt };
-        } else {
-          const saved = await saveVersionNode(designDir, {
-            approved: true,
-            createdBy: "user",
-            note: "Approved via design status menu",
-            env,
-            designKey: key,
-            slug,
-            upsertDbState: true,
-          });
-          state = { state: saved.workflow.state, updatedAt: saved.workflow.updatedAt };
-        }
+        const saved = await saveVersionNode(designDir, {
+          approved: true,
+          skipIfAlreadyApprovedAndClean: true,
+          createdBy: "user",
+          note: "Approved via design status menu",
+          env,
+          designKey: key,
+          slug,
+          upsertDbState: true,
+        });
+        state = { state: saved.workflow.state, updatedAt: saved.workflow.updatedAt };
       } else {
         state = await setLibraryDesignState(key, slug, lifecycleState, env);
       }
@@ -302,7 +297,7 @@ export class DesignWorkflowService {
     for (const taskLink of linkIdx?.tasksByDesign.get(ref) ?? []) {
       for (const wsId of linkIdx?.spacesByTask.get(taskLink.taskId) ?? []) affectedSpaces.add(wsId);
     }
-    this.emitAndSyncSpaces(affectedSpaces, paseo, {
+    await this.emitAndSyncSpaces(affectedSpaces, paseo, {
       alreadyEnqueued: enqueuedInTx,
       alreadyEmitted: emittedInTx,
     });
@@ -438,7 +433,7 @@ export class DesignWorkflowService {
         .catch(() => undefined);
     }
 
-    this.emitAndSyncSpaces(affectedSpaces, paseo, {
+    await this.emitAndSyncSpaces(affectedSpaces, paseo, {
       alreadyEnqueued: enqueuedInTx,
       alreadyEmitted: emittedInTx,
     });
@@ -485,20 +480,24 @@ export class DesignWorkflowService {
       if (ctx.paseo && adminOutbox && cleanAffected.length > 0) {
         for (const wsId of cleanAffected) observeHost?.(ctx.paseo, wsId);
         try {
-          const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(runtime.env), runtime.env);
-          withUnifiedTx(db, () => {
-            for (const wsId of cleanAffected) {
-              adminOutbox.enqueue(
-                OUTBOX_KIND_WORKSPACE_SYNC_STATS,
-                { workspaceId: wsId, ...(ctx.workspaceId === wsId && ctx.cwd ? { cwd: ctx.cwd } : {}) },
-                { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
-              );
-            }
-            if (adminStateBus) {
-              registerAfterCommit(db, () => {
-                adminStateBus.emit([...cleanAffected, "*"], "design");
-              });
-            }
+          const dataRoot = this.deps.rootDir ?? pluginDataRoot(runtime.env);
+          const dbPath = unifiedDbPath(dataRoot, runtime.env);
+          await enqueueUnifiedDbWrite(dbPath, async () => {
+            const db = this.deps.db ?? openUnifiedDb(dataRoot, runtime.env);
+            withUnifiedTx(db, () => {
+              for (const wsId of cleanAffected) {
+                adminOutbox.enqueue(
+                  OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+                  { workspaceId: wsId, ...(ctx.workspaceId === wsId && ctx.cwd ? { cwd: ctx.cwd } : {}) },
+                  { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
+                );
+              }
+              if (adminStateBus) {
+                registerAfterCommit(db, () => {
+                  adminStateBus.emit([...cleanAffected, "*"], "design");
+                });
+              }
+            });
           });
           return;
         } catch {

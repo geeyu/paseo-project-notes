@@ -1,5 +1,5 @@
 import type { BigIntStats } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import { REVISIONS_DIR, VERSIONS_DIR } from "../../shared/canvas/design";
@@ -260,4 +260,55 @@ export async function workingFiles(dir: string, prefix = "", out: string[] = [])
     if (entry.isFile()) out.push(relative);
   }
   return out;
+}
+
+/**
+ * Safely resolves `<designDir>/<subDirName>/<segment>`, rejecting any symlink at either
+ * `<subDirName>` or `<segment>` and verifying `realpath(targetDir)` stays strictly inside `realpath(designDir)`.
+ */
+export async function resolveSafeSubdir(
+  designDir: string,
+  subDirName: string,
+  segment: string,
+): Promise<string | null> {
+  if (
+    !subDirName
+    || subDirName === "."
+    || subDirName === ".."
+    || subDirName.includes("/")
+    || subDirName.includes("\\")
+    || subDirName.includes("\0")
+  ) return null;
+  if (
+    !segment
+    || segment === "."
+    || segment === ".."
+    || segment.includes("/")
+    || segment.includes("\\")
+    || segment.includes("\0")
+  ) return null;
+
+  const resolvedDesignDir = path.resolve(designDir);
+  const realDesignDir = await realpath(resolvedDesignDir).catch(() => null);
+  if (!realDesignDir) return null;
+
+  const parentDir = path.resolve(resolvedDesignDir, subDirName);
+  if (!isInside(resolvedDesignDir, parentDir) || parentDir === resolvedDesignDir) return null;
+  const parentLinfo = await lstat(parentDir).catch(() => null);
+  if (!parentLinfo || parentLinfo.isSymbolicLink() || !parentLinfo.isDirectory()) return null;
+  const realParent = await realpath(parentDir).catch(() => null);
+  if (!realParent || !isInside(realDesignDir, realParent) || realParent === realDesignDir) return null;
+
+  const candidate = path.resolve(parentDir, segment);
+  if (!isInside(parentDir, candidate) || candidate === parentDir) return null;
+  const candLinfo = await lstat(candidate).catch(() => null);
+  if (!candLinfo || candLinfo.isSymbolicLink() || !candLinfo.isDirectory()) return null;
+  const realTarget = await realpath(candidate).catch(() => null);
+  if (
+    !realTarget
+    || !isInside(realParent, realTarget)
+    || !isInside(realDesignDir, realTarget)
+    || realTarget === realParent
+  ) return null;
+  return realTarget;
 }

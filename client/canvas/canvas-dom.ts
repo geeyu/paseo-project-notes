@@ -60,6 +60,8 @@ export interface CanvasOptions {
   onCommandPalette?(): void;
   embedded?: boolean;
   embeddedWorkspace?: boolean;
+  /** True when viewing an archived design or historical snapshot: locks canvas to pan/zoom preview only. */
+  readOnly?: boolean;
   /** Optional pre-loaded design snapshot when mounted inside DesktopWorkspace (avoids a duplicate initial fetch). */
   initialDesign?: DesignView | null;
 }
@@ -67,6 +69,7 @@ export interface CanvasOptions {
 export interface CanvasHandle {
   setTheme(colors: ThemeColors, fontSizes?: PluginFontSizes): void;
   setAgentStatus(status: AgentStatus): void;
+  setReadOnly(ro: boolean): void;
   select(slug: string): void;
   expectNew(known: readonly string[]): void;
   focusBoard?(artboardId: string): void;

@@ -428,7 +428,7 @@ describe("Space lifecycle linked to tasks", () => {
     }
   });
 
-  it("never auto-archives externally managed (paseo-bot / dispatch-*) launches on done, while still allowing explicit delete", async () => {
+  it("never archives externally managed (paseo-bot / dispatch-*) or active running launches on done or delete, while still archiving normal idle launches on explicit delete", async () => {
     await journal("dispatch-butler-0001", { itemId: ITEM_A, workspaceId: "ws-1", spaceId: null, agentId: "agent-bot-1" });
     const paseo = fakePaseo();
     board.items[0]!.status = "done";
@@ -452,11 +452,35 @@ describe("Space lifecycle linked to tasks", () => {
     expect(archivedWorkspaces).toEqual([]);
     expect(archivedAgents).toEqual([]);
 
-    // Explicit delete still archives normally
+    // Explicit delete MUST still protect externally managed (`dispatch-*` and `paseo-bot`) launches in archivePage (A-P1-7).
     board.items[0]!.deletedAt = now;
     lifecycle.scheduleDelete(ITEM_A, paseo);
     await lifecycle.stop();
-    expect(archivedAgents).toEqual(["agent-bot-1"]);
+    expect(archivedAgents).toEqual([]);
+    expect((await readJournal("dispatch-butler-0001")).archivedAt ?? null).toBeNull();
+
+    board.items[1]!.deletedAt = now;
+    lifecycle.scheduleDelete(ITEM_B, labeledPaseo);
+    await lifecycle.stop();
+    expect(archivedAgents).toEqual([]);
+
+    // Active running non-bot agent is also protected on explicit delete via ActiveAgentsGuard,
+    // while a normal idle non-bot launch on the same task IS archived cleanly.
+    await journal("launch-running-del", { itemId: ITEM_A, workspaceId: "ws-1", spaceId: "ws-1", agentId: "agent-running-del" });
+    await journal("launch-idle-del", { itemId: ITEM_A, workspaceId: "ws-1", spaceId: "ws-1", agentId: "agent-idle-del" });
+    const mixedDelPaseo = fakePaseo();
+    (mixedDelPaseo.agents as unknown as { ref: ReturnType<typeof vi.fn> }).ref = vi.fn((id: string) => ({
+      id,
+      refresh: vi.fn(async () => ({
+        agent: { id, workspaceId: "ws-1", status: id === "agent-running-del" ? "running" : "idle", labels: {} },
+      })),
+      archive: vi.fn(async () => { archivedAgents.push(id); }),
+    }));
+    lifecycle.scheduleDelete(ITEM_A, mixedDelPaseo);
+    await lifecycle.stop();
+    expect(archivedAgents).toEqual(["agent-idle-del"]);
+    expect((await readJournal("launch-running-del")).archivedAt ?? null).toBeNull();
+    expect((await readJournal("launch-idle-del")).archivedAt).not.toBeNull();
   });
 
   it("never silently archives running or idle non-bot sessions on done or agent.turn.after (AC-U4)", async () => {

@@ -199,30 +199,30 @@ export function PromptPicker({
   const quickEntriesList = quickQuery.data?.entries ?? quickStore?.entries() ?? [];
   const quickItemIds = useMemo(() => new Set(quickEntriesList.filter(e => !e.hidden).map(e => e.itemId)), [quickEntriesList]);
 
-  const syncAfterStoreWrite = (file: PromptsFile) => {
+  const syncAfterStoreWrite = useCallback((file: PromptsFile) => {
     const active = sortPrompts(file.prompts.filter(e => e.deletedAt === null));
     writePromptCache(language, { items: active.map(promptToComposerNote), truncated: false, unavailable: 0 }, host.id);
     quickStore?.adoptPrompts?.(file.prompts);
     onPromptCountChange?.(active.length);
     void queryClient.invalidateQueries({ queryKey: ["notes-composer", host.id] });
     void queryClient.invalidateQueries({ queryKey: queryKeys.prompts(host.id) });
-  };
+  }, [host.id, language, onPromptCountChange, queryClient, quickStore]);
 
-  const runPromptMutation = async (work: () => Promise<void>) => {
+  const runPromptMutation = useCallback(async (work: () => Promise<void>) => {
     if (mutatingPrompt) return;
     setMutatingPrompt(true); setError(null);
     try { await work(); }
     catch (failure) { setError(formatComposerError(failure)); }
     finally { setMutatingPrompt(false); }
-  };
+  }, [mutatingPrompt]);
 
-  const writePromptOp = async (operation: Parameters<typeof writePrompts>[0]["operation"]) => {
+  const writePromptOp = useCallback(async (operation: Parameters<typeof writePrompts>[0]["operation"]) => {
     const result = await writePrompts({ requestId: nextPromptRequestId(), operation });
     syncAfterStoreWrite(result.file);
     return result;
-  };
+  }, [syncAfterStoreWrite, writePrompts]);
 
-  const toggleQuickPrompt = (prompt: PromptItem) => {
+  const toggleQuickPrompt = useCallback((prompt: PromptItem) => {
     if (typeof readQuickSettings !== "function" || typeof writeQuickSettings !== "function") return;
     void runPromptMutation(async () => {
       const current = await readQuickSettings({});
@@ -240,14 +240,14 @@ export function PromptPicker({
         toast.show(t(exists ? "board.quickRemoved" : "composer.quickToggleOn"), { variant: "success" });
       } else setError(saved.status === "invalid" ? t("quick.invalid", { error: saved.error.slice(0, 300) }) : t("quick.conflict"));
     });
-  };
+  }, [host.id, queryClient, quickStore, readQuickSettings, runPromptMutation, toast, writeQuickSettings]);
 
-  const openEditorFor = (prompt: PromptItem | null) => {
+  const openEditorFor = useCallback((prompt: PromptItem | null) => {
     setError(null); setConfirmDelete(null);
     setDraftEditor(prompt
       ? { id: prompt.id, expectedRevision: prompt.revision, title: prompt.title, body: prompt.body, tagsText: prompt.tags.join(", "), pinned: prompt.pinned }
       : { id: null, title: "", body: "", tagsText: "", pinned: false });
-  };
+  }, []);
 
   const savePromptDraft = () => {
     if (!draftEditor || typeof writePrompts !== "function") return;
@@ -263,7 +263,7 @@ export function PromptPicker({
     });
   };
 
-  const togglePinPrompt = (prompt: PromptItem) => {
+  const togglePinPrompt = useCallback((prompt: PromptItem) => {
     if (typeof writePrompts !== "function") return;
     void runPromptMutation(async () => {
       const res = await writePromptOp({ type: "update", id: prompt.id, expectedRevision: prompt.revision, fields: { pinned: !prompt.pinned } });
@@ -271,7 +271,7 @@ export function PromptPicker({
       if (selected && updated && selected.id === updated.id) setSelected(promptToComposerNote(updated));
       toast.show(t("composer.promptUpdated"), { variant: "success" });
     });
-  };
+  }, [runPromptMutation, selected, toast, writePromptOp, writePrompts]);
 
   const executeDeletePrompt = (prompt: PromptItem) => {
     if (typeof writePrompts !== "function") return;
@@ -338,11 +338,11 @@ export function PromptPicker({
     };
   }, [agentId, deliveredKeys, language, waitingByKey]);
 
-  const choose = (item: ComposerNote | null) => {
+  const choose = useCallback((item: ComposerNote | null) => {
     setSelected(item); setValues({}); setConfirmation(null); setError(null); setDelivered(false); setInsertChoice(null); setQueuedId(null); setConfirmDelete(null);
-  };
+  }, []);
 
-  const send = async (target: DeliveryTarget, check?: SendCheck) => {
+  const send = useCallback(async (target: DeliveryTarget, check?: SendCheck) => {
     const deliveryKey = target.key;
     if (!agentId || !target.ready || !deliveryKey || sending.current || target.delivered || target.waitingView) return;
     sending.current = true; setBusy(true); setBusyKey(deliveryKey); setError(null);
@@ -379,7 +379,7 @@ export function PromptPicker({
     } catch (err) {
       setConfirmation(null); setError(t("composer.sendFailed", { error: formatComposerError(err), help: t("composer.sendUnanswered") }));
     } finally { sending.current = false; setBusy(false); setBusyKey(null); }
-  };
+  }, [agentId, capabilities, choose, deferred, onClose, paseo, toast]);
 
   const defer = async (target: DeliveryTarget) => {
     const deliveryKey = target.key;
@@ -399,10 +399,10 @@ export function PromptPicker({
     } finally { sending.current = false; setBusy(false); setBusyKey(null); }
   };
 
-  const copyValue = async (value: string) => {
+  const copyValue = useCallback(async (value: string) => {
     try { await copyText(value); toast.show(t("composer.copied"), { variant: "success" }); }
     catch (err) { setError(formatComposerError(err)); }
-  };
+  }, [toast]);
   const copy = () => copyValue(rendered.text);
 
   const fillDraft = async (mode?: "replace" | "append") => {
@@ -420,11 +420,11 @@ export function PromptPicker({
     setUndo(null);
   };
 
-  const renderToggleChip = (icon: string, label: string, selectedFlag: boolean, tone: Tone, onPress: () => void) => (
+  const renderToggleChip = useCallback((icon: string, label: string, selectedFlag: boolean, tone: Tone, onPress: () => void) => (
     <View style={mutatingPrompt ? { opacity: 0.45 } : undefined} accessibilityState={mutatingPrompt ? { disabled: true } : undefined}>
       <Chip theme={theme} icon={icon} compact={compact} label={label} selected={selectedFlag} tone={selectedFlag ? tone : undefined} onPress={mutatingPrompt ? undefined : onPress} />
     </View>
-  );
+  ), [compact, mutatingPrompt, theme]);
 
   const scrollStyle = useMemo(() => ({ flexGrow: 1, flexShrink: 1, minHeight: 0, ...(desktopPopover ? { maxHeight: desktopPopover.scrollMaxHeight } : {}) }), [desktopPopover]);
   const listContentStyle = useMemo(() => ({ gap: space.md, paddingBottom: space.xs }), []);
@@ -472,7 +472,7 @@ export function PromptPicker({
         ) : null}
       </View>
     );
-  }, [agentId, busy, busyKey, compact, library.data?.promptsById, mutatingPrompt, quickItemIds, rowMetaAndTarget, storeEditable, theme]);
+  }, [agentId, busy, busyKey, choose, compact, copyValue, library.data?.promptsById, mutatingPrompt, openEditorFor, quickItemIds, renderToggleChip, rowMetaAndTarget, send, storeEditable, theme, togglePinPrompt, toggleQuickPrompt]);
 
   const hasStatusBanners = Boolean(error || delivered || (waiting && waitingView?.state === "held") || (uncertain && !error) || deferred.views.length > 0 || confirmDelete);
   const statusBanners = (

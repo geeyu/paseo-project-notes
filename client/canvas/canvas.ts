@@ -121,6 +121,8 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   const boards = new Map<string, Board>();
   const sentTweakVars = new Set<string>();
   let mode: ActiveCanvasMode = "comment";
+  let preferredMode: ActiveCanvasMode = "comment";
+  let readOnly = Boolean(options.readOnly);
   let guides = false;
   let grayscale = false;
   let agentStatus: AgentStatus = null;
@@ -129,6 +131,19 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let syncRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingSyncDesign: DesignView | null = null;
+
+  const roReject = () => Promise.reject(new Error("Canvas is read-only"));
+  const guardedApi: CanvasApi = {
+    ...api,
+    addComment: (...a) => (readOnly ? roReject() : api.addComment(...a)),
+    updateComment: (...a) => (readOnly ? roReject() : api.updateComment(...a)),
+    deleteComment: (...a) => (readOnly ? roReject() : api.deleteComment(...a)),
+    markSent: (...a) => (readOnly ? roReject() : api.markSent(...a)),
+    moveElement: (...a) => (readOnly ? roReject() : api.moveElement(...a)),
+    editText: (...a) => (readOnly ? roReject() : api.editText(...a)),
+    saveTweaks: (...a) => (readOnly ? roReject() : api.saveTweaks(...a)),
+    moveArtboard: (...a) => (readOnly ? roReject() : api.moveArtboard(...a)),
+  };
 
   // ---- Viewport-first lazy board hydration -------------------------------------------------
   const MAX_IDLE_HYDRATE_CONCURRENCY = 3;
@@ -333,11 +348,12 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   let minimapCtrl: CanvasMinimapController | null = null;
 
   const viewportCtrl = createCanvasViewport({
-    win, root, viewport, world, boards, api, t,
+    win, root, viewport, world, boards, api: guardedApi, t,
     zoomLabel: controls.zoomLabel,
     readableButton: controls.readableButton,
     overviewButton: controls.overviewButton,
     isDestroyed: () => destroyed,
+    isReadOnly: () => readOnly,
     getSlug: () => slug,
     getDesign: () => design,
     broadcast,
@@ -406,7 +422,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   });
 
   const popoverCtrl = createCanvasPopover({
-    viewport, dom, t, api, boards,
+    viewport, dom, t, api: guardedApi, boards,
     getSlug: () => slug,
     getComments: () => comments,
     setComments(next) { comments = next; },
@@ -418,7 +434,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   const menuCtrl = createCanvasMenu({ root, dom, t, isDestroyed: () => destroyed });
 
   const history = createCanvasHistory({
-    api, t, boards, getSlug: () => slug, post, toast, loadDesign,
+    api: guardedApi, t, boards, getSlug: () => slug, post, toast, loadDesign,
     setBoardPosition: viewportCtrl.setBoardPosition, isDestroyed: () => destroyed,
   });
 
@@ -654,12 +670,15 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     if (!board?.placed) return;
     hydrateVisibleBoards(board.view.id);
     viewportCtrl.centerRect(board.view.id, comment.anchor.rect);
-    popoverCtrl.open({ kind: "existing", id, boardId: board.view.id, viewport: comment.anchor.rect, editing });
+    if (!readOnly) popoverCtrl.open({ kind: "existing", id, boardId: board.view.id, viewport: comment.anchor.rect, editing });
   }
 
   // ---- Modes & overlays --------------------------------------------------------------------
 
-  function togglePreview(): void { setMode(mode === "preview" ? "comment" : "preview"); }
+  function togglePreview(): void {
+    if (readOnly) return;
+    setMode(mode === "preview" ? "comment" : "preview");
+  }
 
   function syncInteractPill(): void {
     root.classList.toggle("dc-interact-hold", interactHeld);
@@ -667,19 +686,45 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   }
 
   function setInteractHeld(next: boolean, notifyFrames = true): void {
-    if (interactHeld === next) return;
-    interactHeld = next;
+    const effective = readOnly ? false : next;
+    if (interactHeld === effective) return;
+    interactHeld = effective;
     syncInteractPill();
     if (notifyFrames) broadcast({ type: "interact-hold", on: interactHeld });
   }
 
   function setMode(next: ActiveCanvasMode): void {
-    mode = next;
+    if (!readOnly) preferredMode = next;
+    mode = readOnly ? "preview" : next;
     root.dataset.mode = mode;
     syncInteractPill();
-    for (const [name, node] of controls.tools) node.classList.toggle("dc-on", name === mode);
+    for (const [name, node] of controls.tools) {
+      node.classList.toggle("dc-on", name === mode);
+      if (name === "comment") {
+        node.disabled = readOnly;
+        node.style.display = readOnly ? "none" : "";
+      }
+    }
     viewportCtrl.syncPanningClasses();
     broadcast({ type: "mode", mode });
+  }
+
+  function setReadOnly(next: boolean): void {
+    const nextRo = Boolean(next);
+    const initialized = root.dataset.readonly !== undefined;
+    if (initialized && nextRo === readOnly) return;
+    readOnly = nextRo;
+    root.dataset.readonly = readOnly ? "1" : "0";
+    controls.previewPill.hidden = readOnly;
+    if (readOnly) {
+      popoverCtrl.close();
+      setInteractHeld(false);
+      history.clear();
+      setMode("preview");
+    } else {
+      setMode(preferredMode);
+    }
+    broadcast({ type: "host-options", metaAnnotate: !readOnly, hideProtoNav: effectiveDesignArchetype(design?.manifest) !== "ui" });
   }
 
   function setGuides(on: boolean): void {
@@ -735,7 +780,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
       JSON.stringify(previous.tweakValues) !== JSON.stringify(next.tweakValues) ||
       JSON.stringify(previous.manifest?.tweaks ?? []) !== JSON.stringify(next.manifest?.tweaks ?? []);
     const boardsChanged = next.manifest ? syncBoards(next) : (clearBoards(), true);
-    broadcast({ type: "host-options", metaAnnotate: true, hideProtoNav: effectiveDesignArchetype(next.manifest) !== "ui" });
+    broadcast({ type: "host-options", metaAnnotate: !readOnly, hideProtoNav: effectiveDesignArchetype(next.manifest) !== "ui" });
     refreshComments();
     if (tweaksChanged || boardsChanged) sendTweaks();
   }
@@ -772,7 +817,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
   interactions = bindCanvasInteractions({
     win, doc, root, dom, t, boards, controls,
     viewportCtrl, minimapCtrl, storyCtrl, popoverCtrl, menuCtrl, history, ink,
-    getDesign: () => design, getMode: () => mode, setMode, togglePreview,
+    getDesign: () => design, isReadOnly: () => readOnly, getMode: () => mode, setMode, togglePreview,
     getGuides: () => guides, setGuides, getGrayscale: () => grayscale, setGrayscale,
     getInteractHeld: () => interactHeld, setInteractHeld,
     post, broadcast, linkTitles, sendTweaks, sendPins, toast,
@@ -785,7 +830,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     },
   });
 
-  setMode("comment");
+  setReadOnly(readOnly);
   if (!doc.activeElement || doc.activeElement === doc.body) root.focus({ preventScroll: true });
   viewportCtrl.applyView();
   if (options.initialDesign && options.initialDesign.slug === slug) applyDesign(options.initialDesign);
@@ -805,6 +850,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
       if (nextDark !== darkTheme) { darkTheme = nextDark; storyCtrl.setDarkTheme(darkTheme); }
     },
     setAgentStatus(next) { agentStatus = next; renderStatus(); },
+    setReadOnly(next) { setReadOnly(next); },
     select(next) { void selectDesign(next); },
     expectNew() { /* No-op: DesktopWorkspace owns design list updates. */ },
     focusBoard(artboardId) {

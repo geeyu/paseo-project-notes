@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem, NoteFields } from "../../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel } from "../../shared/display-labels";
@@ -110,15 +110,17 @@ export function TaskLinkedDesignsSection({
   const { colors } = theme;
   return (
     <View testID={sectionTestID} {...dcProps("section-designs")} style={{ gap }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-        <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
-        <Text style={{ flex: 1, minWidth: 96, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-          {t("detail.designsTitle", { count })}
-        </Text>
+      <View style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "stretch" : "center", justifyContent: "space-between", gap: space.xs + 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("detail.designsTitle", { count })}
+          </Text>
+        </View>
         {canManage ? (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-            <Button testID={linkTestID} theme={theme} label={t("vNext.linkExistingDesign")} icon="Link2" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onLinkExisting} />
-            <Button testID={newTestID} theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onNewDesign} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Button testID={linkTestID} theme={theme} label={t("vNext.linkExistingDesign")} icon="Link2" size="sm" compact={compact} grow={compact} variant="secondary" disabled={busy} onPress={onLinkExisting} />
+            <Button testID={newTestID} theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} grow={compact} variant="secondary" disabled={busy} onPress={onNewDesign} />
           </View>
         ) : null}
       </View>
@@ -244,6 +246,15 @@ export function TaskNewDesignModal({
   const [brief, setBrief] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setMode(canAi ? defaultMode : "manual");
+    setTitle(item.title || "");
+    setBoardTitle("");
+    setBrief("");
+    setError(null);
+  }, [open, item.id, item.title, canAi, defaultMode]);
 
   const resetAndClose = () => {
     if (busy) return;

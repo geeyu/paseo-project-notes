@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { open, readFile, rm, stat } from "node:fs/promises";
+import { open, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -19,8 +19,10 @@ import {
 import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { designRef, parseDesignRef } from "../../shared/links";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
+import { t } from "../../shared/text";
 import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
 import { LinkStore } from "../links";
+import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
 import type { WorkspaceStateBus } from "../state-bus";
 import { PLUGIN_ID } from "../store";
 import { compressToWebp } from "./compress";
@@ -203,13 +205,21 @@ export function createDesignTools(
     }),
     async execute({ slug: wanted, title, source, pairWith, note }, { agent, paseo }) {
       const root = agent.cwd;
-      if (!path.isAbsolute(source)) return failure(`source must be an absolute path, not ${source}`);
-      const info = await stat(source).catch(() => null);
+      if (!path.isAbsolute(source) || source.includes("\0")) return failure(`source must be an absolute path, not ${source}`);
+      if (isSensitivePath(source)) {
+        return failure(t("serverFiles.sensitive", { name: path.basename(source) || source }));
+      }
+      if (!REFERENCE_SOURCE.test(source)) return failure(`${source} is not a PNG, JPEG, WebP or HEIC image`);
+      const realSource = await realpath(source).catch(() => null);
+      if (!realSource) return failure(`${source} is not a file`);
+      if (await isSensitiveRealPath(realSource)) {
+        return failure(t("serverFiles.sensitive", { name: path.basename(source) || source }));
+      }
+      const info = await stat(realSource).catch(() => null);
       if (!info?.isFile()) return failure(`${source} is not a file`);
       if (info.size > MAX_REFERENCE_SOURCE_BYTES) return failure(`${source} exceeds the 25 MB reference image limit (${info.size} bytes)`);
-      if (!REFERENCE_SOURCE.test(source)) return failure(`${source} is not a PNG, JPEG, WebP or HEIC image`);
       const magic = Buffer.alloc(16);
-      const fh = await open(source, "r").catch(() => null);
+      const fh = await open(realSource, "r").catch(() => null);
       if (!fh) return failure(`${source} is unreadable`);
       try {
         const { bytesRead } = await fh.read(magic, 0, 16, 0);
@@ -252,7 +262,7 @@ export function createDesignTools(
       const outFile = path.join(designDir(root, slug, designKey), "references", `${id}.webp`);
       let compressed;
       try {
-        compressed = await compressToWebp(source, outFile, { pluginDirs, allowOriginalFallback: true });
+        compressed = await compressToWebp(realSource, outFile, { pluginDirs, allowOriginalFallback: true });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }

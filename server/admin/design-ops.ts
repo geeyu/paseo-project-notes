@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { z } from "zod";
 import {
   adminDesignCheckInputSchema,
   adminDesignCreateInputSchema,
@@ -18,7 +17,6 @@ import {
   CANVAS_FILE,
   compareReportBodySchema,
   designDecisionSchema,
-  designVersionIdSchema,
   effectiveDesignArchetype,
   manifestSchema,
   MANIFEST_FILE,
@@ -51,7 +49,6 @@ import {
   forkVersionNode,
   renameLibraryDesign,
   saveVersionNode,
-  setPrimaryVersionNode,
   switchVersionNode,
   updateDesignMeta,
   updateDesignMetaInTx,
@@ -152,40 +149,9 @@ function looksLikeImage(head: Buffer): boolean {
   return false;
 }
 
-/** Extended `design_mutate` input schema adding version-tree ops on top of `adminDesignMutateInputSchema`. */
-export const designMutateVersionOpsSchema = z.discriminatedUnion("op", [
-  z.object({
-    op: z.literal("save_version"),
-    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
-    label: z.string().trim().min(1).max(80).optional(),
-    note: z.string().max(1000).optional(),
-    branch: z.string().trim().min(1).max(64).optional(),
-  }),
-  z.object({
-    op: z.literal("fork_version"),
-    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
-    fromVersionId: designVersionIdSchema.optional(),
-    branch: z.string().trim().min(1).max(64),
-    label: z.string().trim().min(1).max(80).optional(),
-    note: z.string().max(1000).optional(),
-  }),
-  z.object({
-    op: z.literal("switch_version"),
-    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
-    versionId: designVersionIdSchema,
-  }),
-  z.object({
-    op: z.literal("set_primary_version"),
-    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
-    versionId: designVersionIdSchema,
-  }),
-]);
-
-export const designMutateInputSchema = z.discriminatedUnion("op", [
-  ...adminDesignMutateInputSchema.options,
-  ...designMutateVersionOpsSchema.options,
-]);
-export type ExtendedAdminDesignMutateInput = z.input<typeof designMutateInputSchema>;
+/** Unified `design_mutate` input schema sourced directly from `shared/admin-contract.ts`. */
+export const designMutateInputSchema = adminDesignMutateInputSchema;
+export type ExtendedAdminDesignMutateInput = AdminDesignMutateInput;
 
 // ---- 8. design_create --------------------------------------------------------------
 
@@ -339,6 +305,7 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
         updateDesignMetaInTx(db, key, input.slug, {
           ...(projectId ? { poolId: projectId } : {}),
           ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
+          workflowState: "drafting",
         });
       });
     });
@@ -404,42 +371,61 @@ export async function mutateDesign(
       createdBy: "agent",
       nowIso,
       env: runtime.env,
+      designKey: resolved.key,
+      slug: resolved.slug,
+      upsertDbState: true,
     });
     await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, versionNode: res.versionNode, workflow: res.workflow };
   }
 
   if (input.op === "fork_version") {
-    const res = await forkVersionNode(resolved.dir, {
-      ...(input.fromVersionId ? { fromVersionId: input.fromVersionId } : {}),
-      branch: input.branch,
-      ...(input.label ? { label: input.label } : {}),
-      ...(input.note ? { note: input.note } : {}),
-      createdBy: "agent",
-      nowIso,
-      env: runtime.env,
-    });
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, ...res };
+    try {
+      const res = await forkVersionNode(resolved.dir, {
+        ...(input.fromVersionId ? { fromVersionId: input.fromVersionId } : {}),
+        branch: input.branch,
+        ...(input.label ? { label: input.label } : {}),
+        ...(input.note ? { note: input.note } : {}),
+        createdBy: "agent",
+        nowIso,
+        env: runtime.env,
+        designKey: resolved.key,
+        slug: resolved.slug,
+        upsertDbState: true,
+      });
+      await notifyDesignChanged(runtime, resolved.designId, ctx);
+      return { designId: resolved.designId, ...res };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes("FORBIDDEN_AGENT_ACTION")) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
+      throw error;
+    }
   }
 
   if (input.op === "switch_version") {
-    const res = await switchVersionNode(resolved.dir, input.versionId, {
-      createdBy: "agent",
-      nowIso,
-      env: runtime.env,
-    });
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, ...res };
+    try {
+      const res = await switchVersionNode(resolved.dir, input.versionId, {
+        createdBy: "agent",
+        nowIso,
+        env: runtime.env,
+        designKey: resolved.key,
+        slug: resolved.slug,
+        upsertDbState: true,
+      });
+      await notifyDesignChanged(runtime, resolved.designId, ctx);
+      return { designId: resolved.designId, ...res };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes("FORBIDDEN_AGENT_ACTION")) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
+      throw error;
+    }
   }
 
   if (input.op === "set_primary_version") {
-    const res = await setPrimaryVersionNode(resolved.dir, input.versionId, {
-      nowIso,
-      env: runtime.env,
-    });
-    await notifyDesignChanged(runtime, resolved.designId, ctx);
-    return { designId: resolved.designId, ...res };
+    throw new AdminError(
+      "FORBIDDEN_AGENT_ACTION",
+      "Agents cannot set the canonical primary version; only the user can",
+    );
   }
 
   if (input.op === "rename") {

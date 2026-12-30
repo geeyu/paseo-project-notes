@@ -786,7 +786,8 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     });
     expect(openedTaskDialog.props.renderEditor).toBeUndefined();
     expect(Array.isArray(openedTaskDialog.props.repos)).toBe(true);
-    expect(Array.isArray(openedTaskDialog.props.allItems)).toBe(true);
+    expect(openedTaskDialog.props.allItems).toBeUndefined();
+    expect(typeof openedTaskDialog.props.openAgent).toBe("function");
     expect(openTaskDialog).not.toHaveBeenCalled();
     expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
   });

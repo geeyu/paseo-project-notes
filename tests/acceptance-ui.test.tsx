@@ -117,7 +117,9 @@ const { DesignGallery } = await import("../client/design-gallery");
 const { DesignCardMenu, NewDesignDialog } = await import("../client/design-gallery-dialogs");
 const { DesktopBaselinesTab } = await import("../client/canvas/desktop-drawer-history");
 const { DesktopCompare } = await import("../client/canvas/desktop-compare");
+const { MobileHistoryDialog } = await import("../client/canvas/mobile-dialogs");
 const { TaskSnapshotCard } = await import("../client/primitives/task-snapshot-card");
+const { TaskNewDesignModal } = await import("../client/primitives/task-detail-shared");
 
 const theme: PluginTheme = {
   colors: {
@@ -538,5 +540,153 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     const compareText = textContent(compareTree);
     expect(compareText).toContain("versionCompareLeft");
     expect(compareText).toContain("versionCompareRight");
+  });
+
+  it("B-P0-3: MobileHistoryDialog renders vNext workflow.versions nodes with label, branch, current/primary badges and selects version snapshot", async () => {
+    const workflow = {
+      version: 1 as const,
+      state: "drafting" as const,
+      activeBaseline: null,
+      workingVersion: "v1.0",
+      pendingChanges: [],
+      baselines: [],
+      decisions: [],
+      updatedAt: "2026-12-30T12:00:00.000Z",
+      currentVersionId: "alt-compact",
+      primaryVersionId: "v2",
+      versions: [
+        { id: "v1", label: "初版方案", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaa1111aaaa", approved: false, createdAt: "2026-12-30T10:00:00.000Z", createdBy: "user" as const },
+        { id: "v2", label: "评审定稿版", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbb2222bbbb", approved: true, createdAt: "2026-12-30T11:00:00.000Z", createdBy: "user" as const },
+        { id: "alt-compact", label: "紧凑卡片探索", parentId: "v2", branch: "alt-compact", snapshotRef: "versions/alt-compact", fingerprint: "cccc3333cccc", approved: false, note: "压缩首屏卡片密度", createdAt: "2026-12-30T12:00:00.000Z", createdBy: "user" as const },
+      ],
+    };
+    const onSelectVersion = vi.fn();
+    const onClose = vi.fn();
+    const canvasT = (key: string, vars?: Record<string, string | number>) => {
+      if (key === "versionTreeTitle") return `版本与分叉树（${vars?.count ?? 0}）`;
+      if (key === "mobileHistoryViewing") return `正在查看历史 ${vars?.version ?? ""}`;
+      if (key === "versionCurrentBadge") return "当前";
+      if (key === "versionPrimaryBadge") return "主版本";
+      if (key === "versionApprovedBadge") return "已定版";
+      return key;
+    };
+
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <MobileHistoryDialog
+          open
+          theme={theme}
+          t={canvasT as never}
+          workflow={workflow}
+          activeBaseline={null}
+          viewingVersion="alt-compact"
+          onSelectVersion={onSelectVersion}
+          onClose={onClose}
+        />,
+      );
+    });
+    const shown = textContent(tree);
+    expect(shown).toContain("版本与分叉树（3）");
+    expect(shown).toContain("紧凑卡片探索");
+    expect(shown).toContain("alt-compact");
+    expect(shown).toContain("当前");
+    expect(shown).toContain("主版本");
+    expect(shown).toContain("已定版");
+    expect(shown).toContain("正在查看历史 紧凑卡片探索");
+
+    const v2Btn = tree.root.findByProps({ testID: "mobile-version-node-v2" });
+    await act(async () => { v2Btn.props.onPress(); });
+    expect(onSelectVersion).toHaveBeenCalledWith("v2");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("B-P1-6: TaskNewDesignModal resets title, boardTitle, brief, mode and error when switching tasks", async () => {
+    const taskA = { id: "11111111-1111-4111-8111-111111111111", title: "任务 A 标题" };
+    const taskB = { id: "22222222-2222-4222-8222-222222222222", title: "任务 B 标题" };
+    const callRpc = vi.fn(async () => ({ key: "dsn-1", slug: "s1", title: "t", versionId: "v1", poolId: null, taskIds: [] }));
+    const onSubmitAiBrief = vi.fn(async () => undefined);
+
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <QueryClientProvider client={queryClient}>
+          <TaskNewDesignModal
+            theme={theme}
+            hostId="test-host"
+            item={taskA}
+            poolId="pool:main"
+            open
+            compact={false}
+            defaultMode="manual"
+            callRpc={callRpc as never}
+            onSubmitAiBrief={onSubmitAiBrief}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+    });
+
+    // Mutate title, boardTitle, and switch to AI mode + enter brief on Task A.
+    const inputsA = tree.root.findAllByType("TextInput" as never);
+    expect(inputsA[0]!.props.defaultValue).toBe("任务 A 标题");
+    await act(async () => {
+      inputsA[0]!.props.onChangeText("用户手改的脏标题");
+      inputsA[1]!.props.onChangeText("脏画板名");
+    });
+    const aiTab = tree.root.findByProps({ testID: "task-new-design-mode-ai" });
+    await act(async () => { aiTab.props.onPress(); });
+    const briefInput = tree.root.findByProps({ testID: "new-design-brief" });
+    await act(async () => { briefInput.props.onChangeText("残留的 AI 提示词"); });
+
+    // Switch item to Task B -> must reset mode back to manual, title to Task B, and clear boardTitle/brief/error.
+    await act(async () => {
+      tree.update(
+        <QueryClientProvider client={queryClient}>
+          <TaskNewDesignModal
+            theme={theme}
+            hostId="test-host"
+            item={taskB}
+            poolId="pool:main"
+            open
+            compact={false}
+            defaultMode="manual"
+            callRpc={callRpc as never}
+            onSubmitAiBrief={onSubmitAiBrief}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    const inputsB = tree.root.findAllByType("TextInput" as never);
+    expect(inputsB[0]!.props.defaultValue).toBe("任务 B 标题");
+    expect(inputsB[1]!.props.defaultValue).toBe("");
+    expect(tree.root.findAllByProps({ testID: "new-design-brief" })).toHaveLength(0);
+  });
+
+  it("B-P2-11: NewDesignDialog prefills manualTitle with linked task title when opened from a task", async () => {
+    env.hostHandlers.set("project-notes.launch.options", async () => ({ agents: [], projects: [] }));
+    const task = makeTask({ title: "支付状态机设计" });
+    let dialog!: ReactTestRenderer;
+    await act(async () => {
+      dialog = create(
+        <QueryClientProvider client={queryClient}>
+          <NewDesignDialog
+            theme={theme}
+            hostId="test-host"
+            open
+            initialMode="manual"
+            defaultPoolId="pool:main"
+            defaultNoteId={task.id}
+            pools={[samplePool]}
+            tasks={[task]}
+            onCreatedDesign={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    const inputs = dialog.root.findAllByType("TextInput" as never);
+    expect(inputs[0]!.props.defaultValue).toBe("支付状态机设计");
   });
 });

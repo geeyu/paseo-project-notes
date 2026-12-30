@@ -139,7 +139,10 @@ function DesignCanvasDesktopBody({
     handleTopEscape(): boolean;
     toggleCommandPalette(): void;
   } | null>(null);
-  const latest = useRef({
+  const baseReadOnly = entry.live !== true || entry.archived === true;
+  const [effectiveReadOnly, setEffectiveReadOnly] = useState(baseReadOnly);
+  useEffect(() => { setEffectiveReadOnly(baseReadOnly); }, [baseReadOnly, entry.key, entry.slug]);
+  const latestVal = {
     hostId: resolvedHostId,
     onEscape,
     callRpc,
@@ -153,22 +156,10 @@ function DesignCanvasDesktopBody({
     noteRepoId: entry.noteRepoId ?? null,
     openAgent,
     onConnectionError,
-  });
-  latest.current = {
-    hostId: resolvedHostId,
-    onEscape,
-    callRpc,
-    paseo,
-    translate,
-    agentId: effectiveAgentId,
-    workspaceId: entry.workspaceId ?? null,
-    live: entry.live === true,
-    noteId: entry.noteId ?? null,
-    noteProjectId: entry.noteProjectId ?? null,
-    noteRepoId: entry.noteRepoId ?? null,
-    openAgent,
-    onConnectionError,
+    readOnly: effectiveReadOnly,
   };
+  const latest = useRef(latestVal);
+  latest.current = latestVal;
 
   const startImplementation = useStartImplementation(latest);
 
@@ -272,6 +263,7 @@ function DesignCanvasDesktopBody({
         fontSizes: theme.fontSize,
         embedded: true,
         embeddedWorkspace: true,
+        readOnly: latest.current.readOnly,
         pollMs: 0,
         initialDesign,
         initialSlug: entry.slug,
@@ -298,8 +290,8 @@ function DesignCanvasDesktopBody({
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, theme.fontSize); }, [theme]);
   // The review stream queues a send while the agent is working.
   useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api, canvasChunkState.state]);
+  useEffect(() => { handleRef.current?.setReadOnly?.(effectiveReadOnly); }, [effectiveReadOnly, canvasChunkState.state]);
 
-  const readOnly = entry.live !== true || entry.archived === true;
   return (
     <>
       {effectiveAgentId ? <DesktopAgentStatusObserver agentId={effectiveAgentId} onStatus={setAgentStatus} /> : null}
@@ -316,7 +308,8 @@ function DesignCanvasDesktopBody({
         canvasHandleRef={handleRef}
         workspaceBridgeRef={workspaceBridgeRef}
         onCanvasActiveChange={setCanvasActive}
-        readOnly={readOnly}
+        onReadOnlyChange={setEffectiveReadOnly}
+        readOnly={baseReadOnly}
         agentId={effectiveAgentId}
         sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
         openAgent={openAgent}

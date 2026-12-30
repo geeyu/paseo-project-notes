@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pmTaskInputSchema, type PmTaskInput } from "../../shared/admin-contract";
+import { parseDesignRef } from "../../shared/links";
 import {
   INBOX_PROJECT_ID, fieldsSchema, sanitizeUserFacingSummary,
   type BoardItem, type BoardSnapshot, type LockableTaskField, type TaskSnapshot, type WriteBoardInput,
@@ -8,21 +10,21 @@ import {
 import { computeDemoteParent, computePromoteParent, defaultWorkNodeCompare, wouldCreateCycle } from "../../shared/tree";
 import {
   assertRawChildrenBounds, buildMergedSnapshot, deriveChildRequestId, MAX_BOARD_ITEMS,
-  normalizeNullableId, notifyTaskTransition, syncSingleTaskDesignsToPool,
+  normalizeNullableId, notifyTaskTransition,
 } from "../admin/board-ops/helpers";
 import {
   AdminError, allItems, assertWritableActor, resolveDesign, resolveTaskId, triggerTaskStatsSync,
   type AdminContext, type AdminRuntime, type TaskTransitionEvent,
 } from "../admin/read-queries/helpers";
 import { ensureSpaceProject } from "../auto-project";
-import { updateDesignMeta } from "../design-library";
+import { updateDesignMeta, updateDesignMetaInTx } from "../design-library";
 import type { LinkSnapshotIndex, LinkStore } from "../links";
 import type { TransactionalOutbox } from "../outbox";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot, type BoardStore, type BoardWriteOptions } from "../store";
 import { appendTaskSummary } from "../store/summaries";
 import type { TaxonomyStore } from "../taxonomy";
-import { openUnifiedDb, registerAfterCommit, withUnifiedTx } from "../unified-db";
+import { enqueueUnifiedDbWrite, openUnifiedDb, registerAfterCommit, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import { OUTBOX_KIND_WORKSPACE_SYNC_STATS, syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
 
 export interface MutateTaskResult {
@@ -118,6 +120,64 @@ function enqueueWsStats(
   return true;
 }
 
+function normalizeDesignPoolId(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed && trimmed !== INBOX_PROJECT_ID ? trimmed : null;
+}
+
+/**
+ * Atomically aligns `design_records.pool_id` and `entity_links(design_project)` for single-task designs
+ * inside one SQLite transaction when a task moves between project pools.
+ */
+async function syncSingleTaskDesignsToPoolAtomic(
+  links: LinkStore,
+  taskId: string,
+  nextPoolId: string | null,
+  env: Record<string, string | undefined>,
+  dbOverride?: DatabaseSync,
+  rootDir?: string,
+): Promise<string[]> {
+  const normalizedPoolId = normalizeDesignPoolId(nextPoolId);
+  const linkIndex = await links.snapshotIndex().catch(() => null);
+  if (!linkIndex) return [];
+  const targets: Array<{ designId: string; key: string; slug: string }> = [];
+  for (const link of linkIndex.designsByTask.get(taskId) ?? []) {
+    const peerTasks = linkIndex.tasksByDesign.get(link.designId) ?? [];
+    if (peerTasks.some(peer => peer.taskId !== taskId)) continue;
+    const parsed = parseDesignRef(link.designId);
+    if (parsed) targets.push({ designId: link.designId, key: parsed.key, slug: parsed.slug });
+  }
+  if (targets.length === 0) return [];
+  const supportsInTx = typeof links.linkInTx === "function" && typeof links.unlinkInTx === "function";
+  if (supportsInTx) {
+    const dataRoot = rootDir ?? (links.file ? path.dirname(links.file) : pluginDataRoot(env));
+    const dbPath = unifiedDbPath(dataRoot, env);
+    await enqueueUnifiedDbWrite(dbPath, async () => {
+      const db = dbOverride ?? openUnifiedDb(dataRoot, env);
+      withUnifiedTx(db, () => {
+        for (const target of targets) {
+          if (normalizedPoolId) {
+            links.linkInTx(
+              { relation: "design_project", fromType: "design", fromId: target.designId, toType: "project", toId: normalizedPoolId },
+              db,
+            );
+          } else {
+            links.unlinkInTx({ relation: "design_project", fromType: "design", fromId: target.designId }, db);
+          }
+          updateDesignMetaInTx(db, target.key, target.slug, { poolId: normalizedPoolId });
+        }
+      });
+    });
+    return targets.map(t => t.designId);
+  }
+  for (const target of targets) {
+    await updateDesignMeta(target.key, target.slug, { poolId: normalizedPoolId }, env).catch(() => undefined);
+    await links.setDesignProject(target.designId, normalizedPoolId).catch(() => undefined);
+  }
+  return targets.map(t => t.designId);
+}
+
 /** Unified Task Application Service converging UI RPC, MCP/Agent Admin (`pm_task`), and legacy CLI mutations. */
 export class TaskService {
   constructor(private readonly deps: TaskServiceDeps) {}
@@ -194,12 +254,12 @@ export class TaskService {
     return { written, enqueuedInTx, txSpaces, emittedInTx };
   }
 
-  private scheduleStatsAndEmit(
+  private async scheduleStatsAndEmit(
     affectedSpaces: readonly string[],
     paseo: unknown,
     originRequestId?: string,
     options?: { alreadyEnqueued?: ReadonlySet<string>; alreadyEmitted?: boolean },
-  ): void {
+  ): Promise<void> {
     const cleanSpaces = [...new Set(affectedSpaces.filter(ws => ws && ws !== "*"))];
     const remainingSpaces = cleanSpaces.filter(wsId => !options?.alreadyEnqueued?.has(wsId));
     const shouldEmit = !options?.alreadyEmitted || remainingSpaces.length > 0;
@@ -207,12 +267,17 @@ export class TaskService {
 
     if (paseo && this.deps.outbox && remainingSpaces.length > 0) {
       try {
-        const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(this.env()), this.env());
-        withUnifiedTx(db, () => {
-          for (const wsId of remainingSpaces) enqueueWsStats(this.deps.outbox, this.deps.onHostObserved, paseo, wsId, db);
-          if (shouldEmit && this.deps.stateBus) {
-            registerAfterCommit(db, () => this.deps.stateBus!.emit([...cleanSpaces, "*"], "board", meta));
-          }
+        const env = this.env();
+        const dataRoot = this.deps.rootDir ?? pluginDataRoot(env);
+        const dbPath = unifiedDbPath(dataRoot, env);
+        await enqueueUnifiedDbWrite(dbPath, async () => {
+          const db = this.deps.db ?? openUnifiedDb(dataRoot, env);
+          withUnifiedTx(db, () => {
+            for (const wsId of remainingSpaces) enqueueWsStats(this.deps.outbox, this.deps.onHostObserved, paseo, wsId, db);
+            if (shouldEmit && this.deps.stateBus) {
+              registerAfterCommit(db, () => this.deps.stateBus!.emit([...cleanSpaces, "*"], "board", meta));
+            }
+          });
         });
         return;
       } catch { /* fall through to direct emit + fallback stats sync */ }
@@ -339,7 +404,14 @@ export class TaskService {
       const paseoOpt = paseo ? { paseo: paseo as PaseoWorkspaceSyncHost } : {};
       if (previous) {
         if ((previous.poolId ?? null) !== (current.poolId ?? null)) {
-          await syncSingleTaskDesignsToPool(this.deps.links, current.id, current.poolId ?? null, this.env()).catch(() => undefined);
+          await syncSingleTaskDesignsToPoolAtomic(
+            this.deps.links,
+            current.id,
+            current.poolId ?? null,
+            this.env(),
+            this.deps.db,
+            this.deps.rootDir,
+          ).catch(() => undefined);
         }
         const transitionFlags = !previous.deletedAt && current.deletedAt ? { deleted: true }
           : previous.deletedAt && !current.deletedAt ? { restored: true }
@@ -363,7 +435,7 @@ export class TaskService {
     const affectedSpaces = [...affected];
 
     if (!result.replayed) {
-      this.scheduleStatsAndEmit(affectedSpaces, paseo, originRequestId, { alreadyEnqueued: enqueuedInTx, alreadyEmitted: emittedInTx });
+      await this.scheduleStatsAndEmit(affectedSpaces, paseo, originRequestId, { alreadyEnqueued: enqueuedInTx, alreadyEmitted: emittedInTx });
     }
     return { board: result.board, itemId: result.itemId, replayed: result.replayed, item: current, previous, affectedSpaces };
   }
@@ -451,10 +523,44 @@ export class TaskService {
       let enqueuedSpaceStatsInTx = false;
 
       const linkTaskDesigns = async (taskId: string, refs: readonly string[] | undefined, collect?: string[]) => {
-        for (const arg of refs ?? []) {
+        if (!refs?.length) return;
+        const normalizedPoolId = normalizeDesignPoolId(poolId);
+        const supportsInTx = typeof runtime.links.linkInTx === "function";
+        if (supportsInTx) {
+          const dataRoot = this.deps.rootDir ?? (runtime.links.file ? path.dirname(runtime.links.file) : pluginDataRoot(runtime.env));
+          const dbPath = unifiedDbPath(dataRoot, runtime.env);
+          await enqueueUnifiedDbWrite(dbPath, async () => {
+            const db = this.deps.db ?? openUnifiedDb(dataRoot, runtime.env);
+            withUnifiedTx(db, () => {
+              for (const arg of refs) {
+                const resolved = resolvedDesignMap.get(arg)!;
+                runtime.links.linkInTx(
+                  { relation: "design_task", fromType: "design", fromId: resolved.designId, toType: "task", toId: taskId, role: "primary" },
+                  db,
+                );
+                if (normalizedPoolId) {
+                  runtime.links.linkInTx(
+                    { relation: "design_project", fromType: "design", fromId: resolved.designId, toType: "project", toId: normalizedPoolId },
+                    db,
+                  );
+                }
+                updateDesignMetaInTx(db, resolved.key, resolved.slug, {
+                  noteId: taskId,
+                  ...(normalizedPoolId ? { poolId: normalizedPoolId } : {}),
+                });
+                collect?.push(resolved.designId);
+              }
+            });
+          });
+          return;
+        }
+        for (const arg of refs) {
           const resolved = resolvedDesignMap.get(arg)!;
           await runtime.links.link({ relation: "design_task", fromType: "design", fromId: resolved.designId, toType: "task", toId: taskId, role: "primary" });
-          await updateDesignMeta(resolved.key, resolved.slug, { noteId: taskId, ...(poolId ? { poolId } : {}) }, runtime.env).catch(() => undefined);
+          if (normalizedPoolId) {
+            await runtime.links.setDesignProject(resolved.designId, normalizedPoolId).catch(() => undefined);
+          }
+          await updateDesignMeta(resolved.key, resolved.slug, { noteId: taskId, ...(normalizedPoolId ? { poolId: normalizedPoolId } : {}) }, runtime.env).catch(() => undefined);
           collect?.push(resolved.designId);
         }
       };
@@ -649,7 +755,23 @@ export class TaskService {
       for (const field of ["title", "workType", "priority"] as const) {
         if (input[field] !== undefined) { checkLock(field, input[field] !== existing[field]); patch[field] = input[field]; }
       }
-      for (const field of ["body", "pinned", "due", "tags"] as const) {
+      if (input.body !== undefined) {
+        if (
+          actor === "agent"
+          && !input.force
+          && input.body !== existing.body
+          && existing.body.trim().length > 0
+          && existing.lastActor !== "agent"
+          && existing.origin !== "auto"
+        ) {
+          throw new AdminError(
+            "FORBIDDEN_AGENT_ACTION",
+            "Task body contains user-authored content and cannot be overwritten silently by an agent; use autoSummary or pass force=true only on explicit user instruction",
+          );
+        }
+        patch.body = input.body;
+      }
+      for (const field of ["pinned", "due", "tags"] as const) {
         if (input[field] !== undefined) patch[field] = input[field];
       }
       if (input.parentId !== undefined) {
@@ -708,7 +830,14 @@ export class TaskService {
     );
     const updatedTask = written.board.items.find(i => i.id === existing.id);
     if (patch.poolId !== undefined && patch.poolId !== existing.poolId) {
-      await syncSingleTaskDesignsToPool(runtime.links, existing.id, patch.poolId as string | null, runtime.env);
+      await syncSingleTaskDesignsToPoolAtomic(
+        runtime.links,
+        existing.id,
+        patch.poolId as string | null,
+        runtime.env,
+        this.deps.db,
+        this.deps.rootDir,
+      );
     }
     if (updatedTask && !written.replayed && existing.status !== updatedTask.status) {
       if (runtime.onTaskTransition) {

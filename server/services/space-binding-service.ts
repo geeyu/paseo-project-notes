@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pmLinkInputSchema, type PmLinkInput } from "../../shared/admin-contract";
 import { INBOX_PROJECT_ID } from "../../shared/schema";
@@ -24,13 +25,13 @@ import {
 } from "../auto-project";
 import { keyFromDirectory } from "../canvas/paths";
 import { invalidateDaemonWorkspaceCache } from "../daemon-rpc";
-import { listDesigns, updateDesignMeta } from "../design-library";
+import { listDesigns, updateDesignMeta, updateDesignMetaInTx } from "../design-library";
 import type { LinkStore } from "../links";
 import type { TransactionalOutbox } from "../outbox";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot, type BoardStore } from "../store";
 import type { TaxonomyStore } from "../taxonomy";
-import { openUnifiedDb, registerAfterCommit, withUnifiedTx } from "../unified-db";
+import { enqueueUnifiedDbWrite, openUnifiedDb, registerAfterCommit, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import {
   OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
   OUTBOX_KIND_WORKSPACE_SYNC_STATS,
@@ -67,7 +68,7 @@ export class SpaceBindingService {
     return this.deps.env ?? process.env;
   }
 
-  private enqueueMetadataAndStats(
+  private async enqueueMetadataAndStats(
     paseo: unknown,
     workspaceId: string,
     metadataPatch: Record<string, unknown> | null,
@@ -76,45 +77,48 @@ export class SpaceBindingService {
     const cleanWsId = workspaceId.trim();
     if (!cleanWsId || cleanWsId === "*") {
       if (stateKind) this.deps.stateBus?.emit("*", stateKind);
-      return Promise.resolve();
+      return;
     }
 
     if (paseo && this.deps.outbox) {
       this.deps.onHostObserved?.(paseo, cleanWsId);
       try {
-        const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(this.env()), this.env());
-        withUnifiedTx(db, () => {
-          if (metadataPatch) {
+        const env = this.env();
+        const dataRoot = this.deps.rootDir ?? pluginDataRoot(env);
+        const dbPath = unifiedDbPath(dataRoot, env);
+        await enqueueUnifiedDbWrite(dbPath, async () => {
+          const db = this.deps.db ?? openUnifiedDb(dataRoot, env);
+          withUnifiedTx(db, () => {
+            if (metadataPatch) {
+              this.deps.outbox!.enqueue(
+                OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
+                { workspaceId: cleanWsId, patch: metadataPatch },
+                { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_METADATA}:space_project:${cleanWsId}`, db },
+              );
+            }
             this.deps.outbox!.enqueue(
-              OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
-              { workspaceId: cleanWsId, patch: metadataPatch },
-              { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_METADATA}:space_project:${cleanWsId}`, db },
+              OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+              { workspaceId: cleanWsId },
+              { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${cleanWsId}`, db },
             );
-          }
-          this.deps.outbox!.enqueue(
-            OUTBOX_KIND_WORKSPACE_SYNC_STATS,
-            { workspaceId: cleanWsId },
-            { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${cleanWsId}`, db },
-          );
-          if (stateKind && this.deps.stateBus) {
-            registerAfterCommit(db, () => {
-              this.deps.stateBus!.emit([cleanWsId, "*"], stateKind);
-            });
-          }
+            if (stateKind && this.deps.stateBus) {
+              registerAfterCommit(db, () => {
+                this.deps.stateBus!.emit([cleanWsId, "*"], stateKind);
+              });
+            }
+          });
         });
-        return Promise.resolve();
+        return;
       } catch {
         // Fall through to direct best-effort sync.
       }
     }
 
-    return (async () => {
-      if (metadataPatch && paseo) {
-        await syncWorkspaceMetadataSafe(paseo as PaseoWorkspaceSyncHost, cleanWsId, metadataPatch).catch(() => undefined);
-      }
-      if (stateKind) this.deps.stateBus?.emit([cleanWsId, "*"], stateKind);
-      if (paseo) this.deps.syncSpaceTaskStats?.(paseo, cleanWsId);
-    })();
+    if (metadataPatch && paseo) {
+      await syncWorkspaceMetadataSafe(paseo as PaseoWorkspaceSyncHost, cleanWsId, metadataPatch).catch(() => undefined);
+    }
+    if (stateKind) this.deps.stateBus?.emit([cleanWsId, "*"], stateKind);
+    if (paseo) this.deps.syncSpaceTaskStats?.(paseo, cleanWsId);
   }
 
   /** Assigns or unassigns a Space's logical project (`spaceSetProjectRpc`), migrating tasks & syncing host metadata via Outbox. */
@@ -305,15 +309,45 @@ export class SpaceBindingService {
         extraDesignRefs,
         role: input.role,
       });
-      for (const ref of synced.syncedDesignIds) {
-        const parsed = parseDesignRef(ref);
-        if (parsed) {
-          await updateDesignMeta(
-            parsed.key,
-            parsed.slug,
-            { noteId: task.id, ...(task.poolId ? { poolId: task.poolId } : {}) },
-            runtime.env,
-          ).catch(() => undefined);
+      const taskPoolId = task.poolId && task.poolId.trim() && task.poolId.trim() !== INBOX_PROJECT_ID
+        ? task.poolId.trim()
+        : null;
+      const syncedParsed = synced.syncedDesignIds
+        .map(ref => ({ ref, parsed: parseDesignRef(ref) }))
+        .filter((entry): entry is { ref: string; parsed: { key: string; slug: string } } => Boolean(entry.parsed));
+      if (syncedParsed.length > 0) {
+        if (typeof runtime.links.linkInTx === "function") {
+          const dataRoot = this.deps.rootDir ?? (runtime.links.file ? path.dirname(runtime.links.file) : pluginDataRoot(runtime.env));
+          const dbPath = unifiedDbPath(dataRoot, runtime.env);
+          await enqueueUnifiedDbWrite(dbPath, async () => {
+            const db = this.deps.db ?? openUnifiedDb(dataRoot, runtime.env);
+            withUnifiedTx(db, () => {
+              for (const { ref, parsed } of syncedParsed) {
+                if (taskPoolId) {
+                  runtime.links.linkInTx(
+                    { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: taskPoolId },
+                    db,
+                  );
+                }
+                updateDesignMetaInTx(db, parsed.key, parsed.slug, {
+                  noteId: task.id,
+                  ...(taskPoolId ? { poolId: taskPoolId } : {}),
+                });
+              }
+            });
+          }).catch(() => undefined);
+        } else {
+          for (const { ref, parsed } of syncedParsed) {
+            if (taskPoolId) {
+              await runtime.links.setDesignProject(ref, taskPoolId).catch(() => undefined);
+            }
+            await updateDesignMeta(
+              parsed.key,
+              parsed.slug,
+              { noteId: task.id, ...(taskPoolId ? { poolId: taskPoolId } : {}) },
+              runtime.env,
+            ).catch(() => undefined);
+          }
         }
       }
       runtime.stateBus?.emit([input.workspaceId, "*"], "link");
@@ -414,6 +448,11 @@ export class SpaceBindingService {
       const cleanSpaces = [...new Set(touchedSpaces.map(ws => ws.trim()).filter(ws => ws && ws !== "*"))];
       let enqueuedInTx = false;
       let emittedInTx = false;
+      let syncedDesignMetaInTx = false;
+      const normalizedDesignPoolId =
+        input.relation === "design_project"
+          ? (toId.trim() && toId.trim() !== INBOX_PROJECT_ID ? toId.trim() : null)
+          : undefined;
       const result = await runtime.links.link(
         {
           relation: input.relation,
@@ -425,6 +464,20 @@ export class SpaceBindingService {
         },
         {
           inTx: db => {
+            if (input.relation === "design_project" || input.relation === "design_task") {
+              const parsed = parseDesignRef(fromId);
+              if (parsed) {
+                updateDesignMetaInTx(
+                  db,
+                  parsed.key,
+                  parsed.slug,
+                  input.relation === "design_project"
+                    ? { poolId: normalizedDesignPoolId ?? null }
+                    : { noteId: toId },
+                );
+                syncedDesignMetaInTx = true;
+              }
+            }
             if (ctx.paseo && adminOutbox && cleanSpaces.length > 0) {
               for (const wsId of cleanSpaces) {
                 observeHost?.(ctx.paseo, wsId);
@@ -444,13 +497,13 @@ export class SpaceBindingService {
           },
         },
       );
-      if (input.relation === "design_project" || input.relation === "design_task") {
+      if (!syncedDesignMetaInTx && (input.relation === "design_project" || input.relation === "design_task")) {
         const parsed = parseDesignRef(fromId);
         if (parsed) {
           await updateDesignMeta(
             parsed.key,
             parsed.slug,
-            input.relation === "design_project" ? { poolId: toId } : { noteId: toId },
+            input.relation === "design_project" ? { poolId: normalizedDesignPoolId ?? null } : { noteId: toId },
             runtime.env,
           ).catch(() => undefined);
         }
@@ -520,6 +573,7 @@ export class SpaceBindingService {
     const preMatchedEdges = await runtime.links.list(unlinkFilter).catch(() => []);
     const preTouchedSpaces = new Set<string>();
     const preUnlinkedSpaceProjects = new Set<string>();
+    const preTouchedDesigns = new Set<string>();
     if (ctx.workspaceId && ctx.workspaceId !== "*") preTouchedSpaces.add(ctx.workspaceId);
     for (const edge of preMatchedEdges) {
       if (edge.fromType === "space" && edge.fromId !== "*") preTouchedSpaces.add(edge.fromId);
@@ -527,13 +581,33 @@ export class SpaceBindingService {
       if (edge.relation === "space_project" && edge.fromType === "space" && edge.fromId !== "*") {
         preUnlinkedSpaceProjects.add(edge.fromId);
       }
+      if (edge.fromType === "design" && (edge.relation === "design_project" || edge.relation === "design_task")) {
+        preTouchedDesigns.add(edge.fromId);
+      }
     }
 
     const enqueuedMetaInTx = new Set<string>();
     const enqueuedStatsInTx = new Set<string>();
+    const syncedDesignsInTx = new Set<string>();
     let emittedInTx = false;
     const removed = await runtime.links.unlink(unlinkFilter, {
       inTx: db => {
+        for (const ref of preTouchedDesigns) {
+          const parsed = parseDesignRef(ref);
+          if (!parsed) continue;
+          const projRow = db
+            .prepare("SELECT to_id FROM entity_links WHERE relation = 'design_project' AND from_type = 'design' AND from_id = ? LIMIT 1")
+            .get(ref) as { to_id: string } | undefined;
+          const taskRow = db
+            .prepare("SELECT to_id FROM entity_links WHERE relation = 'design_task' AND from_type = 'design' AND from_id = ? ORDER BY rowid ASC LIMIT 1")
+            .get(ref) as { to_id: string } | undefined;
+          const nextPool = projRow?.to_id?.trim() && projRow.to_id.trim() !== INBOX_PROJECT_ID ? projRow.to_id.trim() : null;
+          updateDesignMetaInTx(db, parsed.key, parsed.slug, {
+            poolId: nextPool,
+            noteId: taskRow?.to_id ?? null,
+          });
+          syncedDesignsInTx.add(ref);
+        }
         if (ctx.paseo && adminOutbox) {
           for (const wsId of preUnlinkedSpaceProjects) {
             observeHost?.(ctx.paseo, wsId);
@@ -573,7 +647,7 @@ export class SpaceBindingService {
         unlinkedSpaceProjects.add(edge.fromId);
       }
       if (edge.fromType === "design" && (edge.relation === "design_project" || edge.relation === "design_task")) {
-        touchedDesigns.add(edge.fromId);
+        if (!syncedDesignsInTx.has(edge.fromId)) touchedDesigns.add(edge.fromId);
       }
     }
     const remainingUnlinkedSpaceProjects = [...unlinkedSpaceProjects].filter(wsId => wsId !== "*" && !enqueuedMetaInTx.has(wsId));
@@ -583,13 +657,17 @@ export class SpaceBindingService {
         if (adminOutbox) {
           observeHost?.(ctx.paseo, wsId);
           try {
-            const db = this.deps.db ?? openUnifiedDb(this.deps.rootDir ?? pluginDataRoot(runtime.env), runtime.env);
-            withUnifiedTx(db, () => {
-              adminOutbox.enqueue(
-                OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
-                { workspaceId: wsId, patch: { [WORKSPACE_META_KEYS.POOL_ID]: null } },
-                { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_METADATA}:pool_clear:${wsId}`, db },
-              );
+            const dataRoot = this.deps.rootDir ?? pluginDataRoot(runtime.env);
+            const dbPath = unifiedDbPath(dataRoot, runtime.env);
+            await enqueueUnifiedDbWrite(dbPath, async () => {
+              const db = this.deps.db ?? openUnifiedDb(dataRoot, runtime.env);
+              withUnifiedTx(db, () => {
+                adminOutbox.enqueue(
+                  OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
+                  { workspaceId: wsId, patch: { [WORKSPACE_META_KEYS.POOL_ID]: null } },
+                  { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_METADATA}:pool_clear:${wsId}`, db },
+                );
+              });
             });
             continue;
           } catch {

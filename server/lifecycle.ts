@@ -11,7 +11,13 @@ import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
-import { checkGitWorkspaceClean, resolveWorkspaceCwd, type GitWorkspaceCheckResult } from "./git-gate";
+import {
+  ActiveAgentsGuard,
+  checkGitWorkspaceClean,
+  resolveWorkspaceCwd,
+  type GitWorkspaceCheckResult,
+} from "./git-gate";
+import { getRuntimeConfig } from "./runtime-config";
 import { createManagedWorkspace, type LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
 import type { TransactionalOutbox } from "./outbox";
@@ -330,7 +336,6 @@ export class TaskLifecycle {
     const replacedWorkspaceIds = restoring
       ? await this.restoreSpaces(paseo, taskEntries)
       : new Set<string>();
-    const preserveWorkspaces = new Set<string>();
     const mutatedWorkspaces = new Set<string>();
     const archivedLaunchIds = new Set<string>();
     for (const record of taskRecords) {
@@ -339,10 +344,12 @@ export class TaskLifecycle {
         if (record.archivedAt) continue;
         // Never archive a workspace while another active task is still running inside it.
         if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
-          await this.archivePage(record, paseo);
-          await this.launches.markArchived(record.launchId, true);
-          archivedLaunchIds.add(record.launchId);
-          if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
+          const archivedOk = await this.archivePage(record, paseo);
+          if (archivedOk) {
+            await this.launches.markArchived(record.launchId, true);
+            archivedLaunchIds.add(record.launchId);
+            if (record.workspaceId) mutatedWorkspaces.add(record.workspaceId);
+          }
         } else {
           const archivedOk = await this.archive(record, paseo, allRecords);
           if (archivedOk) {
@@ -369,18 +376,13 @@ export class TaskLifecycle {
     for (const wsId of mutatedWorkspaces) {
       this.notifyWorkspaceMutation(paseo, wsId, action);
     }
-    if (archiving && action === "delete" && config?.space.mode !== "per-task") {
-      // Recompute the Space only after the task's pages are archived; skip Spaces with deferred or externally managed runs.
-      const filteredEntries = preserveWorkspaces.size > 0
-        ? taskEntries.filter(entry => !preserveWorkspaces.has(entry.workspaceId))
-        : taskEntries;
-      if (filteredEntries.length > 0) {
-        const archivedAtIso = new Date().toISOString();
-        const updatedRecords = archivedLaunchIds.size > 0
-          ? allRecords.map(record => (archivedLaunchIds.has(record.launchId) ? { ...record, archivedAt: archivedAtIso } : record))
-          : allRecords;
-        await this.reconcileSpace(itemId, paseo, true, undefined, config, filteredEntries, updatedRecords, linkIndex, loadedItems);
-      }
+    if (archiving && action === "delete" && config?.space.mode !== "per-task" && taskEntries.length > 0) {
+      // Recompute the Space only after the task's pages are archived.
+      const archivedAtIso = new Date().toISOString();
+      const updatedRecords = archivedLaunchIds.size > 0
+        ? allRecords.map(record => (archivedLaunchIds.has(record.launchId) ? { ...record, archivedAt: archivedAtIso } : record))
+        : allRecords;
+      await this.reconcileSpace(itemId, paseo, true, undefined, config, taskEntries, updatedRecords, linkIndex, loadedItems);
     }
   }
 
@@ -546,9 +548,56 @@ export class TaskLifecycle {
     return replaced;
   }
 
-  private async archivePage(record: LaunchRecord, paseo: Paseo): Promise<void> {
-    if (!record.agentId) return;
+  private async archivePage(record: LaunchRecord, paseo: Paseo): Promise<boolean> {
+    if (!record.agentId) return true;
+    // Protect externally orchestrated launches (`dispatch-*` or labeled `paseo-bot` / `trigger-bus`).
+    if (isExternallyManagedLaunch(record, null)) {
+      console.warn(
+        `[project-notes] refusing page archive for externally managed launch ${record.launchId} (agent=${record.agentId})`,
+      );
+      return false;
+    }
+    const liveAgent = await inspectLiveAgentForLifecycle(record.agentId, paseo);
+    if (isExternallyManagedLaunch(record, liveAgent)) {
+      console.warn(`[project-notes] refusing page archive for externally managed agent ${record.agentId}`);
+      return false;
+    }
+    // Protect active (running/waiting) or unverifiable agents via ActiveAgentsGuard (fail-closed).
+    const verdict = await new ActiveAgentsGuard().evaluate({
+      workspaceId: record.workspaceId ?? "",
+      bound: Boolean(record.bound),
+      paseo,
+      candidateAgentIds: [record.agentId],
+      checkActiveTurns: true,
+      checkGit: async cwd => ({
+        isGitRepo: false,
+        isLinkedWorktree: false,
+        clean: true,
+        cwd,
+        branch: null,
+        dirtyFiles: [],
+        untrackedFiles: [],
+        unpushedCommits: [],
+        compareRef: null,
+        stashCount: 0,
+        stashes: [],
+        reasons: [],
+      }),
+      config: getRuntimeConfig(),
+      blockOnPendingReviewDesigns: false,
+      cwd: null,
+      resolvedCwd: null,
+      git: null,
+      activeTurnAgents: [],
+    });
+    if (!verdict.allowed) {
+      console.warn(
+        `[project-notes] refusing page archive for active agent ${record.agentId}: ${verdict.warnings.map(w => w.message).join("; ")}`,
+      );
+      return false;
+    }
     await paseo.agents.ref(record.agentId).archive();
+    return true;
   }
 
   private async restorePage(record: LaunchRecord, _paseo: Paseo): Promise<void> {

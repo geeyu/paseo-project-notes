@@ -10,6 +10,7 @@ import {
   designKindSchema,
   designLifecycleStateSchema,
   designOverviewSchema,
+  designVersionIdSchema,
   slugSchema,
   stageSchema,
   stateEvidenceSchema,
@@ -459,6 +460,31 @@ export const adminDesignMutateInputSchema = z.discriminatedUnion("op", [
     chosenOptionId: slugSchema.nullable().optional(),
     resolutionNote: z.string().min(1).max(2000),
     evidence: stateEvidenceSchema.optional(),
+  }),
+  z.object({
+    op: z.literal("save_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    label: z.string().trim().min(1).max(80).optional(),
+    note: z.string().max(1000).optional(),
+    branch: z.string().trim().min(1).max(64).optional(),
+  }),
+  z.object({
+    op: z.literal("fork_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    fromVersionId: designVersionIdSchema.optional(),
+    branch: z.string().trim().min(1).max(64),
+    label: z.string().trim().min(1).max(80).optional(),
+    note: z.string().max(1000).optional(),
+  }),
+  z.object({
+    op: z.literal("switch_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    versionId: designVersionIdSchema,
+  }),
+  z.object({
+    op: z.literal("set_primary_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    versionId: designVersionIdSchema,
   }),
 ]);
 export type AdminDesignMutateInput = z.input<typeof adminDesignMutateInputSchema>;
