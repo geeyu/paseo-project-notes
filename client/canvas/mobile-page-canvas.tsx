@@ -195,17 +195,16 @@ export function PageCanvas({
   }
   const effectiveScrollEnabled = scrollEnabledRef.current;
 
-  const fitted = fit < 1 && Math.abs(scale - fit) < 0.02;
+  const fitted = fit < 0.97 && Math.abs(scale - fit) < 0.02;
   const accentText = toneColor(resolvedTheme, "accent", "text");
   const pill = { minHeight: 26, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 13, backgroundColor: colors.surface1 };
   const pillText = { color: colors.foregroundMuted, fontSize: size.meta };
 
-  const baseScale = phoneLayout ? 1 : (fit < 1 ? fit : 1);
+  const baseScale = phoneLayout ? 1 : (fit < 0.97 ? fit : 1);
   const expectedCenterX = contentWidth * scale < stageWidth ? (stageWidth - contentWidth * scale) / 2 : 0;
   const isOffset =
     Math.abs(scale - baseScale) > 0.03 ||
-    Math.abs(pan.x - expectedCenterX) > 10 ||
-    Math.abs(pan.y) > 10;
+    (!isImage && (Math.abs(pan.x - expectedCenterX) > 10 || Math.abs(pan.y) > 10));
 
   const resetView = useCallback(() => {
     if (image) {
@@ -220,7 +219,7 @@ export function PageCanvas({
   }, [baseScale, image, onScale, onZoomReset]);
 
   const toggleFit = useCallback(() => {
-    if (fit >= 1) {
+    if (fit >= 0.97) {
       const next = scale < 0.95 ? 1 : scale < 1.5 ? 2 : 1;
       if (image) imageRef.current?.zoomTo(next, true);
       else onScale(next, true);
@@ -279,7 +278,7 @@ export function PageCanvas({
   const zoomText = `${scalePct}%`;
   const zoomA11y = isOffset
     ? (labels.zoomReset ?? labels.zoomFit ?? "Reset")
-    : fit < 1
+    : fit < 0.97
       ? fitted
         ? (labels.zoomActual ?? "100%")
         : (labels.zoomFit ?? "Fit")
@@ -321,13 +320,14 @@ export function PageCanvas({
     <View style={{ flex: 1, overflow: "hidden", backgroundColor: colors.surface0 }}>
       {image ? (
         <ImageStage
-          key={artboard.id}
+          key={`${artboard.id}:${artboard.version}`}
           ref={imageRef}
           source={image}
           label={artboard.title}
           frame={{ width: contentWidth, height: contentHeight }}
           viewport={viewport}
           initialScale={zoom ?? baseScale}
+          minZoom={effectiveMinZoom}
           onScale={onScale}
           onTap={onTapStage}
           onSwipe={onSwipeStage}

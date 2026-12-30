@@ -429,7 +429,7 @@ export function useMobileCanvasViewport({
     const needsCenter = pendingCenter.current.has(activeBoard.id) || saved === undefined;
     pendingCenter.current.delete(activeBoard.id);
     const targetScale = saved?.scale ?? defaultScaleFor(activeBoard);
-    if (saved === undefined) {
+    if (saved === undefined && activeBoard.kind !== "image") {
       recordTransform(key, targetScale, { x: 0, y: 0 });
     }
     postCommand(activeBoard, {
