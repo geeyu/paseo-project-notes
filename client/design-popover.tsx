@@ -12,11 +12,14 @@ import { effectiveItemPoolId, isRawInternalId, resolvePoolDisplayName, sanitizeD
 import { designLibraryListRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
 import { getClientChunk } from "../shared/ui-chunk";
-import { INBOX_PROJECT_ID, readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem, type NoteFields } from "../shared/board";
-import { NO_REPO_ID } from "../shared/launch";
+import { INBOX_PROJECT_ID, projectsRpc, readDashboardRpc, readMediaRpc, readTaskContextRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc, type BoardItem, type BoardProject, type NoteFields, type TaskStatus } from "../shared/board";
+import { promptEnvironmentRpc } from "../shared/enhance";
+import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
+import { undoTaskTransitionRpc } from "../shared/reconcile";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { basename, fileReferences, type FileReference } from "../shared/files";
-import { ancestorChain } from "../shared/tree";
+import { ancestorChain, collectDescendantIds } from "../shared/tree";
+import { repoOptionsOf } from "./board-selectors";
 import { FilePreviewDialog, NoteFiles } from "./files";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
@@ -36,14 +39,15 @@ import {
   type OpenDesignDialogTarget,
 } from "./design-popover-bus";
 import type { CallRpc } from "./canvas/types";
-import { TYPE_ICON, TYPE_LABEL, TYPE_TONE } from "./chat-footer/design-pill";
 import { useI18n } from "./i18n-client";
-import { AdaptiveModal, Badge, Banner, Button, Chip, IconButton, Spacer, TextField, clampedPillLabel, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
-import { getTaskMutationService, writeBoardExecutorFromCallRpc } from "./mutations/task-mutation-service";
-import { isSingleLayerModal, isWeb } from "./platform/capabilities";
-import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
+import { AdaptiveModal, Banner, Button, IconButton, NO_WRAP_LABEL, Skeleton, Spacer, TextField, cardElevation, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor, type Tone } from "./kit";
+import { getTaskMutationService, nextMutationRequestId, writeBoardExecutorFromCallRpc } from "./mutations/task-mutation-service";
+import { isSingleLayerModal } from "./platform/capabilities";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
-import { StatusSegmented, type Status } from "./primitives/task-status";
+import { TaskSubtasksSection } from "./primitives/task-subtasks-section";
+import { UnifiedTaskHeader } from "./primitives/unified-task-header";
+import { UnifiedTaskInlineEditor } from "./primitives/unified-task-editor";
+import { type Status } from "./primitives/task-status";
 import { invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 import { createRpcDispatcher, openTaskAuthorityRef, openTaskCommitDiff, resolveHostId } from "./primitives/host-bridge";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
@@ -541,11 +545,17 @@ export type TaskDialogProps = PluginHostProps & {
   onTaskUpdated?(item: BoardItem): void;
   /** Optional custom close handler (defaults to `closeDesignDialog` for resident host usage). */
   onClose?(): void;
-  /** Optional custom breadcrumb navigation handler (defaults to `openTaskDialog`). */
+  /** Optional custom breadcrumb/subtask navigation handler (defaults to in-place drill-down inside TaskDialog). */
   onSelectTask?(itemId: string): void;
   /** Optional custom design opener when clicking a linked design (defaults to `openDesignDialog`). */
   onOpenDesign?(design: { key: string; slug: string; title: string }): void;
-  /** Optional rich editor slot (e.g. full `EditorForm` in Space Cockpit) rendered directly inside the same `OverlayModalShell`. */
+  /** Optional pre-loaded pools from the hosting surface (e.g. Space Cockpit). */
+  pools?: readonly Pool[];
+  /** Optional pre-loaded repositories from the hosting surface (e.g. Space Cockpit). */
+  repos?: readonly { id: string; name: string }[];
+  /** Optional pre-loaded board items for parent picking in unified edit mode. */
+  allItems?: readonly BoardItem[];
+  /** Optional custom editor slot; defaults to the single unified `UnifiedTaskInlineEditor`. */
   renderEditor?(ctx: TaskDialogInlineEditorContext): ReactNode;
   /** Optional Paseo workspace layout for opening native file/commit diff panels beside the current pane. */
   wsLayout?: PluginWorkspaceLayout | null;
@@ -555,91 +565,50 @@ export type TaskDialogProps = PluginHostProps & {
   rpc?: CallRpc;
 };
 
+type TaskDialogLinkedDesign = {
+  key: string;
+  slug: string;
+  title: string;
+  lifecycleState?: string;
+  openDecisions?: number;
+  artboardCount?: number;
+  needsDevSync?: boolean;
+  activeBaseline?: string | null;
+  workingVersion?: string | null;
+};
+
 type TaskDialogContextData = {
   task?: BoardItem | null;
   item?: BoardItem | null;
   ancestors: BoardItem[];
   descendants?: BoardItem[];
   linkedSpaces: Array<{ archived?: boolean; agentStatus?: string | null; poolId?: string | null; poolName?: string | null }>;
-  linkedDesigns: Array<{ key: string; slug: string; title: string }>;
+  linkedDesigns: TaskDialogLinkedDesign[];
   fromFallback?: boolean;
 };
 
-const EDIT_WORK_TYPES: readonly NonNullable<NoteFields["workType"]>[] = ["requirement", "bug", "chore"];
-
-/** Lightweight self-contained in-place edit form for surfaces without full EditorForm (e.g. ChatFooter). */
-function TaskDialogInlineEditForm({
-  theme,
-  item,
-  pools = [],
-  compact,
-  saving,
-  error,
-  onClearError,
-  onCancel,
-  onSubmit,
-}: {
-  theme: PluginHostProps["theme"];
-  item: BoardItem;
-  pools?: readonly Pool[];
-  compact: boolean;
-  saving: boolean;
-  error: string | null;
-  onClearError(): void;
-  onCancel(): void;
-  onSubmit(fields: Partial<NoteFields>): void;
-}) {
-  const colors = theme.colors;
-  const [draft, setDraft] = useState(() => ({
-    title: item.title,
-    body: item.body ?? "",
-    status: item.status as Status,
-    workType: (item.workType ?? "requirement") as NonNullable<NoteFields["workType"]>,
-    priority: item.priority,
-    poolId: effectiveItemPoolId(item),
-  }));
-  const patch = (next: Partial<typeof draft>) => setDraft(prev => ({ ...prev, ...next }));
-  const visibleStatuses: readonly Status[] = item.status === "inbox" || draft.status === "inbox"
-    ? ["inbox", "todo", "doing", "done"]
-    : ["todo", "doing", "done"];
-
-  return (
-    <View testID="task-dialog-inline-editor" style={{ gap: space.md }}>
-      {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={onClearError} /> : null}
-      <TextField theme={theme} label={t("editor.title")} placeholder={t("boot.chatFooterNewPlaceholder")} value={draft.title} onChangeText={title => patch({ title })} editable={!saving} />
-      <TextField theme={theme} label={t("editor.body")} placeholder={t("boot.chatFooterNewBodyPlaceholder")} value={draft.body} onChangeText={body => patch({ body })} multiline editable={!saving} />
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-        <StatusSegmented value={draft.status} theme={theme} disabled={saving} compact={compact} statuses={visibleStatuses} onChange={status => patch({ status })} />
-        <Button theme={theme} label={t("ui.priority")} icon="Flag" size="sm" compact={compact} variant="secondary" tone={draft.priority === "high" ? "danger" : undefined} disabled={saving} onPress={() => patch({ priority: draft.priority === "high" ? "normal" : "high" })} />
-      </View>
-      <View style={{ gap: space.xs }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("boot.chatFooterNewType")}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-          {EDIT_WORK_TYPES.map(kind => (
-            <Chip key={kind} theme={theme} compact={compact} icon={TYPE_ICON[kind]} label={t(TYPE_LABEL[kind])} tone={draft.workType === kind ? TYPE_TONE[kind] : undefined} selected={draft.workType === kind} onPress={() => { if (!saving) patch({ workType: kind }); }} />
-          ))}
-        </View>
-      </View>
-      {pools.length > 0 ? (
-        <View style={{ gap: space.xs }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("boot.chatFooterNewPool")}</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-            <Chip theme={theme} compact={compact} label={t("boot.chatFooterInbox")} selected={draft.poolId === null} onPress={() => { if (!saving) patch({ poolId: null }); }} />
-            {pools.map(pool => (
-              <Chip key={pool.id} theme={theme} compact={compact} label={pool.name} selected={draft.poolId === pool.id} onPress={() => { if (!saving) patch({ poolId: pool.id }); }} />
-            ))}
-          </View>
-        </View>
-      ) : null}
-      <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm, paddingTop: space.xs, borderTopWidth: hairline, borderTopColor: colors.border }}>
-        <Button theme={theme} compact={compact} label={t("board.cancel")} variant="secondary" disabled={saving} onPress={onCancel} />
-        <Button testID="task-dialog-edit-save" theme={theme} compact={compact} label={t(`designLibrary.${"save"}`)} variant="primary" busy={saving} disabled={saving || !draft.title.trim()} onPress={() => onSubmit({ ...draft, title: draft.title.trim() })} />
-      </View>
-    </View>
-  );
+function designBadgeForLinked(design: TaskDialogLinkedDesign): { label: string; tone: Tone } | null {
+  const state = design.lifecycleState;
+  if (!state) return null;
+  if ((state === "approved" || state === "implementing") && design.needsDevSync) {
+    return { label: t("designs.pillNeedsSync", { version: design.activeBaseline ?? design.workingVersion ?? "" }), tone: "info" };
+  }
+  if (state === "in_review") {
+    const count = design.openDecisions ?? 0;
+    return { label: count > 0 ? t("designs.pillInReviewDecisions", { count }) : t("designs.pillInReview"), tone: "warning" };
+  }
+  if (state === "revising") {
+    return { label: t("designs.pillRevising", { version: design.workingVersion ?? "" }), tone: "info" };
+  }
+  if (state === "delivered") return { label: t("designs.pillDelivered"), tone: "success" };
+  if (state === "implementing") return { label: t("designs.pillImplementing"), tone: "accent" };
+  if (state === "approved") {
+    return { label: t("designs.pillApproved", { version: design.activeBaseline ?? design.workingVersion ?? "" }), tone: "success" };
+  }
+  return { label: t("designs.pillDrafting"), tone: "neutral" };
 }
 
-/** In-place centered task detail dialog backed by `OverlayModalShell` and focused `readTaskContextRpc`. */
+/** Thin floating modal shell backed by `OverlayModalShell` and the single unified task primitives (`d-unifysheet = unify-all`). */
 export function TaskDialog(props: TaskDialogProps) {
   if (props.rpc) return <TaskDialogBody {...props} callRpc={props.rpc} />;
   return <TaskDialogWithHostRpc {...props} />;
@@ -650,14 +619,28 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
   const readDash = useRpc(readDashboardRpc);
   const write = useRpc(writeBoardRpc);
   const readTaxonomy = useRpc(readTaxonomyRpc);
+  const readProjects = useRpc(projectsRpc);
+  const undoAuto = useRpc(undoTaskTransitionRpc);
+  const readMedia = useRpc(readMediaRpc);
+  const uploadMedia = useRpc(uploadMediaRpc);
+  const uploadMediaPath = useRpc(uploadMediaPathRpc);
+  const probePromptEnv = useRpc(promptEnvironmentRpc);
+  const readLaunchOptions = useRpc(launchOptionsRpc);
   const callRpc = useMemo<CallRpc>(
     () => createRpcDispatcher<CallRpc>([
       [readTaskContextRpc, readContext],
       [readDashboardRpc, readDash],
       [writeBoardRpc, write],
       [readTaxonomyRpc, readTaxonomy],
+      [projectsRpc, readProjects],
+      [undoTaskTransitionRpc, undoAuto],
+      [readMediaRpc, readMedia],
+      [uploadMediaRpc, uploadMedia],
+      [uploadMediaPathRpc, uploadMediaPath],
+      [promptEnvironmentRpc, probePromptEnv],
+      [launchOptionsRpc, readLaunchOptions],
     ]),
-    [readContext, readDash, write, readTaxonomy],
+    [readContext, readDash, write, readTaxonomy, readProjects, undoAuto, readMedia, uploadMedia, uploadMediaPath, probePromptEnv, readLaunchOptions],
   );
   return <TaskDialogBody {...props} callRpc={callRpc} />;
 }
@@ -674,6 +657,9 @@ function TaskDialogBody({
   onClose,
   onSelectTask,
   onOpenDesign,
+  pools: propPools,
+  repos: propRepos,
+  allItems: propAllItems,
   renderEditor,
   wsLayout = null,
   workspaceProjectId,
@@ -689,12 +675,21 @@ function TaskDialogBody({
   const hostId = resolveHostId(host);
   const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
 
+  const [localItemId, setLocalItemId] = useState(itemId);
+  useEffect(() => { setLocalItemId(itemId); }, [itemId]);
+  const activeItemId = onSelectTask ? itemId : localItemId;
+  const navigateToTask = (nextId: string) => {
+    if (!nextId || nextId === activeItemId) return;
+    if (onSelectTask) onSelectTask(nextId);
+    else setLocalItemId(nextId);
+  };
+
   const query = useQuery<TaskDialogContextData>({
-    queryKey: queryKeys.taskContext(hostId, itemId),
+    queryKey: queryKeys.taskContext(hostId, activeItemId),
     queryFn: async () => {
       try {
-        const ctx = await callRpc(readTaskContextRpc, { itemId });
-        const resolvedItem = ctx.task && ctx.task.deletedAt === null ? ctx.task : null;
+        const ctx = await callRpc(readTaskContextRpc, { itemId: activeItemId });
+        const resolvedItem = ctx.task ?? null;
         return {
           task: resolvedItem,
           item: resolvedItem,
@@ -708,12 +703,14 @@ function TaskDialogBody({
         // Fallback ONLY for legacy hosts / mock tests that do not implement `project-notes.task-context`.
         const dash = await callRpc(readDashboardRpc, {});
         const allItems = dash.unchanged ? [] : dash.boards.flatMap(board => board.items);
-        const found = allItems.find(entry => entry.id === itemId && entry.deletedAt === null) ?? null;
+        const found = allItems.find(entry => entry.id === activeItemId) ?? null;
+        const activePool = allItems.filter(entry => entry.deletedAt === null);
+        const descIds = found ? collectDescendantIds(activePool, found.id) : new Set<string>();
         return {
           task: found,
           item: found,
           ancestors: found ? ancestorChain(allItems, found.id) : [],
-          descendants: [],
+          descendants: found ? activePool.filter(entry => descIds.has(entry.id)) : [],
           linkedSpaces: [],
           linkedDesigns: [],
           fromFallback: true,
@@ -726,11 +723,12 @@ function TaskDialogBody({
   });
 
   // Prefer `.task` whenever present so TaskMutationService patches and NoteDetail/EditorForm cache hits stay 100% consistent.
-  const rawItem = query.data
+  const item = query.data
     ? ("task" in query.data ? (query.data.task ?? null) : (query.data.item ?? null))
     : null;
-  const item = rawItem && rawItem.deletedAt === null ? rawItem : null;
+  const trashed = Boolean(item && item.deletedAt !== null);
   const ancestors = query.data?.ancestors ?? [];
+  const descendants = query.data?.descendants ?? [];
   const linkedSpaces = query.data?.linkedSpaces ?? [];
   const linkedDesigns = query.data?.linkedDesigns ?? [];
   const designTitles = useMemo(() => {
@@ -754,6 +752,8 @@ function TaskDialogBody({
   const [editing, setEditing] = useState(Boolean(initialEdit));
   const [editBusy, setEditBusy] = useState(false);
   const [confirmDone, setConfirmDone] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [addingSubtask, setAddingSubtask] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [filePreview, setFilePreview] = useState<FileReference | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
@@ -761,8 +761,21 @@ function TaskDialogBody({
   const [editorNestedOpen, setEditorNestedOpen] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  useEffect(() => { setEditing(Boolean(initialEdit)); setEditBusy(false); setEditorNestedOpen(false); }, [itemId, initialEdit]);
-  useEffect(() => { setConfirmDone(false); setActionError(null); setFilePreview(null); setImagePreview(null); setNoteFilesPreviewOpen(false); }, [itemId, item?.status]);
+  useEffect(() => {
+    setEditing(Boolean(initialEdit));
+    setEditBusy(false);
+    setEditorNestedOpen(false);
+    setAddingSubtask(false);
+    setConfirmPurge(false);
+  }, [activeItemId, initialEdit]);
+  useEffect(() => {
+    setConfirmDone(false);
+    setConfirmPurge(false);
+    setActionError(null);
+    setFilePreview(null);
+    setImagePreview(null);
+    setNoteFilesPreviewOpen(false);
+  }, [activeItemId, item?.status]);
 
   const rawPoolId = item ? effectiveItemPoolId(item) : null;
   const spacePoolName = useMemo(() => {
@@ -771,21 +784,61 @@ function TaskDialogBody({
   }, [rawPoolId, linkedSpaces]);
   const taxonomyQuery = useQuery({
     queryKey: queryKeys.taxonomy(hostId),
-    enabled: Boolean(rawPoolId && !spacePoolName) || editing,
+    enabled: propPools === undefined && (Boolean(rawPoolId && !spacePoolName) || editing),
     queryFn: () => callRpc(readTaxonomyRpc, {}).catch(() => ({ revision: 0, pools: [] as Pool[], filters: [] })),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
-  const taxonomyPools = taxonomyQuery.data?.pools ?? [];
+  const boundRepoId = useMemo(() => {
+    if (!item) return null;
+    return item.repoId === NO_REPO_ID
+      ? null
+      : item.repoId && item.repoId !== INBOX_PROJECT_ID
+        ? item.repoId
+        : item.projectId !== INBOX_PROJECT_ID
+          ? item.projectId
+          : null;
+  }, [item]);
+  const projectsQuery = useQuery({
+    queryKey: queryKeys.projects(hostId),
+    enabled: propRepos === undefined && (editing || Boolean(boundRepoId && /^prj_/i.test(boundRepoId))),
+    queryFn: () => callRpc(projectsRpc, {}).catch(() => ({ projects: [] as BoardProject[] })),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const effectivePools = propPools ?? taxonomyQuery.data?.pools ?? [];
+  const effectiveRepos = useMemo(
+    () => propRepos ?? repoOptionsOf(projectsQuery.data?.projects ?? []),
+    [propRepos, projectsQuery.data?.projects],
+  );
   const resolvedPoolName = useMemo(() => {
     if (!rawPoolId) return t("boot.chatFooterInbox");
-    const matched = spacePoolName ?? taxonomyPools.find(pool => pool.id === rawPoolId)?.name ?? null;
+    const matched = spacePoolName ?? effectivePools.find(pool => pool.id === rawPoolId)?.name ?? null;
     return resolvePoolDisplayName(rawPoolId, { poolName: matched, fallback: t("boot.chatFooterInbox") }) ?? t("boot.chatFooterInbox");
-  }, [rawPoolId, spacePoolName, taxonomyPools]);
+  }, [rawPoolId, spacePoolName, effectivePools]);
+  const resolvedRepoLabel = useMemo(() => {
+    if (!boundRepoId) return null;
+    const repoMatch = effectiveRepos.find(repo => repo.id === boundRepoId)?.name;
+    if (repoMatch) return sanitizeDisplayTitle(repoMatch);
+    if (/^prj_/i.test(boundRepoId)) return null;
+    return sanitizeDisplayTitle(boundRepoId);
+  }, [boundRepoId, effectiveRepos]);
 
-  const change = async (patch: Partial<NoteFields>, mode: "quick" | "edit" = "quick") => {
-    if (!item || busy) return;
+  const invalidateAncestorTaskContexts = (extraParentIds: readonly (string | null | undefined)[] = []) => {
+    const ids = new Set<string>();
+    if (item?.parentId) ids.add(item.parentId);
+    for (const anc of ancestors) if (anc.id) ids.add(anc.id);
+    for (const extra of extraParentIds) if (extra) ids.add(extra);
+    ids.delete(activeItemId);
+    for (const targetId of ids) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, targetId) });
+    }
+  };
+
+  const change = async (patch: Partial<NoteFields>) => {
+    if (!item || busy || trashed) return;
     setBusy(true);
     setActionError(null);
     try {
@@ -794,22 +847,17 @@ function TaskDialogBody({
         hostId,
         projectId: item.projectId,
         queueKey: item.id,
-        requestPrefix: mode === "edit" ? "dialog-edit" : "dialog",
+        requestPrefix: "dialog",
         compactResponse: true,
         execute: writeBoardExecutorFromCallRpc(callRpc),
         operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch },
         optimisticPatch: { itemId: item.id, projectId: item.projectId, fields: patch },
-        invalidate: { itemId: item.id, includeDashboard: mode === "edit" },
+        invalidate: { itemId: item.id, includeDashboard: false },
       });
       if (!mountedRef.current || !result) return;
-      const updated: BoardItem = result.item ?? { ...item, ...patch, ...(mode === "edit" ? { revision: item.revision + 1 } : {}) };
-      if (mode === "edit") {
-        void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
-        toast?.show?.(t(`peek.${"savedNotice"}`), { variant: "success" });
-        handleInlineSaved(updated);
-      } else {
-        onTaskUpdated?.(updated);
-      }
+      const updated: BoardItem = result.item ?? { ...item, ...patch };
+      invalidateAncestorTaskContexts([patch.parentId]);
+      onTaskUpdated?.(updated);
     } catch (failure) {
       if (mountedRef.current) {
         setActionError(errorMessage(failure, t("board.operationFailed")));
@@ -819,28 +867,236 @@ function TaskDialogBody({
     }
   };
 
+  const handleUndoAutoTransition = async () => {
+    if (!item || busy || trashed) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await callRpc(undoTaskTransitionRpc, { projectId: item.projectId, itemId: item.id });
+      if (!mountedRef.current) return;
+      const updated: BoardItem = {
+        ...item,
+        status: res.restoredStatus,
+        lastActor: "user",
+        lastAutoTransition: null,
+        revision: item.revision + 1,
+      };
+      queryClient.setQueryData<TaskDialogContextData>(queryKeys.taskContext(hostId, item.id), current =>
+        current ? { ...current, task: updated, item: updated } : current,
+      );
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
+      invalidateAncestorTaskContexts();
+      toast?.show?.(t("cockpit.undoAutoSuccess"), { variant: "success" });
+      onTaskUpdated?.(updated);
+    } catch (failure) {
+      if (mountedRef.current) setActionError(errorMessage(failure, t("board.operationFailed")));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleRestoreTrashed = async () => {
+    if (!item || busy || !trashed) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const result = await mutationService.writeBoard({
+        queryClient,
+        hostId,
+        projectId: item.projectId,
+        queueKey: item.id,
+        requestPrefix: "dialog-restore",
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: { type: "restore", id: item.id, expectedRevision: item.revision },
+        invalidate: { itemId: item.id, includeDashboard: true },
+      });
+      if (!mountedRef.current || !result) return;
+      const restored: BoardItem = result.item ?? { ...item, deletedAt: null, revision: item.revision + 1 };
+      queryClient.setQueryData<TaskDialogContextData>(queryKeys.taskContext(hostId, item.id), current =>
+        current ? { ...current, task: restored, item: restored } : current,
+      );
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
+      invalidateAncestorTaskContexts();
+      toast?.show?.(t("board.restoredKind", { kind: t("board.taskNoun") }), { variant: "success" });
+      onTaskUpdated?.(restored);
+    } catch (failure) {
+      if (mountedRef.current) setActionError(errorMessage(failure, t("board.operationFailed")));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handlePurgeTrashed = async () => {
+    if (!item || busy || !trashed) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await mutationService.writeBoard({
+        queryClient,
+        hostId,
+        projectId: item.projectId,
+        queueKey: item.id,
+        requestPrefix: "dialog-purge",
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: { type: "purge", id: item.id, expectedRevision: item.revision },
+        invalidate: { itemId: item.id, includeDashboard: true },
+      });
+      if (!mountedRef.current) return;
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
+      invalidateAncestorTaskContexts();
+      toast?.show?.(t("board.deleted"), { variant: "success" });
+      closeDialog();
+    } catch (failure) {
+      if (mountedRef.current) setActionError(errorMessage(failure, t("board.operationFailed")));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleToggleSubtaskStatus = async (subtask: BoardItem, nextStatus: TaskStatus) => {
+    if (!item || busy || trashed) return;
+    const contextKey = queryKeys.taskContext(hostId, activeItemId);
+    const optimisticSubtask: BoardItem = {
+      ...subtask,
+      status: nextStatus,
+      completedAt: nextStatus === "done" ? new Date().toISOString() : null,
+      updatedAt: new Date().toISOString(),
+    };
+    queryClient.setQueryData<TaskDialogContextData>(contextKey, current =>
+      current
+        ? {
+            ...current,
+            descendants: (current.descendants ?? []).map(entry =>
+              entry.id === subtask.id ? optimisticSubtask : entry,
+            ),
+          }
+        : current,
+    );
+    setActionError(null);
+    try {
+      const result = await mutationService.writeBoard({
+        queryClient,
+        hostId,
+        projectId: subtask.projectId,
+        queueKey: subtask.id,
+        requestPrefix: "dialog-subtask",
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: { type: "update", id: subtask.id, expectedRevision: subtask.revision, fields: { status: nextStatus } },
+        optimisticPatch: { itemId: subtask.id, projectId: subtask.projectId, fields: { status: nextStatus } },
+        invalidate: { itemId: subtask.id, includeDashboard: true },
+      });
+      if (!mountedRef.current || !result) return;
+      const savedSubtask: BoardItem = result.item ?? { ...optimisticSubtask, revision: subtask.revision + 1 };
+      queryClient.setQueryData<TaskDialogContextData>(contextKey, current =>
+        current
+          ? {
+              ...current,
+              descendants: (current.descendants ?? []).map(entry =>
+                entry.id === subtask.id ? savedSubtask : entry,
+              ),
+            }
+          : current,
+      );
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: activeItemId });
+      invalidateAncestorTaskContexts();
+    } catch (failure) {
+      queryClient.setQueryData<TaskDialogContextData>(contextKey, current =>
+        current
+          ? {
+              ...current,
+              descendants: (current.descendants ?? []).map(entry =>
+                entry.id === subtask.id ? subtask : entry,
+              ),
+            }
+          : current,
+      );
+      if (mountedRef.current) setActionError(errorMessage(failure, t("board.operationFailed")));
+    }
+  };
+
+  const handleQuickCreateSubtask = async (title: string) => {
+    if (!item || trashed) return;
+    const nowIso = new Date().toISOString();
+    const createFields: NoteFields = {
+      kind: "task",
+      title,
+      body: "",
+      status: "todo",
+      workType: "requirement",
+      priority: "normal",
+      pinned: false,
+      poolId: effectiveItemPoolId(item),
+      repoId: item.repoId ?? null,
+      parentId: item.id,
+    };
+    const created = await mutationService.writeBoard({
+      queryClient,
+      hostId,
+      projectId: item.projectId,
+      queueKey: item.projectId,
+      requestId: nextMutationRequestId("dialog-add-subtask"),
+      compactResponse: true,
+      execute: writeBoardExecutorFromCallRpc(callRpc),
+      operation: { type: "create", fields: createFields },
+      invalidate: { itemId: item.id, includeDashboard: true },
+    });
+    if (!mountedRef.current || !created) return;
+    const createdItem: BoardItem = created.item ?? {
+      id: created.itemId,
+      projectId: item.projectId,
+      kind: "task",
+      title,
+      body: "",
+      status: "todo",
+      priority: "normal",
+      pinned: false,
+      parentId: item.id,
+      poolId: createFields.poolId ?? null,
+      repoId: createFields.repoId ?? null,
+      workType: "requirement",
+      completedAt: null,
+      revision: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deletedAt: null,
+    };
+    queryClient.setQueryData<TaskDialogContextData>(queryKeys.taskContext(hostId, activeItemId), current =>
+      current
+        ? {
+            ...current,
+            descendants: [createdItem, ...(current.descendants ?? []).filter(entry => entry.id !== createdItem.id)],
+          }
+        : current,
+    );
+    void invalidateProjectNotesQueries(queryClient, hostId, { itemId: activeItemId });
+    invalidateAncestorTaskContexts();
+    toast?.show?.(t("cockpit.taskCreated"), { variant: "success" });
+  };
+
   const onPressStatus = (status: Status) => {
-    if (!item || busy || status === item.status) return;
+    if (!item || busy || trashed || status === item.status) return;
     if (status === "done" && shouldConfirmMarkDone({ activeSpaceCount, hasRunningAgent })) {
       setConfirmDone(true);
       return;
     }
     setConfirmDone(false);
+    if (item.kind === "idea" && status !== "inbox") {
+      void change({ kind: "task", status, workType: item.workType ?? "requirement" });
+      return;
+    }
     void change({ status });
   };
 
-  const visibleStatuses: readonly Status[] = item?.status === "inbox"
-    ? ["inbox", "todo", "doing", "done"]
-    : ["todo", "doing", "done"];
-
   const itemProjectId = item ? (item.repoId ?? item.projectId) : null;
   const filePreviewPoolId = rawPoolId && rawPoolId !== itemProjectId ? rawPoolId : undefined;
-  const workType = item?.workType ?? "requirement";
   const editModalTitle = t(`peek.${"editTaskTitle"}`);
 
   const headerActions = !editing && (item || openScreen) ? (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
-      {item ? (
+      {item && !trashed ? (
         <IconButton
           testID="task-dialog-edit"
           theme={theme}
@@ -868,7 +1124,7 @@ function TaskDialogBody({
           compact={singleLayer}
           onPress={() => {
             closeDialog();
-            openScreen({ screenId: "notes", params: { itemId } });
+            openScreen({ screenId: "notes", params: { itemId: activeItemId } });
           }}
         />
       ) : null}
@@ -876,13 +1132,26 @@ function TaskDialogBody({
   ) : undefined;
 
   const handleInlineSaved = (updated: BoardItem) => {
+    const previousParentId = item?.parentId ?? null;
     queryClient.setQueryData<TaskDialogContextData>(queryKeys.taskContext(hostId, item!.id), current =>
       current ? { ...current, task: updated, item: updated } : current,
     );
+    invalidateAncestorTaskContexts([previousParentId, updated.parentId]);
     onTaskUpdated?.(updated);
     setEditorNestedOpen(false);
     setEditing(false);
   };
+
+  const hasBody = Boolean(item?.body?.trim());
+  const hasSnapshot = Boolean(item && hasTaskSnapshotContent(item.snapshot, item.autoSummary, linkedDesigns));
+  const hasRichContent = Boolean(hasSnapshot || linkedDesigns.length > 0 || descendants.length > 0);
+  const isPureBlankTask = Boolean(item && !trashed && !hasBody && !hasRichContent && !addingSubtask);
+  const dialogTitle = editing
+    ? editModalTitle
+    : trashed
+      ? t("board.trashDetail", { kind: t("board.taskNoun") })
+      : (singleLayer && item ? sanitizeDisplayTitle(item.title) : null)
+        ?? (ancestors.length > 0 ? t("detail.subtaskTitle") : t("board.detail", { kind: t("board.taskNoun") }));
 
   return (
     <OverlayModalShell
@@ -890,26 +1159,26 @@ function TaskDialogBody({
       size="md"
       layer="MODAL"
       compact={singleLayer}
-      scroll={!(editing && Boolean(renderEditor))}
+      scroll={!editing}
       disabled={filePreview !== null || imagePreview !== null || noteFilesPreviewOpen || (editing && (editBusy || busy || editorNestedOpen))}
       open
       onClose={closeDialog}
       icon="ListTodo"
-      title={editing ? editModalTitle : ((singleLayer && item ? sanitizeDisplayTitle(item.title) : null) ?? t("board.detail", { kind: t("board.taskNoun") }))}
+      title={dialogTitle}
       headerActions={headerActions}
     >
       {query.isPending ? (
-        <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator color={colors.foregroundMuted} />
+        <View testID="task-dialog-loading" style={{ paddingVertical: space.sm }}>
+          <Skeleton theme={theme} rows={3} />
         </View>
       ) : !item ? (
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("board.readFailed")}</Text>
-      ) : editing ? (
+      ) : editing && !trashed ? (
         renderEditor ? (
           renderEditor({
             item,
             ancestors,
-            pools: taxonomyQuery.data ? taxonomyPools : undefined,
+            pools: effectivePools.length ? effectivePools : undefined,
             hostId,
             compact: singleLayer,
             callRpc,
@@ -919,106 +1188,174 @@ function TaskDialogBody({
             onSaved: handleInlineSaved,
           })
         ) : (
-          <TaskDialogInlineEditForm
-            key={`${item.id}-${item.revision}`}
+          <UnifiedTaskInlineEditor
             theme={theme}
-            item={item}
-            pools={taxonomyPools}
+            hostId={hostId}
             compact={singleLayer}
-            saving={busy}
-            error={actionError}
-            onClearError={() => setActionError(null)}
-            onCancel={() => { setActionError(null); setEditing(false); }}
-            onSubmit={fields => { void change(fields, "edit"); }}
+            item={item}
+            ancestors={ancestors}
+            pools={effectivePools}
+            repos={effectiveRepos}
+            allItems={propAllItems}
+            callRpc={callRpc}
+            rpc={rpc}
+            submitTestID="task-dialog-edit-save"
+            onBusyChange={setEditBusy}
+            onNestedOpenChange={setEditorNestedOpen}
+            onCancel={() => { setEditorNestedOpen(false); setEditing(false); }}
+            onSaved={handleInlineSaved}
           />
         )
       ) : (
-        <View style={{ gap: space.md }}>
-          <View style={{ gap: space.sm, paddingBottom: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-            {ancestors.length > 0 ? (
-              <View style={{ flexDirection: "row", alignItems: "center" }}>
-                <TaskBreadcrumbs
-                  ancestors={ancestors.map(a => ({ id: a.id, title: a.title, status: a.status }))}
-                  currentTitle={item.title}
+        <View {...dcProps("unified-task-sheet")} style={{ gap: space.md }}>
+          <UnifiedTaskHeader
+            theme={theme}
+            item={item}
+            ancestors={ancestors.map(a => ({ id: a.id, title: a.title, status: a.status }))}
+            projectLabel={resolvedPoolName}
+            repoLabel={resolvedRepoLabel}
+            compact={singleLayer}
+            busy={busy}
+            metaTestID="task-dialog-meta"
+            bordered
+            showPriorityToggle={!trashed}
+            showTrashedBanner={trashed}
+            onSelectAncestor={navigateToTask}
+            onChangeStatus={!trashed ? onPressStatus : undefined}
+            onTogglePriority={!trashed ? () => void change({ priority: item.priority === "high" ? "normal" : "high" }) : undefined}
+            onUndoAutoTransition={!trashed ? () => { void handleUndoAutoTransition(); } : undefined}
+          />
+
+          {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
+
+          {confirmDone && !trashed ? (
+            <View testID="task-dialog-confirm-done" style={{ gap: space.sm }}>
+              <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+                <Button theme={theme} label={t("board.cancel")} size="sm" compact={singleLayer} disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
+                <Button
                   theme={theme}
+                  label={t("board.confirmDoneAction")}
+                  icon="Check"
+                  size="sm"
                   compact={singleLayer}
-                  onSelect={id => {
-                    if (onSelectTask) onSelectTask(id);
-                    else openTaskDialog(id, currentAgentId ?? undefined);
-                  }}
+                  tone="warning"
+                  variant="secondary"
+                  busy={busy}
+                  onPress={() => { setConfirmDone(false); void change({ status: "done" }); }}
+                  testID="confirm-done-submit"
                 />
               </View>
-            ) : null}
+            </View>
+          ) : null}
 
-            <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>
-              {item.title}
-            </Text>
-
-            <View testID="task-dialog-meta" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-              <Badge
-                theme={theme}
-                icon={TYPE_ICON[workType]}
-                label={t(TYPE_LABEL[workType])}
-                tone={TYPE_TONE[workType]}
-              />
-              <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, maxWidth: "100%", gap: 4, minHeight: singleLayer ? control.compactSm : 24, paddingHorizontal: 9, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
-                <Icon name="Folder" size={iconSize.sm} color={colors.foregroundMuted} />
-                <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(singleLayer ? 200 : 260), color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {resolvedPoolName}
+          {linkedDesigns.length > 0 ? (
+            <View testID="task-dialog-designs" {...dcProps("section-designs")} style={{ gap: space.xs + 2 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                  {t("detail.designsTitle", { count: linkedDesigns.length })}
                 </Text>
               </View>
-            </View>
-
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-              <StatusSegmented
-                value={item.status}
-                theme={theme}
-                disabled={busy}
-                compact={singleLayer}
-                statuses={visibleStatuses}
-                onChange={onPressStatus}
-              />
-              <Button
-                theme={theme}
-                label={t("ui.priority")}
-                icon="Flag"
-                size="sm"
-                compact={singleLayer}
-                variant="secondary"
-                tone={item.priority === "high" ? "danger" : undefined}
-                disabled={busy}
-                onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })}
-              />
-            </View>
-
-            {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-
-            {confirmDone ? (
-              <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
-                <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
-                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-                  <Button theme={theme} label={t("board.cancel")} size="sm" compact={singleLayer} disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
-                  <Button
-                    theme={theme}
-                    label={t("board.confirmDoneAction")}
-                    icon="Check"
-                    size="sm"
-                    compact={singleLayer}
-                    tone="warning"
-                    variant="secondary"
-                    busy={busy}
-                    onPress={() => { setConfirmDone(false); void change({ status: "done" }); }}
-                    testID="confirm-done-submit"
-                  />
-                </View>
+              <View style={{ gap: space.xs + 2 }}>
+                {linkedDesigns.map(design => {
+                  const label = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
+                  const badge = designBadgeForLinked(design);
+                  const versionText = design.activeBaseline
+                    ? t("designs.cardActiveBaseline", { version: design.activeBaseline })
+                    : design.workingVersion
+                      ? t("designs.cardWorkingVersion", { version: design.workingVersion })
+                      : null;
+                  const stats = [
+                    design.artboardCount && design.artboardCount > 0 ? t("designs.cardArtboards", { count: design.artboardCount }) : null,
+                    versionText,
+                    design.openDecisions && design.openDecisions > 0 ? t("designs.cardDecisions", { count: design.openDecisions }) : null,
+                  ].filter((entry): entry is string => entry !== null);
+                  const badgeColor = badge
+                    ? (badge.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, badge.tone, "text"))
+                    : colors.foregroundMuted;
+                  return (
+                    <View
+                      key={`${design.key}/${design.slug}`}
+                      style={[{
+                        borderRadius: radius.md,
+                        borderWidth: hairline,
+                        borderColor: colors.border,
+                        backgroundColor: colors.surface1,
+                        overflow: "hidden",
+                      }, cardElevation(theme)]}
+                    >
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={label}
+                        hitSlop={singleLayer ? { top: 4, bottom: 4 } : undefined}
+                        onPress={() => {
+                          if (onOpenDesign) onOpenDesign(design);
+                          else openDesignDialog(item.id, currentAgentId ?? undefined, { slug: design.slug, key: design.key });
+                        }}
+                        style={state => {
+                          const { pressed, hovered } = hoverable(state);
+                          return {
+                            width: "100%",
+                            gap: space.xs + 2,
+                            padding: space.md,
+                            minHeight: singleLayer ? 48 : 44,
+                            backgroundColor: pressed || hovered ? colors.surface2 : "transparent",
+                          };
+                        }}
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                          <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
+                          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
+                            {label}
+                          </Text>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}>
+                            <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
+                              {t("designs.viewCanvas")}
+                            </Text>
+                            <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+                          </View>
+                        </View>
+                        {badge || stats.length > 0 ? (
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+                            {badge ? (
+                              <View
+                                style={{
+                                  flexShrink: 0,
+                                  minHeight: 24,
+                                  justifyContent: "center",
+                                  paddingHorizontal: 8,
+                                  borderRadius: radius.full,
+                                  borderWidth: hairline,
+                                  borderColor: badge.tone === "neutral" ? colors.border : toneColor(theme, badge.tone, "line"),
+                                  backgroundColor: badge.tone === "neutral" ? colors.surface2 : toneColor(theme, badge.tone, "soft"),
+                                }}
+                              >
+                                <Text style={{ ...NO_WRAP_LABEL, color: badgeColor, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>
+                                  {badge.label}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {stats.length > 0 ? (
+                              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+                                {stats.join(t("ui.metaSeparator"))}
+                              </Text>
+                            ) : null}
+                          </View>
+                        ) : null}
+                      </Pressable>
+                    </View>
+                  );
+                })}
               </View>
-            ) : null}
-          </View>
+            </View>
+          ) : null}
 
           <TaskSnapshotCard
             snapshot={item.snapshot}
             autoSummary={item.autoSummary}
             designTitles={designTitles}
+            linkedDesigns={linkedDesigns}
             theme={theme}
             compact={singleLayer}
             onOpenRef={ref => {
@@ -1066,74 +1403,136 @@ function TaskDialogBody({
             }}
           />
 
-          {linkedDesigns.length > 0 ? (
-            <View style={{ gap: space.xs + 2 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("boot.designTitle")}
-                </Text>
-              </View>
-              <View style={{ gap: space.xs }}>
-                {linkedDesigns.map(design => {
-                  const label = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
-                  return (
-                    <Pressable
-                      key={`${design.key}/${design.slug}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={label}
-                      hitSlop={singleLayer ? { top: 6, bottom: 6 } : 4}
-                      onPress={() => {
-                        if (onOpenDesign) onOpenDesign(design);
-                        else openDesignDialog(item.id, currentAgentId ?? undefined, { slug: design.slug, key: design.key });
-                      }}
-                      style={state => {
-                        const { pressed, hovered } = hoverable(state);
-                        return {
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: space.sm,
-                          minHeight: singleLayer ? control.compactSm : control.md,
-                          paddingHorizontal: space.md,
-                          paddingVertical: space.xs + 2,
-                          borderRadius: radius.md,
-                          borderWidth: hairline,
-                          borderColor: colors.border,
-                          backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
-                        };
-                      }}
-                    >
-                      <Icon name="Palette" size={iconSize.md} color={toneColor(theme, "accent", "mark")} />
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                        {label}
-                      </Text>
-                      <Icon name="ArrowUpRight" size={iconSize.sm} color={colors.foregroundMuted} />
-                    </Pressable>
-                  );
-                })}
+          <TaskSubtasksSection
+            theme={theme}
+            parentId={item.id}
+            descendants={descendants}
+            compact={singleLayer}
+            busy={busy}
+            readOnly={trashed}
+            addingOpen={addingSubtask}
+            onAddingOpenChange={setAddingSubtask}
+            hideWhenEmpty={isPureBlankTask}
+            compactEmpty={!isPureBlankTask}
+            onSelectSubtask={sub => navigateToTask(sub.id)}
+            onToggleStatus={!trashed ? (sub, nextStatus) => { void handleToggleSubtaskStatus(sub, nextStatus); } : undefined}
+            onQuickCreateSubtask={!trashed ? handleQuickCreateSubtask : undefined}
+          />
+
+          {hasBody ? (
+            <View {...dcProps("section-body")} style={{ gap: space.sm }}>
+              <NoteBody theme={theme} body={hasHostMarkdown() ? item.body : readableBody(item.body)} hostId={hostId} rpc={rpc} onOpenImage={setImagePreview} />
+              {fileReferences(item.body).length ? (
+                <NoteFiles
+                  theme={theme}
+                  body={item.body}
+                  hostId={hostId}
+                  projectId={itemProjectId}
+                  poolId={filePreviewPoolId}
+                  rpc={rpc}
+                  onPreviewOpenChange={setNoteFilesPreviewOpen}
+                />
+              ) : null}
+            </View>
+          ) : isPureBlankTask ? (
+            <View
+              testID="task-empty-guide"
+              {...dcProps("empty-task-guide")}
+              style={{
+                padding: space.md,
+                gap: space.sm,
+                borderRadius: radius.lg,
+                borderWidth: hairline,
+                borderColor: colors.border,
+                backgroundColor: colors.surface1,
+              }}
+            >
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 20 }}>
+                {t("detail.emptyTaskGuide")}
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+                <Button
+                  theme={theme}
+                  size="sm"
+                  compact={singleLayer}
+                  variant="secondary"
+                  icon="Pencil"
+                  label={t("detail.editBodyAction")}
+                  disabled={busy}
+                  onPress={() => setEditing(true)}
+                />
+                <Button
+                  testID="empty-guide-add-subtask"
+                  theme={theme}
+                  size="sm"
+                  compact={singleLayer}
+                  variant="secondary"
+                  icon="Plus"
+                  label={t("detail.addSubtask")}
+                  disabled={busy}
+                  onPress={() => setAddingSubtask(true)}
+                />
               </View>
             </View>
           ) : null}
 
-          {item.body?.trim() ? (
-            <NoteBody theme={theme} body={hasHostMarkdown() ? item.body : readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />
-          ) : !hasTaskSnapshotContent(item.snapshot, item.autoSummary) && linkedDesigns.length === 0 ? (
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>
-              {t("detail.noBody")}
-            </Text>
+          {trashed ? (
+            <View
+              testID="task-dialog-trash-actions"
+              style={{
+                gap: space.sm,
+                paddingTop: space.md,
+                borderTopWidth: hairline,
+                borderTopColor: colors.border,
+              }}
+            >
+              {confirmPurge ? (
+                <View testID="task-dialog-confirm-purge" style={{ gap: space.sm }}>
+                  <Banner theme={theme} tone="danger" message={t("board.purgeWarning", { title: item.title })} />
+                  <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+                    <Button theme={theme} size="sm" compact={singleLayer} label={t("board.cancel")} disabled={busy} onPress={() => setConfirmPurge(false)} />
+                    <Button
+                      testID="confirm-purge-submit"
+                      theme={theme}
+                      size="sm"
+                      compact={singleLayer}
+                      variant="danger"
+                      icon="Trash2"
+                      label={t("board.confirmPurge")}
+                      busy={busy}
+                      onPress={() => { void handlePurgeTrashed(); }}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: space.sm }}>
+                  <Button
+                    testID="task-dialog-purge"
+                    theme={theme}
+                    size="sm"
+                    compact={singleLayer}
+                    variant="danger"
+                    icon="Trash2"
+                    label={t("detail.purge")}
+                    disabled={busy}
+                    onPress={() => setConfirmPurge(true)}
+                  />
+                  <Button
+                    testID="task-dialog-restore"
+                    theme={theme}
+                    size="sm"
+                    compact={singleLayer}
+                    variant="primary"
+                    icon="RotateCcw"
+                    label={t("detail.restore")}
+                    busy={busy}
+                    onPress={() => { void handleRestoreTrashed(); }}
+                  />
+                </View>
+              )}
+            </View>
           ) : null}
 
-          {item.body?.trim() && fileReferences(item.body).length ? (
-            <NoteFiles
-              theme={theme}
-              body={item.body}
-              hostId={hostId}
-              projectId={itemProjectId}
-              poolId={filePreviewPoolId}
-              rpc={rpc}
-              onPreviewOpenChange={setNoteFilesPreviewOpen}
-            />
-          ) : null}
           {filePreview ? (
             <FilePreviewDialog
               theme={theme}

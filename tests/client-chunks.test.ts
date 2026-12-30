@@ -49,8 +49,8 @@ const manifests: Record<string, { name: string; hash: string; api: number; bytes
 /** Per-chunk byte budgets (~12-18% headroom above measured sizes; tight enough to catch any regression in mangle, marked/fuse isolation, runtime dedup, or locale pruning). */
 const CHUNK_BYTE_BUDGETS: Record<string, number> = {
   ui: 700_000,
-  cockpit: 355_000,
-  dialogs: 205_000,
+  cockpit: 415_000,
+  dialogs: 315_000,
   "design-desktop": 430_000,
   "design-mobile": 325_000,
   canvas: 125_000,

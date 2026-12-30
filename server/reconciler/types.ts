@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AnalyzeInput } from "../../shared/analyze";
+import { extractDesignAuthorityTarget, isDuplicateLinkedDesignRef, sanitizeAuthorityRefs } from "../../shared/authority-refs";
 import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import {
   statusSchema,
@@ -189,7 +190,7 @@ export const llmDesignUpdateSchema = z.object({
 
 export const llmSnapshotSchema = z.object({
   goal: z.string().max(300).optional(),
-  authorityRefs: z.array(z.string().max(240)).max(8).optional(),
+  authorityRefs: z.array(z.string().max(240)).max(8).optional().describe("Human-readable PRD/spec docs (.md, spec/*.yaml, .proto), external URLs (https://), or viking:// URIs ONLY. NEVER pass source code files (.ts/.tsx/.go/.py) or git commits."),
   completed: z.array(z.string().max(240)).max(6).optional(),
   nextSteps: z.array(z.string().max(240)).max(6).optional(),
   pitfalls: z.array(z.string().max(240)).max(4).optional(),
@@ -284,13 +285,23 @@ export function mergeSnapshot(
   nowIso: string,
 ): TaskSnapshot | null {
   if (!incoming && !git && !existing) return null;
-  const refs = new Set<string>(existing?.authorityRefs ?? []);
-  for (const id of designIds) refs.add(`design:${id}`);
-  for (const r of incoming?.authorityRefs ?? []) if (r.trim()) refs.add(r.trim());
+  // Designs live on the entity link graph (`links.task_designs` -> top Design card), never duplicated into `authorityRefs`.
+  // Strip any legacy source-code paths, bare commit strings, and redundant design refs already linked to this task.
+  const linkedDesignIdentities = designIds.map(id => {
+    const parsed = extractDesignAuthorityTarget(id);
+    if (parsed) return { key: parsed.key, slug: parsed.slug };
+    const [k, s] = id.includes("/") ? id.split("/", 2) : [null, id];
+    return { key: k || null, slug: s || id };
+  });
+  const { kept: sanitizedRefs } = sanitizeAuthorityRefs([
+    ...(existing?.authorityRefs ?? []),
+    ...(incoming?.authorityRefs ?? []),
+  ]);
+  const dedupedRefs = sanitizedRefs.filter(ref => !isDuplicateLinkedDesignRef(ref, linkedDesignIdentities));
   return taskSnapshotSchema.parse({
     updatedAt: nowIso,
     ...(incoming?.goal ?? existing?.goal ? { goal: incoming?.goal ?? existing?.goal } : {}),
-    ...(refs.size > 0 ? { authorityRefs: [...refs].slice(0, 8) } : {}),
+    ...(dedupedRefs.length > 0 ? { authorityRefs: dedupedRefs } : {}),
     ...(git?.repoName ?? existing?.repo ? { repo: git?.repoName ?? existing?.repo } : {}),
     ...(git?.branch ?? existing?.branch ? { branch: git?.branch ?? existing?.branch } : {}),
     ...(git?.headCommit ?? existing?.headCommit ? { headCommit: git?.headCommit ?? existing?.headCommit } : {}),

@@ -101,6 +101,7 @@ export const ADMIN_COMMANDS = new Set([
   "space",
   "link",
   "migrate",
+  "cleanup",
   "reconcile",
   "meta",
   "setup",
@@ -143,6 +144,7 @@ export const ADMIN_VALUE_OPTIONS = [
 export const ADMIN_FLAG_OPTIONS = [
   "dry-run",
   "apply",
+  "no-backup",
   "unlinked",
   "include-done",
   "include-archived",

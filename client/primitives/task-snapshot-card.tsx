@@ -1,12 +1,20 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type React from "react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TaskSnapshot } from "../../shared/board";
+import {
+  classifyAuthorityRef,
+  extractDesignAuthorityTarget,
+  isDuplicateLinkedDesignRef,
+  sanitizeAuthorityRefs,
+  stripFileLineSuffix,
+  type LinkedDesignIdentity,
+} from "../../shared/authority-refs";
 import { formatAuthorityRefDisplay, sanitizeDesignLabel } from "../../shared/display-labels";
 import { t } from "../../shared/text";
-import { NO_WRAP_LABEL, control, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, type Tone } from "../kit";
+import { NO_WRAP_LABEL, control, dcProps, fontSize, hairline, hoverable, iconSize, radius, relativeTime, space, toneColor, type Tone } from "../kit";
 import { isLocalPathRef } from "./host-bridge";
 
 export { isLocalPathRef };
@@ -67,11 +75,10 @@ export function parseAuthorityRefRow(
   designPrefix: string,
 ): AuthorityRefRow {
   const trimmed = ref.trim();
-  const isDesignRef = trimmed.startsWith("design:") || DESIGN_REF_PATH_RE.test(trimmed);
-  if (isDesignRef) {
-    const rawTarget = trimmed.replace(/^design:/i, "").replace(/^pn:(?:key|snap):/i, "").trim();
-    const parts = rawTarget.split("/").filter(Boolean);
-    const slug = parts.length > 1 ? parts[parts.length - 1]! : parts[0] ?? "";
+  const designTarget = extractDesignAuthorityTarget(trimmed);
+  if (designTarget) {
+    const rawTarget = designTarget.fullKey ?? designTarget.slug;
+    const slug = designTarget.slug;
     const resolvedTitle = lookupDesignTitle(designTitles, rawTarget) ?? (slug ? lookupDesignTitle(designTitles, slug) : undefined);
     const title = sanitizeDesignLabel({ title: resolvedTitle, ref: rawTarget }, designPrefix);
     const subtitle = slug && slug !== title ? slug : designPrefix !== title ? designPrefix : null;
@@ -96,10 +103,16 @@ export function parseAuthorityRefRow(
     return { icon: "ExternalLink", tone: "info", title: trimmed.slice("mailto:".length) || trimmed, subtitle: null, local: false };
   }
 
-  const strippedFile = trimmed.startsWith("file:") ? trimmed.slice("file:".length).trim() : trimmed;
-  const local = trimmed.startsWith("file:") || isLocalPathRef(strippedFile);
+  let strippedFile = trimmed;
+  if (/^file:\/\//i.test(strippedFile)) {
+    strippedFile = strippedFile.replace(/^file:\/\/(?:localhost)?/i, "");
+    try { strippedFile = decodeURIComponent(strippedFile); } catch { /* keep raw */ }
+  } else if (/^file:/i.test(strippedFile)) {
+    strippedFile = strippedFile.slice("file:".length).trim();
+  }
+  const local = /^file:/i.test(trimmed) || isLocalPathRef(strippedFile);
   if (local) {
-    const normalized = strippedFile.replace(/^\.\//, "").replace(/\/+$/, "");
+    const normalized = stripFileLineSuffix(strippedFile).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
     const slashIdx = normalized.lastIndexOf("/");
     const title = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
     const subtitle = slashIdx >= 0 ? normalized.slice(0, slashIdx + 1) : null;
@@ -119,13 +132,33 @@ export function parseAuthorityRefRow(
   };
 }
 
+function partitionVisibleAuthorityRefs(
+  rawRefs: readonly string[] | null | undefined,
+  linkedDesigns: readonly LinkedDesignIdentity[] | undefined,
+): { extraDesignRefs: string[]; docAndLinkRefs: string[] } {
+  const { kept } = sanitizeAuthorityRefs(rawRefs);
+  const extraDesignRefs: string[] = [];
+  const docAndLinkRefs: string[] = [];
+  for (const ref of kept) {
+    const kind = classifyAuthorityRef(ref);
+    if (kind === "design") {
+      if (!isDuplicateLinkedDesignRef(ref, linkedDesigns)) extraDesignRefs.push(ref);
+    } else if (kind === "doc" || kind === "link") {
+      docAndLinkRefs.push(ref);
+    }
+  }
+  return { extraDesignRefs, docAndLinkRefs };
+}
+
 /** Single source of truth for whether a task's snapshot or autoSummary has visible content. */
 export function hasTaskSnapshotContent(
   snapshot: TaskSnapshot | null | undefined,
   autoSummary?: string | null,
+  linkedDesigns?: readonly LinkedDesignIdentity[],
 ): boolean {
   if (typeof autoSummary === "string" && autoSummary.trim()) return true;
   if (!snapshot) return false;
+  const { extraDesignRefs, docAndLinkRefs } = partitionVisibleAuthorityRefs(snapshot.authorityRefs, linkedDesigns);
   return Boolean(
     snapshot.goal?.trim()
     || snapshot.branch?.trim()
@@ -134,20 +167,24 @@ export function hasTaskSnapshotContent(
     || snapshot.verified?.trim()
     || snapshot.nextSteps?.some(entry => entry.trim())
     || snapshot.pitfalls?.some(entry => entry.trim())
-    || snapshot.authorityRefs?.some(entry => entry.trim()),
+    || extraDesignRefs.length > 0
+    || docAndLinkRefs.length > 0,
   );
 }
 
 /**
- * Progressive-disclosure progress summary & linked artifacts card:
- * 1. First screen delivers the takeaway in 5 seconds: summary (<=3 lines), primary next step, pitfalls, and grouped artifacts.
- * 2. Detailed engineering execution log (branch/commit, goal, completed checklist, verification output, extra next steps)
- *    collapses by default whenever a summary exists or the log is long, eliminating two-screen log walls on phones.
+ * Progressive-disclosure progress summary & folded engineering trace card (`d-docsplace = folded`):
+ * 1. First screen stays clean and scannable in 5 seconds: summary (<=3 lines), single primary next step,
+ *    and risk/pitfall alerts.
+ * 2. Detailed engineering execution log (branch/commit, goal, completed checklist, verification output,
+ *    extra next steps) AND remaining reference docs / extra linked designs collapse inside `snapshot-log-body`
+ *    by default whenever a summary exists or the log is lengthy, surfacing counts in the toggle header.
  */
 export function TaskSnapshotCard({
   snapshot,
   autoSummary,
   designTitles,
+  linkedDesigns,
   theme,
   compact = false,
   onOpenRef,
@@ -157,6 +194,8 @@ export function TaskSnapshotCard({
   snapshot: TaskSnapshot | null | undefined;
   autoSummary?: string | null;
   designTitles?: ReadonlyMap<string, string> | Record<string, string>;
+  /** Designs already shown in the task's dedicated top Design section; matching `design:` refs are suppressed here. */
+  linkedDesigns?: readonly LinkedDesignIdentity[];
   theme: PluginTheme;
   compact?: boolean;
   onOpenRef?: (ref: string) => void;
@@ -171,15 +210,37 @@ export function TaskSnapshotCard({
   const verified = snapshot?.verified?.trim() || "";
   const nextSteps = (snapshot?.nextSteps ?? []).map(entry => entry.trim()).filter(Boolean);
   const pitfalls = (snapshot?.pitfalls ?? []).map(entry => entry.trim()).filter(Boolean);
-  const authorityRefs = (snapshot?.authorityRefs ?? []).map(entry => entry.trim()).filter(Boolean);
+  const { extraDesignRefs, docAndLinkRefs } = partitionVisibleAuthorityRefs(snapshot?.authorityRefs, linkedDesigns);
 
   const primaryNextStep = nextSteps[0] ?? null;
   const extraNextSteps = nextSteps.slice(1);
-  const hasLogContent = Boolean(goal || branch || headCommit || completed.length || verified || extraNextSteps.length);
-  const hasAnyContent = Boolean(summaryText || primaryNextStep || pitfalls.length || hasLogContent || authorityRefs.length);
+  const hasLogContent = Boolean(
+    goal
+    || branch
+    || headCommit
+    || completed.length
+    || verified
+    || extraNextSteps.length
+    || extraDesignRefs.length
+    || docAndLinkRefs.length,
+  );
+  const hasAnyContent = Boolean(
+    summaryText
+    || primaryNextStep
+    || pitfalls.length
+    || hasLogContent,
+  );
 
-  // Default collapsed whenever a summary exists or the engineering log is lengthy; short log-only cards stay expanded.
-  const defaultExpanded = !summaryText && completed.length <= 2 && verified.length <= 80;
+  // Strictly obey d-docsplace=folded: keep execution log collapsed whenever summary/next-step/pitfalls or any
+  // reference doc / extra design exists so first screen stays clean (including Space Cockpit rows without autoSummary).
+  const defaultExpanded =
+    !summaryText
+    && !primaryNextStep
+    && pitfalls.length === 0
+    && docAndLinkRefs.length === 0
+    && extraDesignRefs.length === 0
+    && completed.length <= 2
+    && verified.length <= 80;
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [summaryExpanded, setSummaryExpanded] = useState(false);
 
@@ -198,9 +259,175 @@ export function TaskSnapshotCard({
   const lineHeight = compact ? 18 : 19;
   const summaryNeedsToggle = summaryText.length > 90 || summaryText.split("\n").length > 3;
 
+  const renderRefRows = (refs: readonly string[], startIndex: number, listTestId?: string, dcId?: string) => (
+    <View
+      testID={listTestId}
+      {...(dcId ? dcProps(dcId) : {})}
+      style={{
+        borderRadius: radius.md,
+        borderWidth: hairline,
+        borderColor: colors.border,
+        backgroundColor: colors.surface1,
+        overflow: "hidden",
+      }}
+    >
+      {refs.map((ref, localIdx) => {
+        const idx = startIndex + localIdx;
+        const row = parseAuthorityRefRow(ref, designTitles, t("boot.designLabel"));
+        const displayRef = formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") });
+        const iconColor = row.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, row.tone, "mark");
+        const iconBg = row.tone === "neutral" ? colors.surface2 : toneColor(theme, row.tone, "soft");
+        const rowInner = (
+          <>
+            <View
+              style={{
+                width: 26,
+                height: 26,
+                flexShrink: 0,
+                borderRadius: radius.sm,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: iconBg,
+              }}
+            >
+              <Icon name={row.icon} size={iconSize.md} color={iconColor} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: colors.foreground,
+                  fontSize: fontSize.small,
+                  lineHeight: 18,
+                  fontWeight: "500",
+                }}
+              >
+                {row.title}
+              </Text>
+              {row.subtitle ? (
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color: colors.foregroundMuted,
+                    fontSize: fontSize.meta,
+                    lineHeight: 16,
+                  }}
+                >
+                  {row.subtitle}
+                </Text>
+              ) : null}
+            </View>
+            <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />
+          </>
+        );
+        const rowStyle = {
+          width: "100%" as const,
+          flexDirection: "row" as const,
+          alignItems: "center" as const,
+          gap: space.sm,
+          minHeight: compact ? 44 : 40,
+          paddingHorizontal: space.sm + 2,
+          paddingVertical: space.xs + 3,
+          borderTopWidth: localIdx > 0 ? hairline : 0,
+          borderTopColor: colors.border,
+        };
+        if (!onOpenRef) {
+          return (
+            <View key={`${idx}-${ref}`} style={rowStyle}>
+              {rowInner}
+            </View>
+          );
+        }
+        return (
+          <Pressable
+            key={`${idx}-${ref}`}
+            testID={`snapshot-ref-${idx}`}
+            accessibilityRole="button"
+            accessibilityLabel={row.local ? t("peek.openFileRef", { path: displayRef }) : displayRef}
+            onPress={() => onOpenRef(ref)}
+            style={state => {
+              const { pressed, hovered } = hoverable(state);
+              return [rowStyle, { backgroundColor: pressed || hovered ? colors.surface2 : "transparent" }];
+            }}
+          >
+            {rowInner}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+
+  const logSummaryItems: Array<{ key: string; node: React.ReactNode }> = [];
+  if (completed.length > 0) {
+    logSummaryItems.push({
+      key: "completed",
+      node: (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name="Check" size={iconSize.sm} color={toneColor(theme, "success", "mark")} />
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+            {t("detail.snapshotCompletedCount", { count: completed.length })}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (verified) {
+    logSummaryItems.push({
+      key: "verified",
+      node: (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name="ShieldCheck" size={iconSize.sm} color={toneColor(theme, "success", "mark")} />
+          <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "success", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
+            {t("detail.snapshotVerifiedBadge")}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (docAndLinkRefs.length > 0) {
+    logSummaryItems.push({
+      key: "docs",
+      node: (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name="FileText" size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+            {t("detail.snapshotRefsCount", { count: docAndLinkRefs.length })}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (extraDesignRefs.length > 0) {
+    logSummaryItems.push({
+      key: "designs",
+      node: (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name="Palette" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+            {t("detail.snapshotDesignsCount", { count: extraDesignRefs.length })}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (logSummaryItems.length === 0) {
+    logSummaryItems.push({
+      key: "default",
+      node: (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Icon name="History" size={iconSize.sm} color={colors.foregroundMuted} />
+          <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+            {t("detail.snapshotLogTitle")}
+          </Text>
+        </View>
+      ),
+    });
+  }
+
   return (
     <View
       testID="task-snapshot-card"
+      {...dcProps("section-summary")}
       style={{
         padding: compact ? space.sm + 2 : space.md,
         gap: space.sm + 2,
@@ -336,6 +563,7 @@ export function TaskSnapshotCard({
 
       {hasLogContent ? (
         <View
+          {...dcProps("section-trace")}
           style={{
             borderRadius: radius.md,
             borderWidth: hairline,
@@ -346,6 +574,7 @@ export function TaskSnapshotCard({
         >
           <Pressable
             testID="snapshot-log-toggle"
+            {...dcProps("toggle-exec-log")}
             accessibilityRole="button"
             accessibilityLabel={expanded ? t("detail.snapshotLogHide") : t("detail.snapshotLogShow")}
             accessibilityState={{ expanded }}
@@ -369,35 +598,16 @@ export function TaskSnapshotCard({
             }}
           >
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, flexShrink: 1, minWidth: 0 }}>
-              {completed.length > 0 ? (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Icon name="Check" size={iconSize.sm} color={toneColor(theme, "success", "mark")} />
-                  <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
-                    {t("detail.snapshotCompletedCount", { count: completed.length })}
-                  </Text>
-                </View>
-              ) : null}
-              {completed.length > 0 && verified ? (
-                <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-                  {t("ui.metaSeparator")}
-                </Text>
-              ) : null}
-              {verified ? (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Icon name="ShieldCheck" size={iconSize.sm} color={toneColor(theme, "success", "mark")} />
-                  <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "success", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
-                    {t("detail.snapshotVerifiedBadge")}
-                  </Text>
-                </View>
-              ) : null}
-              {!completed.length && !verified ? (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Icon name="History" size={iconSize.sm} color={colors.foregroundMuted} />
-                  <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
-                    {t("detail.snapshotLogTitle")}
-                  </Text>
-                </View>
-              ) : null}
+              {logSummaryItems.map((entry, idx) => (
+                <Fragment key={entry.key}>
+                  {idx > 0 ? (
+                    <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+                      {t("ui.metaSeparator")}
+                    </Text>
+                  ) : null}
+                  {entry.node}
+                </Fragment>
+              ))}
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0, marginLeft: "auto" as never }}>
               <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
@@ -410,6 +620,7 @@ export function TaskSnapshotCard({
           {expanded ? (
             <View
               testID="snapshot-log-body"
+              {...dcProps("exec-log-drawer")}
               style={{
                 padding: space.sm + 2,
                 gap: space.sm,
@@ -448,6 +659,7 @@ export function TaskSnapshotCard({
                       onOpenCommit ? (
                         <Pressable
                           testID="snapshot-commit-pill"
+                          {...dcProps("commit-chip")}
                           accessibilityRole="button"
                           accessibilityLabel={t("peek.commitOpenDiff", { sha: headCommit.slice(0, 7) })}
                           onPress={() => onOpenCommit(headCommit)}
@@ -485,6 +697,7 @@ export function TaskSnapshotCard({
                         </Pressable>
                       ) : (
                         <View
+                          {...dcProps("commit-chip")}
                           style={{
                             flexDirection: "row",
                             alignItems: "center",
@@ -588,109 +801,31 @@ export function TaskSnapshotCard({
                   ))}
                 </View>
               ) : null}
+
+              {extraDesignRefs.length > 0 ? (
+                <View style={{ gap: space.xs + 2 }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                    {t("detail.snapshotDesigns")}
+                  </Text>
+                  {renderRefRows(
+                    extraDesignRefs,
+                    0,
+                    docAndLinkRefs.length === 0 ? "snapshot-refs-list" : "snapshot-designs-list",
+                    docAndLinkRefs.length === 0 ? "ref-doc-list" : undefined,
+                  )}
+                </View>
+              ) : null}
+
+              {docAndLinkRefs.length > 0 ? (
+                <View style={{ gap: space.xs + 2 }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                    {t("detail.snapshotRefs")}
+                  </Text>
+                  {renderRefRows(docAndLinkRefs, extraDesignRefs.length, "snapshot-refs-list", "ref-doc-list")}
+                </View>
+              ) : null}
             </View>
           ) : null}
-        </View>
-      ) : null}
-
-      {authorityRefs.length > 0 ? (
-        <View style={{ gap: space.xs + 2 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-            {t("detail.snapshotRefs")}
-          </Text>
-          <View
-            testID="snapshot-refs-list"
-            style={{
-              borderRadius: radius.md,
-              borderWidth: hairline,
-              borderColor: colors.border,
-              backgroundColor: colors.surface0,
-              overflow: "hidden",
-            }}
-          >
-            {authorityRefs.map((ref, idx) => {
-              const row = parseAuthorityRefRow(ref, designTitles, t("boot.designLabel"));
-              const displayRef = formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") });
-              const iconColor = row.tone === "neutral" ? colors.foregroundMuted : toneColor(theme, row.tone, "mark");
-              const iconBg = row.tone === "neutral" ? colors.surface2 : toneColor(theme, row.tone, "soft");
-              const rowInner = (
-                <>
-                  <View
-                    style={{
-                      width: 26,
-                      height: 26,
-                      flexShrink: 0,
-                      borderRadius: radius.sm,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: iconBg,
-                    }}
-                  >
-                    <Icon name={row.icon} size={iconSize.md} color={iconColor} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        color: colors.foreground,
-                        fontSize: fontSize.small,
-                        lineHeight: 18,
-                        fontWeight: "500",
-                      }}
-                    >
-                      {row.title}
-                    </Text>
-                    {row.subtitle ? (
-                      <Text
-                        numberOfLines={1}
-                        style={{
-                          color: colors.foregroundMuted,
-                          fontSize: fontSize.meta,
-                          lineHeight: 16,
-                        }}
-                      >
-                        {row.subtitle}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />
-                </>
-              );
-              const rowStyle = {
-                width: "100%" as const,
-                flexDirection: "row" as const,
-                alignItems: "center" as const,
-                gap: space.sm,
-                minHeight: compact ? 44 : 40,
-                paddingHorizontal: space.sm + 2,
-                paddingVertical: space.xs + 3,
-                borderTopWidth: idx > 0 ? hairline : 0,
-                borderTopColor: colors.border,
-              };
-              if (!onOpenRef) {
-                return (
-                  <View key={`${idx}-${ref}`} style={rowStyle}>
-                    {rowInner}
-                  </View>
-                );
-              }
-              return (
-                <Pressable
-                  key={`${idx}-${ref}`}
-                  testID={`snapshot-ref-${idx}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={row.local ? t("peek.openFileRef", { path: displayRef }) : displayRef}
-                  onPress={() => onOpenRef(ref)}
-                  style={state => {
-                    const { pressed, hovered } = hoverable(state);
-                    return [rowStyle, { backgroundColor: pressed || hovered ? colors.surface2 : "transparent" }];
-                  }}
-                >
-                  {rowInner}
-                </Pressable>
-              );
-            })}
-          </View>
         </View>
       ) : null}
     </View>

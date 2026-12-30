@@ -200,14 +200,16 @@ describe("DesignPopover RPC routing", () => {
     const tree = await act(async () => create(createElement(QueryClientProvider, { client },
       createElement(TaskDialog, { ...props, layout: { compact: false, platform: "web" as const }, rpc: external as unknown as CallRpc, onTaskUpdated }))));
     await vi.waitFor(() => {
-      expect(tree.root.findAll(node => node.props.accessibilityLabel === "待办").length).toBeGreaterThan(0);
+      expect(tree.root.findAll(node => node.props.testID === "detail-status-trigger").length).toBeGreaterThan(0);
     });
-    await act(async () => { await tree.root.find(node => node.props.accessibilityLabel === "待办").props.onPress(); });
+    await act(async () => { tree.root.find(node => node.props.testID === "detail-status-trigger").props.onPress(); });
+    await act(async () => { await tree.root.find(node => node.props.testID === "detail-status-option-todo").props.onPress(); });
     expect(JSON.stringify(tree.toJSON())).toContain("版本冲突");
     expect(onTaskUpdated).not.toHaveBeenCalled();
 
     shouldFail = false;
-    await act(async () => { await tree.root.find(node => node.props.accessibilityLabel === "待办").props.onPress(); });
+    await act(async () => { tree.root.find(node => node.props.testID === "detail-status-trigger").props.onPress(); });
+    await act(async () => { await tree.root.find(node => node.props.testID === "detail-status-option-todo").props.onPress(); });
     expect(onTaskUpdated).toHaveBeenCalledTimes(1);
     expect(onTaskUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: "task-1", status: "todo" }));
     await act(async () => tree.unmount());
@@ -254,15 +256,17 @@ describe("DesignPopover RPC routing", () => {
     const tree = await act(async () => create(createElement(QueryClientProvider, { client },
       createElement(TaskDialog, { ...props, layout: { compact: false, platform: "web" as const }, rpc: external as unknown as CallRpc }))));
     await vi.waitFor(() => {
-      expect(tree.root.findAll(node => node.props.accessibilityLabel === "已完成").length).toBeGreaterThan(0);
+      expect(tree.root.findAll(node => node.props.testID === "detail-status-trigger").length).toBeGreaterThan(0);
     });
-    await act(async () => tree.root.find(node => node.props.accessibilityLabel === "已完成").props.onPress());
+    await act(async () => tree.root.find(node => node.props.testID === "detail-status-trigger").props.onPress());
+    await act(async () => tree.root.find(node => node.props.testID === "detail-status-option-done").props.onPress());
     expect(writes).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === "task-dialog-confirm-done")).toHaveLength(1);
     await act(async () => tree.root.find(node => node.props.testID === "confirm-done-cancel").props.onPress());
     expect(writes).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === "task-dialog-confirm-done")).toHaveLength(0);
-    await act(async () => tree.root.find(node => node.props.accessibilityLabel === "已完成").props.onPress());
+    await act(async () => tree.root.find(node => node.props.testID === "detail-status-trigger").props.onPress());
+    await act(async () => tree.root.find(node => node.props.testID === "detail-status-option-done").props.onPress());
     await act(async () => tree.root.find(node => node.props.testID === "confirm-done-submit").props.onPress());
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ projectId: "prj_x", operation: { type: "update", id: "task-1", fields: { status: "done" } } });

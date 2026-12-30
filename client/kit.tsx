@@ -62,6 +62,11 @@ function compactTouchSlop(visualHeight: number, visualWidth?: number) {
 export const aria = (attributes: Record<string, boolean | string | undefined>): object =>
   Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== undefined).map(([key, value]) => [`aria-${key}`, value]));
 
+/** Attaches stable `data-dc-id` attributes on Web via RNW `dataSet`; returns an empty object on Native. */
+export function dcProps(id: string): Record<string, unknown> {
+  return Platform?.OS === "web" ? { dataSet: { dcId: id } } : {};
+}
+
 /** Surface visibility context: panels can broadcast hidden state so live loops/tickers pause automatically. */
 export const SurfaceVisibilityContext = createContext(true);
 export function useSurfaceVisible(): boolean {
@@ -652,18 +657,20 @@ export function AdaptiveModal({
       <KAV {...kavProps} style={{ ...FILL_OVERLAY, zIndex: Z_INDEX[layer] }}>
         <Pressable accessibilityRole="button" accessibilityLabel={t("kitUi.dismiss")} disabled={!dismissible} onPress={() => close(false)}
           style={{ ...FILL_OVERLAY, backgroundColor: backdropColor(theme) }} />
-        <SafeContainer pointerEvents="box-none" style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: space.lg }}>
-          <View testID={testID} {...({ role: "dialog", "aria-modal": "true", "aria-label": title } as object)}
-            style={{ maxWidth: 480, width: "100%", maxHeight: "86%", ...(scrollable === false ? { height: "80%" } : {}), borderRadius: radius.lg, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, overflow: "hidden", ...elevationStyle("lg", theme) }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 48, paddingLeft: space.lg, paddingRight: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
-              <IconButton theme={theme} icon="X" compact disabled={!dismissible} label={t("kitUi.dismiss")} onPress={() => close(false)} />
+        <SafeContainer pointerEvents="box-none" style={{ flex: 1 }}>
+          <View pointerEvents="box-none" style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: space.lg }}>
+            <View testID={testID} {...({ role: "dialog", "aria-modal": "true", "aria-label": title } as object)}
+              style={{ maxWidth: 480, width: "100%", maxHeight: "86%", ...(scrollable === false ? { height: "80%" } : {}), borderRadius: radius.lg, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, overflow: "hidden", ...elevationStyle("lg", theme) }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 48, paddingLeft: space.lg, paddingRight: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+                <IconButton theme={theme} icon="X" compact disabled={!dismissible} label={t("kitUi.dismiss")} onPress={() => close(false)} />
+              </View>
+              <AdaptiveModalContext.Provider value={true}>
+                {scrollable === false
+                  ? <View style={[{ flex: 1, minHeight: 0 }, contentContainerStyle]}>{children}</View>
+                  : <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }} contentContainerStyle={contentContainerStyle}>{children}</ScrollView>}
+              </AdaptiveModalContext.Provider>
             </View>
-            <AdaptiveModalContext.Provider value={true}>
-              {scrollable === false
-                ? <View style={[{ flex: 1, minHeight: 0 }, contentContainerStyle]}>{children}</View>
-                : <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }} contentContainerStyle={contentContainerStyle}>{children}</ScrollView>}
-            </AdaptiveModalContext.Provider>
           </View>
         </SafeContainer>
       </KAV>

@@ -331,7 +331,13 @@ describe("phone detail footer", () => {
           completed: ["落地接口", "完成单测", "完成真机截图"],
           verified: "vitest 全部 80 项用例通过，且桌面与 390px 手机端零溢出、对比度达标，已经过完整联调验证。",
           nextSteps: ["合并主干并发布", "观察线上错误率"],
-          authorityRefs: ["can-word-admin/00-总览.md", "spec/ir/apis/openapi.yaml", "design:dsn-dcac466a/can-word-admin-design"],
+          authorityRefs: [
+            "can-word-admin/00-总览.md",
+            "spec/ir/apis/openapi.yaml",
+            "design:dsn-dcac466a/can-word-admin-design",
+            "client/detail.tsx",
+            "matey-server d06e6c78",
+          ],
           updatedAt: now,
         },
       })],
@@ -351,19 +357,26 @@ describe("phone detail footer", () => {
     // Internal dsn-xxxxxxxx/ prefix is cleaned out of displayed autoSummary.
     expect(shown.some(text => text.includes("dsn-dcac466a/"))).toBe(false);
     expect(shown.some(text => text.includes("已完成 词啃啃管理后台设计 审校与验收"))).toBe(true);
-    // Long engineering log defaults to collapsed, while primary next step and grouped artifact list stay visible.
+    // Long engineering log AND reference docs default to collapsed (`d-docsplace = folded`), keeping first screen clean.
     expect(richDetail.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(0);
+    expect(richDetail.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
     expect(shown).toContain("合并主干并发布");
     expect(shown).toContain("+1 项后续");
     expect(shown).toContain("已完成 3 项");
     expect(shown).toContain("已通过验收");
-    expect(shown).toContain("关联产物");
-    const refsList = richDetail.find(node => node.props.testID === "snapshot-refs-list");
-    expect(texts(refsList)).toEqual(expect.arrayContaining(["00-总览.md", "can-word-admin/", "openapi.yaml", "spec/ir/apis/", "词啃啃管理后台设计"]));
-    // Expanding the execution log reveals the full engineering details.
+    expect(shown).toContain("参考文档 2");
+    // Expanding the execution log reveals both engineering details and folded human-readable reference docs.
     await act(async () => { richDetail.find(node => is(node, "Pressable") && node.props.testID === "snapshot-log-toggle").props.onPress(); });
     expect(richDetail.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(1);
-    expect(texts(richDetail)).toEqual(expect.arrayContaining(["完成管理后台改造", "落地接口", "观察线上错误率"]));
+    const expandedShown = texts(richDetail);
+    expect(expandedShown).toEqual(expect.arrayContaining(["完成管理后台改造", "落地接口", "观察线上错误率", "参考文档"]));
+    const refsList = richDetail.find(node => node.props.testID === "snapshot-refs-list");
+    const refTexts = texts(refsList);
+    expect(refTexts).toEqual(expect.arrayContaining(["00-总览.md", "can-word-admin/", "openapi.yaml", "spec/ir/apis/"]));
+    // Already-linked top design is deduplicated from snapshot card, and raw source code / commit fragments are stripped.
+    expect(refTexts).not.toContain("词啃啃管理后台设计");
+    expect(refTexts).not.toContain("detail.tsx");
+    expect(refTexts).not.toContain("matey-server d06e6c78");
   });
 
   it("keeps multi-select delete and exit reachable in the compact layout and opts the pager into nested scrolling", async () => {

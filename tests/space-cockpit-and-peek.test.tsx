@@ -220,7 +220,7 @@ function makeSampleTasks(): SpaceInboxTask[] {
         verified: "核心树结构单测全部通过",
         nextSteps: ["补齐 PagePeek 遥测卡单测", "验证时间线卡片交互"],
         pitfalls: ["禁止启动期多发 prompts.read"],
-        authorityRefs: ["client/space-cockpit.tsx", "https://example.com/spec"],
+        authorityRefs: ["docs/space-cockpit.md", "https://example.com/spec"],
         source: "reconciler",
         updatedAt: "2026-12-25T10:00:00.000Z",
       },
@@ -769,7 +769,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     await pressByTestId(tree.root, "cockpit-open-global-workbench");
     expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { view: "spaces" } });
 
-    // Expand the root task card and click "打开任务" -> opens SpaceCockpit's in-place TaskDialog with renderEditor & wsLayout (never page-peek or degraded footer dialog).
+    // Expand the root task card and click "打开任务" -> opens SpaceCockpit's unified TaskDialog directly with pools/repos/allItems & wsLayout (no renderEditor glue).
     const rootRowBtn = tree.root.findAll(
       node => node.props.accessibilityLabel === "顶层需求：重构工作区闭环" && typeof node.props.onPress === "function",
     ).at(-1)!;
@@ -783,8 +783,11 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect(openedTaskDialog.props).toMatchObject({
       itemId: ID_ROOT,
       wsLayout: harness.stableWsLayout,
+      pools: POOLS,
     });
-    expect(typeof openedTaskDialog.props.renderEditor).toBe("function");
+    expect(openedTaskDialog.props.renderEditor).toBeUndefined();
+    expect(Array.isArray(openedTaskDialog.props.repos)).toBe(true);
+    expect(Array.isArray(openedTaskDialog.props.allItems)).toBe(true);
     expect(openTaskDialog).not.toHaveBeenCalled();
     expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
   });
@@ -1019,7 +1022,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     rootTask.body = `详见 [规格.md](</tmp/spec.md>)\n![架构预览图](${mediaRef})`;
     rootTask.snapshot = {
       ...rootTask.snapshot!,
-      authorityRefs: ["design:solo-spec", "client/space-cockpit.tsx"],
+      authorityRefs: ["design:solo-spec", "docs/space-cockpit.md"],
     };
 
     const boardItems = toBoardItems(inbox.spaces[0]!.linkedTasks);
@@ -1057,8 +1060,10 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit({ openTaskDialog: vi.fn(() => false) });
     await flush();
 
-    // 1) Authority ref `design:solo-spec` (without key/) opens DesignDialog in-place instead of silent no-op.
+    // 1) Authority ref `design:solo-spec` (without key/) opens DesignDialog in-place instead of silent no-op (after expanding folded execution log).
     await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
+    await flush();
+    await pressByTestId(tree.root, "snapshot-log-toggle");
     await flush();
     const designRefBtn = tree.root.find(node => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityLabel.includes("solo-spec") && typeof node.props.onPress === "function");
     await act(async () => { designRefBtn.props.onPress(); });
@@ -1319,13 +1324,15 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     await flush();
 
     // 2) Cross-repo relative authorityRef opens FilePreviewDialog LIFTED inside EmbeddedNativeModalHost (NOT wsLayout.open on repo-1!).
+    await pressByTestId(tree.root, "snapshot-log-toggle");
+    await flush();
     await pressByTestId(tree.root, "snapshot-ref-0");
     await flush();
     expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
     expect(modalHost.props.open).toBe(true);
     const liftedPreview = modalHost.findByType(FilePreviewDialog);
     expect(liftedPreview.props.projectId).toBe("repo-2");
-    expect(liftedPreview.props.file).toEqual({ label: "space-cockpit.tsx", path: "client/space-cockpit.tsx" });
+    expect(liftedPreview.props.file).toEqual({ label: "space-cockpit.md", path: "docs/space-cockpit.md" });
     await act(async () => { liftedPreview.props.onClose(); });
     await flush();
 

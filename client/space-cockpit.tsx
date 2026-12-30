@@ -27,7 +27,7 @@ import { ReparentPicker } from "./primitives/reparent-picker";
 import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation, usePluginQueryClient } from "./queries/keys";
 import { useTaskMutations } from "./queries/use-task-mutations";
 import { SpaceDetailView, undoMarkerKey } from "./space-cockpit-tree";
-import { TaskCreateSheet, TaskInlineEditor, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
+import { TaskCreateSheet, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
 
 export type CockpitNotesServices = NotesServices & {
   openTaskDialog?: (itemId: string, agentId?: string, workspaceId?: string) => boolean;
@@ -420,23 +420,9 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
             wsLayout={wsLayout}
             workspaceProjectId={currentSpaceEntry?.projectId ?? null}
             openScreen={openScreen}
-            renderEditor={ctx => (
-              <TaskInlineEditor
-                theme={theme}
-                hostId={ctx.hostId}
-                compact={ctx.compact}
-                item={ctx.item}
-                ancestors={ctx.ancestors}
-                pools={pools}
-                repos={repos}
-                allItems={spaceBoardItems}
-                callRpc={ctx.callRpc}
-                onBusyChange={ctx.onBusyChange}
-                onNestedOpenChange={ctx.onNestedOpenChange}
-                onCancel={ctx.onCancel}
-                onSaved={ctx.onSaved}
-              />
-            )}
+            pools={pools}
+            repos={repos}
+            allItems={spaceBoardItems}
             onClose={() => setLocalTaskDialog(null)}
             onSelectTask={nextId => setLocalTaskDialog({ itemId: nextId })}
             onOpenDesign={design => {

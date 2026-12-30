@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { sanitizeAuthorityRefs } from "../../../shared/authority-refs";
 import { itemBelongsToPoolCanonical } from "../../../shared/display-labels";
 import { designRef, parseDesignRef } from "../../../shared/links";
 import { taskSnapshotSchema, type TaskSnapshot } from "../../../shared/schema";
@@ -36,6 +37,11 @@ export function buildMergedSnapshot(
   const merged: Record<string, unknown> = existing ? { ...existing } : {};
   for (const [key, value] of Object.entries(incoming)) {
     if (value !== undefined) merged[key] = value;
+  }
+  if (Array.isArray(merged.authorityRefs)) {
+    const { kept } = sanitizeAuthorityRefs(merged.authorityRefs as string[]);
+    if (kept.length > 0) merged.authorityRefs = kept;
+    else delete merged.authorityRefs;
   }
   merged.updatedAt = incoming.updatedAt?.trim() ? incoming.updatedAt : nowIso;
   merged.source = incoming.source ?? defaultSource;

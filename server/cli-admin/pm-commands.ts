@@ -13,6 +13,7 @@ import { poolColorSchema } from "../../shared/taxonomy-schema";
 import { t } from "../../shared/text";
 import { getAdminSchemaManifest } from "../admin-service";
 import { StateReconciler } from "../reconciler";
+import { runLegacyTaskCleanup } from "../store/legacy-cleanup";
 import {
   CliError,
   formatIdeaRows,
@@ -47,6 +48,10 @@ export const PM_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
   {
     name: "migrate",
     flags: ["dry-run", "apply"],
+  },
+  {
+    name: "cleanup",
+    flags: ["dry-run", "apply", "no-backup"],
   },
   {
     name: "reconcile",
@@ -230,6 +235,11 @@ export const PM_SUBCOMMAND_HELP: Record<string, string> = {
   rm [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]`,
   migrate: `Usage: notes migrate [--dry-run|--apply] [--json]
   Wash historical note-*/ws-* designs, launches, and tasks into links.json cleanly (defaults to --dry-run).`,
+  cleanup: `Usage: notes cleanup [--dry-run|--apply] [--no-backup] [--json]
+  Clean legacy task snapshot authorityRefs (source code paths, bare commits, scratch paths, duplicate linked designs) and backfill missing project pool ownership (defaults to --dry-run).
+  --dry-run     Preview planned changes without writing to SQLite (default)
+  --apply       Apply cleanup atomically inside a SQLite transaction
+  --no-backup   Skip creating boards.sqlite.bak-<timestamp> before applying`,
   reconcile: `Usage: notes reconcile [--all|--workspace <id>] [--dry-run|--apply] [--json]
   Reconcile stale design, decision, and task states against workspace delivery and links.json (defaults to --dry-run).
   --all              Reconcile every known Space and task across the library
@@ -319,6 +329,22 @@ export async function runEarlyPmCommand(
       builtinThemes: data.builtinThemes,
     });
     emit(report, data);
+    return 0;
+  }
+
+  if (args.command === "cleanup") {
+    const apply = args.flags.has("apply") && !args.flags.has("dry-run");
+    const backup = !args.flags.has("no-backup");
+    const storageRoot = path.dirname(deps.store.dbPath);
+    const report = await runLegacyTaskCleanup(storageRoot, {
+      dryRun: !apply,
+      backup,
+    });
+    const lines = [
+      `cleanup (${report.dryRun ? "dry-run" : "applied"}): scanned=${report.scannedTasks} changed=${report.changedTasksCount} snapshots=${report.snapshotCleanedCount} strippedRefs=${report.strippedRefsCount} poolBackfilled=${report.poolBackfilledCount} repoBackfilled=${report.repoBackfilledCount} boards=${report.affectedBoards.length}`,
+      ...(report.backupPath ? [`  backup: ${report.backupPath}`] : []),
+    ];
+    emit(lines.join("\n"), report);
     return 0;
   }
 

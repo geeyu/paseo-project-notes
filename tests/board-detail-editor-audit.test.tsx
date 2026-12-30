@@ -674,7 +674,10 @@ describe("3. NoteDetail pills, Markdown body, poolId propagation & zero nested n
     expect(markdownNodes.length).toBeGreaterThan(0);
     expect(markdownNodes[0]!.children).toEqual(["## 标题\n\n- 列表项"]);
 
-    // Opening relative file ref forwards poolId to project-notes.file.read.
+    // Opening relative file ref forwards poolId to project-notes.file.read (after expanding folded execution log).
+    expect(r.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
+    await pressTestId(r.root, "snapshot-log-toggle");
+    await advance(0);
     await pressTestId(r.root, "snapshot-ref-0");
     await advance(0);
     const fileCall = harness.calls.find(call => call.method === "project-notes.file.read");

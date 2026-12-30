@@ -6,19 +6,21 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, Text, View } from "react-native";
-import { INBOX_PROJECT_ID, readTaskContextRpc, uploadMediaPathRpc, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
+import { INBOX_PROJECT_ID, readMediaRpc, readTaskContextRpc, uploadMediaPathRpc, uploadMediaRpc, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, resolvePoolDisplayName } from "../shared/display-labels";
-import { Banner, Button, Chip, IconButton, Segmented, Spacer, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
+import type { CallRpc } from "./canvas/types";
+import { Banner, Button, Chip, IconButton, Segmented, Spacer, aria, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
-import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
+import { MediaPicture, createPasteImagesHandler, useMediaImagesDirectWithReader } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
 import { isIos } from "./platform/capabilities";
+import { createRpcDispatcher } from "./primitives/host-bridge";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
-import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
+import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./primitives/form-fields";
 import { agentDisplayName, agentMetaLine } from "./agent-picker";
 import { queryKeys } from "./queries/keys";
 
@@ -49,34 +51,77 @@ const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };
 const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskBodyHint"); }, get prompt() { return t("editor.promptBodyHint"); }, get idea() { return t("editor.ideaBodyHint"); } };
 
-/**
- * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
- * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
- */
-export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allItems, submitLabel, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest, avoidKeyboard = true, onNestedOverlayChange }: {
-  theme: PluginTheme; hostId: string; editor: Editor; poolName?: string;
+export interface EditorFormProps {
+  theme: PluginTheme;
+  hostId: string;
+  editor: Editor;
+  poolName?: string;
   /** Optional parent WorkNode title shown as a context bar when creating/editing a subtask. */
   parentLabel?: string;
   /** Full item list for picking/changing `parentId` via ReparentPicker when creating or editing a task. */
   allItems?: readonly BoardItem[];
   /** Optional custom submit button text (e.g. from TaskCreateSheet); defaults to editor.create / editor.save. */
   submitLabel?: string;
+  /** Optional testID forwarded to the primary Save/Create button. */
+  submitTestID?: string;
   /** Optional custom start button text; defaults to editor.createAndStart / editor.createAndStartDesign. */
   startLabel?: string;
-  busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
+  busy: boolean;
+  compact: boolean;
+  error: string | null;
+  changedElsewhere: boolean;
   /** The library: a task is filed under one pool; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string; repoIds?: readonly string[] }[];
   /** The repositories this note may start in: the pool's bound list, or the one fallback when it has none. */
   repos?: readonly { id: string; name: string }[];
-  onFiling?: (poolId: string | null) => void; onManage?: () => void;
+  onFiling?: (poolId: string | null) => void;
+  onManage?: () => void;
   /** The repository a pool starts in when the person files the note under it. */
   defaultRepo?: (poolId: string) => string | null;
-  onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
+  onCancel: () => void;
+  onSave: (fields: NoteFields) => void;
+  onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void;
+  onCopyDraft: (fields: NoteFields) => void;
+  onLoadLatest: () => void;
   /** Enables iOS KeyboardAvoidingView padding; disable when an outer AdaptiveModal already provides KAV padding. */
   avoidKeyboard?: boolean;
   /** Notifies an outer modal host when a nested picker inside EditorForm opens or closes. */
   onNestedOverlayChange?: (open: boolean) => void;
-}) {
+  /** Optional external RPC caller for surfaces outside contributed plugin hooks (e.g. ChatNoteFooter). */
+  rpc?: CallRpc;
+}
+
+/**
+ * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
+ * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
+ */
+export function EditorForm(props: EditorFormProps) {
+  if (props.rpc) return <EditorFormBody {...props} callRpc={props.rpc} />;
+  return <EditorFormWithHostRpc {...props} />;
+}
+
+function EditorFormWithHostRpc(props: EditorFormProps) {
+  const loadLaunchOptions = useRpc(launchOptionsRpc);
+  const loadTaskContext = useRpc(readTaskContextRpc);
+  const probe = useRpc(promptEnvironmentRpc);
+  const uploadPath = useRpc(uploadMediaPathRpc);
+  const uploadMedia = useRpc(uploadMediaRpc);
+  const readMedia = useRpc(readMediaRpc);
+  const callRpc = useMemo<CallRpc>(
+    () => createRpcDispatcher<CallRpc>([
+      [launchOptionsRpc, loadLaunchOptions],
+      [readTaskContextRpc, loadTaskContext],
+      [promptEnvironmentRpc, probe],
+      [uploadMediaPathRpc, uploadPath],
+      [uploadMediaRpc, uploadMedia],
+      [readMediaRpc, readMedia],
+    ]),
+    [loadLaunchOptions, loadTaskContext, probe, uploadPath, uploadMedia, readMedia],
+  );
+  return <EditorFormBody {...props} callRpc={callRpc} />;
+}
+
+function EditorFormBody({ theme, hostId, editor, poolName, parentLabel, allItems, submitLabel, submitTestID, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest, avoidKeyboard = true, onNestedOverlayChange, callRpc }: EditorFormProps & { callRpc: CallRpc }) {
   const [filingOpen, setFilingOpen] = useState(false);
   const [explicitUnassigned, setExplicitUnassigned] = useState(false);
   const [parentPickerOpen, setParentPickerOpen] = useState(false);
@@ -90,9 +135,6 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   }, []);
   const [agentOpen, setAgentOpen] = useState(false);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
-  const loadLaunchOptions = useRpc(launchOptionsRpc);
-  const loadTaskContext = useRpc(readTaskContextRpc);
-  const probe = useRpc(promptEnvironmentRpc);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
   const [repoOpen, setRepoOpen] = useState(false);
@@ -102,7 +144,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const needsBodyHydration = Boolean(!creating && editor.original?.bodyTruncated === true);
   const taskContextQuery = useQuery({
     queryKey: queryKeys.taskContext(hostId || "default", editor.original?.id ?? "__draft__"),
-    queryFn: () => loadTaskContext({ itemId: editor.original!.id, projectId: editor.projectId }),
+    queryFn: () => callRpc(readTaskContextRpc, { itemId: editor.original!.id, projectId: editor.projectId }),
     enabled: needsBodyHydration,
     retry: false,
     staleTime: 30_000,
@@ -126,15 +168,17 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const update = (patch: Partial<NoteFields>) => setFields(previous => ({ ...previous, ...patch }));
   const agentOptions = useQuery({
     queryKey: queryKeys.launchOptions(hostId || "default", currentLanguage(), "editor"),
-    queryFn: () => loadLaunchOptions({}),
+    queryFn: () => callRpc(launchOptionsRpc, {}),
     enabled: creating && fields.kind === "task",
     retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
   });
   const agents = agentOptions.data?.agents ?? [];
   const caret = useRef({ start: -1, end: -1 });
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
-  const pasteImages = usePasteImages(message => setPasteNotice(t("editor.imageRejected", { message })));
-  const uploadPath = useRpc(uploadMediaPathRpc);
+  const pasteImages = useMemo(
+    () => createPasteImagesHandler(input => callRpc(uploadMediaRpc, input), message => setPasteNotice(t("editor.imageRejected", { message }))),
+    [callRpc],
+  );
   const latest = useRef(editor); latest.current = { ...editor, fields };
   // Filing can move the note to a pool with another repository set; fall back to the pool's default repository (or NO_REPO_ID) rather than hijacking repos[0].
   useEffect(() => {
@@ -226,7 +270,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     try {
       const lines: string[] = [];
       for (const file of paths) {
-        if (/\.(png|jpe?g|gif|webp)$/i.test(file)) lines.push(`![image](${(await uploadPath({ path: file })).ref})`);
+        if (/\.(png|jpe?g|gif|webp)$/i.test(file)) lines.push(`![image](${(await callRpc(uploadMediaPathRpc, { path: file })).ref})`);
         else lines.push(fileLinkMarkdown(basename(file), file));
       }
       insertLines(lines);
@@ -238,7 +282,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     const draft = latest.current;
     setEnhancing(true); setEnhanceNotice(null);
     try {
-      const environment = await probe({ projectId: draft.projectId });
+      const environment = await callRpc(promptEnvironmentRpc, { projectId: draft.projectId });
       if (!mounted.current) return;
       const current = latest.current;
       if (current.projectId !== draft.projectId || current.fields.title !== draft.fields.title || current.fields.body !== draft.fields.body || current.fields.kind !== draft.fields.kind) {
@@ -276,7 +320,8 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const showParentRow = isWorkKind && (allItems !== undefined || Boolean(fields.parentId));
   const selectedAgent = agents.find(agent => agent.id === profileId);
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
-  const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
+  const readMedia = useMemo(() => (input: { refs: string[] }) => callRpc(readMediaRpc, input), [callRpc]);
+  const pastedImages = useMediaImagesDirectWithReader(bodyRefs, hostId, readMedia);
   const removeImage = (ref: string) => update({ body: removeMediaRef(fields.body, ref) });
   // What was pasted shows as thumbnails inside the body field, so the picture sits where it was inserted.
   const imageStrip = bodyRefs.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
@@ -293,7 +338,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const startLabel = customStartLabel ?? t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
   const resolvedSubmitLabel = submitLabel ?? t(creating ? "editor.create" : "editor.save");
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact={compact} busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
-  const save = <Button theme={theme} label={resolvedSubmitLabel} variant={start ? "secondary" : "primary"} compact={compact} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
+  const save = <Button testID={submitTestID} theme={theme} label={resolvedSubmitLabel} variant={start ? "secondary" : "primary"} compact={compact} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
   const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" compact={compact} onPress={() => onCopyDraft(latest.current.fields)} /> : null;
   const cancel = <Button theme={theme} label={t("editor.cancel")} compact={compact} disabled={busy} onPress={onCancel} />;
@@ -310,7 +355,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
   const rowMinHeight = compact ? control.compactLg : control.md;
   const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");
-  return <AvoidView behavior={avoidKeyboard && isIos() ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
+  return <AvoidView {...dcProps("unified-edit-form")} behavior={avoidKeyboard && isIos() ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
       {resolvedParentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: accentSoft }}>
@@ -547,12 +592,12 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allIt
     {compact ? <View testID="compact-editor-footer" style={{ padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         {creating && fields.kind === "task" ? <>
-          <Button theme={theme} label={resolvedSubmitLabel} variant="secondary" compact grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
+          <Button testID={submitTestID} theme={theme} label={resolvedSubmitLabel} variant="secondary" compact grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
           {onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null}
         </> : !creating ? <>
           <Button theme={theme} label={t("editor.cancel")} variant="secondary" compact grow disabled={busy} onPress={onCancel} />
-          <Button theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
-        </> : <Button theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
+          <Button testID={submitTestID} theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
+        </> : <Button testID={submitTestID} theme={theme} label={resolvedSubmitLabel} variant="primary" compact grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
       </View>
     </View> : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}

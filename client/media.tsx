@@ -7,6 +7,7 @@ import { Pressable, Text, View } from "react-native";
 import { readMediaRpc, uploadMediaRpc } from "../shared/board";
 import { basename, filePathFromLink } from "../shared/files";
 import { MEDIA_MAX_BYTES, MEDIA_REFS_PER_REQUEST, splitBody } from "../shared/media";
+import type { CallRpc } from "./canvas/types";
 import { radius, space } from "./kit";
 import { isWeb } from "./platform/capabilities";
 import { queryKeys } from "./queries/keys";
@@ -28,6 +29,14 @@ async function readMediaImagesBatched(
 /** Content-addressed refs never change, so one batched fetch per ref set is enough for the life of the screen. */
 export function useMediaImages(refs: readonly string[], hostId: string): Map<string, MediaImage> {
   const read = useRpc(readMediaRpc);
+  return useMediaImagesWithReader(refs, hostId, read);
+}
+
+function useMediaImagesWithReader(
+  refs: readonly string[],
+  hostId: string,
+  read: (input: { refs: string[] }) => Promise<{ images: MediaImage[] }>,
+): Map<string, MediaImage> {
   const key = [...new Set(refs)].join(",");
   const list = useMemo(() => (key ? key.split(",") : []), [key]);
   const query = useQuery({
@@ -46,8 +55,17 @@ export function useMediaImages(refs: readonly string[], hostId: string): Map<str
  * Same batched fetch as `useMediaImages`, without React Query: the editor renders inside a plain tree in tests and in the
  * host's sheet, where a query client is not guaranteed. Content-addressed refs never change, so one load is enough.
  */
-export function useMediaImagesDirect(refs: readonly string[], _hostId: string): { images: Map<string, MediaImage>; loaded: boolean } {
+export function useMediaImagesDirect(refs: readonly string[], hostId: string): { images: Map<string, MediaImage>; loaded: boolean } {
   const read = useRpc(readMediaRpc);
+  return useMediaImagesDirectWithReader(refs, hostId, read);
+}
+
+/** Variant of `useMediaImagesDirect` that accepts an explicit reader function for surfaces outside `PluginRpcProvider`. */
+export function useMediaImagesDirectWithReader(
+  refs: readonly string[],
+  _hostId: string,
+  read: (input: { refs: string[] }) => Promise<{ images: MediaImage[] }>,
+): { images: Map<string, MediaImage>; loaded: boolean } {
   const [state, setState] = useState<{ images: Map<string, MediaImage>; loaded: boolean }>(() => ({ images: new Map(), loaded: false }));
   const key = [...new Set(refs)].join(",");
   const list = useMemo(() => (key ? key.split(",") : []), [key]);
@@ -134,14 +152,37 @@ function resolveHostMarkdown(): ComponentType<PaseoUi.MarkdownProps> | undefined
   return undefined;
 }
 
+export interface NoteBodyProps {
+  theme: PluginTheme;
+  body: string;
+  hostId: string;
+  selectable?: boolean;
+  empty?: string;
+  rpc?: CallRpc;
+  onOpenImage?: (image: MediaImage) => void;
+}
+
 /** A body with inline images: Markdown text segments render via Paseo's host Markdown component (falling back to
  * selectable Text under minimal mocks), while each `![](media/<hash>.<ext>)` stays a clickable picture. */
-export function NoteBody({ theme, body, hostId, selectable = true, empty, onOpenImage }: {
-  theme: PluginTheme; body: string; hostId: string; selectable?: boolean; empty?: string; onOpenImage?: (image: MediaImage) => void;
+export function NoteBody(props: NoteBodyProps) {
+  if (props.rpc) {
+    const rpc = props.rpc;
+    return <NoteBodyInner {...props} readMedia={input => rpc(readMediaRpc, input)} />;
+  }
+  return <NoteBodyWithHostRpc {...props} />;
+}
+
+function NoteBodyWithHostRpc(props: NoteBodyProps) {
+  const read = useRpc(readMediaRpc);
+  return <NoteBodyInner {...props} readMedia={read} />;
+}
+
+function NoteBodyInner({ theme, body, hostId, selectable = true, empty, onOpenImage, readMedia }: NoteBodyProps & {
+  readMedia: (input: { refs: string[] }) => Promise<{ images: MediaImage[] }>;
 }) {
   const { colors } = theme;
   const segments = useMemo(() => splitBody(body), [body]);
-  const images = useMediaImages(segments.flatMap(segment => (segment.kind === "image" ? [segment.ref] : [])), hostId);
+  const images = useMediaImagesWithReader(segments.flatMap(segment => (segment.kind === "image" ? [segment.ref] : [])), hostId, readMedia);
   const HostMarkdown = resolveHostMarkdown();
   const text = { color: colors.foreground, fontSize: 15, lineHeight: 24 };
   if (!body.trim()) {
@@ -159,7 +200,7 @@ export function NoteBody({ theme, body, hostId, selectable = true, empty, onOpen
       const image = images.get(segment.ref);
       return image
         ? <View key={index} accessibilityLabel={segment.alt || undefined}><MediaPicture image={image} onPress={onOpenImage ? () => onOpenImage(image) : undefined} /></View>
-        : <Text key={index} selectable={selectable} style={{ color: colors.foregroundMuted, fontSize: 13 }}>{segment.alt || segment.ref}</Text>;
+        : <Text key={index} selectable={selectable} accessibilityLabel={segment.alt || undefined} style={{ color: colors.foregroundMuted, fontSize: 13 }}>{segment.alt || segment.ref}</Text>;
     })}
   </View>;
 }
@@ -177,9 +218,11 @@ export function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-/** Uploads pasted images one at a time, stopping at the size cap the host enforces. */
-export function usePasteImages(reject: (message: string) => void) {
-  const upload = useRpc(uploadMediaRpc);
+/** Pure paste-upload handler factory so surfaces outside `PluginRpcProvider` can supply `callRpc` directly. */
+export function createPasteImagesHandler(
+  upload: (input: { mime: string; data: string }) => Promise<{ ref: string }>,
+  reject: (message: string) => void,
+) {
   return async (files: readonly File[]): Promise<string[]> => {
     const refs: string[] = [];
     for (const file of files) {
@@ -194,4 +237,10 @@ export function usePasteImages(reject: (message: string) => void) {
     }
     return refs;
   };
+}
+
+/** Uploads pasted images one at a time, stopping at the size cap the host enforces. */
+export function usePasteImages(reject: (message: string) => void) {
+  const upload = useRpc(uploadMediaRpc);
+  return createPasteImagesHandler(upload, reject);
 }

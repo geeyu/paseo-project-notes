@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { sanitizeTaskSnapshot } from "../../shared/authority-refs";
 import {
   itemSchema,
   noteVersionSchema,
@@ -192,7 +193,7 @@ export function taskRowToBoardItem(row: TaskRow): BoardItem {
   const tags = safeParseJson<string[]>(row.tags_json, []);
   const lockedFields = safeParseJson<LockableTaskField[]>(row.locked_fields_json, []);
   const source = safeParseJson<BoardItem["source"]>(row.source_json, null);
-  const snapshot = safeParseJson<TaskSnapshot | null>(row.snapshot_json, null);
+  const snapshot = sanitizeTaskSnapshot(safeParseJson<TaskSnapshot | null>(row.snapshot_json, null));
   const lastAutoTransition = safeParseJson<BoardItem["lastAutoTransition"]>(row.last_auto_transition_json, null);
   const reconcileCursor = safeParseJson<BoardItem["reconcileCursor"] | null>(row.reconcile_cursor_json, null);
 
@@ -372,6 +373,9 @@ export function normalizeFields<T extends object>(fields: T): T {
   if (target.poolId === undefined) target.poolId = null;
   if (target.repoId === undefined) target.repoId = null;
   if (target.snapshot === undefined) target.snapshot = null;
+  else if (target.snapshot && typeof target.snapshot === "object") {
+    target.snapshot = sanitizeTaskSnapshot(target.snapshot as TaskSnapshot);
+  }
   if (target.lastAutoTransition === undefined) target.lastAutoTransition = null;
   if (target.completedAt === undefined) target.completedAt = null;
   if (target.status !== "done" && target.completedAt != null) target.completedAt = null;

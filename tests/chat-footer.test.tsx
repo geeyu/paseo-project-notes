@@ -125,7 +125,7 @@ describe("chat footer", () => {
     expect(shown).toContain("登录页崩溃");
     expect(shown).toContain("进行中");
     await press(tree, "打开任务：登录页崩溃");
-    await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("待办")); });
+    await act(async () => { await vi.waitFor(() => expect(tree.root.findAll(node => node.props.testID === "detail-status-trigger").length).toBeGreaterThan(0)); });
     expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
     expect(text(tree)).toContain("任务详情");
     await press(tree, "项目");
@@ -388,8 +388,9 @@ describe("chat footer", () => {
       await act(async () => { await Promise.resolve(); });
       expect(text(tree)).toContain("进行中");
       await press(tree, "打开任务：登录页崩溃");
-      await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("待办")); });
-      await press(tree, "待办");
+      await act(async () => { await vi.waitFor(() => expect(tree.root.findAll(node => node.props.testID === "detail-status-trigger").length).toBeGreaterThan(0)); });
+      await act(async () => { tree.root.findByProps({ testID: "detail-status-trigger" }).props.onPress(); });
+      await act(async () => { tree.root.findByProps({ testID: "detail-status-option-todo" }).props.onPress(); });
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       await press(tree, "关闭");
       expect(text(tree)).toContain("待办");

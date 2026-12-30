@@ -75,6 +75,7 @@ export const readTaskContextRpc = defineRpc({
       title: z.string(),
       lifecycleState: z.string(),
       openDecisions: z.number().int().nonnegative(),
+      artboardCount: z.number().int().nonnegative().optional(),
       needsDevSync: z.boolean().optional(),
       activeBaseline: z.string().nullable().optional(),
       workingVersion: z.string().nullable().optional(),

@@ -1,5 +1,8 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { hasFileHashLineSuffix, stripFileLineSuffix } from "./authority-refs";
+
+export { hasFileHashLineSuffix, stripFileLineSuffix };
 
 /**
  * A file a note points at. Notes keep the reference in the body as an ordinary Markdown link
@@ -41,31 +44,7 @@ export function fileLinkMarkdown(name: string, path: string): string {
   return `[${label}](<${path.replace(/>/g, "%3E")}>)`;
 }
 
-const FILE_HASH_LINE_SUFFIX_RE = /#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i;
-const FILE_COLON_LINE_SUFFIX_RE = /:(\d+)(?::\d+|-\d+)?$/;
-
-/** True when a path ends with a GitHub/IDE `#L12` / `#L12-L34` / `#L12C4` line-anchor suffix. */
-export function hasFileHashLineSuffix(raw: string): boolean {
-  return FILE_HASH_LINE_SUFFIX_RE.test(raw.trim());
-}
-
-/** Strips trailing `:line`, `:line:col`, `#L12`, `#L12-L34`, `#L12C4` suffixes without breaking Windows drive letters. */
-export function stripFileLineSuffix(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (FILE_HASH_LINE_SUFFIX_RE.test(trimmed)) {
-    const stripped = trimmed.replace(FILE_HASH_LINE_SUFFIX_RE, "");
-    if (stripped) return stripped;
-  }
-  const colonMatch = FILE_COLON_LINE_SUFFIX_RE.exec(trimmed);
-  if (colonMatch) {
-    const prefix = trimmed.slice(0, colonMatch.index);
-    if (prefix.length > 1 && !/^[a-z]:$/i.test(prefix) && !/:\/\/[^/]*$/.test(prefix)) {
-      return prefix;
-    }
-  }
-  return trimmed;
-}
+/** Pure basename helper without Node's `path` dependency. */
 
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);

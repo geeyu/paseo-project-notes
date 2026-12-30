@@ -4,6 +4,7 @@ import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { extractDesignAuthorityTarget } from "../shared/authority-refs";
 import { INBOX_PROJECT_ID } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { basename, type FileReference } from "../shared/files";
@@ -694,7 +695,21 @@ export function SpaceDetailView({
 
                       {isExpanded ? (
                         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
-                          <TaskSnapshotCard snapshot={task.snapshot} designTitles={designTitlesMap} theme={theme} compact={compact} showHeader={false} onOpenCommit={openCommitDiff} onOpenRef={ref => openAuthorityRef(ref, task, task.poolId ?? effectivePoolId)} />
+                          <TaskSnapshotCard
+                            snapshot={task.snapshot}
+                            designTitles={designTitlesMap}
+                            linkedDesigns={task.designRefs.map(ref => {
+                              const parsed = extractDesignAuthorityTarget(ref);
+                              if (parsed) return { key: parsed.key, slug: parsed.slug };
+                              const [keyPart, slugPart] = ref.includes("/") ? ref.split("/", 2) : [null, ref];
+                              return { key: keyPart || null, slug: slugPart || ref };
+                            })}
+                            theme={theme}
+                            compact={compact}
+                            showHeader={false}
+                            onOpenCommit={openCommitDiff}
+                            onOpenRef={ref => openAuthorityRef(ref, task, task.poolId ?? effectivePoolId)}
+                          />
                           {task.body?.trim() ? (
                             <View style={{ gap: 3 }}>
                               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.bodyPreview")}</Text>

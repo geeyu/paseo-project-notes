@@ -50,8 +50,8 @@ export type TaskOrigin = z.infer<typeof taskOriginSchema>;
 export const taskSnapshotSchema = z.object({
   updatedAt: z.string().optional(),
   goal: z.string().max(300).optional(),
-  /** Pointer-only authoritative references (designId, OpenViking URI, repo doc path). Never duplicates full specs. */
-  authorityRefs: z.array(z.string().max(240)).max(8).optional(),
+  /** Human-readable reference docs (.md, spec/*.yaml, .proto), external URLs (https://), or knowledge URIs (viking://) ONLY. Never put source code files (.ts/.tsx/.go/.py) or git commit hashes here (use headCommit for code commits and linkDesignIds/pm_link for designs). */
+  authorityRefs: z.array(z.string().max(240)).max(8).optional().describe("Human-readable reference docs (.md, spec/*.yaml, .proto), external URLs (https://), or viking:// URIs ONLY; NEVER source code files (.ts/.tsx/.go/.py) or git commit strings (use headCommit for commits and linkDesignIds/pm_link for designs). Omit for pure code-change tasks."),
   repo: z.string().max(160).optional(),
   branch: z.string().max(200).optional(),
   headCommit: z.string().max(64).optional(),

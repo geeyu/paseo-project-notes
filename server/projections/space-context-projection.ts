@@ -35,6 +35,8 @@ import {
   type DesignCatalogLaunchLike,
 } from "./design-catalog-projection";
 
+const isWorkNodeKind = (kind: BoardItem["kind"]): boolean => kind === "task" || kind === "idea";
+
 const EMPTY_LINK_INDEX: LinkIndex = buildLinkIndex({
   version: 1,
   revision: 0,
@@ -281,6 +283,7 @@ export interface TaskContextResult {
     title: string;
     lifecycleState: string;
     openDecisions: number;
+    artboardCount: number;
     needsDevSync: boolean;
     activeBaseline: string | null;
     workingVersion: string | null;
@@ -483,7 +486,7 @@ export class SpaceContextProjection {
     const board = await boards
       .read(found.projectId)
       .catch(() => ({ projectId: found.projectId, revision: 0, items: [] as BoardItem[] }));
-    const activeTasks = board.items.filter(item => item.deletedAt === null && item.kind === "task");
+    const activeTasks = board.items.filter(item => item.deletedAt === null && isWorkNodeKind(item.kind));
     const boardById = new Map(activeTasks.map(item => [item.id, item]));
     if (!boardById.has(task.id)) boardById.set(task.id, task);
 
@@ -495,14 +498,14 @@ export class SpaceContextProjection {
       depthGuard += 1;
       const parentHit = (await boards.getItemsByIds([topMissingParent], { includeDeleted: false }).catch(() => new Map()))
         .get(topMissingParent);
-      if (!parentHit || parentHit.item.deletedAt !== null || parentHit.item.kind !== "task") break;
+      if (!parentHit || parentHit.item.deletedAt !== null || !isWorkNodeKind(parentHit.item.kind)) break;
       seenAnc.add(parentHit.item.id);
       ancestors = [parentHit.item, ...ancestors];
       topMissingParent = parentHit.item.parentId ?? null;
     }
 
     const rawDescendants = (await boards.getDescendants(task.id).catch(() => [] as BoardItem[]))
-      .filter(item => item.deletedAt === null && item.kind === "task");
+      .filter(item => item.deletedAt === null && isWorkNodeKind(item.kind));
     const descendants = rawDescendants.length > 0
       ? flattenWorkTree(buildWorkTree([task, ...rawDescendants]))
           .filter(node => node.item.id !== task.id)
@@ -672,22 +675,37 @@ export class SpaceContextProjection {
       activeAgentIds: activeIds,
       includeReports: false,
       includeComments: false,
-      includeManifest: false,
+      includeManifest: true,
       // Keep non-manually-archived designs visible on a task's context card even after the task itself is done.
       excludeArchived: false,
     });
     const linkedDesigns = catalog.items
       .filter(item => !designMeta[item.designId]?.archived)
-      .map(item => ({
-        key: item.key,
-        slug: item.slug,
-        title: item.title,
-        lifecycleState: item.lifecycleState,
-        openDecisions: item.openDecisions,
-        needsDevSync: item.needsDevSync,
-        activeBaseline: item.activeBaseline,
-        workingVersion: item.workingVersion,
-      }));
+      .map(item => {
+        const explicitCount = (item as DesignCatalogItem & { artboardCount?: unknown }).artboardCount;
+        const rawArtboardCount =
+          typeof explicitCount === "number"
+            ? explicitCount
+            : Array.isArray(item.artboardRefs) && item.artboardRefs.length > 0
+              ? item.artboardRefs.length
+              : Array.isArray(item.artboards)
+                ? item.artboards.length
+                : 0;
+        const artboardCount = Number.isFinite(rawArtboardCount) && rawArtboardCount >= 0
+          ? Math.trunc(rawArtboardCount)
+          : 0;
+        return {
+          key: item.key,
+          slug: item.slug,
+          title: item.title,
+          lifecycleState: item.lifecycleState,
+          openDecisions: item.openDecisions,
+          artboardCount,
+          needsDevSync: item.needsDevSync,
+          activeBaseline: item.activeBaseline,
+          workingVersion: item.workingVersion,
+        };
+      });
 
     return {
       task,

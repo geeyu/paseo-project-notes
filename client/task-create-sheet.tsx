@@ -14,17 +14,24 @@ import {
   type TaskStatus,
 } from "../shared/board";
 import { bindWorkspaceRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
-import { effectiveItemPoolId, formatAuthorityRefDisplay, sanitizeDesignLabel } from "../shared/display-labels";
+import { extractDesignAuthorityTarget, isDuplicateLinkedDesignRef, sanitizeAuthorityRefs } from "../shared/authority-refs";
+import { formatAuthorityRefDisplay, sanitizeDesignLabel } from "../shared/display-labels";
 import type { SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
-import { boundRepoIds, reposForPool } from "./board-selectors";
-import type { CallRpc } from "./canvas/types";
-import { EditorForm, editorFor, type Editor } from "./editor";
+import { EditorForm, type Editor } from "./editor";
 import { useI18n } from "./i18n-client";
 import { AdaptiveModal, Badge, Banner, Button, errorMessage, fontSize, hairline, iconSize, space, toneColor } from "./kit";
-import { getTaskMutationService, nextMutationRequestId, writeBoardExecutorFromCallRpc } from "./mutations/task-mutation-service";
+import { getTaskMutationService, nextMutationRequestId } from "./mutations/task-mutation-service";
 import { useInsideNativeOverlayBoundary } from "./platform/overlay-portal";
+import {
+  UnifiedTaskInlineEditor,
+  deriveTaskTitle,
+  resolveDefaultRepoForPool,
+  resolveFilteredRepos,
+  sanitizeRepoId,
+  type UnifiedTaskInlineEditorProps,
+} from "./primitives/unified-task-editor";
 import { getPluginQueryClient, invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 
 type WorkType = NonNullable<NoteFields["workType"]>;
@@ -71,16 +78,6 @@ export interface TaskCreateSheetProps {
   onOpenWorkspace?: (workspaceId: string) => void;
 }
 
-function deriveTitle(title: string, body: string): string {
-  const trimmed = title.trim();
-  if (trimmed) return trimmed.slice(0, 160);
-  const firstLine = body
-    .split(/\r?\n/)
-    .map(line => line.replace(/^#+\s*/, "").trim())
-    .find(Boolean);
-  return (firstLine ?? t("cockpit.newTask")).slice(0, 160);
-}
-
 /** Formats AI summary, handover snapshot, body, and linked design refs into a rich spinoff draft. */
 export function buildSpinoffDraft(
   task: Pick<SpaceInboxTask, "title" | "body" | "workType" | "priority" | "poolId" | "repoId" | "autoSummary" | "snapshot" | "designRefs">,
@@ -110,10 +107,20 @@ export function buildSpinoffDraft(
       for (const line of snap.nextSteps) snapLines.push(`  - ${line}`);
     }
     if (snap.authorityRefs?.length) {
-      const formattedRefs = snap.authorityRefs.map(ref =>
-        formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") }),
-      );
-      snapLines.push(`- ${t("detail.snapshotRefs")}: ${formattedRefs.join(", ")}`);
+      const linkedDesignIdentities = (task.designRefs ?? []).map(ref => {
+        const parsed = extractDesignAuthorityTarget(ref);
+        if (parsed) return { key: parsed.key, slug: parsed.slug };
+        const [k, s] = ref.includes("/") ? ref.split("/", 2) : [null, ref];
+        return { key: k || null, slug: s || ref };
+      });
+      const { kept } = sanitizeAuthorityRefs(snap.authorityRefs);
+      const visibleRefs = kept.filter(ref => !isDuplicateLinkedDesignRef(ref, linkedDesignIdentities));
+      if (visibleRefs.length > 0) {
+        const formattedRefs = visibleRefs.map(ref =>
+          formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") }),
+        );
+        snapLines.push(`- ${t("detail.snapshotRefs")}: ${formattedRefs.join(", ")}`);
+      }
     }
     if (snapLines.length) sections.push(snapLines.join("\n"));
   }
@@ -156,41 +163,6 @@ export function buildSpinoffDraft(
   };
 }
 
-function sanitizeRepoId(repoId: string | null | undefined): string | null {
-  if (repoId === NO_REPO_ID) return NO_REPO_ID;
-  return repoId && repoId !== INBOX_PROJECT_ID ? repoId : null;
-}
-
-function resolveFilteredRepos(
-  selectedPoolId: string | null,
-  poolById: ReadonlyMap<string, Pool>,
-  validRepos: readonly { id: string; name: string }[],
-) {
-  return boundRepoIds(selectedPoolId, poolById, validRepos).length > 0
-    ? reposForPool(selectedPoolId, poolById, validRepos)
-    : validRepos;
-}
-
-function resolveDefaultRepoForPool(
-  poolId: string,
-  poolById: ReadonlyMap<string, Pool>,
-  repoById: ReadonlyMap<string, { id: string; name: string }>,
-  validRepos: readonly { id: string; name: string }[],
-  fallback?: { subtaskRepoId?: string | null; projectlessSpace?: boolean },
-): string | null {
-  const pool = poolById.get(poolId);
-  if (pool) {
-    const firstBound = pool.repoIds?.find(id => repoById.has(id));
-    if (firstBound) return firstBound;
-    const subRepo = fallback?.subtaskRepoId;
-    if (subRepo && subRepo !== INBOX_PROJECT_ID && subRepo !== NO_REPO_ID && repoById.has(subRepo)) return subRepo;
-    return NO_REPO_ID;
-  }
-  if (repoById.has(poolId)) return poolId;
-  if (fallback?.projectlessSpace) return NO_REPO_ID;
-  return validRepos[0]?.id ?? NO_REPO_ID;
-}
-
 /**
  * Reuses the ancestor `QueryClient` when mounted inside Paseo; otherwise wraps children in the
  * single shared plugin-level `QueryClient` (`getPluginQueryClient()`).
@@ -200,128 +172,11 @@ function SheetQueryBoundary({ children }: { children: ReactNode }) {
   return existing ? <>{children}</> : <QueryClientProvider client={getPluginQueryClient()}>{children}</QueryClientProvider>;
 }
 
-export interface TaskInlineEditorProps {
-  theme: PluginTheme;
-  hostId: string;
-  compact: boolean;
-  item: BoardItem;
-  ancestors?: readonly BoardItem[];
-  pools: readonly Pool[];
-  repos: readonly { id: string; name: string }[];
-  allItems?: readonly BoardItem[];
-  callRpc: CallRpc;
-  onBusyChange?: (busy: boolean) => void;
-  onNestedOpenChange?: (open: boolean) => void;
-  onCancel: () => void;
-  onSaved: (updated: BoardItem) => void;
-}
+export type TaskInlineEditorProps = UnifiedTaskInlineEditorProps;
 
-/** In-place task editor rendered inside TaskDialog's existing OverlayModalShell (zero nested modal). */
-export function TaskInlineEditor({
-  theme,
-  hostId,
-  compact,
-  item,
-  ancestors = [],
-  pools,
-  repos,
-  allItems,
-  callRpc,
-  onBusyChange,
-  onNestedOpenChange,
-  onCancel,
-  onSaved,
-}: TaskInlineEditorProps) {
-  useI18n({ full: true });
-  const toast = useToast();
-  const queryClient = usePluginQueryClient();
-  const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
-
-  const validRepos = useMemo(() => repos.filter(repo => repo.id !== INBOX_PROJECT_ID), [repos]);
-  const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
-  const repoById = useMemo(() => new Map(validRepos.map(repo => [repo.id, repo])), [validRepos]);
-
-  const [selectedPoolId, setSelectedPoolId] = useState<string | null>(() => effectiveItemPoolId(item));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  useEffect(() => { setSelectedPoolId(effectiveItemPoolId(item)); setError(null); }, [item.id, item.revision]);
-  useEffect(() => { onBusyChange?.(busy); return () => { onBusyChange?.(false); }; }, [busy, onBusyChange]);
-  useEffect(() => () => { onNestedOpenChange?.(false); }, [onNestedOpenChange]);
-
-  const editor = useMemo<Editor>(() => editorFor(item), [item]);
-  const filteredRepos = useMemo(() => resolveFilteredRepos(selectedPoolId, poolById, validRepos), [selectedPoolId, poolById, validRepos]);
-
-  const handleSave = async (fields: NoteFields) => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const nextFields: Partial<NoteFields> = {
-        ...(fields.kind !== item.kind ? { kind: fields.kind } : {}),
-        title: deriveTitle(fields.title, fields.body),
-        body: fields.body,
-        status: fields.status,
-        workType: fields.workType ?? "requirement",
-        priority: fields.priority,
-        pinned: fields.pinned,
-        poolId: fields.poolId ?? null,
-        repoId: sanitizeRepoId(fields.repoId),
-        ...(fields.parentId !== undefined ? { parentId: fields.parentId } : {}),
-      };
-      const result = await mutationService.writeBoard({
-        queryClient,
-        hostId,
-        projectId: item.projectId,
-        queueKey: item.id,
-        requestPrefix: "dialog-edit",
-        compactResponse: true,
-        execute: writeBoardExecutorFromCallRpc(callRpc),
-        operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: nextFields },
-        optimisticPatch: { itemId: item.id, projectId: item.projectId, fields: nextFields },
-        invalidate: { itemId: item.id, includeDashboard: true },
-      });
-      if (!mountedRef.current || !result) return;
-      const updatedItem: BoardItem = result.item ?? { ...item, ...nextFields, revision: item.revision + 1 };
-      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id });
-      toast?.show?.(t("peek.savedNotice"), { variant: "success" });
-      onSaved(updatedItem);
-    } catch (failure) {
-      if (mountedRef.current) setError(errorMessage(failure, t("board.operationFailed")));
-    } finally {
-      if (mountedRef.current) setBusy(false);
-    }
-  };
-
-  return (
-    <SheetQueryBoundary>
-      <EditorForm
-        key={`inline-edit-${item.id}-${item.revision}`}
-        theme={theme}
-        hostId={hostId}
-        editor={editor}
-        poolName={selectedPoolId ? poolById.get(selectedPoolId)?.name : undefined}
-        parentLabel={item.parentId ? ancestors.find(entry => entry.id === item.parentId)?.title : undefined}
-        allItems={allItems}
-        busy={busy}
-        compact={compact}
-        error={error}
-        changedElsewhere={false}
-        pools={pools}
-        repos={filteredRepos}
-        onFiling={setSelectedPoolId}
-        defaultRepo={poolId => resolveDefaultRepoForPool(poolId, poolById, repoById, validRepos)}
-        submitLabel={t("editor.save")}
-        onCancel={onCancel}
-        onSave={fields => { void handleSave(fields); }}
-        onCopyDraft={() => undefined}
-        onLoadLatest={() => undefined}
-        onNestedOverlayChange={onNestedOpenChange}
-      />
-    </SheetQueryBoundary>
-  );
+/** Backwards-compatible alias forwarding directly to the single unified `UnifiedTaskInlineEditor`. */
+export function TaskInlineEditor(props: TaskInlineEditorProps) {
+  return <UnifiedTaskInlineEditor {...props} />;
 }
 
 /**
@@ -360,6 +215,7 @@ export function TaskCreateSheet({
   const [error, setError] = useState<string | null>(null);
   const [launchedTarget, setLaunchedTarget] = useState<{ agentId?: string | null; workspaceId?: string | null } | null>(null);
   const [selectedPoolId, setSelectedPoolId] = useState<string | null>(initialDraft?.poolId ?? null);
+  const [nestedOverlayOpen, setNestedOverlayOpen] = useState(false);
   const [openKey, setOpenKey] = useState(0);
   const mountedRef = useRef(true);
   const createdItemRef = useRef<{ itemId: string; projectId: string } | null>(null);
@@ -376,6 +232,7 @@ export function TaskCreateSheet({
     if (open) {
       setError(null);
       setBusy(false);
+      setNestedOverlayOpen(false);
       setLaunchedTarget(null);
       setSelectedPoolId(initialDraft?.poolId ?? null);
       setOpenKey(prev => prev + 1);
@@ -400,7 +257,7 @@ export function TaskCreateSheet({
       const createFields: NoteFields = {
         ...fields,
         kind: "task",
-        title: deriveTitle(fields.title, fields.body),
+        title: deriveTaskTitle(fields.title, fields.body),
         status,
         workType: fields.workType ?? "requirement",
         poolId: fields.poolId ?? null,
@@ -573,10 +430,10 @@ export function TaskCreateSheet({
       theme={theme}
       title={modalTitle}
       open={open}
-      onOpenChange={next => { if (!next && !busy) onClose(); }}
+      onOpenChange={next => { if (!next && !busy && !nestedOverlayOpen) onClose(); }}
       scrollable={false}
       layer="MODAL"
-      dismissible={!busy}
+      dismissible={!busy && !nestedOverlayOpen}
       contentContainerStyle={{ padding: 0, gap: 0 }}
     >
       <View
@@ -662,6 +519,7 @@ export function TaskCreateSheet({
               onStart={(fields, workflowId, profileId) => { void handleStart(fields, workflowId, profileId); }}
               onCopyDraft={handleCopyDraft}
               onLoadLatest={() => undefined}
+              onNestedOverlayChange={setNestedOverlayOpen}
               avoidKeyboard={!insideNativeOverlayBoundary}
             />
           </SheetQueryBoundary>
