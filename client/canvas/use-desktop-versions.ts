@@ -5,7 +5,7 @@ import {
   type ArtboardLayout,
   type DesignWorkflowFile,
 } from "../../shared/canvas/design";
-import type { DesignView } from "../../shared/canvas/rpc";
+import { deleteManualArtboard, updateManualArtboard, type DesignView } from "../../shared/canvas/rpc";
 import { usePluginQueryClient } from "../queries/keys";
 import { describeError, type CallRpc } from "./types";
 import type { DesignControllerToast } from "./use-design-controller";
@@ -83,6 +83,17 @@ export function useDesktopVersionActions(opts: {
     [setNotice, toast],
   );
 
+  const syncAfterBoardMutation = useCallback(
+    (msg: string) =>
+      session.refetch().then((nextView) => {
+        if (nextView) onSyncView?.(nextView);
+        void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+        notifyOk(msg);
+        return nextView;
+      }),
+    [notifyOk, onSyncView, queryClient, resolvedHostId, session.refetch],
+  );
+
   const runVersion = useCallback(
     <T extends { workflow: DesignWorkflowFile }>(
       busyKey: string,
@@ -113,6 +124,7 @@ export function useDesktopVersionActions(opts: {
         "save-version",
         () => saveDesignVersionRpc(callRpc, { workspaceId, slug, ...(note?.trim() ? { note: note.trim() } : {}) }),
         (o) => t("versionSavedToast", { label: o.versionNode.label }),
+        true,
       ),
     [callRpc, runVersion, slug, t, workspaceId],
   );
@@ -153,16 +165,39 @@ export function useDesktopVersionActions(opts: {
       if (!clean) return Promise.resolve(null);
       return run("add-artboard", () =>
         addManualArtboardRpc(callRpc, { workspaceId, slug, title: clean, ...(input.layout ? { layout: input.layout } : {}) })
-          .then((out) =>
-            session.refetch().then((nextView) => {
-              void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
-              notifyOk(t("addArtboardCreatedToast", { title: out.artboard.title }));
-              return { artboard: out.artboard, nextView };
-            }),
-          ),
+          .then((out) => syncAfterBoardMutation(t("addArtboardCreatedToast", { title: out.artboard.title })).then((nextView) => ({ artboard: out.artboard, nextView }))),
       );
     },
-    [callRpc, notifyOk, queryClient, resolvedHostId, run, session.refetch, slug, t, workspaceId],
+    [callRpc, run, slug, syncAfterBoardMutation, t, workspaceId],
+  );
+
+  const updateArtboard = useCallback(
+    (
+      artboardId: string,
+      patch: { title?: string; width?: number; group?: string },
+    ): Promise<{ artboard: Artboard; nextView: DesignView | null } | null> => {
+      const cleanTitle = patch.title?.trim();
+      return run("update-artboard", () =>
+        callRpc(updateManualArtboard, {
+          workspaceId,
+          slug,
+          artboardId,
+          ...(cleanTitle ? { title: cleanTitle } : {}),
+          ...(typeof patch.width === "number" && Number.isFinite(patch.width) ? { width: Math.round(patch.width) } : {}),
+          ...(patch.group?.trim() ? { group: patch.group.trim() } : {}),
+        }).then((out) => syncAfterBoardMutation(t("artboardUpdated")).then((nextView) => ({ artboard: out.artboard, nextView }))),
+      );
+    },
+    [callRpc, run, slug, syncAfterBoardMutation, t, workspaceId],
+  );
+
+  const deleteArtboard = useCallback(
+    (artboardId: string): Promise<{ removedId: string; remainingCount: number; nextView: DesignView | null } | null> =>
+      run("delete-artboard", () =>
+        callRpc(deleteManualArtboard, { workspaceId, slug, artboardId })
+          .then((out) => syncAfterBoardMutation(t("artboardDeleted")).then((nextView) => ({ removedId: out.removedId, remainingCount: out.remainingCount, nextView }))),
+      ),
+    [callRpc, run, slug, syncAfterBoardMutation, t, workspaceId],
   );
 
   return {
@@ -175,5 +210,7 @@ export function useDesktopVersionActions(opts: {
     switchVersion,
     setPrimaryVersion,
     addArtboard,
+    updateArtboard,
+    deleteArtboard,
   };
 }

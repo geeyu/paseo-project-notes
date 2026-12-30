@@ -58,14 +58,22 @@ export const BOOT_RESOURCES = {
     composer: {
       noteContext: "Source: note #{{id}}\n{{title}}{{body}}",
     },
+    designGallery: {
+      startedToast: "Design session started; follow it in the chat",
+    },
     designLibrary: {
       close: "Close",
       loadFailed: "Could not load the design library: {{message}}",
+      nameRequired: "Design name is required",
       noSpaceDesignBody: "Ask an agent in this session to create a design canvas, or link a task first; designs from other sessions are never mixed in.",
       noSpaceDesignTitle: "No design in this session yet",
       noTaskDesignBody: "Once the design agent draws artboards in this task's session, they open here directly; other tasks' designs are never mixed in.",
       noTaskDesignTitle: "No design for this task yet",
       openLibrary: "Open design library",
+      renameDesign: "Rename",
+      renamed: "Design renamed",
+      renameFailed: "Could not rename",
+      save: "Save",
       switchDesign: "Switch design",
     },
     designs: {
@@ -111,6 +119,8 @@ export const BOOT_RESOURCES = {
       trashedReadonlyHint: "This task is in the trash (read-only). Restore it to continue editing.",
     },
     detailUi: {
+      copyCommit: "Copy commit {{sha}}",
+      openInBoard: "Open in Board",
       openSession: "Open session",
     },
     editor: {
@@ -131,6 +141,7 @@ export const BOOT_RESOURCES = {
     },
     peek: {
       commitOpenDiff: "View commit {{sha}} diff",
+      editTaskTitle: "Edit task",
     },
     schema: schemaEn,
     status: {
@@ -180,14 +191,22 @@ export const BOOT_RESOURCES = {
     composer: {
       noteContext: "来源：记录 #{{id}}\n{{title}}{{body}}", // i18n-ignore
     },
+    designGallery: {
+      startedToast: "已启动设计会话，进度看这条会话", // i18n-ignore
+    },
     designLibrary: {
       close: "关闭", // i18n-ignore
       loadFailed: "加载设计库失败：{{message}}", // i18n-ignore
+      nameRequired: "设计名称不能为空", // i18n-ignore
       noSpaceDesignBody: "在当前会话里让 Agent 创建设计画板，或先绑定已有任务，设计稿会直接在这里打开；不会混入其他会话的设计。", // i18n-ignore
       noSpaceDesignTitle: "当前会话还没有设计", // i18n-ignore
       noTaskDesignBody: "在设计会话里让 Agent 画出画板后，会直接在这里打开；不会显示其他任务的设计。", // i18n-ignore
       noTaskDesignTitle: "这个任务还没有设计", // i18n-ignore
       openLibrary: "打开设计库", // i18n-ignore
+      renameDesign: "重命名", // i18n-ignore
+      renamed: "设计已重命名", // i18n-ignore
+      renameFailed: "重命名失败", // i18n-ignore
+      save: "保存", // i18n-ignore
       switchDesign: "切换设计", // i18n-ignore
     },
     designs: {
@@ -232,6 +251,8 @@ export const BOOT_RESOURCES = {
       trashedReadonlyHint: "该任务在回收站中（只读），恢复后可继续编辑。", // i18n-ignore
     },
     detailUi: {
+      copyCommit: "复制提交 {{sha}}", // i18n-ignore
+      openInBoard: "在看板中打开", // i18n-ignore
       openSession: "进入会话", // i18n-ignore
     },
     editor: {
@@ -252,6 +273,7 @@ export const BOOT_RESOURCES = {
     },
     peek: {
       commitOpenDiff: "查看提交 {{sha}} 变更", // i18n-ignore
+      editTaskTitle: "编辑任务", // i18n-ignore
     },
     schema: schemaZh,
     status: {

@@ -96,6 +96,8 @@ export const designViewSchema = z.object({
   devAgents: z.array(devAgentSchema),
   /** Auto-captured per-round revision snapshots under revisions/, sorted oldest to newest. */
   revisions: z.array(designRevisionSnapshotSchema).default([]),
+  /** True when the live working tree differs from the current saved version node fingerprint. */
+  isDirty: z.boolean().optional(),
 });
 export type DesignView = z.infer<typeof designViewSchema>;
 
@@ -482,6 +484,34 @@ export const addManualArtboard = defineRpc({
   }),
   output: z.object({
     artboard: artboardSchema,
+    version: z.string(),
+  }),
+});
+
+/** Manually updates an existing artboard's title, viewport width, or group. */
+export const updateManualArtboard = defineRpc({
+  name: "project-notes.canvas.update_manual_artboard",
+  input: designInput.extend({
+    artboardId: slugSchema,
+    title: z.string().trim().min(1).max(120).optional(),
+    width: z.number().int().min(280).max(2560).optional(),
+    group: z.string().trim().min(1).max(80).optional(),
+  }),
+  output: z.object({
+    artboard: artboardSchema,
+    version: z.string(),
+  }),
+});
+
+/** Manually removes an artboard from the working draft (refusing to delete the last remaining artboard). */
+export const deleteManualArtboard = defineRpc({
+  name: "project-notes.canvas.delete_manual_artboard",
+  input: designInput.extend({
+    artboardId: slugSchema,
+  }),
+  output: z.object({
+    removedId: z.string(),
+    remainingCount: z.number().int().nonnegative(),
     version: z.string(),
   }),
 });

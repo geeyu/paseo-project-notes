@@ -41,7 +41,6 @@
     "quickMenuLabel": "一键 {{count}}",
     "quickMenuNarrow": "一键 {{count}}",
     "quickManage": "管理一键发送…",
-    "backToNotesLabel": "项目",
     "dotNeeds": "需要我 {{count}} 个",
     "dotRunning": "运行中 {{count}} 个",
     "dotReview": "待查看 {{count}} 个",
@@ -1271,7 +1270,9 @@
     "viewRevision": "查看并确认修订",
     "syncDev": "同步变更给开发",
     "developFromDesign": "按设计进入开发",
-    "expandAllSubtasks": "展开全部 {{count}} 项"
+    "expandAllSubtasks": "展开全部 {{count}} 项",
+    "openInBoard": "在看板中打开",
+    "copyCommit": "复制提交 {{sha}}"
   },
   "spacePanelUi": {
     "roleDesign": "设计",
@@ -1464,6 +1465,11 @@
     "manualCreatedToast": "已创建设计稿并生成 v1 版本",
     "designLinksMultiHint": "已关联 {{count}} 个任务",
     "versionBadge": "{{versions}} 版",
-    "branchBadge": "{{branches}} 分支"
+    "branchBadge": "{{branches}} 分支",
+    "linkDesignNoMatch": "没有匹配的设计稿",
+    "clearSearch": "清除搜索",
+    "confirmDowngradeDelivered": "该设计稿已进入研发/交付阶段，确认退回？",
+    "blockingDecisionsHint": "存在待拍板决策，请打开画板拍板后再确认",
+    "openCanvasToResolve": "打开画板拍板"
   }
 }

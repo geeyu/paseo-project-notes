@@ -21,7 +21,7 @@ import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
 import { isWeb } from "./platform/capabilities";
 import type { ZIndexLayer } from "./platform/overlay-portal";
-import { queryKeys } from "./queries/keys";
+import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 import type { DesignFocusRequest } from "./board-controller";
 
 function designDisplayTitle(design: Pick<DesignLibraryEntryView, "title" | "slug" | "key">): string {
@@ -45,12 +45,7 @@ export async function saveDesignRename(input: {
   try {
     await input.updateMeta({ key: input.design.key, slug: input.design.slug, title: next });
     const resolvedHostId = input.hostId || "default";
-    await Promise.all([
-      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
-      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
-      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", resolvedHostId] }),
-      input.queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
-    ]);
+    await invalidateProjectNotesQueries(input.queryClient, resolvedHostId, { includeDesigns: true });
     input.toast.show(t("designLibrary.renamed"), { variant: "success" });
     return { ok: true };
   } catch (failure) {
@@ -121,9 +116,11 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>(initialTaskIds);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [blockingDecisionsError, setBlockingDecisionsError] = useState(false);
+  const [pendingDowngrade, setPendingDowngrade] = useState<{ patch: { lifecycleState: "drafting" | "in_review"; archived: false } } | null>(null);
   const designId = `${design.key}/${design.slug}`;
   useEffect(() => {
-    setStep(initialStep); setTitle(designDisplayTitle(design)); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setBusy(false); setError(null);
+    setStep(initialStep); setTitle(designDisplayTitle(design)); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setBusy(false); setError(null); setBlockingDecisionsError(false); setPendingDowngrade(null);
   }, [designId, initialStep, initialTaskIds]);
 
   const sortTasks = useMemo(() => [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [tasks]);
@@ -132,27 +129,25 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     if (!needle) return sortTasks;
     return sortTasks.filter(task => task.title.toLowerCase().includes(needle));
   }, [sortTasks, taskSearch]);
-  const invalidate = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", resolvedHostId] }),
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "task-context", resolvedHostId] }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(resolvedHostId) }),
-  ]);
+  const invalidate = () => invalidateProjectNotesQueries(queryClient, resolvedHostId, { includeDesigns: true });
   const runMeta = async (
     patch: { title?: string; poolId?: string | null; noteId?: string | null; taskIds?: string[]; lifecycleState?: "drafting" | "in_review" | "approved"; archived?: boolean | null },
     toastKey: "designLibrary.renamed" | "designGallery.metaUpdated" | "designGallery.statusUpdated",
   ) => {
     if (busy) return;
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setBlockingDecisionsError(false);
     try {
       await updateMeta({ key: design.key, slug: design.slug, ...patch });
       await invalidate();
       toast.show(t(toastKey), { variant: "success" });
       onClose();
     } catch (failure) {
-      setError(errorMessage(failure, t("designGallery.metaFailed")));
+      const msg = errorMessage(failure, t("designGallery.metaFailed"));
+      if (/BLOCKING_DECISIONS_OPEN/i.test(msg) || /BLOCKING_DECISIONS_OPEN/i.test(String(failure))) {
+        setBlockingDecisionsError(true);
+      } else {
+        setError(msg);
+      }
     } finally { setBusy(false); }
   };
   const removeDesign = async () => {
@@ -285,6 +280,42 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
             {t("designGallery.changeStatusHint")}
           </Text>
         </View>
+        {blockingDecisionsError ? (
+          <View testID="design-status-blocking-decisions" style={{ gap: space.xs + 2 }}>
+            <Banner theme={theme} tone="warning" message={t("vNext.blockingDecisionsHint")} />
+            <Button
+              theme={theme}
+              testID="design-status-open-canvas-resolve"
+              variant="primary"
+              icon="Maximize2"
+              label={t("vNext.openCanvasToResolve")}
+              onPress={() => { onClose(); onOpenCanvas(design); }}
+            />
+          </View>
+        ) : null}
+        {pendingDowngrade ? (
+          <View testID="design-status-downgrade-confirm" style={{ gap: space.sm }}>
+            <Banner theme={theme} tone="warning" message={t("vNext.confirmDowngradeDelivered")} />
+            <View style={{ flexDirection: "row", gap: space.sm }}>
+              <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy} onPress={() => setPendingDowngrade(null)} />
+              <Button
+                theme={theme}
+                testID="design-status-downgrade-submit"
+                label={t("designLibrary.save")}
+                tone="warning"
+                variant="secondary"
+                grow
+                busy={busy}
+                disabled={busy}
+                onPress={() => {
+                  const patch = pendingDowngrade.patch;
+                  setPendingDowngrade(null);
+                  void runMeta(patch, "designGallery.statusUpdated");
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
         {statusOptions.map(item => {
           const dark = isDarkTheme(theme);
           const tinted = item.tone !== "neutral";
@@ -292,9 +323,20 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
           const activeBorder = tinted ? toneColor(theme, item.tone, "line") : colors.foregroundMuted;
           const activeBg = tinted ? toneColor(theme, item.tone, "soft") : colors.surface2;
           const checkColor = tinted ? toneColor(theme, item.tone, "mark") : colors.foreground;
+          const needsDowngradeConfirm =
+            (design.lifecycleState === "implementing" || design.lifecycleState === "delivered")
+            && (item.patch.lifecycleState === "drafting" || item.patch.lifecycleState === "in_review");
           return <Pressable key={item.key} testID={`design-status-option-${item.key}`} accessibilityRole="button" accessibilityLabel={item.label}
             accessibilityState={{ selected: item.selected }} disabled={busy}
-            onPress={() => void runMeta(item.patch, "designGallery.statusUpdated")}
+            onPress={() => {
+              if (needsDowngradeConfirm && item.patch.lifecycleState) {
+                setBlockingDecisionsError(false);
+                setPendingDowngrade({ patch: { lifecycleState: item.patch.lifecycleState as "drafting" | "in_review", archived: false } });
+                return;
+              }
+              setPendingDowngrade(null);
+              void runMeta(item.patch, "designGallery.statusUpdated");
+            }}
             style={state => {
               const { pressed, hovered } = hoverable(state);
               return {
@@ -535,13 +577,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
         ...(manualTaskIds.length > 0 ? { taskIds: manualTaskIds } : {}),
         ...(boardTitle ? { initialArtboardTitle: boardTitle } : {}),
       });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "task-context", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(resolvedHostId) }),
-      ]);
+      await invalidateProjectNotesQueries(queryClient, resolvedHostId, { includeDesigns: true });
       toast.show(t("vNext.manualCreatedToast"), { variant: "success" });
       onClose();
       onCreatedDesign?.(created);
@@ -567,10 +603,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
         ...(themeOverride ? { theme: themeOverride } : {}),
         ...(pureDraw ? { repoMode: "none" as const } : {}),
       });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
-      ]);
+      await invalidateProjectNotesQueries(queryClient, resolvedHostId, { includeDesigns: true, includeDashboard: false });
       toast.show(t("designGallery.startedToast"), { variant: "success" });
       onClose();
       if (result.agentId) openAgent?.(result.agentId);

@@ -38,6 +38,10 @@ vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   ScrollView: "ScrollView",
+  Modal: Object.assign(
+    ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? createElement("View", null, children) : null),
+    { Content: ({ children }: { children?: ReactNode }) => createElement("View", null, children) },
+  ),
   copyText: async (text: string) => {
     if (host.copyFail) throw new Error("clipboard denied");
     host.copied.push(text);
@@ -60,6 +64,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 
 const { DesignCanvasView } = await import("../client/design-canvas-view-impl");
+const { DesignCardMenu } = await import("../client/design-gallery-dialogs");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#111111"])) } as never;
 const entry: DesignLibraryEntryView = {
@@ -1523,6 +1528,199 @@ describe("Red Team Beta regression suite (B-P0-1, B-P0-2, B-P1-7)", () => {
     const drawerText = allText(renderer);
     expect(drawerText).toContain("需求二：支付闭环");
     expect(drawerText).not.toContain(uuidMissing);
+    await act(async () => renderer.unmount());
+  });
+});
+
+describe("Slice C regressions (topbar currentVersionId + dirty, compare routing, artboard CRUD, lifecycle symmetry, card menu)", () => {
+  it("syncs topbar label with currentVersionId + branch, shows isDirty indicator, and executes quick save & switch from dropdown", async () => {
+    const versionNodes: DesignVersionNode[] = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "alt-mobile-1", label: "alt-mobile-1", parentId: "v1", branch: "alt-mobile", snapshotRef: "versions/alt-mobile-1", fingerprint: "bbbbbbb", approved: false, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+    ];
+    let currentWorkflow = { ...workflowBase, state: "in_review", versions: versionNodes, currentVersionId: "alt-mobile-1", primaryVersionId: "v1" };
+    let dirty = true;
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({ workflow: currentWorkflow, isDirty: dirty }));
+    host.handlers.set("project-notes.canvas.save_version", async () => {
+      const saved = { id: "alt-mobile-2", label: "alt-mobile-2", parentId: "alt-mobile-1", branch: "alt-mobile", snapshotRef: "versions/alt-mobile-2", fingerprint: "ccccccc", approved: false, createdAt: "2026-12-20T10:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, saved], currentVersionId: saved.id };
+      dirty = false;
+      return { versionNode: saved, workflow: currentWorkflow };
+    });
+    host.handlers.set("project-notes.canvas.switch_version", async (input) => {
+      const req = input as { versionId: string };
+      const active = currentWorkflow.versions.find(v => v.id === req.versionId)!;
+      currentWorkflow = { ...currentWorkflow, currentVersionId: active.id };
+      return { activeVersion: active, autoSavedVersion: null, workflow: currentWorkflow };
+    });
+
+    const renderer = await mount();
+    expect(allText(renderer)).toContain("alt-mobile-1 (alt-mobile)");
+    expect(renderer.root.findAll(n => is(n, "View") && n.props?.testID === "topbar-version-dirty-dot")).toHaveLength(1);
+    expect(renderer.root.findAll(n => is(n, "Text") && n.props?.testID === "topbar-version-dirty-label")).toHaveLength(1);
+
+    // Quick save from topbar dropdown clears dirty indicator and updates label to alt-mobile-2
+    await press(renderer, "版本切换");
+    const saveBtn = renderer.root.find(n => n.props?.testID === "topbar-save-version-btn");
+    await act(async () => { saveBtn.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.save_version"));
+    await waitFor(() => allText(renderer).includes("alt-mobile-2 (alt-mobile)"));
+    expect(renderer.root.findAll(n => n.props?.testID === "topbar-version-dirty-dot")).toHaveLength(0);
+
+    // Quick switch to v1 directly from topbar dropdown
+    await press(renderer, "版本切换");
+    const switchBtn = renderer.root.find(n => n.props?.testID === "topbar-switch-version-v1");
+    await act(async () => { switchBtn.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.switch_version"));
+    expect(host.calls.find(c => c.name === "project-notes.canvas.switch_version")!.input).toMatchObject({ versionId: "v1" });
+    await waitFor(() => {
+      const picker = renderer.root.find(n => is(n, "Pressable") && n.props.accessibilityLabel === "版本切换");
+      return picker.findAll(n => is(n, "Text")).some(n => n.props.children === "v1");
+    });
+    await act(async () => renderer.unmount());
+  });
+
+  it("routes DesktopCompare version nodes with vX.Y ids via versionId instead of baselineVersion even when includeLive is false", async () => {
+    const versionNodes: DesignVersionNode[] = [
+      { id: "v1.0", label: "v1.0", parentId: null, branch: "main", snapshotRef: "versions/v1.0", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2.0", label: "v2.0", parentId: "v1.0", branch: "main", snapshotRef: "versions/v2.0", fingerprint: "bbbbbbb", approved: false, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+    ];
+    const wf = { ...workflowBase, baselines: [], activeBaseline: null, versions: versionNodes, currentVersionId: "v2.0", primaryVersionId: "v2.0" };
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({ workflow: wf }));
+
+    const renderer = await mount();
+    await press(renderer, "版本切换");
+    await press(renderer, "与 v1.0 对比");
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "desktop-compare-stage").length === 1);
+    const rightPicker = renderer.root.find(n => n.props?.testID === "compare-right-picker");
+    await act(async () => { rightPicker.props.onPress(); });
+    const rightV2 = renderer.root.find(n => n.props?.testID === "compare-right-option-v2.0");
+    await act(async () => { rightV2.props.onPress(); });
+
+    await waitFor(() =>
+      host.calls.some(c => c.name === "project-notes.canvas.get_design" && (c.input as { versionId?: string }).versionId === "v1.0")
+      && host.calls.some(c => c.name === "project-notes.canvas.get_design" && (c.input as { versionId?: string }).versionId === "v2.0"),
+    );
+    const misrouted = host.calls.filter(c =>
+      c.name === "project-notes.canvas.get_design"
+      && Boolean((c.input as { baselineVersion?: string }).baselineVersion),
+    );
+    expect(misrouted).toHaveLength(0);
+    await act(async () => renderer.unmount());
+  });
+
+  it("supports artboard rename/viewport edit, 2-step artboard delete with single-board guard, and drafting <-> in_review symmetry", async () => {
+    let boards = [...artboardsMeta];
+    let wfState: "drafting" | "in_review" = "drafting";
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({
+      workflow: { ...workflowBase, state: wfState, activeBaseline: null, baselines: [], decisions: [] },
+      artboards: boards.map(artboardView),
+      manifest: { version: 1, title: "项目插件设计稿", kind: "prototype", overview: { goal: "测试对称能力", inScope: [] }, stages, artboards: boards },
+    }));
+    host.handlers.set("project-notes.canvas.submit_review", async () => {
+      wfState = "in_review";
+      return { workflow: { ...workflowBase, state: "in_review", activeBaseline: null, baselines: [], decisions: [] } };
+    });
+    host.handlers.set("project-notes.design-library.update-meta", async (input) => {
+      const req = input as { lifecycleState?: "drafting" | "in_review" };
+      if (req.lifecycleState) wfState = req.lifecycleState;
+      return { key: entry.key, slug: entry.slug, ...req };
+    });
+    host.handlers.set("project-notes.canvas.update_manual_artboard", async (input) => {
+      const req = input as { artboardId: string; title?: string; width?: number };
+      boards = boards.map(b => b.id === req.artboardId ? { ...b, ...(req.title ? { title: req.title } : {}), ...(req.width ? { width: req.width } : {}) } : b);
+      return { artboard: boards.find(b => b.id === req.artboardId)!, version: "v2" };
+    });
+    host.handlers.set("project-notes.canvas.delete_manual_artboard", async (input) => {
+      const req = input as { artboardId: string };
+      boards = boards.filter(b => b.id !== req.artboardId);
+      return { removedId: req.artboardId, remainingCount: boards.length, version: "v3" };
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const renderer = await act(async () => create(canvasElement(client, entry, { initialArtboardId: "concept-map" }) as never, { createNodeMock: () => ({}) }));
+    // Initial artboard lands directly on board without flashing overview
+    expect(allText(renderer)).not.toContain("设计目标与范围");
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-actions-bar").length === 1);
+
+    // drafting -> in_review -> drafting in More menu + unified cache invalidation (including chat-footer)
+    await press(renderer, "更多操作");
+    await press(renderer, "提交待确认");
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.submit_review"));
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["project-notes", "chat-footer", "default"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["project-notes", "chat-footer-design", "default"] });
+
+    await press(renderer, "更多操作");
+    await press(renderer, "退回草稿");
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.design-library.update-meta" && (c.input as { lifecycleState?: string }).lifecycleState === "drafting"));
+
+    // Rename + change width preset to 390px
+    const editTrigger = renderer.root.find(n => n.props?.testID === "artboard-edit-trigger");
+    await act(async () => { editTrigger.props.onPress(); });
+    const titleInput = renderer.root.find(n => n.props?.testID === "edit-artboard-title-input");
+    await act(async () => { titleInput.props.onChangeText("移动端主流程"); });
+    const w390 = renderer.root.find(n => n.props?.testID === "edit-artboard-width-390");
+    await act(async () => { w390.props.onPress(); });
+    const submitEdit = renderer.root.find(n => n.props?.testID === "edit-artboard-submit");
+    await act(async () => { submitEdit.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.update_manual_artboard"));
+    expect(host.calls.find(c => c.name === "project-notes.canvas.update_manual_artboard")!.input).toMatchObject({
+      artboardId: "concept-map",
+      title: "移动端主流程",
+      width: 390,
+    });
+
+    // Delete artboard with 2-step confirm, then delete trigger disappears when only 1 board remains
+    const delTrigger = renderer.root.find(n => n.props?.testID === "artboard-delete-trigger");
+    await act(async () => { delTrigger.props.onPress(); });
+    expect(host.calls.some(c => c.name === "project-notes.canvas.delete_manual_artboard")).toBe(false);
+    expect(renderer.root.findAll(n => n.props?.testID === "desktop-delete-artboard-modal")).toHaveLength(1);
+    const confirmDel = renderer.root.find(n => n.props?.testID === "delete-artboard-confirm-btn");
+    await act(async () => { confirmDel.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.delete_manual_artboard"));
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-delete-trigger").length === 0);
+    await act(async () => renderer.unmount());
+  });
+
+  it("DesignCardMenu confirms downgrading delivered/implementing designs and shows open-canvas guidance on BLOCKING_DECISIONS_OPEN", async () => {
+    host.handlers.set("project-notes.design-library.update-meta", async (input) => {
+      const req = input as { lifecycleState?: string };
+      if (req.lifecycleState === "approved") {
+        throw new Error("BLOCKING_DECISIONS_OPEN: Blocking decisions remain open");
+      }
+      return { key: entry.key, slug: entry.slug, ...req };
+    });
+    const onClose = vi.fn();
+    const onOpenCanvas = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const deliveredEntry: DesignLibraryEntryView = { ...entry, lifecycleState: "delivered" };
+    const renderer = await act(async () => create(
+      createElement(QueryClientProvider, { client },
+        createElement(DesignCardMenu, {
+          theme, hostId: "default", design: deliveredEntry, initialStep: "status",
+          pools: [], tasks: [], poolNameOf: () => "", onClose, onOpenCanvas, onExport: () => undefined,
+        } as never),
+      ) as never,
+      { createNodeMock: () => ({}) },
+    ));
+
+    // Clicking drafting on a delivered design shows downgrade confirmation instead of mutating immediately
+    const draftOpt = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-drafting");
+    await act(async () => { draftOpt.props.onPress(); });
+    expect(host.calls.some(c => c.name === "project-notes.design-library.update-meta")).toBe(false);
+    expect(renderer.root.findAll(n => n.props?.testID === "design-status-downgrade-confirm")).toHaveLength(1);
+    expect(allText(renderer)).toContain("该设计稿已进入研发/交付阶段，确认退回？");
+
+    // Clicking approved when BLOCKING_DECISIONS_OPEN occurs displays friendly guidance + opens canvas
+    const approveOpt = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-approved");
+    await act(async () => { await approveOpt.props.onPress(); });
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "design-status-blocking-decisions").length === 1);
+    expect(allText(renderer)).toContain("存在待拍板决策，请打开画板拍板后再确认");
+    const openCanvasBtn = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-open-canvas-resolve");
+    await act(async () => { openCanvasBtn.props.onPress(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenCanvas).toHaveBeenCalledWith(deliveredEntry);
     await act(async () => renderer.unmount());
   });
 });

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
 import {
@@ -366,6 +366,148 @@ export function addManualArtboard(
     await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
     clearJsonCache(path.join(dir, MANIFEST_FILE));
     return { artboard };
+  }).then(async (result) => {
+    await enterRevisingIfApproved(root, slug, designKey, env);
+    return result;
+  });
+}
+
+export interface UpdateManualArtboardInput {
+  artboardId: string;
+  title?: string;
+  width?: number;
+  group?: string;
+}
+
+/**
+ * Updates an existing artboard's metadata (`title`, `width`, `group`) in `design.json`
+ * and syncs `<title>` inside its HTML file when renamed.
+ */
+export function updateManualArtboard(
+  root: string,
+  slug: string,
+  input: UpdateManualArtboardInput,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ artboard: Artboard }> {
+  const dir = designDir(root, slug, designKey, env);
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
+    if (!read.manifest) throw new Error(read.error);
+    const index = read.manifest.artboards.findIndex((candidate) => candidate.id === input.artboardId);
+    if (index < 0) throw new Error(`No artboard ${input.artboardId}`);
+
+    const current = read.manifest.artboards[index]!;
+    const nextTitle = input.title !== undefined ? input.title.trim().slice(0, 120) : current.title;
+    if (!nextTitle) throw new Error("Artboard title is required");
+    const nextWidth = input.width !== undefined ? Math.round(input.width) : current.width;
+    const nextGroup = input.group !== undefined ? input.group.trim().slice(0, 80) : current.group;
+
+    const updated = artboardSchema.parse({
+      ...current,
+      title: nextTitle,
+      width: nextWidth,
+      ...(nextGroup ? { group: nextGroup } : {}),
+    });
+
+    const artboards = [...read.manifest.artboards];
+    artboards[index] = updated;
+    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
+    clearJsonCache(path.join(dir, MANIFEST_FILE));
+
+    if (input.title !== undefined && artboardKind(updated) === "html") {
+      try {
+        const htmlFile = await resolveInside(dir, dir, updated.file);
+        const rawHtml = await readFile(htmlFile, "utf8");
+        const nextHtml = rawHtml.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(updated.title)}</title>`);
+        if (nextHtml !== rawHtml) {
+          await writeFileAtomic(htmlFile, nextHtml);
+        }
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+
+    return { artboard: updated };
+  }).then(async (result) => {
+    await enterRevisingIfApproved(root, slug, designKey, env);
+    return result;
+  });
+}
+
+/**
+ * Removes an artboard from `design.json` (cleaning up dangling `pairWith`, `connections`, and `storyOrder`
+ * references) and safely deletes its exclusive sibling HTML file inside the design folder.
+ * Refuses to delete the last remaining artboard (`CANNOT_DELETE_LAST_ARTBOARD`).
+ */
+export function deleteManualArtboard(
+  root: string,
+  slug: string,
+  artboardId: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ removedId: string; remainingCount: number }> {
+  const dir = designDir(root, slug, designKey, env);
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
+    if (!read.manifest) throw new Error(read.error);
+    const target = read.manifest.artboards.find((candidate) => candidate.id === artboardId);
+    if (!target) throw new Error(`No artboard ${artboardId}`);
+    if (read.manifest.artboards.length <= 1) {
+      const err = new Error("CANNOT_DELETE_LAST_ARTBOARD: Cannot delete the last remaining artboard in a design") as Error & {
+        code: string;
+      };
+      err.code = "CANNOT_DELETE_LAST_ARTBOARD";
+      throw err;
+    }
+
+    const remainingArtboards = read.manifest.artboards
+      .filter((candidate) => candidate.id !== artboardId)
+      .map((candidate) => {
+        if (candidate.pairWith !== artboardId) return candidate;
+        const { pairWith: _removed, ...rest } = candidate;
+        return rest;
+      });
+
+    const nextManifest: Manifest = { ...read.manifest, artboards: remainingArtboards };
+    if (read.manifest.connections) {
+      const filteredConnections = read.manifest.connections.filter(
+        (conn) => conn.from !== artboardId && conn.to !== artboardId,
+      );
+      if (filteredConnections.length > 0) nextManifest.connections = filteredConnections;
+      else delete nextManifest.connections;
+    }
+    if (read.manifest.storyOrder) {
+      const filteredStory = read.manifest.storyOrder.filter((id) => id !== artboardId);
+      if (filteredStory.length > 0) nextManifest.storyOrder = filteredStory;
+      else delete nextManifest.storyOrder;
+    }
+
+    await writeManifest(root, slug, nextManifest, designKey, env);
+    clearJsonCache(path.join(dir, MANIFEST_FILE));
+
+    if (
+      artboardKind(target) === "html"
+      && !target.file.includes("/")
+      && !target.file.includes("\\")
+      && !target.file.includes("..")
+      && /\.html$/i.test(target.file)
+      && !remainingArtboards.some((candidate) => candidate.file === target.file)
+    ) {
+      const candidate = path.join(dir, target.file);
+      const info = await lstat(candidate).catch(() => null);
+      if (info && !info.isSymbolicLink() && info.isFile()) {
+        const [realDir, realFile] = await Promise.all([
+          realpath(dir).catch(() => null),
+          realpath(candidate).catch(() => null),
+        ]);
+        if (realDir && realFile && path.dirname(realFile) === realDir) {
+          await rm(realFile, { force: true }).catch(() => undefined);
+        }
+      }
+    }
+
+    return { removedId: target.id, remainingCount: remainingArtboards.length };
   }).then(async (result) => {
     await enterRevisingIfApproved(root, slug, designKey, env);
     return result;

@@ -3,6 +3,7 @@ import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem, NoteFields } from "../../shared/board";
+import type { DesignArchetype } from "../../shared/canvas/design";
 import { effectiveItemPoolId, sanitizeDesignLabel } from "../../shared/display-labels";
 import type { DesignLibraryCreateBlankOutput } from "../../shared/report";
 import { designLibraryCreateBlankRpc } from "../../shared/report-rpc";
@@ -148,7 +149,7 @@ export function TaskActivityFoldFrame({
       onPress={onToggle}
       hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
       style={state => ({
-        ...(headerRight ? { flex: 1, minWidth: 0 } : { width: "100%", alignSelf: "stretch" }),
+        ...(headerRight && !compact ? { flex: 1, minWidth: 0 } : { width: "100%", alignSelf: "stretch" }),
         flexDirection: "row", alignItems: "center", gap: space.xs + 2,
         minHeight: compact ? control.compactMd : 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2,
         backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
@@ -168,7 +169,29 @@ export function TaskActivityFoldFrame({
   );
   return (
     <View testID={foldTestID} style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
-      {headerRight ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingRight: space.xs }}>{toggleButton}{headerRight}</View> : toggleButton}
+      {headerRight ? (
+        compact ? (
+          <View>
+            {toggleButton}
+            <View
+              testID={`${foldTestID}-actions`}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "flex-end",
+                paddingHorizontal: space.md,
+                paddingVertical: space.xs + 2,
+                borderTopWidth: hairline,
+                borderTopColor: colors.border,
+              }}
+            >
+              {headerRight}
+            </View>
+          </View>
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingRight: space.xs }}>{toggleButton}{headerRight}</View>
+        )
+      ) : toggleButton}
       {open ? (
         <View testID={bodyTestID} style={{ padding: bodyPadding, gap: bodyGap, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
           {children}
@@ -243,6 +266,7 @@ export function TaskNewDesignModal({
   const [mode, setMode] = useState<"manual" | "ai">(canAi ? defaultMode : "manual");
   const [title, setTitle] = useState(item.title || "");
   const [boardTitle, setBoardTitle] = useState("");
+  const [archetype, setArchetype] = useState<DesignArchetype>("ui");
   const [brief, setBrief] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -252,13 +276,14 @@ export function TaskNewDesignModal({
     setMode(canAi ? defaultMode : "manual");
     setTitle(item.title || "");
     setBoardTitle("");
+    setArchetype("ui");
     setBrief("");
     setError(null);
   }, [open, item.id, item.title, canAi, defaultMode]);
 
   const resetAndClose = () => {
     if (busy) return;
-    setError(null); setBrief(""); setBoardTitle(""); setTitle(item.title || "");
+    setError(null); setBrief(""); setBoardTitle(""); setArchetype("ui"); setTitle(item.title || "");
     setMode(canAi ? defaultMode : "manual");
     onClose();
   };
@@ -269,7 +294,7 @@ export function TaskNewDesignModal({
     setBusy(true); setError(null);
     try {
       const created = await callRpc(designLibraryCreateBlankRpc, {
-        title: clean, archetype: "ui", poolId, taskIds: [item.id],
+        title: clean, archetype, poolId, taskIds: [item.id],
         ...(boardTitle.trim() ? { initialArtboardTitle: boardTitle.trim() } : {}),
       });
       await invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDesigns: true, includeTaskContext: true, includeSpaceInbox: true, includeDashboard: false });
@@ -324,6 +349,52 @@ export function TaskNewDesignModal({
           <>
             <TextField theme={theme} label={t("vNext.manualTitleLabel")} value={title} onChangeText={setTitle} placeholder={t("vNext.manualTitlePlaceholder")} />
             <TextField theme={theme} label={t("vNext.manualBoardLabel")} value={boardTitle} onChangeText={setBoardTitle} placeholder={t("vNext.manualBoardPlaceholder")} />
+            <View style={{ gap: space.xs }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+                {t("designGallery.archetypeLabel")}
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                {([
+                  { id: "ui" as const, label: t("designGallery.archetypeUi") },
+                  { id: "diagram" as const, label: t("designGallery.archetypeDiagram") },
+                  { id: "spec" as const, label: t("designGallery.archetypeSpec") },
+                ]).map(opt => {
+                  const selected = archetype === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      testID={`task-new-design-archetype-${opt.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={opt.label}
+                      accessibilityState={{ selected, disabled: busy }}
+                      disabled={busy}
+                      hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : { top: 4, bottom: 4 }}
+                      onPress={() => setArchetype(opt.id)}
+                      style={state => {
+                        const { pressed, hovered } = hoverable(state);
+                        return {
+                          flexShrink: 0,
+                          minHeight: compact ? control.compactSm : control.sm,
+                          paddingHorizontal: space.sm + 2,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          borderRadius: radius.full,
+                          borderWidth: hairline,
+                          borderColor: selected ? toneColor(theme, "accent", "line") : colors.border,
+                          backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+                          opacity: busy ? 0.5 : 1,
+                        };
+                      }}
+                    >
+                      <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: selected ? "600" : "500" }}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
           </>
         ) : (
           <TextInput

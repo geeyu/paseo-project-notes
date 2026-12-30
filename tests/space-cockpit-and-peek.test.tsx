@@ -22,7 +22,7 @@ const harness = vi.hoisted(() => {
   const wsLayoutOpen = vi.fn();
   const wsLayoutClose = vi.fn();
   const scrollToCalls: Array<{ y: number; animated?: boolean }> = [];
-  const canvasEntries: Array<{ key?: string; slug?: string; title?: string; live?: boolean }> = [];
+  const canvasEntries: Array<{ key?: string; slug?: string; title?: string; live?: boolean; onRenameDesign?: () => void }> = [];
   return {
     platform: "web" as string,
     rpcHandler: null as null | ((contract: PluginRpcContract, input: unknown) => Promise<unknown>),
@@ -119,17 +119,19 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
 });
 
 vi.mock("../client/design-canvas-view", () => ({
-  DesignCanvasView: (props: { entry?: { key?: string; slug?: string; title?: string; live?: boolean } }) => {
+  DesignCanvasView: (props: { entry?: { key?: string; slug?: string; title?: string; live?: boolean }; onRenameDesign?: () => void }) => {
     harness.canvasEntries.push({
       key: props.entry?.key,
       slug: props.entry?.slug,
       title: props.entry?.title,
       live: props.entry?.live,
+      ...(props.onRenameDesign ? { onRenameDesign: props.onRenameDesign } : {}),
     });
     return createElement("MockDesignCanvas", {
       testID: "mock-design-canvas",
       designKey: props.entry?.key,
       designSlug: props.entry?.slug,
+      onRenameDesign: props.onRenameDesign,
     });
   },
 }));
@@ -162,7 +164,9 @@ const { TaskInlineEditor } = await import("../client/task-create-sheet");
 const { ProjectTreeSidebarView } = await import("../client/sidebar-view");
 const { EmbeddedNativeModalHost } = await import("../client/platform/overlay-portal");
 const { ReparentPicker } = await import("../client/primitives/reparent-picker");
-const { queryKeys } = await import("../client/queries/keys");
+const { queryKeys, useWorkspaceStateInvalidation } = await import("../client/queries/keys");
+const { ChatNoteFooterBase, disposeDialogQueryClient, mergeTaskAndSpaceDesigns } = await import("../client/chat-footer-base");
+const { closeDesignDialog } = await import("../client/design-popover-bus");
 const { NewDesignDialog } = await import("../client/design-gallery-dialogs");
 const { contributeNativeHooks } = await import("../client/paseo-native-hooks");
 
@@ -1220,7 +1224,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
       workspaceId: "ws-current",
     });
     // Synthesizes live entry even when the library list does not index the design yet.
-    expect(harness.canvasEntries.at(-1)).toEqual({
+    expect(harness.canvasEntries.at(-1)).toMatchObject({
       key: "dsn-dcac466a",
       slug: "can-word-admin-design",
       title: "can-word-admin-design",
@@ -1664,5 +1668,235 @@ describe("ProjectActionCard (project-action timeline renderer)", () => {
     );
     expect(collectText(dismissTree.root)).toContain("已忽略该归属建议");
     stop();
+  });
+});
+
+describe("Slice B real-time invalidation, cockpit design freshness, popover rename & ChatFooter space-design preservation", () => {
+  it("P0 #1: design push events invalidate space-inbox, task-context, and designs; SpaceDetailView merges fresher extraDesigns metadata & version/branch badges", async () => {
+    vi.useFakeTimers();
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+      let emitEvent: ((ev: { workspaceId: string; reason: string; seq: number; at: string }) => void) | null = null;
+      const subscribe = vi.fn((_contract: unknown, _input: unknown, onEvent: typeof emitEvent) => {
+        emitEvent = onEvent;
+        return () => { emitEvent = null; };
+      });
+      function Watcher() {
+        useWorkspaceStateInvalidation({ queryClient: qc, hostId: "host-rt", workspaceId: "ws-current", subscribe });
+        return null;
+      }
+      await act(async () => {
+        track(create(createElement(QueryClientProvider, { client: qc }, createElement(Watcher))));
+      });
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        emitEvent?.({ workspaceId: "ws-current", reason: "design", seq: 1, at: "2026-12-30T12:00:00.000Z" });
+        await vi.advanceTimersByTimeAsync(260);
+      });
+      const invalidatedKeys = invalidateSpy.mock.calls.map(c => c[0]?.queryKey);
+      expect(invalidatedKeys).toEqual(expect.arrayContaining([
+        ["project-notes", "space-inbox", "host-rt"],
+        ["project-notes", "task-context", "host-rt"],
+        ["project-notes", "designs", "host-rt"],
+        ["project-notes", "chat-footer", "host-rt"],
+        ["project-notes", "chat-footer-design", "host-rt"],
+      ]));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // SpaceDetailView merges fresher extraDesigns metadata over stale entry.linkedDesigns & renders version/branch badges.
+    const inbox = makeSampleInbox();
+    inbox.spaces[0]!.linkedDesigns = [
+      {
+        key: `note-${ID_ROOT}`,
+        slug: "arch-v1",
+        title: "旧标题架构图",
+        lifecycleState: "drafting",
+        openDecisions: 0,
+        needsDevSync: false,
+        activeBaseline: null,
+        workingVersion: "v1.0",
+        taskIds: [ID_ROOT],
+      },
+    ];
+    harness.rpcHandler = async (contract) => {
+      if (contract.name === "project-notes.space.inbox") return inbox;
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
+      if (contract.name === "project-notes.projects") return { projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false }] };
+      if (contract.name === "project-notes.design-library.list") {
+        return {
+          designs: [
+            {
+              key: `note-${ID_ROOT}`,
+              slug: "arch-v1",
+              title: "最新已审架构图",
+              commit: "abc9999",
+              createdAt: "2026-12-25T10:00:00.000Z",
+              updatedAt: "2026-12-30T12:00:00.000Z",
+              archived: false,
+              artboards: ["总览", "细节"],
+              artboardRefs: [],
+              artboardCount: 2,
+              lifecycleState: "in_review",
+              openDecisions: 3,
+              activeBaseline: "v2.0",
+              versionCount: 4,
+              branchCount: 2,
+              workspaceId: "ws-current",
+              taskIds: [ID_ROOT],
+            },
+          ],
+        };
+      }
+      if (contract.name === "project-notes.space-totals") return { needsYouCount: 1, onlyDecisions: false, activeSpaces: 1, activeTasks: 5 };
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+
+    const tree = track(mountWithQuery(createElement(SpaceCockpitPanel, {
+      theme,
+      host: { id: "host-1", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      workspaceId: "ws-current",
+      tab: { setTitle: vi.fn() },
+      navigation: { openAgent: vi.fn(), openWorkspace: vi.fn() },
+      openScreen: vi.fn(),
+      services: {
+        directory: { ready: () => true, get: () => undefined, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined },
+      },
+    } as never)));
+    await flush();
+
+    const shown = collectText(tree.root);
+    expect(shown).toContain("最新已审架构图");
+    expect(shown).not.toContain("旧标题架构图");
+    expect(shown).toContain("3 待拍板");
+    expect(shown).toContain("4 版 · 2 分支");
+  });
+
+  it("P2 #19: DesignPopover rename uses invalidateProjectNotesQueries to refresh designs, space-inbox, task-context, and chat-footer", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const rpc = vi.fn(async (contract: PluginRpcContract) => {
+      if (contract.name === "project-notes.design-library.list") {
+        return {
+          designs: [
+            {
+              key: "dsn-1",
+              slug: "main",
+              title: "旧设计标题",
+              commit: "abc",
+              createdAt: "2026-12-30T10:00:00.000Z",
+              archived: false,
+              artboards: [],
+              artboardRefs: [],
+              taskIds: [ID_ROOT],
+            },
+          ],
+        };
+      }
+      if (contract.name === "project-notes.design-library.update-meta") {
+        return { key: "dsn-1", slug: "main", title: "重命名后标题" };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const tree = track(create(createElement(
+      QueryClientProvider,
+      { client: qc },
+      createElement(DesignPopover, {
+        theme,
+        host: { id: "host-ren", label: "Paseo" },
+        layout: { compact: false, platform: "web" },
+        itemId: ID_ROOT,
+        close: vi.fn(),
+        rpc: rpc as never,
+      }),
+    )));
+    await flush();
+    const canvas = tree.root.findByProps({ testID: "mock-design-canvas" });
+    await act(async () => { canvas.props.onRenameDesign(); });
+    const input = tree.root.findAllByType("TextInput" as never)[0]!;
+    await act(async () => { input.props.onChangeText("重命名后标题"); });
+    await pressByLabel(tree.root, "保存");
+    await flush();
+
+    const keys = invalidateSpy.mock.calls.map(c => c[0]?.queryKey);
+    expect(keys).toEqual(expect.arrayContaining([
+      ["project-notes", "designs", "host-ren"],
+      ["project-notes", "space-inbox", "host-ren"],
+      ["project-notes", "task-context", "host-ren"],
+      ["project-notes", "chat-footer", "host-ren"],
+      ["project-notes", "chat-footer-design", "host-ren"],
+    ]));
+  });
+
+  it("P2 #18: ChatNoteFooterBase merges and deduplicates task-linked designs with Space-level standalone designs", async () => {
+    closeDesignDialog();
+    disposeDialogQueryClient();
+
+    // Pure merge helper checks:
+    // 1) Task 0 linked + Space 1 standalone -> preserves Space design & targets latest-design.
+    expect(
+      mergeTaskAndSpaceDesigns(
+        [],
+        { key: "dsn-space", slug: "solo", title: "独立设计", lifecycleState: "in_review", activeBaseline: null, workingVersion: "v1.0" },
+        1,
+      ),
+    ).toMatchObject({ count: 1, targetMode: "latest", status: expect.objectContaining({ key: "dsn-space", slug: "solo" }) });
+    // 2) Task 1 linked + Space 1 DIFFERENT standalone -> merges count to 2 & targets latest-design.
+    expect(
+      mergeTaskAndSpaceDesigns(
+        [{ key: "dsn-task", slug: "ui", title: "任务稿", lifecycleState: "drafting", openDecisions: 0 }],
+        { key: "dsn-space", slug: "solo", title: "独立设计", lifecycleState: "in_review", activeBaseline: null, workingVersion: "v1.0" },
+        1,
+      ),
+    ).toMatchObject({ count: 2, targetMode: "latest" });
+    // 3) Task 1 linked + Space SAME 1 design -> deduplicates to count 1.
+    expect(
+      mergeTaskAndSpaceDesigns(
+        [{ key: "dsn-same", slug: "ui", title: "同一稿", lifecycleState: "in_review", openDecisions: 0 }],
+        { key: "dsn-same", slug: "ui", title: "同一稿", lifecycleState: "in_review", activeBaseline: null, workingVersion: "v1.0" },
+        1,
+      ),
+    ).toMatchObject({ count: 1, targetMode: "design" });
+
+    // Full component verification: bound single task with 0 linked designs + Space standalone design still renders design pill!
+    const boundTask = toBoardItems(makeSampleTasks())[0]!;
+    const rpc = vi.fn(async (contract: PluginRpcContract) => {
+      if (contract.name === "project-notes.task-context") {
+        return { task: boundTask, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [], summaries: [] };
+      }
+      if (contract.name === "project-notes.workspace-note") {
+        return {
+          note: { projectId: "__inbox__", itemId: boundTask.id, title: boundTask.title, status: "doing", workType: "requirement" },
+          notes: [{ projectId: "__inbox__", itemId: boundTask.id, title: boundTask.title, status: "doing", workType: "requirement" }],
+          spaceDesignCount: 1,
+          spaceDesign: { key: "dsn-space", slug: "solo", title: "会话独立设计", lifecycleState: "in_review", activeBaseline: null, workingVersion: "v1.0" },
+        };
+      }
+      return {};
+    });
+    const tree = track(mountWithQuery(createElement(ChatNoteFooterBase, {
+      agentId: "agent-merge-1",
+      openScreen: vi.fn(),
+      theme,
+      host: { id: "host-merge", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      client: { rpc },
+      directory: {
+        ready: () => true,
+        get: () => ({ workspaceId: "ws-merge", itemId: boundTask.id, status: "idle" }),
+        list: () => [],
+        subscribe: () => () => undefined,
+        version: () => 1,
+        dispose: () => undefined,
+      },
+    } as never)));
+    await flush(10);
+
+    const shown = collectText(tree.root);
+    expect(shown).toContain("顶层需求：重构工作区闭环");
+    expect(shown).toContain("设计 · 待确认");
   });
 });

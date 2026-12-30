@@ -118,8 +118,11 @@ const { DesignCardMenu, NewDesignDialog } = await import("../client/design-galle
 const { DesktopBaselinesTab } = await import("../client/canvas/desktop-drawer-history");
 const { DesktopCompare } = await import("../client/canvas/desktop-compare");
 const { MobileHistoryDialog } = await import("../client/canvas/mobile-dialogs");
-const { TaskSnapshotCard } = await import("../client/primitives/task-snapshot-card");
-const { TaskNewDesignModal } = await import("../client/primitives/task-detail-shared");
+const { TaskSnapshotCard, approxVisualLength } = await import("../client/primitives/task-snapshot-card");
+const { TaskActivityFoldFrame, TaskNewDesignModal } = await import("../client/primitives/task-detail-shared");
+const { UnifiedTaskHeader } = await import("../client/primitives/unified-task-header");
+const { DesignLinkPickerModal, unlinkDesignFromTask } = await import("../client/primitives/design-link-picker");
+const { t } = await import("../shared/text");
 
 const theme: PluginTheme = {
   colors: {
@@ -688,5 +691,347 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     });
     const inputs = dialog.root.findAllByType("TextInput" as never);
     expect(inputs[0]!.props.defaultValue).toBe("支付状态机设计");
+  });
+
+  it("P1 #11 + P2 #17: TaskSnapshotCard uses visual-length + onTextLayout for expand toggle and honest Copy mode for commit chip", async () => {
+    // Mixed Chinese + ASCII > 90 raw chars: old length > 90 falsely showed expand button; visual width < 84 fits cleanly in <= 3 lines.
+    const shortMixed = "Completed TaskSnapshotCard approxVisualLength check and commitActionMode copy mode refactor for short summary text.";
+    expect(shortMixed.length).toBeGreaterThan(90);
+    expect(approxVisualLength(shortMixed)).toBeLessThan(84);
+
+    let shortTree!: ReactTestRenderer;
+    act(() => {
+      shortTree = create(
+        <TaskSnapshotCard
+          theme={theme}
+          compact={false}
+          summaries={[{ id: "short-1", taskId: "t1", summary: shortMixed, source: "agent", createdAt: "2026-12-30T12:00:00.000Z" }]}
+          snapshot={{ updatedAt: "2026-12-30T12:00:00.000Z", branch: "feat/slice-b", headCommit: "a1b2c3d4e5f6" }}
+          commitActionMode="copy"
+          onOpenCommit={vi.fn()}
+        />,
+      );
+    });
+    expect(shortTree.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(0);
+    const copyChip = shortTree.root.findByProps({ testID: "snapshot-commit-pill" });
+    expect(copyChip.props.accessibilityLabel).toBe(t("detailUi.copyCommit", { sha: "a1b2c3d" }));
+    expect(copyChip.findAllByProps({ name: "Copy" })).toHaveLength(1);
+    expect(copyChip.findAllByProps({ name: "ArrowUpRight" })).toHaveLength(0);
+
+    // Medium ~100 CJK summary: needs toggle on compact (> 84) but not on desktop (<= 140), and native onTextLayout <= 3 hides it.
+    const mediumCjk = "这是一段中等长度的中文任务摘要用来验证桌面端与手机端的不同阈值表现并且检测原生环境回调三行以内自动隐藏展开按钮不会留下无用交互控件避免误导用户点击重复展开体验。".repeat(1);
+    expect(approxVisualLength(mediumCjk)).toBeGreaterThan(70);
+    const mediumHundred = `${mediumCjk}补充十五字确保超过八十四列宽门槛验证折叠。`;
+    expect(approxVisualLength(mediumHundred)).toBeGreaterThan(84);
+    expect(approxVisualLength(mediumHundred)).toBeLessThan(140);
+
+    let desktopMed!: ReactTestRenderer;
+    act(() => {
+      desktopMed = create(
+        <TaskSnapshotCard
+          theme={theme}
+          compact={false}
+          summaries={[{ id: "med-1", taskId: "t1", summary: mediumHundred, source: "agent", createdAt: "2026-12-30T12:00:00.000Z" }]}
+          snapshot={{ updatedAt: "2026-12-30T12:00:00.000Z", branch: "main", headCommit: "a1b2c3d4e5f6" }}
+          onOpenCommit={vi.fn()}
+        />,
+      );
+    });
+    expect(desktopMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(0);
+    const diffChip = desktopMed.root.findByProps({ testID: "snapshot-commit-pill" });
+    expect(diffChip.props.accessibilityLabel).toBe(t("peek.commitOpenDiff", { sha: "a1b2c3d" }));
+    expect(diffChip.findAllByProps({ name: "ArrowUpRight" })).toHaveLength(1);
+
+    let compactMed!: ReactTestRenderer;
+    act(() => {
+      compactMed = create(
+        <TaskSnapshotCard
+          theme={theme}
+          compact
+          summaries={[{ id: "med-1", taskId: "t1", summary: mediumHundred, source: "agent", createdAt: "2026-12-30T12:00:00.000Z" }]}
+        />,
+      );
+    });
+    expect(compactMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(1);
+    const summaryTextNode = compactMed.root.findAllByType("Text" as never).find(n => n.props.children === mediumHundred)!;
+    await act(async () => {
+      summaryTextNode.props.onTextLayout({ nativeEvent: { lines: [{}, {}, {}] } });
+    });
+    expect(compactMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(0);
+
+    // NoteDetail without wsLayout or onOpenCommit passes commitActionMode="copy".
+    const task = makeTask();
+    env.hostHandlers.set("project-notes.task-context", async () => ({
+      task, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [], summaries: sampleSummaries,
+    }));
+    env.hostHandlers.set("project-notes.workflows.read", async () => ({
+      config: { version: 1, workflows: { default: "direct", items: {} }, space: { mode: "per-task", concurrent: 1 } }, issues: [],
+    }));
+    let detailNoLayout!: ReactTestRenderer;
+    await act(async () => {
+      detailNoLayout = create(
+        <QueryClientProvider client={queryClient}>
+          <NoteDetail
+            theme={theme}
+            hostId="test-host"
+            compact={false}
+            busy={false}
+            item={task}
+            project={{ id: "__inbox__", name: "核心项目", path: "" }}
+            actions={{ open: vi.fn(), edit: vi.fn(), copy: vi.fn(), start: vi.fn(), status: vi.fn(), update: vi.fn(), remove: vi.fn(), restore: vi.fn() } as never}
+          />
+        </QueryClientProvider>,
+      );
+      await new Promise(r => setTimeout(r, 20));
+    });
+    const detailCommitChip = detailNoLayout.root.findByProps({ testID: "snapshot-commit-pill" });
+    expect(detailCommitChip.props.accessibilityLabel).toBe(t("detailUi.copyCommit", { sha: "a1b2c3d" }));
+    expect(detailCommitChip.findAllByProps({ name: "Copy" })).toHaveLength(1);
+    act(() => { detailNoLayout.unmount(); });
+  });
+
+  it("P1 #12: TaskActivityFoldFrame splits headerRight onto a second row in compact mode while keeping single-row on desktop", () => {
+    const actionBtn = createElement("Pressable", { testID: "fold-open-session" }, "进入会话");
+    let compactFold!: ReactTestRenderer;
+    act(() => {
+      compactFold = create(
+        <TaskActivityFoldFrame
+          theme={theme}
+          open={false}
+          compact
+          summary="3 条会话 · 修改快照 · 最近 4 版"
+          foldTestID="fold-compact"
+          toggleTestID="fold-compact-toggle"
+          bodyTestID="fold-compact-body"
+          headerRight={actionBtn}
+          onToggle={vi.fn()}
+        >
+          {null}
+        </TaskActivityFoldFrame>,
+      );
+    });
+    const compactToggle = compactFold.root.findByProps({ testID: "fold-compact-toggle" });
+    const compactStyle = compactToggle.props.style({ pressed: false, hovered: false });
+    expect(compactStyle.width).toBe("100%");
+    expect(compactFold.root.findAllByProps({ testID: "fold-compact-actions" })).toHaveLength(1);
+    expect(compactFold.root.findAllByProps({ testID: "fold-open-session" })).toHaveLength(1);
+
+    let desktopFold!: ReactTestRenderer;
+    act(() => {
+      desktopFold = create(
+        <TaskActivityFoldFrame
+          theme={theme}
+          open={false}
+          compact={false}
+          summary="3 条会话"
+          foldTestID="fold-desktop"
+          toggleTestID="fold-desktop-toggle"
+          bodyTestID="fold-desktop-body"
+          headerRight={actionBtn}
+          onToggle={vi.fn()}
+        >
+          {null}
+        </TaskActivityFoldFrame>,
+      );
+    });
+    const desktopToggle = desktopFold.root.findByProps({ testID: "fold-desktop-toggle" });
+    const desktopStyle = desktopToggle.props.style({ pressed: false, hovered: false });
+    expect(desktopStyle.flex).toBe(1);
+    expect(desktopFold.root.findAllByProps({ testID: "fold-desktop-actions" })).toHaveLength(0);
+  });
+
+  it("P1 #13 & P1 #14: UnifiedTaskHeader hides duplicate parent pill when breadcrumbs exist, and TaskDialog keeps reparent button + openInBoard label", async () => {
+    const parent = makeTask({ id: "11111111-1111-4111-8111-111111111111", title: "父任务标题" });
+    const subtask = makeTask({ id: "22222222-2222-4222-8222-222222222222", parentId: parent.id, title: "子任务标题", workType: "bug" });
+
+    // With ancestors (breadcrumbs present): shows workType pill ("缺陷"), hides duplicate detail-reparent-trigger pill.
+    let subHeader!: ReactTestRenderer;
+    act(() => {
+      subHeader = create(
+        <UnifiedTaskHeader
+          theme={theme}
+          item={subtask}
+          ancestors={[{ id: parent.id, title: parent.title, status: parent.status }]}
+          projectLabel="核心项目"
+          parentTitle={parent.title}
+          onOpenReparent={vi.fn()}
+        />,
+      );
+    });
+    expect(subHeader.root.findAllByProps({ testID: "detail-breadcrumbs" })).toHaveLength(1);
+    expect(subHeader.root.findAllByProps({ testID: "detail-worktype-pill" })).toHaveLength(1);
+    expect(textContent(subHeader.root.findByProps({ testID: "detail-worktype-pill" }))).toContain("缺陷");
+    expect(subHeader.root.findAllByProps({ testID: "detail-reparent-trigger" })).toHaveLength(0);
+
+    // Fallback (no ancestors, parentTitle provided): renders parentTitle capsule.
+    let fallbackHeader!: ReactTestRenderer;
+    act(() => {
+      fallbackHeader = create(
+        <UnifiedTaskHeader
+          theme={theme}
+          item={subtask}
+          ancestors={[]}
+          projectLabel="核心项目"
+          parentTitle={parent.title}
+          onOpenReparent={vi.fn()}
+        />,
+      );
+    });
+    expect(fallbackHeader.root.findAllByProps({ testID: "detail-reparent-trigger" })).toHaveLength(1);
+    expect(fallbackHeader.root.findAllByProps({ testID: "detail-worktype-pill" })).toHaveLength(0);
+
+    // TaskDialog on subtask: keeps top-bar reparent button AND uses detailUi.openInBoard instead of boot.openNotes.
+    const openScreen = vi.fn();
+    const callRpc = vi.fn(async (rpc: { name?: string }) => {
+      if (rpc?.name === "project-notes.task-context") {
+        return { task: subtask, ancestors: [parent], descendants: [], linkedSpaces: [], linkedDesigns: [], summaries: [] };
+      }
+      if (rpc?.name === "project-notes.taxonomy.read") return { revision: 1, pools: [samplePool], filters: [] };
+      return {};
+    });
+    let dialogTree!: ReactTestRenderer;
+    act(() => {
+      dialogTree = create(
+        <QueryClientProvider client={queryClient}>
+          <TaskDialog
+            theme={theme}
+            host={{ id: "test-host", label: "test-host" } as never}
+            layout={{ compact: false, platform: "web" } as never}
+            itemId={subtask.id}
+            openScreen={openScreen}
+            rpc={callRpc as never}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 30));
+    });
+    expect(dialogTree.root.findAll(n => typeof n.type === "string" && n.props.testID === "task-dialog-set-parent")).toHaveLength(1);
+    const openInBoardBtn = dialogTree.root.findAll(
+      n => typeof n.type === "string" && n.props.accessibilityLabel === t("detailUi.openInBoard") && typeof n.props.onPress === "function",
+    );
+    expect(openInBoardBtn.length).toBeGreaterThanOrEqual(1);
+    expect(textContent(dialogTree)).not.toContain("打开项目");
+    act(() => { dialogTree.unmount(); });
+  });
+
+  it("P2 #15 & #16: TaskNewDesignModal selects archetype, DesignLinkPicker shows search-no-match + handles partial save failure, and unlinkDesignFromTask throws on missing design", async () => {
+    // 1) TaskNewDesignModal archetype selection (diagram instead of hardcoded ui).
+    const createRpc = vi.fn(async () => ({
+      key: "dsn-arch", slug: "arch-flow", title: "架构流", directory: "/tmp", poolId: "pool:main", taskIds: ["t1"], versionId: "v1",
+    }));
+    let modalTree!: ReactTestRenderer;
+    act(() => {
+      modalTree = create(
+        <QueryClientProvider client={queryClient}>
+          <TaskNewDesignModal
+            theme={theme}
+            hostId="test-host"
+            item={{ id: "11111111-1111-4111-8111-111111111111", title: "架构流" }}
+            poolId="pool:main"
+            open
+            compact={false}
+            defaultMode="manual"
+            callRpc={createRpc as never}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    expect(modalTree.root.findAllByProps({ testID: "task-new-design-archetype-ui" })).toHaveLength(1);
+    expect(modalTree.root.findAllByProps({ testID: "task-new-design-archetype-diagram" })).toHaveLength(1);
+    expect(modalTree.root.findAllByProps({ testID: "task-new-design-archetype-spec" })).toHaveLength(1);
+    await act(async () => {
+      modalTree.root.findByProps({ testID: "task-new-design-archetype-diagram" }).props.onPress();
+    });
+    await act(async () => {
+      modalTree.root.findByProps({ testID: "task-dialog-new-design-submit" }).props.onPress();
+    });
+    expect(createRpc).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "project-notes.design-library.create-blank" }),
+      expect.objectContaining({ archetype: "diagram", title: "架构流" }),
+    );
+
+    // 2) unlinkDesignFromTask throws without calling update-meta when design is absent from library.
+    const unlinkRpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      throw new Error(`should not invoke ${contract.name}`);
+    });
+    await expect(
+      unlinkDesignFromTask({
+        callRpc: unlinkRpc as never,
+        queryClient,
+        hostId: "test-host",
+        taskId: "task-1",
+        design: { key: "dsn-missing", slug: "ghost" },
+      }),
+    ).rejects.toThrow(/dsn-missing\/ghost/);
+    expect(unlinkRpc.mock.calls.some(([c]) => c.name === "project-notes.design-library.update-meta")).toBe(false);
+
+    // 3) DesignLinkPickerModal: search-no-match + clear button + partial failure resyncs state cleanly.
+    const designA: DesignLibraryEntryView = {
+      key: "dsn-a", slug: "alpha", title: "Alpha 界面", commit: "111", createdAt: "2026-12-30T10:00:00.000Z",
+      archived: false, artboards: [], artboardRefs: [], taskIds: [],
+    };
+    const designB: DesignLibraryEntryView = {
+      key: "dsn-b", slug: "beta", title: "Beta 流程", commit: "222", createdAt: "2026-12-30T09:00:00.000Z",
+      archived: false, artboards: [], artboardRefs: [], taskIds: [],
+    };
+    let serverDesigns: DesignLibraryEntryView[] = [designA, designB];
+    const pickerRpc = vi.fn(async (contract: { name: string }, input: any) => {
+      if (contract.name === "project-notes.design-library.list") return { designs: serverDesigns };
+      if (contract.name === "project-notes.design-library.update-meta") {
+        if (input.slug === "alpha") {
+          serverDesigns = [{ ...designA, taskIds: input.taskIds }, designB];
+          return { key: "dsn-a", slug: "alpha", taskIds: input.taskIds };
+        }
+        throw new Error("beta save failed");
+      }
+      return {};
+    });
+    let pickerTree!: ReactTestRenderer;
+    await act(async () => {
+      pickerTree = create(
+        <QueryClientProvider client={queryClient}>
+          <DesignLinkPickerModal
+            theme={theme}
+            hostId="test-host"
+            taskId="task-1"
+            open
+            callRpc={pickerRpc as never}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+      await new Promise(r => setTimeout(r, 20));
+    });
+
+    // Search non-existent query -> shows no-match + clear search, NOT linkDesignEmpty.
+    const searchInput = pickerTree.root.findAllByType("TextInput" as never)[0]!;
+    await act(async () => { searchInput.props.onChangeText("不存在的关键字"); });
+    expect(pickerTree.root.findAllByProps({ testID: "design-link-picker-no-match" })).toHaveLength(1);
+    const noMatchText = textContent(pickerTree.root.findByProps({ testID: "design-link-picker-no-match" }));
+    expect(noMatchText).toContain(t("vNext.linkDesignNoMatch"));
+    expect(noMatchText).not.toContain(t("vNext.linkDesignEmpty"));
+    await act(async () => {
+      pickerTree.root.findByProps({ testID: "design-link-picker-clear-search" }).props.onPress();
+    });
+    expect(pickerTree.root.findAllByProps({ testID: "design-link-option-dsn-a/alpha" })).toHaveLength(1);
+
+    // Select both alpha & beta and save -> alpha succeeds, beta fails -> refetches & resyncs (alpha checked, beta unchecked).
+    await act(async () => {
+      pickerTree.root.findByProps({ testID: "design-link-option-dsn-a/alpha" }).props.onPress();
+      pickerTree.root.findByProps({ testID: "design-link-option-dsn-b/beta" }).props.onPress();
+    });
+    await act(async () => {
+      await pickerTree.root.findByProps({ testID: "design-link-picker-save" }).props.onPress();
+      await new Promise(r => setTimeout(r, 20));
+    });
+    expect(pickerTree.root.findByProps({ testID: "design-link-option-dsn-a/alpha" }).props.accessibilityState.checked).toBe(true);
+    expect(pickerTree.root.findByProps({ testID: "design-link-option-dsn-b/beta" }).props.accessibilityState.checked).toBe(false);
+    expect(textContent(pickerTree)).toContain("beta save failed");
+    act(() => { modalTree.unmount(); pickerTree.unmount(); });
   });
 });

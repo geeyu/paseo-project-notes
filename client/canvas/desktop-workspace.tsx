@@ -1,10 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { usePaseo } from "@getpaseo/plugin/client";
-import { useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
-import { Pressable, Text, View } from "react-native";
+import * as paseoClient from "@getpaseo/plugin/client";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
-import { exportDesign, getReport, saveTweaks, type DesignView } from "../../shared/canvas/rpc";
+import { deleteManualArtboard, exportDesign, getReport, saveTweaks, submitReview, updateManualArtboard, type ArtboardView, type DesignView } from "../../shared/canvas/rpc";
 import { checkValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import { isRevisionSnapshotId } from "../../shared/canvas/view";
 import {
@@ -14,7 +14,7 @@ import {
 } from "../../shared/canvas/workflow-presenter";
 import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import type { DesignLibraryEntryView } from "../../shared/report";
-import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { backdropColor, elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
 import { useCommandRegistration, type CommandDescriptor } from "../platform/command-registry";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
@@ -59,6 +59,14 @@ import { useDesktopVersionActions } from "./use-desktop-versions";
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
 const EMPTY_COMMAND_ITEMS: CommandPaletteItem[] = [];
 const ABS_FILL = { position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0 };
+const BOARD_WIDTH_PRESETS = [390, 768, 1200, 1440] as const;
+
+const rawUseRpc = typeof paseoClient.useRpc === "function" ? paseoClient.useRpc : null;
+function useArtboardFallbackRpcs() {
+  const upd = rawUseRpc ? rawUseRpc(updateManualArtboard) : null;
+  const del = rawUseRpc ? rawUseRpc(deleteManualArtboard) : null;
+  return useMemo(() => ({ upd, del }), [upd, del]);
+}
 
 export interface DesktopWorkspaceProps {
   theme: PluginTheme;
@@ -143,7 +151,20 @@ export function DesktopWorkspace({
 }: DesktopWorkspaceProps) {
   const effectiveDesignKey = designKey ?? entry.key;
   const resolvedHostId = resolveCanvasHostId(hostId);
-  const paseo = usePaseo();
+  const paseo = paseoClient.usePaseo();
+  const artboardFallbackRpcs = useArtboardFallbackRpcs();
+  const effectiveCallRpc = useMemo<CallRpc>(() => ((contract, input) =>
+    callRpc(contract, input).catch((err) => {
+      if (String(err).includes("Unsupported RPC:")) {
+        if (contract.name === updateManualArtboard.name && artboardFallbackRpcs.upd) {
+          return artboardFallbackRpcs.upd(input as never) as never;
+        }
+        if (contract.name === deleteManualArtboard.name && artboardFallbackRpcs.del) {
+          return artboardFallbackRpcs.del(input as never) as never;
+        }
+      }
+      throw err;
+    })) as CallRpc, [artboardFallbackRpcs.del, artboardFallbackRpcs.upd, callRpc]);
   const queryClient = usePluginQueryClient();
   const toast = useToast();
   const t = useCallback<WorkflowTranslate>(
@@ -155,8 +176,10 @@ export function DesktopWorkspace({
     [translate],
   );
 
-  const [mode, setMode] = useState<DesktopWorkspaceMode>({ kind: "overview" });
-  const [selectedArtboard, setSelectedArtboard] = useState<string | null>(null);
+  const [mode, setMode] = useState<DesktopWorkspaceMode>(() =>
+    initialArtboardId ? { kind: "board" } : initialReportId ? { kind: "report", id: initialReportId } : { kind: "overview" },
+  );
+  const [selectedArtboard, setSelectedArtboard] = useState<string | null>(() => initialArtboardId ?? null);
   const [boardFocusSeq, setBoardFocusSeq] = useState(0);
   const [presentFocusSeq, setPresentFocusSeq] = useState(0);
   const [baselineVersion, setBaselineVersion] = useState<string | null>(null);
@@ -170,6 +193,8 @@ export function DesktopWorkspace({
   const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
+  const [editBoardDraft, setEditBoardDraft] = useState<{ id: string; title: string; width: string } | null>(null);
+  const [deleteBoardTarget, setDeleteBoardTarget] = useState<Pick<ArtboardView, "id" | "title"> | null>(null);
   const [metaLinksOpen, setMetaLinksOpen] = useState(false);
   const [metaOverride, setMetaOverride] = useState<DesktopMetaLinksSavedPayload | null>(null);
   const [archivedOverride, setArchivedOverride] = useState<boolean | null>(null);
@@ -187,6 +212,8 @@ export function DesktopWorkspace({
   useEffect(() => {
     setCommandPaletteOpen(false);
     setAddArtboardOpen(false);
+    setEditBoardDraft(null);
+    setDeleteBoardTarget(null);
     setMetaLinksOpen(false);
     setMetaOverride(null);
     setArchivedOverride(null);
@@ -296,7 +323,7 @@ export function DesktopWorkspace({
     workspaceId,
     slug: entry.slug,
     workflow,
-    callRpc,
+    callRpc: effectiveCallRpc,
     t,
     session,
     toast,
@@ -451,28 +478,15 @@ export function DesktopWorkspace({
   );
 
   const handleTopEscape = useCallback((): boolean => {
-    if (confirm) {
-      cancelConfirm();
-      return true;
-    }
-    if (addArtboardOpen) {
-      setAddArtboardOpen(false);
-      return true;
-    }
-    if (metaLinksOpen) {
-      setMetaLinksOpen(false);
-      return true;
-    }
-    if (baselineMenuOpen || moreOpen) {
-      closeMenus();
-      return true;
-    }
-    if (commandPaletteOpen) {
-      setCommandPaletteOpen(false);
-      return true;
-    }
+    if (confirm) { cancelConfirm(); return true; }
+    if (deleteBoardTarget) { setDeleteBoardTarget(null); return true; }
+    if (editBoardDraft) { setEditBoardDraft(null); return true; }
+    if (addArtboardOpen) { setAddArtboardOpen(false); return true; }
+    if (metaLinksOpen) { setMetaLinksOpen(false); return true; }
+    if (baselineMenuOpen || moreOpen) { closeMenus(); return true; }
+    if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
     return false;
-  }, [addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, metaLinksOpen, moreOpen]);
+  }, [addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, metaLinksOpen, moreOpen]);
 
   const toggleCommandPalette = useCallback(() => {
     closeMenus();
@@ -491,98 +505,70 @@ export function DesktopWorkspace({
 
   const tweakInFlight = useRef(false);
   const pendingTweaks = useRef<TweakValues | null>(null);
-  const flushTweaks = useCallback(async () => {
+  const flushTweaks = useCallback(() => {
     if (!entry.slug || tweakInFlight.current) return;
     tweakInFlight.current = true;
-    try {
-      while (pendingTweaks.current !== null) {
-        const nextValues = pendingTweaks.current;
-        pendingTweaks.current = null;
-        try {
-          const result = await callRpc(saveTweaks, { workspaceId, slug: entry.slug, values: nextValues });
+    const step = (): Promise<void> => {
+      const nextValues = pendingTweaks.current;
+      if (nextValues === null) return Promise.resolve();
+      pendingTweaks.current = null;
+      return callRpc(saveTweaks, { workspaceId, slug: entry.slug, values: nextValues })
+        .then((result) => {
           session.setLiveData((prev) => (prev ? { ...prev, tweakValues: result.values } : prev), entry.slug);
-        } catch (failure) {
-          setActionError(t("actionFailed", { error: describeError(failure) }));
-          break;
-        }
-      }
-    } finally {
-      tweakInFlight.current = false;
-    }
+          return step();
+        })
+        .catch((failure) => { setActionError(t("actionFailed", { error: describeError(failure) })); });
+    };
+    void step().finally(() => { tweakInFlight.current = false; });
   }, [callRpc, entry.slug, session.setLiveData, setActionError, t, workspaceId]);
 
-  const saveTweakValues = useCallback(
-    (values: TweakValues) => {
-      if (!entry.slug) return;
-      pendingTweaks.current = values;
-      void flushTweaks();
-    },
-    [entry.slug, flushTweaks],
-  );
+  const saveTweakValues = useCallback((values: TweakValues) => {
+    if (!entry.slug) return;
+    pendingTweaks.current = values;
+    flushTweaks();
+  }, [entry.slug, flushTweaks]);
 
-  const commitTweak = useCallback(
-    (tweak: Tweak, raw: TweakValue) => {
-      const checked = checkValue(tweak, raw);
-      if (checked === null) return;
-      const next = prune(tweaks, { ...tweakDraft, [tweak.id]: checked });
-      setTweakDraft(next);
-      saveTweakValues(next);
-    },
-    [saveTweakValues, tweakDraft, tweaks],
-  );
+  const commitTweak = useCallback((tweak: Tweak, raw: TweakValue) => {
+    const checked = checkValue(tweak, raw);
+    if (checked === null) return;
+    const next = prune(tweaks, { ...tweakDraft, [tweak.id]: checked });
+    setTweakDraft(next);
+    saveTweakValues(next);
+  }, [saveTweakValues, tweakDraft, tweaks]);
 
-  const sendPendingCommentsAction = useCallback(async () => {
-    if (!entry.slug || !view?.manifest || !sendToAgent || pendingComments.length === 0 || actionBusy) return;
-    setActionBusy("send-comments");
+  const runAction = useCallback((key: string, fn: () => Promise<unknown>) => {
+    if (actionBusy) return;
+    setActionBusy(key);
     setActionError(null);
+    void fn()
+      .catch((f) => setActionError(t("actionFailed", { error: describeError(f) })))
+      .finally(() => setActionBusy(null));
+  }, [actionBusy, setActionBusy, setActionError, t]);
+
+  const sendPendingCommentsAction = () => {
+    if (!entry.slug || !view?.manifest || !sendToAgent || pendingComments.length === 0) return;
     setNotice(null);
-    try {
-      const res = await controller.sendPendingComments(pendingComments);
-      if (res) setNotice(t("sent", { count: res.sentCount }));
-    } catch (failure) {
-      setActionError(t("actionFailed", { error: describeError(failure) }));
-    } finally {
-      setActionBusy(null);
-    }
-  }, [actionBusy, controller.sendPendingComments, entry.slug, pendingComments, sendToAgent, setActionBusy, setActionError, setNotice, t, view?.manifest]);
+    runAction("send-comments", () =>
+      controller.sendPendingComments(pendingComments).then((r) => { if (r) setNotice(t("sent", { count: r.sentCount })); }),
+    );
+  };
 
-  const exportZipAction = useCallback(async () => {
-    if (!manifest || actionBusy) return;
-    setActionError(null);
-    setActionBusy("export");
-    try {
-      const result = (await callRpc(exportDesign, { workspaceId, slug: entry.slug })) as {
-        fileName: string;
-        base64: string;
-      };
-      if (downloadZipBase64(result.fileName, result.base64)) {
-        toast?.show(t("designExported", { file: result.fileName }), { variant: "success" });
-      }
-    } catch (error) {
-      setActionError(t("actionFailed", { error: describeError(error) }));
-    } finally {
-      setActionBusy(null);
-    }
-  }, [actionBusy, callRpc, entry.slug, manifest, setActionBusy, setActionError, t, toast, workspaceId]);
+  const exportZipAction = () => {
+    if (!manifest) return;
+    runAction("export", () =>
+      (callRpc(exportDesign, { workspaceId, slug: entry.slug }) as Promise<{ fileName: string; base64: string }>)
+        .then((r) => { if (downloadZipBase64(r.fileName, r.base64)) toast?.show(t("designExported", { file: r.fileName }), { variant: "success" }); }),
+    );
+  };
 
-  const runGateWithDrawer = useCallback(
-    (attachReport = false) => {
-      closeLightbox();
-      setDrawerTab("gate");
-      setDrawerOpen(true);
-      void controller.runGate(attachReport);
-    },
-    [closeLightbox, controller.runGate],
-  );
+  const runGateWithDrawer = useCallback((attachReport = false) => {
+    closeLightbox(); setDrawerTab("gate"); setDrawerOpen(true); void controller.runGate(attachReport);
+  }, [closeLightbox, controller.runGate]);
 
-  const openShareUrl = useCallback(async (url: string) => {
-    try {
-      await openExternalLink(url);
-    } catch {
-      const ok = await copyLinkToClipboard(url);
-      if (ok) toast?.show(t("publishedCopiedToast"), { variant: "success" });
-      else toast?.show(t("linkCopyFailed"), { variant: "error" });
-    }
+  const openShareUrl = useCallback((url: string) => {
+    void openExternalLink(url).catch(() =>
+      copyLinkToClipboard(url).then((ok) => toast?.show(t(ok ? "publishedCopiedToast" : "linkCopyFailed"), { variant: ok ? "success" : "error" })),
+    );
   }, [t, toast]);
 
   const showCanvas = mode.kind === "board" && !baselineVersion;
@@ -662,26 +648,39 @@ export function DesktopWorkspace({
     setMetaLinksOpen(true);
   }, [closeLightbox, closeMenus]);
 
-  const toggleArchiveAction = useCallback(async () => {
-    if (actionBusy || !entry.slug) return;
+  const toggleArchiveAction = () => {
+    if (!entry.slug) return;
     const nextArchived = !effectiveArchived;
-    setActionBusy("archive");
-    setActionError(null);
-    try {
-      await callRpc(canvasUpdateDesignMetaRpc, {
-        key: effectiveDesignKey,
-        slug: entry.slug,
-        archived: nextArchived,
-      });
-      setArchivedOverride(nextArchived);
-      await invalidateCanvasMetaQueries(queryClient, resolvedHostId);
-      toast?.show(t(nextArchived ? "archivedToast" : "unarchivedToast"), { variant: "success" });
-    } catch (failure) {
-      setActionError(t("actionFailed", { error: describeError(failure) }));
-    } finally {
-      setActionBusy(null);
-    }
-  }, [actionBusy, callRpc, effectiveArchived, effectiveDesignKey, entry.slug, queryClient, resolvedHostId, setActionBusy, setActionError, t, toast]);
+    runAction("archive", () =>
+      callRpc(canvasUpdateDesignMetaRpc, { key: effectiveDesignKey, slug: entry.slug, archived: nextArchived })
+        .then(() => { setArchivedOverride(nextArchived); return invalidateCanvasMetaQueries(queryClient, resolvedHostId); })
+        .then(() => { toast?.show(t(nextArchived ? "archivedToast" : "unarchivedToast"), { variant: "success" }); }),
+    );
+  };
+
+  const switchReviewDraftAction = (target: "in_review" | "drafting") => {
+    if (!entry.slug || !workflow) return;
+    const label = t(target === "in_review" ? "statusSwitchToInReview" : "statusBackToDraft");
+    runAction(`state:${target}`, () =>
+      (target === "in_review"
+        ? callRpc(submitReview, { workspaceId, slug: entry.slug }).then((r) => session.updateWorkflow(r.workflow, entry.slug))
+        : callRpc(canvasUpdateDesignMetaRpc, { key: effectiveDesignKey, slug: entry.slug, lifecycleState: "drafting" }).then(() =>
+            session.updateWorkflow({ ...workflow, state: "drafting" }, entry.slug),
+          )
+      ).then(() => invalidateCanvasMetaQueries(queryClient, resolvedHostId))
+        .then(() => { setNotice(label); toast?.show(label, { variant: "success" }); }),
+    );
+  };
+
+  const activeArtboard = useMemo(
+    () => (view?.artboards ?? []).find((b) => b.id === selectedArtboard) ?? view?.artboards[0] ?? null,
+    [selectedArtboard, view?.artboards],
+  );
+  const openEditArtboard = useCallback((board: ArtboardView) => {
+    closeLightbox();
+    closeMenus();
+    setEditBoardDraft({ id: board.id, title: board.title, width: String(board.width || 1440) });
+  }, [closeLightbox, closeMenus]);
 
   const metaInfo = useMemo(() => {
     if (metaOverride) {
@@ -767,38 +766,27 @@ export function DesktopWorkspace({
     [activeRevisionRound, baselineVersion, t],
   );
 
-  const moreItems = useMemo<DesktopMoreItem[]>(() => {
-    const busy = actionBusy !== null;
-    const mi = (key: string, label: string, icon: DesktopMoreItem["icon"], onPress: () => void, danger = false, disabled = busy): DesktopMoreItem =>
-      ({ key, label, icon, danger, disabled, onPress });
-    return [
-      mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
-      ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
-      ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
-      ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
-      mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks),
-      mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction()),
-      ...(workflowMenuFlags.showStartRevision ? [mi("start-revision", t("desktopStartRevision"), "GitBranch", () => void controller.startRevision())] : []),
-      ...(workflowMenuFlags.showDiscardRevision ? [mi("discard-revision", t("menuDiscardRevision"), "RotateCcw", () => openConfirm("discard"), true)] : []),
-    ];
-  }, [
-      actionBusy,
-      controller.refreshAfterMutation,
-      controller.startRevision,
-      effectiveArchived,
-      exportZipAction,
-      isReadOnly,
-      manifest,
-      onRenameDesign,
-      openConfirm,
-      openMetaLinks,
-      t,
-      toggleArchiveAction,
-      workflowMenuFlags.showConfirmDesignInMenu,
-      workflowMenuFlags.showDiscardRevision,
-      workflowMenuFlags.showStartRevision,
-    ],
-  );
+  const moreItems: DesktopMoreItem[] = moreOpen
+    ? (() => {
+        const busy = actionBusy !== null;
+        const mi = (key: string, label: string, icon: DesktopMoreItem["icon"], onPress: () => void, danger = false, disabled = busy): DesktopMoreItem =>
+          ({ key, label, icon, danger, disabled, onPress });
+        return [
+          mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
+          ...(!isReadOnly && workflow?.state === "drafting" ? [mi("to-in-review", t("statusSwitchToInReview"), "CheckCircle2", () => void switchReviewDraftAction("in_review"))] : []),
+          ...(!isReadOnly && workflow?.state === "in_review" ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
+          ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
+          ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
+          ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
+          ...(!effectiveReadOnly && activeArtboard ? [mi("edit-artboard", t("renameArtboard"), "Pencil", () => openEditArtboard(activeArtboard))] : []),
+          ...(!effectiveReadOnly && activeArtboard && (view?.artboards.length ?? 0) > 1 ? [mi("delete-artboard", t("deleteArtboard"), "Archive", () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), true)] : []),
+          mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks),
+          mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction()),
+          ...(workflowMenuFlags.showStartRevision ? [mi("start-revision", t("desktopStartRevision"), "GitBranch", () => void controller.startRevision())] : []),
+          ...(workflowMenuFlags.showDiscardRevision ? [mi("discard-revision", t("menuDiscardRevision"), "RotateCcw", () => openConfirm("discard"), true)] : []),
+        ];
+      })()
+    : [];
 
   const totalArtboards = displayedView?.artboards.length ?? 0;
   const reports = view?.reports ?? [];
@@ -920,334 +908,191 @@ export function DesktopWorkspace({
     ],
   );
 
-  const sessionContextValue = useMemo<CanvasSessionContextValue>(
-    () => ({
-      theme,
-      t,
-      hostId: resolvedHostId,
-      workspaceId,
-      slug: entry.slug,
-      title: manifest?.title ?? entry.title ?? t("panelTitle"),
-      callRpc,
-      isReadOnly,
-      agentId,
-      sendDisabledReason,
-      view,
-      displayedView,
-      workflow,
-      manifest,
-      artboards: displayedView?.artboards ?? [],
-      stages: view?.stages ?? [],
-      reports,
-      devAgents: view?.devAgents ?? [],
-      starter,
-      activeBaseline,
-      activeBaselineRecord,
-      workingVersion,
-      availableBaselines,
-      versionNodes,
-      currentVersionId,
-      primaryVersionId,
-      groups,
-      other,
-      openDecisions: decisionSummary.openDecisions,
-      openDecisionCount: decisionSummary.openCount,
-      blockingDecisions: decisionSummary.blockingDecisions,
-      openByArtboard,
-      openComments,
-      pendingComments,
-      resolvedComments,
-      revisionRounds,
-      snapshotRounds,
-      needsSync,
-      statusLabel,
-      statusTone,
-      primaryAction,
-      sessionState: {
-        isPending: session.isPending,
-        isError: session.isError,
-        error: session.error,
-        isVersionPending: session.isVersionPending,
-        isVersionError: session.isVersionError,
-        versionError: session.versionError,
-      },
-      actionBusy,
-      actionError,
-      gateBusy,
-      gateResult,
-      resolveDecision: controller.resolveDecision,
-      reopenDecision: controller.reopenDecision,
-      undoReconcile: controller.undoReconcile,
-      addComment: addCommentForSlide,
-      updateComment: updateCommentForSlide,
-      deleteComment: controller.deleteCommentInPlace,
-      mutateComment: (id, action) => void controller.mutateComment(id, action),
-      sendPendingComments: () => void sendPendingCommentsAction(),
-      runGate: runGateWithDrawer,
-      publish: () => {
-        closeLightbox();
-        void controller.publish();
-      },
-      publishDemoLink: () => {
-        closeLightbox();
-        void controller.publish({ preferDemo: true });
-      },
-      refresh: () => void controller.refreshAfterMutation(),
-      saveVersion: desktopVersions.saveVersion,
-      forkVersion: desktopVersions.forkVersion,
-      switchVersion: desktopVersions.switchVersion,
-      setPrimaryVersion: desktopVersions.setPrimaryVersion,
-    }),
-    [
-      actionBusy,
-      actionError,
-      activeBaseline,
-      activeBaselineRecord,
-      addCommentForSlide,
-      agentId,
-      availableBaselines,
-      callRpc,
-      closeLightbox,
-      controller.deleteCommentInPlace,
-      controller.mutateComment,
-      controller.publish,
-      controller.refreshAfterMutation,
-      controller.reopenDecision,
-      controller.resolveDecision,
-      controller.undoReconcile,
-      currentVersionId,
-      decisionSummary.blockingDecisions,
-      decisionSummary.openCount,
-      decisionSummary.openDecisions,
-      desktopVersions.forkVersion,
-      desktopVersions.saveVersion,
-      desktopVersions.setPrimaryVersion,
-      desktopVersions.switchVersion,
-      displayedView,
-      entry.slug,
-      entry.title,
-      gateBusy,
-      gateResult,
-      groups,
-      isReadOnly,
-      manifest,
-      needsSync,
-      openByArtboard,
-      openComments,
-      other,
-      pendingComments,
-      primaryAction,
-      primaryVersionId,
-      reports,
-      resolvedComments,
-      resolvedHostId,
-      revisionRounds,
-      runGateWithDrawer,
-      sendDisabledReason,
-      sendPendingCommentsAction,
-      session.error,
-      session.isError,
-      session.isPending,
-      session.isVersionError,
-      session.isVersionPending,
-      session.versionError,
-      snapshotRounds,
-      starter,
-      statusLabel,
-      statusTone,
-      t,
-      theme,
-      updateCommentForSlide,
-      versionNodes,
-      view,
-      workflow,
-      workingVersion,
-      workspaceId,
-    ],
-  );
+  const sessionContextValue: CanvasSessionContextValue = {
+    theme,
+    t,
+    hostId: resolvedHostId,
+    workspaceId,
+    slug: entry.slug,
+    title: manifest?.title ?? entry.title ?? t("panelTitle"),
+    callRpc,
+    isReadOnly,
+    agentId,
+    sendDisabledReason,
+    view,
+    displayedView,
+    workflow,
+    manifest,
+    artboards: displayedView?.artboards ?? [],
+    stages: view?.stages ?? [],
+    reports,
+    devAgents: view?.devAgents ?? [],
+    starter,
+    activeBaseline,
+    activeBaselineRecord,
+    workingVersion,
+    availableBaselines,
+    versionNodes,
+    currentVersionId,
+    primaryVersionId,
+    groups,
+    other,
+    openDecisions: decisionSummary.openDecisions,
+    openDecisionCount: decisionSummary.openCount,
+    blockingDecisions: decisionSummary.blockingDecisions,
+    openByArtboard,
+    openComments,
+    pendingComments,
+    resolvedComments,
+    revisionRounds,
+    snapshotRounds,
+    needsSync,
+    statusLabel,
+    statusTone,
+    primaryAction,
+    sessionState: {
+      isPending: session.isPending,
+      isError: session.isError,
+      error: session.error,
+      isVersionPending: session.isVersionPending,
+      isVersionError: session.isVersionError,
+      versionError: session.versionError,
+    },
+    actionBusy,
+    actionError,
+    gateBusy,
+    gateResult,
+    resolveDecision: controller.resolveDecision,
+    reopenDecision: controller.reopenDecision,
+    undoReconcile: controller.undoReconcile,
+    addComment: addCommentForSlide,
+    updateComment: updateCommentForSlide,
+    deleteComment: controller.deleteCommentInPlace,
+    mutateComment: (id, action) => void controller.mutateComment(id, action),
+    sendPendingComments: () => void sendPendingCommentsAction(),
+    runGate: runGateWithDrawer,
+    publish: () => { closeLightbox(); void controller.publish(); },
+    publishDemoLink: () => { closeLightbox(); void controller.publish({ preferDemo: true }); },
+    refresh: () => void controller.refreshAfterMutation(),
+    saveVersion: desktopVersions.saveVersion,
+    forkVersion: desktopVersions.forkVersion,
+    switchVersion: desktopVersions.switchVersion,
+    setPrimaryVersion: desktopVersions.setPrimaryVersion,
+  };
 
-  const uiContextValue = useMemo<CanvasUiContextValue>(
-    () => ({
-      confirm,
-      confirmPresentation,
-      confirmBusy,
-      confirmError,
-      openConfirm,
-      cancelConfirm,
-      executeConfirm: (kind) => void executeConfirm(kind),
-      desktop: {
-        mode,
-        setMode,
-        leftOpen,
-        toggleLeft: () => setLeftOpen((v) => !v),
-        drawerOpen,
-        setDrawerOpen,
-        drawerTabs,
-        drawerTab,
-        setDrawerTab,
-        baselineVersion,
-        setBaselineVersion,
-        baselineLabel,
-        baselineMenuOpen,
-        toggleBaselineMenu: () => {
-          setMoreOpen(false);
-          setBaselineMenuOpen((v) => !v);
-        },
-        moreOpen,
-        toggleMore: () => {
-          setBaselineMenuOpen(false);
-          setMoreOpen((v) => !v);
-        },
-        moreItems,
-        activeRevisionRound,
-        selectedArtboard,
-        setSelectedArtboard,
-        presentFocusSeq,
-        commentFilter,
-        setCommentFilter,
-        shownComments,
-        canSendPending: !isReadOnly && Boolean(sendToAgent) && !sendDisabledReason,
-        tweaks,
-        tweakDraft,
-        changedTweaks,
-        onChangeTweakDraft: (id, value) => setTweakDraft((prev) => ({ ...prev, [id]: value })),
-        onCommitTweak: commitTweak,
-        onResetTweaks: () => {
-          setTweakDraft({});
-          saveTweakValues({});
-        },
-        roundExpanded,
-        onToggleRound: (roundId, nextExpanded) =>
-          setRoundExpanded((prev) => ({ ...prev, [roundId]: nextExpanded })),
-        fullscreen,
-        onToggleFullscreen,
-        onClose,
-        notice,
-        publishedUrl: published?.url ?? null,
-        publishedDemoUrl: published?.demoUrl ?? null,
-        dismissNotice,
-        copyUrl: (url, demo) => {
-          void copyLinkToClipboard(url).then((ok) => {
-            if (ok) toast?.show(demo ? t("demoLinkCopiedToast") : t("publishedCopiedToast"), { variant: "success" });
-            else toast?.show(t("linkCopyFailed"), { variant: "error" });
-          });
-        },
-        openShareUrl: (url) => void openShareUrl(url),
-        commandPaletteOpen,
-        openCommandPalette: () => setCommandPaletteOpen(true),
-        closeCommandPalette: () => setCommandPaletteOpen(false),
-        closeMenus,
-        toggleGate: () => {
-          closeMenus();
-          closeLightbox();
-          if (mode.kind === "demo") setMode({ kind: "present" });
-          if (drawerOpen && drawerTab === "gate" && mode.kind !== "demo") setDrawerOpen(false);
-          else {
-            setDrawerTab("gate");
-            setDrawerOpen(true);
-            if (!gateResult) void controller.runGate(false);
-          }
-        },
-        toggleDrawer: () => {
-          closeMenus();
-          closeLightbox();
-          if (mode.kind === "demo") {
-            setMode({ kind: "present" });
-            setDrawerOpen(true);
-          } else {
-            setDrawerOpen((v) => !v);
-          }
-        },
-        share: () => {
-          closeMenus();
-          closeLightbox();
-          void controller.publish();
-        },
-        openOverview,
-        openPresent,
-        openBoard,
-        openDemo,
-        selectCatalogArtboard,
-        openReport,
-        openCompare,
-        openAddArtboard,
-        openMetaLinks,
-        metaInfo,
-        locateComment: (commentId, artboardId) => {
-          setPendingCommentFocus(commentId);
-          openBoard(artboardId);
-        },
-        onSummaryCopied: () => toast?.show(t("drawerSummaryCopied"), { variant: "success" }),
-        handleTopEscape,
-      },
-    }),
-    [
-      activeRevisionRound,
+  const uiContextValue: CanvasUiContextValue = {
+    confirm,
+    confirmPresentation,
+    confirmBusy,
+    confirmError,
+    openConfirm,
+    cancelConfirm,
+    executeConfirm: (kind) => void executeConfirm(kind),
+    desktop: {
+      mode,
+      setMode,
+      leftOpen,
+      toggleLeft: () => setLeftOpen((v) => !v),
+      drawerOpen,
+      setDrawerOpen,
+      drawerTabs,
+      drawerTab,
+      setDrawerTab,
+      baselineVersion,
+      setBaselineVersion,
       baselineLabel,
       baselineMenuOpen,
-      baselineVersion,
-      cancelConfirm,
-      changedTweaks,
-      closeLightbox,
-      closeMenus,
-      commandPaletteOpen,
-      commentFilter,
-      commitTweak,
-      confirm,
-      confirmBusy,
-      confirmError,
-      confirmPresentation,
-      controller.publish,
-      controller.runGate,
-      dismissNotice,
-      drawerOpen,
-      drawerTab,
-      drawerTabs,
-      executeConfirm,
-      fullscreen,
-      gateResult,
-      handleTopEscape,
-      isReadOnly,
-      leftOpen,
-      metaInfo,
-      mode,
-      moreItems,
+      toggleBaselineMenu: () => { setMoreOpen(false); setBaselineMenuOpen((v) => !v); },
       moreOpen,
-      notice,
-      onClose,
+      toggleMore: () => { setBaselineMenuOpen(false); setMoreOpen((v) => !v); },
+      moreItems,
+      activeRevisionRound,
+      selectedArtboard,
+      setSelectedArtboard,
+      presentFocusSeq,
+      commentFilter,
+      setCommentFilter,
+      shownComments,
+      canSendPending: !isReadOnly && Boolean(sendToAgent) && !sendDisabledReason,
+      tweaks,
+      tweakDraft,
+      changedTweaks,
+      onChangeTweakDraft: (id, value) => setTweakDraft((prev) => ({ ...prev, [id]: value })),
+      onCommitTweak: commitTweak,
+      onResetTweaks: () => { setTweakDraft({}); saveTweakValues({}); },
+      roundExpanded,
+      onToggleRound: (roundId, nextExpanded) => setRoundExpanded((prev) => ({ ...prev, [roundId]: nextExpanded })),
+      fullscreen,
       onToggleFullscreen,
-      openAddArtboard,
-      openBoard,
-      openCompare,
-      openConfirm,
-      openDemo,
-      openMetaLinks,
+      onClose,
+      notice,
+      publishedUrl: published?.url ?? null,
+      publishedDemoUrl: published?.demoUrl ?? null,
+      dismissNotice,
+      copyUrl: (url, demo) => {
+        void copyLinkToClipboard(url).then((ok) => {
+          toast?.show(t(ok ? (demo ? "demoLinkCopiedToast" : "publishedCopiedToast") : "linkCopyFailed"), { variant: ok ? "success" : "error" });
+        });
+      },
+      openShareUrl: (url) => void openShareUrl(url),
+      commandPaletteOpen,
+      openCommandPalette: () => setCommandPaletteOpen(true),
+      closeCommandPalette: () => setCommandPaletteOpen(false),
+      closeMenus,
+      toggleGate: () => {
+        closeMenus();
+        closeLightbox();
+        if (mode.kind === "demo") setMode({ kind: "present" });
+        if (drawerOpen && drawerTab === "gate" && mode.kind !== "demo") setDrawerOpen(false);
+        else {
+          setDrawerTab("gate");
+          setDrawerOpen(true);
+          if (!gateResult) void controller.runGate(false);
+        }
+      },
+      toggleDrawer: () => {
+        closeMenus();
+        closeLightbox();
+        if (mode.kind === "demo") { setMode({ kind: "present" }); setDrawerOpen(true); }
+        else setDrawerOpen((v) => !v);
+      },
+      share: () => { closeMenus(); closeLightbox(); void controller.publish(); },
       openOverview,
       openPresent,
-      openReport,
-      openShareUrl,
-      presentFocusSeq,
-      published?.demoUrl,
-      published?.url,
-      roundExpanded,
-      saveTweakValues,
+      openBoard,
+      openDemo,
       selectCatalogArtboard,
-      selectedArtboard,
-      sendDisabledReason,
-      sendToAgent,
-      shownComments,
-      t,
-      toast,
-      tweakDraft,
-      tweaks,
-    ],
-  );
+      openReport,
+      openCompare,
+      openAddArtboard,
+      openMetaLinks,
+      metaInfo,
+      locateComment: (commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); },
+      onSummaryCopied: () => toast?.show(t("drawerSummaryCopied"), { variant: "success" }),
+      handleTopEscape,
+    },
+  };
 
   const colors = theme.colors;
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
   const danger = colors.statusDanger ?? accentText;
   const isDemoMode = mode.kind === "demo" && Boolean(displayedView) && !baselineVersion;
+  const wBtn = (
+    label: string,
+    onPress: () => void,
+    style: object,
+    children: ReactNode,
+    opts?: { key?: string | number; testID?: string; disabled?: boolean },
+  ) => (
+    <Pressable key={opts?.key} testID={opts?.testID} accessibilityRole="button" accessibilityLabel={label} disabled={opts?.disabled} onPress={onPress} style={style}>
+      {children}
+    </Pressable>
+  );
+  const sl = (c: ReactNode, color: string, sz: number = fontSize.meta, w: "400" | "600" = "600", extra?: object) => (
+    <SingleLineText style={{ color, fontSize: sz, fontWeight: w, ...extra }}>{c}</SingleLineText>
+  );
+  const iconBox = { width: 26, height: 26, borderRadius: radius.sm, alignItems: "center" as const, justifyContent: "center" as const, backgroundColor: colors.surface0 };
 
   return (
     <CanvasSessionProvider value={sessionContextValue}>
@@ -1273,17 +1118,24 @@ export function DesktopWorkspace({
             <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" as never }}>
               <View ref={hostRef as never} style={{ flex: 1, minHeight: 0, display: showCanvas ? "flex" : "none" }} />
 
+              {showCanvas && !effectiveReadOnly && activeArtboard ? (
+                <View testID="artboard-actions-bar" style={{ position: "absolute" as never, top: 10, right: 12, zIndex: 25, flexDirection: "row", alignItems: "center", gap: 4, padding: 3, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                  {sl(activeArtboard.title, muted, fontSize.meta, "600", { maxWidth: 160, paddingHorizontal: 6 })}
+                  {wBtn(t("renameArtboard"), () => openEditArtboard(activeArtboard), iconBox, <Icon name="Pencil" size={13} color={colors.foreground} />, { testID: "artboard-edit-trigger", disabled: actionBusy !== null })}
+                  {(view?.artboards.length ?? 0) > 1
+                    ? wBtn(t("deleteArtboard"), () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), iconBox, <Icon name="Trash2" size={13} color={danger} />, { testID: "artboard-delete-trigger", disabled: actionBusy !== null })
+                    : null}
+                </View>
+              ) : null}
+
               {showCanvas && canvasStatus && canvasStatus.state !== "ready" && canvasStatus.state !== "idle" ? (
                 <View style={{ ...ABS_FILL, alignItems: "center", justifyContent: "center", gap: 10, backgroundColor: colors.surface0 }}>
                   <Text style={{ color: canvasStatus.state === "error" ? danger : muted, fontSize: fontSize.small, maxWidth: 420, textAlign: "center" }}>
                     {canvasStatus.state === "error" ? t("error", { error: canvasStatus.error ?? "" }) : t("loading")}
                   </Text>
-                  {canvasStatus.state === "error" && onRetryCanvas ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetryCanvas}
-                      style={{ flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-                      <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("retry")}</SingleLineText>
-                    </Pressable>
-                  ) : null}
+                  {canvasStatus.state === "error" && onRetryCanvas
+                    ? wBtn(t("retry"), onRetryCanvas, { flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }, sl(t("retry"), colors.foreground, fontSize.small))
+                    : null}
                 </View>
               ) : null}
 
@@ -1291,25 +1143,15 @@ export function DesktopWorkspace({
                 <View style={{ ...ABS_FILL, backgroundColor: colors.surface0 }}>
                   {baselineVersion ? (
                     <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-                      <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 120, color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
-                        {snapshotBannerText}
-                      </Text>
+                      <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 120, color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>{snapshotBannerText}</Text>
                       <View style={{ flexShrink: 0, flexDirection: "row", gap: space.xxs, padding: space.xxs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
                         {(["overview", "present"] as const).map((kind) => {
                           const on = kind === "present" ? mode.kind === "present" : mode.kind !== "present";
                           const lbl = t(kind === "present" ? "desktopSnapshotViewPresent" : "desktopSnapshotViewOverview");
-                          return (
-                            <Pressable key={kind} accessibilityRole="button" accessibilityLabel={lbl} onPress={() => setMode({ kind })}
-                              style={{ flexShrink: 0, minHeight: 24, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.sm, backgroundColor: on ? colors.surface2 : "transparent" }}>
-                              <SingleLineText style={{ color: on ? colors.foreground : muted, fontSize: fontSize.meta, fontWeight: on ? "600" : "400" }}>{lbl}</SingleLineText>
-                            </Pressable>
-                          );
+                          return wBtn(lbl, () => setMode({ kind }), { flexShrink: 0, minHeight: 24, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.sm, backgroundColor: on ? colors.surface2 : "transparent" }, sl(lbl, on ? colors.foreground : muted, fontSize.meta, on ? "600" : "400"), { key: kind });
                         })}
                       </View>
-                      <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBackToWorking")} onPress={() => setBaselineVersion(null)}
-                        style={{ flexShrink: 0, minHeight: 28, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                        <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</SingleLineText>
-                      </Pressable>
+                      {wBtn(t("desktopBackToWorking"), () => setBaselineVersion(null), { flexShrink: 0, minHeight: 28, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }, sl(t("desktopBackToWorking"), colors.foreground))}
                     </View>
                   ) : null}
 
@@ -1327,22 +1169,8 @@ export function DesktopWorkspace({
                       workingView={view}
                       initialArtboardId={selectedArtboard}
                       callRpc={callRpc}
-                      onChangeBaseline={(nextVer) =>
-                        setMode({
-                          kind: "compare",
-                          baselineVersion: nextVer,
-                          ...(mode.rightVersionId ? { rightVersionId: mode.rightVersionId } : {}),
-                          returnTo: mode.returnTo,
-                        })
-                      }
-                      onChangeRightVersion={(nextRight) =>
-                        setMode({
-                          kind: "compare",
-                          baselineVersion: mode.baselineVersion,
-                          rightVersionId: nextRight,
-                          returnTo: mode.returnTo,
-                        })
-                      }
+                      onChangeBaseline={(nextVer) => setMode({ ...mode, baselineVersion: nextVer })}
+                      onChangeRightVersion={(nextRight) => setMode({ ...mode, rightVersionId: nextRight })}
                       onExit={() => setMode({ kind: mode.returnTo })}
                     />
                   ) : displayedView && mode.kind === "present" ? (
@@ -1406,15 +1234,95 @@ export function DesktopWorkspace({
             open={addArtboardOpen}
             busy={actionBusy === "add-artboard"}
             onClose={() => setAddArtboardOpen(false)}
-            onSubmit={async (input) => {
-              const res = await desktopVersions.addArtboard(input);
-              if (res) {
+            onSubmit={(input) =>
+              desktopVersions.addArtboard(input).then((res) => {
+                if (!res) return;
                 setAddArtboardOpen(false);
                 if (res.nextView) canvasHandleRef?.current?.syncDesign?.(res.nextView);
                 openBoard(res.artboard.id);
-              }
-            }}
+              })
+            }
           />
+
+          {(() => {
+            const modalBtn = { minHeight: 32, paddingHorizontal: space.md, justifyContent: "center" as const, borderRadius: radius.md };
+            const outlineBtn = { ...modalBtn, borderWidth: 1, borderColor: colors.border };
+            const overlay = (testID: string, width: number, zIndex: number, busy: boolean, close: () => void, content: ReactNode) => (
+              <View testID={testID} style={{ ...ABS_FILL, alignItems: "center", justifyContent: "center", zIndex, backgroundColor: backdropColor(theme) }}>
+                {wBtn(t("close"), () => !busy && close(), ABS_FILL, null)}
+                <View style={[{ width, maxWidth: "92%", padding: space.lg, gap: space.sm + 2, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }, elevationStyle("lg", theme)]}>
+                  {content}
+                </View>
+              </View>
+            );
+            if (editBoardDraft) {
+              const busy = actionBusy === "update-artboard";
+              const parsedW = Number(editBoardDraft.width);
+              const canSubmit = Boolean(editBoardDraft.title.trim()) && (!editBoardDraft.width.trim() || (Number.isFinite(parsedW) && parsedW >= 280 && parsedW <= 2560));
+              const saveEdit = () => {
+                if (!canSubmit || busy) return;
+                void desktopVersions.updateArtboard(editBoardDraft.id, {
+                  title: editBoardDraft.title.trim(),
+                  ...(editBoardDraft.width.trim() && Number.isFinite(parsedW) ? { width: Math.round(parsedW) } : {}),
+                }).then((r) => { if (r) setEditBoardDraft(null); });
+              };
+              const inp = { paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground };
+              return overlay("desktop-edit-artboard-modal", 400, 135, busy, () => setEditBoardDraft(null), <>
+                <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("renameArtboard")}</Text>
+                <TextInput testID="edit-artboard-title-input" accessibilityLabel={t("renameArtboard")} value={editBoardDraft.title} editable={!busy} autoFocus
+                  onChangeText={(title) => setEditBoardDraft((p) => (p ? { ...p, title } : p))} onSubmitEditing={saveEdit}
+                  style={{ ...inp, minHeight: 36, fontSize: fontSize.body }} />
+                <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("artboardWidthLabel")}</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                  {BOARD_WIDTH_PRESETS.map((w) => {
+                    const on = editBoardDraft.width === String(w);
+                    return wBtn(
+                      `${w}px`,
+                      () => setEditBoardDraft((p) => (p ? { ...p, width: String(w) } : p)),
+                      { minHeight: 28, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.full, borderWidth: 1, borderColor: on ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: on ? toneColor(theme, "accent", "soft") : colors.surface0 },
+                      sl(`${w}px`, on ? accentText : colors.foreground),
+                      { key: w, testID: `edit-artboard-width-${w}`, disabled: busy },
+                    );
+                  })}
+                  <TextInput testID="edit-artboard-width-input" accessibilityLabel={t("artboardWidthLabel")} value={editBoardDraft.width} editable={!busy} keyboardType="numeric"
+                    onChangeText={(width) => setEditBoardDraft((p) => (p ? { ...p, width: width.replace(/[^0-9]/g, "") } : p))} onSubmitEditing={saveEdit}
+                    style={{ ...inp, minWidth: 72, minHeight: 28, fontSize: fontSize.meta }} />
+                </View>
+                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm, paddingTop: space.xs }}>
+                  {totalArtboards > 1
+                    ? wBtn(t("deleteArtboard"), () => { const d = editBoardDraft; setEditBoardDraft(null); setDeleteBoardTarget({ id: d.id, title: d.title }); }, { ...outlineBtn, marginRight: "auto" as never }, sl(t("deleteArtboard"), danger, fontSize.small), { testID: "edit-artboard-delete-link", disabled: busy })
+                    : null}
+                  {wBtn(t("cancel"), () => setEditBoardDraft(null), outlineBtn, sl(t("cancel"), muted, fontSize.small, "400"), { disabled: busy })}
+                  {wBtn(t("save"), saveEdit, { ...modalBtn, backgroundColor: colors.accent, opacity: busy || !canSubmit ? 0.5 : 1 }, sl(t("save"), colors.accentForeground, fontSize.small), { testID: "edit-artboard-submit", disabled: busy || !canSubmit })}
+                </View>
+              </>);
+            }
+            if (deleteBoardTarget) {
+              const busy = actionBusy === "delete-artboard";
+              return overlay("desktop-delete-artboard-modal", 380, 136, busy, () => setDeleteBoardTarget(null), <>
+                <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("deleteArtboard")}</Text>
+                <Text style={{ color: muted, fontSize: fontSize.small, lineHeight: 19 }}>{t("deleteArtboardConfirm", { title: deleteBoardTarget.title })}</Text>
+                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+                  {wBtn(t("cancel"), () => setDeleteBoardTarget(null), outlineBtn, sl(t("cancel"), muted, fontSize.small, "400"), { disabled: busy })}
+                  {wBtn(
+                    t("confirmDelete"),
+                    () => {
+                      const targetId = deleteBoardTarget.id;
+                      void desktopVersions.deleteArtboard(targetId).then((r) => {
+                        if (!r) return;
+                        setDeleteBoardTarget(null);
+                        if (selectedArtboard === targetId) setSelectedArtboard(r.nextView?.artboards[0]?.id ?? null);
+                      });
+                    },
+                    { ...modalBtn, backgroundColor: danger, opacity: busy ? 0.5 : 1 },
+                    sl(t("confirmDelete"), colors.accentForeground, fontSize.small),
+                    { testID: "delete-artboard-confirm-btn", disabled: busy },
+                  )}
+                </View>
+              </>);
+            }
+            return null;
+          })()}
 
           <DesktopMetaLinksModal
             theme={theme}

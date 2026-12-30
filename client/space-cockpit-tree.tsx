@@ -40,6 +40,14 @@ import { WORK_TYPE_LABELS, WORK_TYPE_TONES, excerpt } from "./ui";
 
 export type TaskTreeItem = SpaceInboxTask & { id: string };
 
+type MergedSpaceDesign = SpaceInboxDesign & {
+  versionCount?: number;
+  branchCount?: number;
+  archived?: boolean;
+  updatedAt?: string;
+  artboardCount?: number;
+};
+
 function safeUi<K extends keyof typeof paseoUi>(k: K): (typeof paseoUi)[K] | undefined {
   try { return paseoUi[k]; } catch { return undefined; }
 }
@@ -151,14 +159,51 @@ export function SpaceDetailView({
     hasRunningAgent: entry?.agentStatus === "running" || entry?.agentStatus === "initializing" || entry?.agentStatus === "waiting",
   });
 
-  const mergedDesigns = useMemo<SpaceInboxDesign[]>(() => {
-    const byRef = new Map<string, SpaceInboxDesign>();
+  const mergedDesigns = useMemo<MergedSpaceDesign[]>(() => {
+    const byRef = new Map<string, MergedSpaceDesign>();
     for (const d of entry?.linkedDesigns ?? []) byRef.set(`${d.key}/${d.slug}`, d);
     for (const d of extraDesigns) {
       const ref = `${d.key}/${d.slug}`;
-      if (byRef.has(ref)) continue;
+      const existing = byRef.get(ref);
+      const freshTitle = sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, "");
+      const freshState = d.lifecycleState ?? (d as { workflowState?: string }).workflowState;
+      const freshArtboardCount = d.artboardCount ?? (d.artboardRefs?.length ? d.artboardRefs.length : d.artboards?.length);
+      const freshTaskIds = d.taskIds !== undefined ? d.taskIds : (d.noteId ? [d.noteId] : undefined);
+      if (existing) {
+        byRef.set(ref, {
+          ...existing,
+          ...(freshTitle ? { title: freshTitle } : {}),
+          ...(freshState !== undefined ? { lifecycleState: freshState } : {}),
+          ...(d.openDecisions !== undefined ? { openDecisions: d.openDecisions } : {}),
+          ...(d.needsDevSync !== undefined ? { needsDevSync: Boolean(d.needsDevSync) } : {}),
+          ...(d.activeBaseline !== undefined ? { activeBaseline: d.activeBaseline } : {}),
+          ...(d.workingVersion !== undefined ? { workingVersion: d.workingVersion } : {}),
+          ...(freshTaskIds !== undefined ? { taskIds: freshTaskIds } : {}),
+          ...(d.versionCount !== undefined ? { versionCount: d.versionCount } : {}),
+          ...(d.branchCount !== undefined ? { branchCount: d.branchCount } : {}),
+          ...(d.archived !== undefined ? { archived: d.archived } : {}),
+          ...(d.updatedAt !== undefined ? { updatedAt: d.updatedAt } : {}),
+          ...(freshArtboardCount !== undefined ? { artboardCount: freshArtboardCount } : {}),
+        });
+        continue;
+      }
       if (d.workspaceId !== workspaceId && !d.workspaceIds?.includes(workspaceId)) continue;
-      byRef.set(ref, { key: d.key, slug: d.slug, title: sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, t("boot.designLabel")), lifecycleState: d.lifecycleState ?? "drafting", openDecisions: d.openDecisions ?? 0, needsDevSync: Boolean(d.needsDevSync), activeBaseline: d.activeBaseline ?? null, workingVersion: d.workingVersion ?? null, taskIds: d.taskIds ?? (d.noteId ? [d.noteId] : []) });
+      byRef.set(ref, {
+        key: d.key,
+        slug: d.slug,
+        title: freshTitle || sanitizeDesignLabel({ title: d.title, slug: d.slug, key: d.key }, t("boot.designLabel")),
+        lifecycleState: freshState ?? "drafting",
+        openDecisions: d.openDecisions ?? 0,
+        needsDevSync: Boolean(d.needsDevSync),
+        activeBaseline: d.activeBaseline ?? null,
+        workingVersion: d.workingVersion ?? null,
+        taskIds: freshTaskIds ?? [],
+        ...(d.versionCount !== undefined ? { versionCount: d.versionCount } : {}),
+        ...(d.branchCount !== undefined ? { branchCount: d.branchCount } : {}),
+        ...(d.archived !== undefined ? { archived: d.archived } : {}),
+        ...(d.updatedAt !== undefined ? { updatedAt: d.updatedAt } : {}),
+        ...(freshArtboardCount !== undefined ? { artboardCount: freshArtboardCount } : {}),
+      });
     }
     return [...byRef.values()];
   }, [entry?.linkedDesigns, extraDesigns, workspaceId]);
@@ -365,7 +410,23 @@ export function SpaceDetailView({
                       />
                     </View>
                     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                      <Badge theme={theme} label={stateBadge.label} tone={stateBadge.tone} />
+                      <Badge
+                        theme={theme}
+                        label={design.archived ? t("designGallery.statusArchived") : stateBadge.label}
+                        tone={design.archived ? "neutral" : stateBadge.tone}
+                      />
+                      {design.versionCount && design.versionCount > 0 ? (
+                        <Badge
+                          theme={theme}
+                          icon={design.branchCount && design.branchCount > 1 ? "GitBranch" : "History"}
+                          tone={design.branchCount && design.branchCount > 1 ? "accent" : "neutral"}
+                          label={
+                            design.branchCount && design.branchCount > 1
+                              ? `${t("vNext.versionBadge", { versions: design.versionCount })} · ${t("vNext.branchBadge", { branches: design.branchCount })}`
+                              : t("vNext.versionBadge", { versions: design.versionCount })
+                          }
+                        />
+                      ) : null}
                       {design.openDecisions > 0 ? <Badge theme={theme} icon="Scale" tone="warning" label={t("cockpit.openDecisionsBadge", { count: design.openDecisions })} /> : null}
                       {design.needsDevSync ? <Badge theme={theme} icon="RefreshCw" tone="info" label={t("cockpit.needsDevSyncBadge")} /> : null}
                     </View>
@@ -683,6 +744,7 @@ export function SpaceDetailView({
                             theme={theme}
                             compact={compact}
                             showHeader={false}
+                            commitActionMode={wsLayout ? "diff" : "copy"}
                             onOpenCommit={openCommitDiff}
                           />
                           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6, paddingTop: 2 }}>

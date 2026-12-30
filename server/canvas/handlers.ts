@@ -5,7 +5,7 @@ import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
+import { artboardKind, deriveVersionTree, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
 import { handoffPrompt } from "../../shared/canvas/prompts";
 import {
   addComment,
@@ -13,6 +13,7 @@ import {
   approveDesign,
   deleteComment,
   deleteDesign,
+  deleteManualArtboard,
   discardRevision,
   editText,
   exportDesign,
@@ -38,6 +39,7 @@ import {
   moveElement,
   saveTweaks,
   updateComment,
+  updateManualArtboard,
   watchDesign,
 } from "../../shared/canvas/rpc";
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
@@ -48,6 +50,7 @@ import { t } from "../../shared/text";
 import {
   assertSafeSegment,
   designLibraryRoot,
+  fingerprintDesignWorkingTree,
   forkVersionNode,
   listRevisionSnapshots,
   readDesignMeta,
@@ -467,11 +470,22 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     }
     if (versionId && !baselineVersion) {
       const liveDir = designDir(root, slug, undefined, options.env);
-      const [liveWorkflow, liveRevisions, snapshotDir] = await Promise.all([
+      const [liveWorkflow, liveRevisions] = await Promise.all([
         store.readWorkflow(root, slug, undefined, options.env),
         listRevisionSnapshots(liveDir).catch(() => []),
-        resolveVersionSnapshotDir(liveDir, versionId),
       ]);
+      let snapshotDir = await resolveVersionSnapshotDir(liveDir, versionId);
+      if (!snapshotDir && revisionIdSchema.safeParse(versionId).success) {
+        snapshotDir = await resolveRevisionSnapshotDir(liveDir, versionId);
+      }
+      if (!snapshotDir && liveWorkflow.baselines.some((candidate) => candidate.version === versionId)) {
+        const key = libraryKeyFor(root, workspaceId);
+        if (key) {
+          const safeVer = assertSafeSegment(versionId, t("serverDesign.segmentBaselineVersion"));
+          const libDesignDir = path.join(designLibraryRoot(options.env), key, slug);
+          snapshotDir = await resolveSafeSubdir(libDesignDir, "baselines", safeVer);
+        }
+      }
       if (!snapshotDir) {
         throw new Error(`Version snapshot not found: ${versionId}`);
       }
@@ -482,6 +496,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         devAgents: [],
         revisions: liveRevisions,
         workflow: liveWorkflow,
+        isDirty: false,
       };
     }
     if (baselineVersion) {
@@ -491,7 +506,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         listRevisionSnapshots(liveDir).catch(() => []),
       ]);
       if (revisionIdSchema.safeParse(baselineVersion).success) {
-        const revisionDir = await resolveRevisionSnapshotDir(liveDir, baselineVersion);
+        const revisionDir =
+          (await resolveRevisionSnapshotDir(liveDir, baselineVersion))
+          ?? (await resolveVersionSnapshotDir(liveDir, baselineVersion));
         if (!revisionDir) throw new Error(t("serverCanvas.revisionNotFound", { version: baselineVersion }));
         const snapshot = await store.viewDesignFromDir(revisionDir, slug, liveDir);
         return {
@@ -500,37 +517,80 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
           devAgents: [],
           revisions: liveRevisions,
           workflow: liveWorkflow,
+          isDirty: false,
         };
       }
       const baseline = liveWorkflow.baselines.find((candidate) => candidate.version === baselineVersion);
-      if (!baseline) throw new Error(t("serverCanvas.baselineNotFound", { version: baselineVersion }));
-      const key = libraryKeyFor(root, workspaceId);
-      if (!key) throw new Error(t("serverCanvas.baselineLibraryMissing", { version: baselineVersion }));
-      const version = assertSafeSegment(baselineVersion, t("serverDesign.segmentBaselineVersion"));
-      const libDesignDir = path.join(designLibraryRoot(options.env), key, slug);
-      const baselineDir = await resolveSafeSubdir(libDesignDir, "baselines", version);
-      if (!baselineDir) {
-        throw new Error(t("serverCanvas.baselineSnapshotMissing", { version: baselineVersion }));
+      if (baseline) {
+        const key = libraryKeyFor(root, workspaceId);
+        let baselineDir: string | null = null;
+        if (key) {
+          const version = assertSafeSegment(baselineVersion, t("serverDesign.segmentBaselineVersion"));
+          const libDesignDir = path.join(designLibraryRoot(options.env), key, slug);
+          baselineDir = await resolveSafeSubdir(libDesignDir, "baselines", version);
+        }
+        if (!baselineDir) {
+          baselineDir = await resolveVersionSnapshotDir(liveDir, baselineVersion);
+        }
+        if (!baselineDir && liveWorkflow.versions?.length) {
+          const matchingVersion = liveWorkflow.versions.find(
+            (node) => node.fingerprint === baseline.commit || node.label === baseline.version,
+          );
+          if (matchingVersion) {
+            baselineDir = await resolveVersionSnapshotDir(liveDir, matchingVersion.snapshotRef);
+          }
+        }
+        if (!baselineDir) {
+          if (!key) throw new Error(t("serverCanvas.baselineLibraryMissing", { version: baselineVersion }));
+          throw new Error(t("serverCanvas.baselineSnapshotMissing", { version: baselineVersion }));
+        }
+        const snapshot = await store.viewDesignFromDir(baselineDir, slug, liveDir);
+        const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
+        const historyBaselines = idx >= 0 ? liveWorkflow.baselines.slice(0, idx + 1) : [baseline];
+        return {
+          ...snapshot,
+          directory: liveDir,
+          devAgents: [],
+          revisions: liveRevisions,
+          isDirty: false,
+          workflow: {
+            ...snapshot.workflow,
+            state: "approved" as const,
+            activeBaseline: baseline.version,
+            workingVersion: baseline.version,
+            pendingChanges: [],
+            baselines: historyBaselines,
+          },
+        };
       }
-      const snapshot = await store.viewDesignFromDir(baselineDir, slug, liveDir);
-      const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
-      const historyBaselines = idx >= 0 ? liveWorkflow.baselines.slice(0, idx + 1) : [baseline];
+      // Fallback for DesktopCompare / version-tree callers that pass a versionId via baselineVersion.
+      const fallbackSnapshotDir = await resolveVersionSnapshotDir(liveDir, baselineVersion);
+      if (!fallbackSnapshotDir) {
+        throw new Error(t("serverCanvas.baselineNotFound", { version: baselineVersion }));
+      }
+      const snapshot = await store.viewDesignFromDir(fallbackSnapshotDir, slug, liveDir);
       return {
         ...snapshot,
         directory: liveDir,
         devAgents: [],
         revisions: liveRevisions,
-        workflow: {
-          ...snapshot.workflow,
-          state: "approved" as const,
-          activeBaseline: baseline.version,
-          workingVersion: baseline.version,
-          pendingChanges: [],
-          baselines: historyBaselines,
-        },
+        workflow: liveWorkflow,
+        isDirty: false,
       };
     }
     const view = await store.viewDesign(root, slug, undefined, options.env);
+    const liveDir = designDir(root, slug, undefined, options.env);
+    const versionTree = deriveVersionTree(view.workflow);
+    const currentVersionNode = versionTree.currentVersionId
+      ? versionTree.versions.find((node) => node.id === versionTree.currentVersionId)
+      : undefined;
+    let isDirty = false;
+    if (currentVersionNode) {
+      const liveFp = await fingerprintDesignWorkingTree(liveDir).catch(() => null);
+      if (liveFp !== null && liveFp !== currentVersionNode.fingerprint) {
+        isDirty = true;
+      }
+    }
     const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links, options.env);
     const devAgents = (await resolveDevAgentsForTasks(itemIds, paseo, launchRecords, options.listActiveAgentIds)).map((agent) => ({
       agentId: agent.agentId,
@@ -538,7 +598,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       status: agent.status ?? "unknown",
       syncedVersion: syncedVersionOf(view.workflow, agent.agentId),
     }));
-    return { ...view, devAgents };
+    return { ...view, devAgents, isDirty };
   });
 
   server.handle(watchDesign, async ({ workspaceId, slug }, { paseo, push, signal }) => {
@@ -1064,6 +1124,41 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const version = await store.designVersion(root, slug, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { artboard, version };
+  });
+
+  server.handle(updateManualArtboard, async ({ workspaceId, slug, artboardId, title, width, group }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const { artboard } = await store.updateManualArtboard(
+      root,
+      slug,
+      {
+        artboardId,
+        ...(title !== undefined ? { title } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(group !== undefined ? { group } : {}),
+      },
+      undefined,
+      options.env,
+    );
+    const version = await store.designVersion(root, slug, undefined, options.env);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
+    return { artboard, version };
+  });
+
+  server.handle(deleteManualArtboard, async ({ workspaceId, slug, artboardId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const { removedId, remainingCount } = await store.deleteManualArtboard(
+      root,
+      slug,
+      artboardId,
+      undefined,
+      options.env,
+    );
+    const version = await store.designVersion(root, slug, undefined, options.env);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
+    return { removedId, remainingCount, version };
   });
 
   return resetGuided;

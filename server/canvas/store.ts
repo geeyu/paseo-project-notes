@@ -113,6 +113,8 @@ export {
 export {
   ConflictError,
   addManualArtboard,
+  updateManualArtboard,
+  deleteManualArtboard,
   moveElement,
   editText,
   moveArtboard,
@@ -122,6 +124,7 @@ export {
   unusedVariables,
   renameDesign,
   type AddManualArtboardInput,
+  type UpdateManualArtboardInput,
 } from "./page-ops";
 
 // ---- Attached reports --------------------------------------------------------------------

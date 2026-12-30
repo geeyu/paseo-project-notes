@@ -1142,9 +1142,11 @@ describe("4. NoteDetail 与 TaskDialog 100% 同构 5 块顺序校验 (AC-U1~U4)"
       );
     });
     await flush(8);
-    // Converged header shows parent capsule (no redundant detail-repo-pill).
+    // Converged header omits duplicate parent capsule when breadcrumb is already shown, preserving workType pill & header reparent button.
     expect(r.root.findAll(n => n.props.testID === "detail-repo-pill")).toHaveLength(0);
-    expect(r.root.findAll(n => n.props.testID === "detail-reparent-trigger")).toHaveLength(1);
+    expect(r.root.findAll(n => n.props.testID === "detail-reparent-trigger")).toHaveLength(0);
+    expect(r.root.findAll(n => n.props.testID === "detail-worktype-pill")).toHaveLength(1);
+    expect(r.root.findAll(n => n.props.testID === "task-dialog-set-parent").length).toBeGreaterThanOrEqual(1);
     expect(texts(r.root)).toContain("父任务");
 
     // Enter edit mode via host RPC path: media.read succeeds without throwing Unsupported RPC.

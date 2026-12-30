@@ -226,20 +226,24 @@ function DesignPopoverBody({
   }
 
   const entryTitle = sanitizeDesignLabel({ title: entry.title, slug: entry.slug, key: entry.key }, t("boot.designLabel"));
-  const renameTitleLabel = t(`designLibrary.${"renameDesign"}`);
+  const renameTitleLabel = t("designLibrary.renameDesign");
   const handleSaveRename = async () => {
     if (!renameTarget || renameBusy) return;
     const next = renameTarget.title.trim();
-    if (!next) { setRenameError(t(`designLibrary.${"nameRequired"}`)); return; }
+    if (!next) { setRenameError(t("designLibrary.nameRequired")); return; }
     setRenameBusy(true); setRenameError(null);
     try {
       await callRpc(designLibraryUpdateMetaRpc, { key: renameTarget.design.key, slug: renameTarget.design.slug, title: next });
-      const resolvedHostId = hostId || "default";
-      await Promise.all(["designs", "design", "canvas-design", "space-inbox"].map(scope => queryClient.invalidateQueries({ queryKey: ["project-notes", scope, resolvedHostId] })));
-      toast?.show?.(t(`designLibrary.${"renamed"}`), { variant: "success" });
+      await invalidateProjectNotesQueries(queryClient, hostId || "default", {
+        includeDesigns: true,
+        includeSpaceInbox: true,
+        includeTaskContext: true,
+        includeDashboard: false,
+      });
+      toast?.show?.(t("designLibrary.renamed"), { variant: "success" });
       setRenameTarget(null);
     } catch (failure) {
-      setRenameError(errorMessage(failure, t(`designLibrary.${"renameFailed"}`)));
+      setRenameError(errorMessage(failure, t("designLibrary.renameFailed")));
     } finally { setRenameBusy(false); }
   };
 
@@ -265,7 +269,7 @@ function DesignPopoverBody({
           <TextField theme={theme} label={renameTitleLabel} value={renameTarget.title} onChangeText={title => setRenameTarget(cur => cur ? { ...cur, title } : cur)} placeholder={renameTitleLabel} />
           <View style={{ flexDirection: "row", gap: space.sm }}>
             <Button theme={theme} label={t("board.cancel")} grow disabled={renameBusy} onPress={() => setRenameTarget(null)} />
-            <Button theme={theme} label={t(`designLibrary.${"save"}`)} grow variant="primary" busy={renameBusy} disabled={renameBusy} onPress={() => { void handleSaveRename(); }} />
+            <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={renameBusy} disabled={renameBusy} onPress={() => { void handleSaveRename(); }} />
           </View>
         </AdaptiveModal>
       ) : null}
@@ -688,11 +692,11 @@ function TaskDialogBody({
     const result = await callRpc(designLibraryStartDesignRpc, { brief, poolId: rawPoolId, noteId: item.id });
     if (!mountedRef.current) return;
     await invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDesigns: true, includeTaskContext: true, includeSpaceInbox: true, includeDashboard: false });
-    toast?.show?.(t(`designGallery.${"startedToast"}`), { variant: "success" });
+    toast?.show?.(t("designGallery.startedToast"), { variant: "success" });
     if (result.agentId && openAgent) { closeDialog(); openAgent(result.agentId); }
   };
 
-  const editModalTitle = t(`peek.${"editTaskTitle"}`);
+  const editModalTitle = t("peek.editTaskTitle");
   const isWorkNode = Boolean(item && (item.kind === "task" || item.kind === "idea"));
   const canCreateDesign = Boolean(item && item.kind === "task" && !trashed);
   const canMovePool = Boolean(item && !trashed && isWorkNode && (effectivePools.length > 0 || rawPoolId !== null));
@@ -710,14 +714,14 @@ function TaskDialogBody({
 
   const headerActions = !editing && (item || openScreen) ? (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
-      {item && !trashed && isWorkNode && ancestors.length === 0 ? (
+      {item && !trashed && isWorkNode ? (
         <IconButton testID="task-dialog-set-parent" theme={theme} icon="CornerDownRight" size="sm" compact={singleLayer} label={changeParentLabel()} disabled={busy} onPress={() => setReparentOpen(true)} />
       ) : null}
       {item && !trashed ? (
         <IconButton testID="task-dialog-edit" theme={theme} icon="Pencil" size="sm" compact={singleLayer} label={editModalTitle} disabled={busy} onPress={() => { setImagePreview(null); setEditing(true); }} />
       ) : null}
       {openScreen ? (
-        <Button theme={theme} label={t("boot.openNotes")} accessibilityLabel={t("boot.backToNotesLabel")} icon="ArrowUpRight" size="sm" variant="ghost" compact={singleLayer}
+        <Button theme={theme} label={t("detailUi.openInBoard")} accessibilityLabel={t("detailUi.openInBoard")} icon="ArrowUpRight" size="sm" variant="ghost" compact={singleLayer}
           onPress={() => { closeDialog(); openScreen({ screenId: "notes", params: { itemId: activeItemId } }); }} />
       ) : null}
     </View>
@@ -818,6 +822,7 @@ function TaskDialogBody({
               <TaskSnapshotCard
                 snapshot={item.snapshot} autoSummary={item.autoSummary} summaries={summaries} designTitles={designTitles}
                 theme={theme} compact={singleLayer}
+                commitActionMode={wsLayout ? "diff" : "copy"}
                 onOpenCommit={sha => openTaskCommitDiff(sha, { wsLayout, toast, copiedMessage: short => `${t("board.copied")} ${short}` })}
               />
             </View>

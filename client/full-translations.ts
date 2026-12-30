@@ -35,6 +35,7 @@ import {
   taxonomyUi as taxonomyUiEn,
   treeView as treeViewEn,
   ui as uiEn,
+  vNext as vNextEn,
   workType as workTypeEn,
   workflows as workflowsEn,
 } from "../shared/locales/en.json";
@@ -74,6 +75,7 @@ import {
   taxonomyUi as taxonomyUiZh,
   treeView as treeViewZh,
   ui as uiZh,
+  vNext as vNextZh,
   workType as workTypeZh,
   workflows as workflowsZh,
 } from "../shared/locales/zh-CN.json";
@@ -139,6 +141,7 @@ export const FULL_RESOURCES = {
     taxonomyUi: taxonomyUiEn,
     treeView: treeViewEn,
     ui: uiEn,
+    vNext: vNextEn,
     workType: workTypeEn,
     workflows: workflowsEn,
     kitDeferred: kitDeferredEn,
@@ -184,6 +187,7 @@ export const FULL_RESOURCES = {
     taxonomyUi: taxonomyUiZh,
     treeView: treeViewZh,
     ui: uiZh,
+    vNext: vNextZh,
     workType: workTypeZh,
     workflows: workflowsZh,
     kitDeferred: kitDeferredZh,

@@ -1,8 +1,5 @@
 import { bindTranslator, createTranslator } from "../shared/i18n";
-import zh from "../shared/locales/zh-CN.json";
-import en from "../shared/locales/en.json";
-import kitZh from "../shared/locales/kit/zh-CN.json";
-import kitEn from "../shared/locales/kit/en.json";
+import { FULL_RESOURCES } from "../client/full-translations";
 import { t } from "../shared/text";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -29,7 +26,12 @@ import { paseoDark, paseoLight } from "./themes.js";
 const params = new URLSearchParams(location.search);
 const language = previewLang;
 setPreviewLocale(language);
-bindTranslator(createTranslator(language, language === "en" ? [en, kitEn] : [zh, kitZh]));
+bindTranslator(
+  createTranslator(
+    language,
+    language === "en" ? [FULL_RESOURCES.en] : [FULL_RESOURCES["zh-CN"], FULL_RESOURCES.en],
+  ),
+);
 
 document.documentElement.lang = language;
 document.title = language === "en" ? "Project Notes · Preview" : "项目（Project Notes）· 预览";

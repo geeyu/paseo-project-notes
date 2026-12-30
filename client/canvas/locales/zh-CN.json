@@ -482,5 +482,20 @@
   "menuArchive": "归档设计稿",
   "menuUnarchive": "取消归档",
   "archivedToast": "设计稿已归档",
-  "unarchivedToast": "已取消归档"
+  "unarchivedToast": "已取消归档",
+  "versionDirty": "有未保存改动",
+  "saveVersionQuick": "保存当前版本",
+  "switchToWorking": "切为工作版",
+  "renameArtboard": "重命名画板",
+  "deleteArtboard": "删除画板",
+  "deleteArtboardConfirm": "确定删除画板「{{title}}」？此操作会移出当前工作区。",
+  "artboardWidthLabel": "视口宽度 (px)",
+  "artboardUpdated": "画板已更新",
+  "artboardDeleted": "画板已删除",
+  "mobileVersionTreeTitle": "版本与分叉",
+  "mobileNewBranch": "新建分支",
+  "mobileAddArtboard": "新建画板",
+  "mobileBranchPlaceholder": "分支名，如 alt-mobile",
+  "statusSwitchToInReview": "提交待确认",
+  "statusBackToDraft": "退回草稿"
 }

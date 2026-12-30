@@ -3,10 +3,19 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, Text, View } from "react-native";
-import { deriveVersionTree, type Comment } from "../../shared/canvas/design";
-import { getReport } from "../../shared/canvas/rpc";
+import { deriveVersionTree, type ArtboardLayout, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
+import {
+  addManualArtboard,
+  forkDesignVersion,
+  getReport,
+  saveDesignVersion,
+  setPrimaryDesignVersion,
+  switchDesignVersion,
+} from "../../shared/canvas/rpc";
 import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
+import { formatVersionNodeTag } from "../../shared/canvas/workflow-presenter";
 import { fontSize, space } from "../kit";
+import { usePluginQueryClient } from "../queries/keys";
 import {
   CanvasSessionProvider,
   CanvasUiProvider,
@@ -37,8 +46,8 @@ import {
 } from "./mobile-parts";
 import { MobileReport } from "./mobile-report";
 import { useMobileCanvasViewport } from "./mobile-viewport";
-import type { CallRpc } from "./types";
-import { resolveCanvasHostId } from "./use-design-session";
+import { describeError, type CallRpc } from "./types";
+import { invalidateDesignLibraryForHost, resolveCanvasHostId } from "./use-design-session";
 import { useMobileDesign } from "./use-mobile-design";
 
 /**
@@ -78,6 +87,20 @@ export interface MobileCanvasPanelProps {
   onSwitchDesign?(): void;
   /** Renames the open design from the overflow menu. */
   onRenameDesign?(): void;
+  /** Whether this design is currently archived (drives archive/unarchive overflow menu action). */
+  isArchived?: boolean;
+  /** Archives or unarchives the design from the overflow menu. */
+  onToggleArchive?(): Promise<void> | void;
+  /** Saves current working changes into a new version tree node. */
+  onSaveVersion?(note?: string): Promise<unknown>;
+  /** Forks a new branch version node from a parent version node. */
+  onForkVersion?(fromVersionId: string, branch: string): Promise<unknown>;
+  /** Checks out a version node as the live working version. */
+  onSwitchVersion?(versionId: string): Promise<unknown>;
+  /** Designates a version node as the primary version. */
+  onSetPrimaryVersion?(versionId: string): Promise<unknown>;
+  /** Appends a new editable manual artboard. */
+  onAddArtboard?(input: { title: string; layout?: ArtboardLayout }): Promise<unknown>;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -101,11 +124,19 @@ function MobileCanvasPanelBody({
   onOpenLibrary,
   onSwitchDesign,
   onRenameDesign,
+  isArchived = false,
+  onToggleArchive,
+  onSaveVersion,
+  onForkVersion,
+  onSwitchVersion,
+  onSetPrimaryVersion,
+  onAddArtboard,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
   const colors = theme.colors;
   const resolvedHostId = resolveCanvasHostId(hostId);
+  const queryClient = usePluginQueryClient();
   const paseo = usePaseo();
   const toast = useToast();
   const [inlineNotice, setInlineNotice] = useState<{ variant: "success" | "warning" | "error"; message: string } | null>(null);
@@ -119,6 +150,8 @@ function MobileCanvasPanelBody({
   const [menuOpen, setMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [addArtboardOpen, setAddArtboardOpen] = useState(false);
+  const [mobileWriteBusy, setMobileWriteBusy] = useState<string | null>(null);
   const [immersive, setImmersive] = useState(false);
   const [viewingVersion, setViewingVersion] = useState<string | null>(null);
   const [annotate, setAnnotate] = useState(false);
@@ -189,86 +222,45 @@ function MobileCanvasPanelBody({
     setDrawerOpen(false);
     setMenuOpen(false);
     setHistoryOpen(false);
+    setAddArtboardOpen(false);
   }, [activeSlug]);
 
   const isReadOnly = baseReadOnly || viewingVersion !== null;
-  const openTotal = useMemo(() => (current?.comments ?? []).filter((comment) => comment.status === "pending").length, [current]);
   const pendingComments = useMemo(
-    () =>
-      (current?.comments ?? [])
-        .filter((comment) => comment.status === "pending")
-        .sort((a, b) => a.number - b.number),
+    () => (current?.comments ?? []).filter((c) => c.status === "pending").sort((a, b) => a.number - b.number),
     [current],
   );
-  const compareBoard = useMemo(
-    () =>
-      activeBoard && activeBoard.kind !== "image"
-        ? artboards.find((candidate) => candidate.kind === "image" && candidate.pairWith === activeBoard.id) ?? null
-        : null,
-    [activeBoard, artboards],
-  );
-  const boardComments = useMemo(
-    () => (current?.comments ?? []).filter((comment) => comment.anchor.artboardId === activeBoard?.id),
-    [current, activeBoard],
-  );
-  const summary = designs?.find((design) => design.slug === activeSlug) ?? null;
-  const title = current?.manifest?.title ?? summary?.title ?? null;
+  const openTotal = pendingComments.length;
+  const compareBoard = activeBoard && activeBoard.kind !== "image"
+    ? artboards.find((c) => c.kind === "image" && c.pairWith === activeBoard.id) ?? null
+    : null;
+  const boardComments = (current?.comments ?? []).filter((c) => c.anchor.artboardId === activeBoard?.id);
+  const title = current?.manifest?.title ?? designs?.find((d) => d.slug === activeSlug)?.title ?? null;
 
-  useEffect(() => {
-    if (activeBoard?.kind === "image") setAnnotate(false);
-  }, [activeBoard?.id, activeBoard?.kind]);
+  useEffect(() => { if (activeBoard?.kind === "image") setAnnotate(false); }, [activeBoard?.id, activeBoard?.kind]);
+  useEffect(() => { if (mode?.kind !== "artboard") setImmersive(false); }, [mode?.kind]);
 
-  useEffect(() => {
-    if (mode?.kind !== "artboard") setImmersive(false);
-  }, [mode?.kind]);
-
-  const openOverview = useCallback(() => {
-    setImmersive(false);
-    setAnnotate(false);
-    setMode({ kind: "overview" });
-  }, [setMode]);
-
-  const openArtboard = useCallback(
-    (id: string) => {
-      setAnnotate(false);
-      setMode({ kind: "artboard", id });
-    },
-    [setMode],
-  );
-
-  const openReport = useCallback(
-    (id: string) => {
-      setImmersive(false);
-      setAnnotate(false);
-      setMode({ kind: "report", id });
-    },
-    [setMode],
-  );
+  const openOverview = useCallback(() => { setImmersive(false); setAnnotate(false); setMode({ kind: "overview" }); }, [setMode]);
+  const openArtboard = useCallback((id: string) => { setAnnotate(false); setMode({ kind: "artboard", id }); }, [setMode]);
+  const openReport = useCallback((id: string) => { setImmersive(false); setAnnotate(false); setMode({ kind: "report", id }); }, [setMode]);
 
   const orderedArtboards = useMemo(() => {
     if (!current) return [];
     const { groups, other } = groupArtboardsByStage(current.stages, current.artboards);
-    return [...groups.flatMap((group) => group.artboards), ...other];
+    return [...groups.flatMap((g) => g.artboards), ...other];
   }, [current]);
 
-  const stepArtboard = useCallback(
-    (delta: -1 | 1) => {
-      if (!activeBoard) return;
-      const index = orderedArtboards.findIndex((board) => board.id === activeBoard.id);
-      if (index < 0) return;
-      const next = orderedArtboards[index + delta];
-      if (next) openArtboard(next.id);
-    },
-    [activeBoard, openArtboard, orderedArtboards],
-  );
+  const stepArtboard = useCallback((delta: -1 | 1) => {
+    if (!activeBoard) return;
+    const i = orderedArtboards.findIndex((b) => b.id === activeBoard.id);
+    const next = i >= 0 ? orderedArtboards[i + delta] : null;
+    if (next) openArtboard(next.id);
+  }, [activeBoard, openArtboard, orderedArtboards]);
 
-  const go = useCallback(
-    (index: number) => {
-      const target = artboards[index];
-      if (target) openArtboard(target.id);
-    },
-    [artboards, openArtboard],
-  );
+  const go = useCallback((index: number) => {
+    const target = artboards[index];
+    if (target) openArtboard(target.id);
+  }, [artboards, openArtboard]);
 
   const actionsRef = useRef<ReturnType<typeof useMobileCanvasActions> | null>(null);
 
@@ -358,14 +350,8 @@ function MobileCanvasPanelBody({
     const currentFit = artboard ? viewport.fitFor(artboard) : 1;
     const isFitted = currentFit < 1 && Math.abs(currentScale - currentFit) < 0.02;
     const immersiveZoomLabel =
-      currentFit < 1
-        ? isFitted
-          ? t("mobileZoomFit")
-          : Math.abs(currentScale - 1) < 0.02
-            ? t("mobileZoomActual")
-            : `${Math.round(currentScale * 100)}%`
-        : Math.abs(currentScale - 1) < 0.02
-          ? t("mobileZoomActual")
+      isFitted ? t("mobileZoomFit")
+        : Math.abs(currentScale - 1) < 0.02 ? t("mobileZoomActual")
           : `${Math.round(currentScale * 100)}%`;
 
     return (
@@ -516,23 +502,113 @@ function MobileCanvasPanelBody({
   const historyWorkflow = liveView?.workflow ?? workflow;
   const historyComments = liveView?.comments ?? current?.comments ?? [];
   const historyRevisions = liveView?.revisions ?? current?.revisions ?? [];
-  const viewingVersionLabel = useMemo(() => {
-    if (!viewingVersion) return null;
-    const matchedNode = deriveVersionTree(historyWorkflow).versions.find(
-      (node) => node.id === viewingVersion || node.label === viewingVersion,
-    );
-    if (matchedNode) return matchedNode.label;
-    if (isRevisionSnapshotId(viewingVersion)) {
-      const rounds = groupRevisionRounds(historyComments, historyRevisions);
-      const matched = rounds.find((round) => round.snapshot?.id === viewingVersion);
-      if (matched) return t("desktopHistoryRoundTitle", { round: matched.round });
-    }
-    return viewingVersion;
-  }, [historyComments, historyRevisions, historyWorkflow, t, viewingVersion]);
+  const versionTree = useMemo(() => deriveVersionTree(historyWorkflow), [historyWorkflow]);
+  const isDirty = Boolean(!viewingVersion && liveView?.isDirty);
+  const findNode = (id: string) => versionTree.versions.find((n) => n.id === id || n.label === id);
+  const currentVersionLabel = historyWorkflow?.versions?.length && versionTree.currentVersionId
+    ? (() => { const n = findNode(versionTree.currentVersionId!); return n ? formatVersionNodeTag(n) : null; })()
+    : null;
+  const viewingVersionLabel = !viewingVersion
+    ? null
+    : (() => {
+        const matchedNode = findNode(viewingVersion);
+        if (matchedNode) return formatVersionNodeTag(matchedNode);
+        if (isRevisionSnapshotId(viewingVersion)) {
+          const matched = groupRevisionRounds(historyComments, historyRevisions).find((r) => r.snapshot?.id === viewingVersion);
+          if (matched) return t("desktopHistoryRoundTitle", { round: matched.round });
+        }
+        return viewingVersion;
+      })();
 
-  const moreActions = useMemo(
-    () =>
-      buildMobileMoreActions({
+  const effectiveActionBusy = actions.actionBusy ?? mobileWriteBusy;
+  const runMobileWrite = <T,>(key: string, fn: () => Promise<T>, onOk?: (out: T) => string | null): Promise<T | null> => {
+    if (!activeSlug || effectiveActionBusy) return Promise.resolve(null);
+    setMobileWriteBusy(key);
+    return fn()
+      .then((out) => {
+        const msg = onOk?.(out);
+        if (msg) { toast.show(msg, { variant: "success" }); notify("success", msg); }
+        void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+        return out;
+      })
+      .catch((failure) => {
+        const msg = t("actionFailed", { error: describeError(failure) });
+        toast.error(msg);
+        notify("error", msg);
+        return null;
+      })
+      .finally(() => setMobileWriteBusy(null));
+  };
+
+  const runVer = <T extends { workflow?: DesignWorkflowFile }>(
+    key: string,
+    fn: () => Promise<T>,
+    exitPreview: boolean,
+    onOk?: (out: T) => string | null,
+  ): Promise<boolean> =>
+    runMobileWrite(
+      key,
+      () => fn().then((out) => {
+        if (out?.workflow && activeSlug) session.updateWorkflow(out.workflow, activeSlug);
+        if (exitPreview) setViewingVersion(null);
+        return session.refetch().then(() => out);
+      }),
+      onOk,
+    ).then((r) => r !== null);
+
+  const reqBase = { workspaceId, slug: activeSlug! };
+  const handleSaveVersion = (note?: string) =>
+    runVer(
+      "save-version",
+      () => (onSaveVersion ? onSaveVersion(note) : callRpc(saveDesignVersion, { ...reqBase, ...(note?.trim() ? { note: note.trim() } : {}) })) as Promise<{ workflow?: DesignWorkflowFile; versionNode?: { label?: string } }>,
+      false,
+      (o) => t("versionSavedToast", { label: o?.versionNode?.label ?? "" }),
+    );
+  const handleForkVersion = (fromVersionId: string, branch: string) =>
+    branch.trim()
+      ? runVer(
+          "fork-version",
+          () => (onForkVersion ? onForkVersion(fromVersionId, branch.trim()) : callRpc(forkDesignVersion, { ...reqBase, ...(fromVersionId ? { fromVersionId } : {}), branch: branch.trim() })) as Promise<{ workflow?: DesignWorkflowFile; versionNode?: { label?: string } }>,
+          true,
+          (o) => t("versionForkedToast", { label: o?.versionNode?.label ?? branch.trim() }),
+        )
+      : Promise.resolve(false);
+  const handleSwitchVersion = (versionId: string) =>
+    runVer(
+      "switch-version",
+      () => (onSwitchVersion ? onSwitchVersion(versionId) : callRpc(switchDesignVersion, { ...reqBase, versionId })) as Promise<{ workflow?: DesignWorkflowFile; activeVersion?: { label?: string } }>,
+      true,
+      (o) => t("versionSwitchedToast", { label: o?.activeVersion?.label ?? versionId }),
+    );
+  const handleSetPrimaryVersion = (versionId: string) =>
+    runVer(
+      "set-primary-version",
+      () => (onSetPrimaryVersion ? onSetPrimaryVersion(versionId) : callRpc(setPrimaryDesignVersion, { ...reqBase, versionId })) as Promise<{ workflow?: DesignWorkflowFile }>,
+      false,
+    );
+  const handleAddArtboard = (input: { title: string; layout: ArtboardLayout }) => {
+    const clean = input.title.trim();
+    if (!clean) return;
+    void runMobileWrite(
+      "add-artboard",
+      () => (onAddArtboard ? onAddArtboard({ title: clean, layout: input.layout }) : callRpc(addManualArtboard, { ...reqBase, title: clean, layout: input.layout }))
+        .then((res) => session.refetch().then(() => res as { artboard?: { id?: string; title?: string } })),
+      (res) => t("addArtboardCreatedToast", { title: res?.artboard?.title ?? clean }),
+    ).then((out) => {
+      if (!out) return;
+      setAddArtboardOpen(false);
+      if (out.artboard?.id) openArtboard(out.artboard.id);
+    });
+  };
+  const handleToggleArchive = () => {
+    if (!onToggleArchive) return;
+    const next = !isArchived;
+    void runMobileWrite("archive", () => Promise.resolve(onToggleArchive()), () => t(next ? "archivedToast" : "unarchivedToast"));
+  };
+
+  const act = () => actionsRef.current;
+  const moreActions = menuOpen
+    ? buildMobileMoreActions({
         t,
         mode,
         activeBoard,
@@ -545,344 +621,222 @@ function MobileCanvasPanelBody({
         gateResult: actions.gateResult,
         hasManifest: Boolean(current?.manifest),
         isReadOnly,
+        isArchived,
         workflow,
         starter,
-        actionBusy: actions.actionBusy,
+        actionBusy: effectiveActionBusy,
         publishing: actions.publishing,
         refreshing,
         onSwitchViewMode: viewport.setViewMode,
         onResetViewModeAuto: viewport.resetViewModeAuto,
-        onToggleGrayscale: () => viewport.setGrayscale((prev) => !prev),
-        onToggleMotionSlow: () => {
-          viewport.setMotionReduced(false);
-          viewport.setMotionSlow((prev) => !prev);
-        },
-        onToggleMotionReduced: () => viewport.setMotionReduced((prev) => !prev),
-        onOpenComments: () => {
-          actionsRef.current?.setCommentsError(null);
-          actionsRef.current?.setCommentsOpen(true);
-        },
-        onRunGate: () => void actionsRef.current?.runMobileGate(false),
-        onOpenGateResult: () => actionsRef.current?.setGateOpen(true),
+        onToggleGrayscale: () => viewport.setGrayscale((p) => !p),
+        onToggleMotionSlow: () => { viewport.setMotionReduced(false); viewport.setMotionSlow((p) => !p); },
+        onToggleMotionReduced: () => viewport.setMotionReduced((p) => !p),
+        onOpenComments: () => { act()?.setCommentsError(null); act()?.setCommentsOpen(true); },
+        onRunGate: () => void act()?.runMobileGate(false),
+        onOpenGateResult: () => act()?.setGateOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
-        onConfirmApprove: () => {
-          actionsRef.current?.setConfirmError(null);
-          actionsRef.current?.setConfirm("approve");
-        },
-        onStartRevision: () => void actionsRef.current?.runStartRevision(),
-        onConfirmDiscard: () => {
-          actionsRef.current?.setConfirmError(null);
-          actionsRef.current?.setConfirm("discard");
-        },
-        onDeliverDemo: () => void actionsRef.current?.publishTarget(true),
-        onDeliver: () => void actionsRef.current?.publishTarget(false),
+        onConfirmApprove: () => { act()?.setConfirmError(null); act()?.setConfirm("approve"); },
+        onStartRevision: () => void act()?.runStartRevision(),
+        onConfirmDiscard: () => { act()?.setConfirmError(null); act()?.setConfirm("discard"); },
+        onOpenAddArtboard: !isReadOnly ? () => setAddArtboardOpen(true) : undefined,
+        onToggleArchive: onToggleArchive ? handleToggleArchive : undefined,
+        onDeliverDemo: () => void act()?.publishTarget(true),
+        onDeliver: () => void act()?.publishTarget(false),
         onSwitchDesign,
         onRenameDesign,
         onRefresh: () => void refresh(),
         onOpenLibrary,
-      }),
-    [
-      t, mode, activeBoard, viewport.viewMode, viewport.isViewModeLocked, viewport.grayscale, viewport.motionSlow,
-      viewport.motionReduced, viewport.setViewMode, viewport.resetViewModeAuto, viewport.setGrayscale,
-      viewport.setMotionReduced, viewport.setMotionSlow, actions.gateBusy, actions.gateResult,
-      actions.actionBusy, actions.publishing, current?.manifest,
-      isReadOnly, workflow, starter, refreshing, onSwitchDesign, onRenameDesign,
-      refresh, onOpenLibrary,
-    ],
-  );
+      })
+    : [];
 
-  const resolvedTitle = title ?? t("panelTitle");
+  const sessionContextValue: CanvasSessionContextValue = {
+    theme,
+    t,
+    hostId: resolvedHostId,
+    workspaceId,
+    slug: activeSlug,
+    title: title ?? t("panelTitle"),
+    callRpc,
+    isReadOnly,
+    agentId,
+    sendDisabledReason,
+    view: liveView,
+    displayedView: current,
+    workflow: ctrl.workflow,
+    manifest: ctrl.manifest,
+    artboards,
+    stages: current?.stages ?? [],
+    reports: current?.reports ?? [],
+    devAgents: ctrl.devAgents,
+    starter,
+    activeBaseline: ctrl.activeBaseline,
+    activeBaselineRecord: ctrl.activeBaselineRecord,
+    workingVersion: ctrl.workingVersion,
+    availableBaselines: ctrl.availableBaselines,
+    groups: ctrl.groups,
+    other: ctrl.other,
+    openDecisions: ctrl.decisionSummary.openDecisions,
+    openDecisionCount: ctrl.decisionSummary.openCount,
+    blockingDecisions: ctrl.decisionSummary.blockingDecisions,
+    openByArtboard: ctrl.openByArtboard,
+    openComments: ctrl.openComments,
+    pendingComments,
+    resolvedComments: ctrl.resolvedComments,
+    revisionRounds: ctrl.revisionRounds,
+    snapshotRounds: ctrl.snapshotRounds,
+    needsSync: ctrl.needsSync,
+    statusLabel: ctrl.statusLabel,
+    statusTone: ctrl.statusTone,
+    primaryAction: ctrl.primaryAction,
+    sessionState: {
+      isPending: session.isPending,
+      isError: session.isError,
+      error: session.error,
+      isVersionPending: session.isVersionPending,
+      isVersionError: session.isVersionError,
+      versionError: session.versionError,
+    },
+    actionBusy: effectiveActionBusy,
+    actionError: ctrl.actionError,
+    gateBusy: actions.gateBusy,
+    gateResult: actions.gateResult,
+    resolveDecision: actions.resolveDecisionRpc,
+    reopenDecision: actions.reopenDecision,
+    undoReconcile: actions.undoReconcile,
+    saveVersion: handleSaveVersion,
+    forkVersion: handleForkVersion,
+    switchVersion: handleSwitchVersion,
+    setPrimaryVersion: handleSetPrimaryVersion,
+  };
 
-  const sessionContextValue = useMemo<CanvasSessionContextValue>(
-    () => ({
-      theme,
-      t,
-      hostId: resolvedHostId,
-      workspaceId,
-      slug: activeSlug,
-      title: resolvedTitle,
-      callRpc,
-      isReadOnly,
-      agentId,
-      sendDisabledReason,
-      view: liveView,
-      displayedView: current,
-      workflow: ctrl.workflow,
-      manifest: ctrl.manifest,
-      artboards,
-      stages: current?.stages ?? [],
-      reports: current?.reports ?? [],
-      devAgents: ctrl.devAgents,
-      starter,
-      activeBaseline: ctrl.activeBaseline,
-      activeBaselineRecord: ctrl.activeBaselineRecord,
-      workingVersion: ctrl.workingVersion,
-      availableBaselines: ctrl.availableBaselines,
-      groups: ctrl.groups,
-      other: ctrl.other,
-      openDecisions: ctrl.decisionSummary.openDecisions,
-      openDecisionCount: ctrl.decisionSummary.openCount,
-      blockingDecisions: ctrl.decisionSummary.blockingDecisions,
-      openByArtboard: ctrl.openByArtboard,
-      openComments: ctrl.openComments,
-      pendingComments,
-      resolvedComments: ctrl.resolvedComments,
-      revisionRounds: ctrl.revisionRounds,
-      snapshotRounds: ctrl.snapshotRounds,
-      needsSync: ctrl.needsSync,
-      statusLabel: ctrl.statusLabel,
-      statusTone: ctrl.statusTone,
-      primaryAction: ctrl.primaryAction,
-      sessionState: {
-        isPending: session.isPending,
-        isError: session.isError,
-        error: session.error,
-        isVersionPending: session.isVersionPending,
-        isVersionError: session.isVersionError,
-        versionError: session.versionError,
-      },
-      actionBusy: actions.actionBusy,
-      actionError: ctrl.actionError,
-      gateBusy: actions.gateBusy,
-      gateResult: actions.gateResult,
-      resolveDecision: actions.resolveDecisionRpc,
-      reopenDecision: actions.reopenDecision,
-      undoReconcile: actions.undoReconcile,
-    }),
-    [
-      theme, t, resolvedHostId, workspaceId, activeSlug, resolvedTitle, callRpc, isReadOnly,
-      agentId, sendDisabledReason, liveView, current, ctrl.workflow, ctrl.manifest, artboards,
-      ctrl.devAgents, starter, ctrl.activeBaseline, ctrl.activeBaselineRecord, ctrl.workingVersion,
-      ctrl.availableBaselines, ctrl.groups, ctrl.other, ctrl.decisionSummary.openDecisions,
-      ctrl.decisionSummary.openCount, ctrl.decisionSummary.blockingDecisions, ctrl.openByArtboard,
-      ctrl.openComments, pendingComments, ctrl.resolvedComments, ctrl.revisionRounds,
-      ctrl.snapshotRounds, ctrl.needsSync, ctrl.statusLabel, ctrl.statusTone, ctrl.primaryAction,
-      session.isPending, session.isError, session.error, session.isVersionPending,
-      session.isVersionError, session.versionError, actions.actionBusy, ctrl.actionError,
-      actions.gateBusy, actions.gateResult, actions.resolveDecisionRpc, actions.reopenDecision,
-      actions.undoReconcile,
-    ],
-  );
-
-  const uiContextValue = useMemo<CanvasUiContextValue>(
-    () => ({
-      confirm: actions.confirm,
-      confirmPresentation: ctrl.confirmPresentation,
-      confirmBusy: actions.confirmBusy,
-      confirmError: actions.confirmError,
-      openConfirm: ctrl.openConfirm,
-      cancelConfirm: ctrl.cancelConfirm,
-      executeConfirm: (kind) => void ctrl.executeConfirm(kind),
-      mobile: {
-        showChrome,
-        mode,
-        activeBoard,
-        openTotal,
-        drawerOpen,
-        menuOpen,
-        moreActions,
-        historyOpen,
-        historyWorkflow,
-        historyComments,
-        historyRevisions,
-        viewingVersion,
-        draft: actions.draft,
-        savingDraft: actions.savingDraft,
-        draftError: actions.draftError,
-        openComment: actions.openComment,
-        commentBusy: actions.commentBusy,
-        commentError: actions.commentError,
-        gateOpen: actions.gateOpen,
-        commentsOpen: actions.commentsOpen,
-        sendingComments: actions.sendingComments,
-        commentsError: actions.commentsError,
-        onCloseDrawer: () => setDrawerOpen(false),
-        onSelectOverview: () => {
-          setDrawerOpen(false);
-          openOverview();
-        },
-        onSelectArtboard: (id) => {
-          setDrawerOpen(false);
-          openArtboard(id);
-        },
-        onSelectReport: (id) => {
-          setDrawerOpen(false);
-          openReport(id);
-        },
-        onCloseMenu: () => setMenuOpen(false),
-        onSelectVersion: (version) => {
-          setViewingVersion(version);
-          setAnnotate(false);
-        },
-        onCloseHistory: () => setHistoryOpen(false),
-        onResolveDecisions: () => {
-          ctrl.cancelConfirm();
-          openOverview();
-        },
-        onPickStep: (delta) => {
-          if (activeBoard) viewport.postCommand(activeBoard, { type: "pick-step", delta });
-        },
-        onCloseDraft: () => {
-          if (!actionsRef.current?.savingDraft) {
-            actionsRef.current?.setDraft(null);
-            actionsRef.current?.setDraftError(null);
-            if (activeBoard) viewport.postCommand(activeBoard, { type: "clear-selection" });
-          }
-        },
-        onCancelDraft: () => {
-          actionsRef.current?.setDraft(null);
-          actionsRef.current?.setDraftError(null);
-          if (activeBoard) viewport.postCommand(activeBoard, { type: "clear-selection" });
-        },
-        onChangeDraftText: (text) => actionsRef.current?.setDraft((pending) => (pending ? { ...pending, text } : pending)),
-        onSubmitDraft: () => void actionsRef.current?.submitDraft(),
-        onUpdateComment: (id, patch) => actionsRef.current?.updateOpenComment(id, patch) ?? Promise.resolve(false),
-        onDeleteComment: (id) => actionsRef.current?.deleteOpenComment(id) ?? Promise.resolve(),
-        onCloseComment: () => {
-          if (!actionsRef.current?.commentBusy) {
-            actionsRef.current?.setOpenComment(null);
-            actionsRef.current?.setCommentError(null);
-          }
-        },
-        onRerunGate: () => void actionsRef.current?.runMobileGate(false),
-        onAttachGateReport: !isReadOnly ? () => void actionsRef.current?.runMobileGate(true) : undefined,
-        onOpenGateReport: (reportId) => {
-          actionsRef.current?.setGateOpen(false);
-          openReport(reportId);
-        },
-        onCloseGate: () => actionsRef.current?.setGateOpen(false),
-        onCloseComments: () => {
-          if (!actionsRef.current?.sendingComments) {
-            actionsRef.current?.setCommentsOpen(false);
-            actionsRef.current?.setCommentsError(null);
-          }
-        },
-        onLocateComment: locateComment,
-        onAddAnotherComment: addAnotherComment,
-        onSendPendingComments: () => void actionsRef.current?.sendPendingComments(),
-      },
-    }),
-    [
-      actions.confirm, actions.confirmBusy, actions.confirmError,
-      actions.draft, actions.savingDraft, actions.draftError,
-      actions.openComment, actions.commentBusy, actions.commentError,
-      actions.gateOpen, actions.commentsOpen, actions.sendingComments, actions.commentsError,
-      ctrl.confirmPresentation, ctrl.openConfirm, ctrl.cancelConfirm, ctrl.executeConfirm,
-      showChrome, mode, activeBoard, openTotal, drawerOpen, menuOpen, moreActions, historyOpen,
-      historyWorkflow, historyComments, historyRevisions, viewingVersion, openOverview, openArtboard,
-      openReport, viewport.postCommand, isReadOnly, locateComment, addAnotherComment,
-    ],
-  );
+  const clearDraft = () => {
+    act()?.setDraft(null);
+    act()?.setDraftError(null);
+    if (activeBoard) viewport.postCommand(activeBoard, { type: "clear-selection" });
+  };
+  const uiContextValue: CanvasUiContextValue = {
+    confirm: actions.confirm,
+    confirmPresentation: ctrl.confirmPresentation,
+    confirmBusy: actions.confirmBusy,
+    confirmError: actions.confirmError,
+    openConfirm: ctrl.openConfirm,
+    cancelConfirm: ctrl.cancelConfirm,
+    executeConfirm: (k) => void ctrl.executeConfirm(k),
+    mobile: {
+      showChrome,
+      mode,
+      activeBoard,
+      openTotal,
+      drawerOpen,
+      menuOpen,
+      moreActions,
+      historyOpen,
+      historyWorkflow,
+      historyComments,
+      historyRevisions,
+      viewingVersion,
+      draft: actions.draft,
+      savingDraft: actions.savingDraft,
+      draftError: actions.draftError,
+      openComment: actions.openComment,
+      commentBusy: actions.commentBusy,
+      commentError: actions.commentError,
+      gateOpen: actions.gateOpen,
+      commentsOpen: actions.commentsOpen,
+      sendingComments: actions.sendingComments,
+      commentsError: actions.commentsError,
+      onCloseDrawer: () => setDrawerOpen(false),
+      onSelectOverview: () => { setDrawerOpen(false); openOverview(); },
+      onSelectArtboard: (id) => { setDrawerOpen(false); openArtboard(id); },
+      onSelectReport: (id) => { setDrawerOpen(false); openReport(id); },
+      onCloseMenu: () => setMenuOpen(false),
+      onSelectVersion: (v) => { setViewingVersion(v); setAnnotate(false); },
+      onCloseHistory: () => setHistoryOpen(false),
+      onResolveDecisions: () => { ctrl.cancelConfirm(); openOverview(); },
+      onPickStep: (delta) => { if (activeBoard) viewport.postCommand(activeBoard, { type: "pick-step", delta }); },
+      onCloseDraft: () => { if (!act()?.savingDraft) clearDraft(); },
+      onCancelDraft: clearDraft,
+      onChangeDraftText: (text) => act()?.setDraft((p) => (p ? { ...p, text } : p)),
+      onSubmitDraft: () => void act()?.submitDraft(),
+      onUpdateComment: (id, patch) => act()?.updateOpenComment(id, patch) ?? Promise.resolve(false),
+      onDeleteComment: (id) => act()?.deleteOpenComment(id) ?? Promise.resolve(),
+      onCloseComment: () => { if (!act()?.commentBusy) { act()?.setOpenComment(null); act()?.setCommentError(null); } },
+      onRerunGate: () => void act()?.runMobileGate(false),
+      onAttachGateReport: !isReadOnly ? () => void act()?.runMobileGate(true) : undefined,
+      onOpenGateReport: (reportId) => { act()?.setGateOpen(false); openReport(reportId); },
+      onCloseGate: () => act()?.setGateOpen(false),
+      onCloseComments: () => { if (!act()?.sendingComments) { act()?.setCommentsOpen(false); act()?.setCommentsError(null); } },
+      onLocateComment: locateComment,
+      onAddAnotherComment: addAnotherComment,
+      onSendPendingComments: () => void act()?.sendPendingComments(),
+    },
+  };
 
   function body() {
-    if (listError) return <MobileNotice theme={theme} t={t} text={t("error", { error: listError })} retry onRetry={() => void refresh()} />;
+    const notice = (text: string) => <MobileNotice theme={theme} t={t} text={text} retry onRetry={() => void refresh()} />;
+    if (listError) return notice(t("error", { error: listError }));
     if (designs === null) return <MobileSkeleton theme={theme} t={t} />;
     if (designs.length === 0) {
       return (
         <MobileEmptyState
-          theme={theme}
-          t={t}
-          agentId={agentId}
-          sendDisabledReason={sendDisabledReason}
-          openAgent={openAgent}
-          brief={actions.brief}
-          onChangeBrief={actions.setBrief}
-          sending={actions.sending}
-          sent={actions.sent}
-          sendError={actions.sendError}
-          onSend={() => void actions.send()}
-          onRefresh={() => void refresh()}
+          theme={theme} t={t} agentId={agentId} sendDisabledReason={sendDisabledReason} openAgent={openAgent}
+          brief={actions.brief} onChangeBrief={actions.setBrief} sending={actions.sending} sent={actions.sent}
+          sendError={actions.sendError} onSend={() => void actions.send()} onRefresh={() => void refresh()}
         />
       );
     }
-    if (!activeSlug) return <MobileNotice theme={theme} t={t} text={t("emptyTitle")} retry onRetry={() => void refresh()} />;
-    if (designError) return <MobileNotice theme={theme} t={t} text={t("error", { error: designError })} retry onRetry={() => void refresh()} />;
+    if (!activeSlug) return notice(t("emptyTitle"));
+    if (designError) return notice(t("error", { error: designError }));
     if (!current) return <MobileSkeleton theme={theme} t={t} />;
-    if (!current.manifest) {
-      return <MobileNotice theme={theme} t={t} text={t("error", { error: current.error ?? t("emptyTitle") })} retry onRetry={() => void refresh()} />;
-    }
+    if (!current.manifest) return notice(t("error", { error: current.error ?? t("emptyTitle") }));
     if (mode?.kind === "overview") return overviewView();
     if (mode?.kind === "report") return reportView();
     if (mode?.kind === "artboard" && activeBoard) return pager();
     return <MobileSkeleton theme={theme} t={t} />;
   }
 
+  const showBars = !isImmersive;
   return (
     <CanvasSessionProvider value={sessionContextValue}>
       <CanvasUiProvider value={uiContextValue}>
         <View style={{ flex: 1, backgroundColor: colors.surface0, position: "relative" }}>
-          {!isImmersive ? (
-            <MobileTopBar
-              theme={theme}
-              t={t}
-              title={title}
-              statusLabel={ctrl.statusLabel}
-              isReadOnly={isReadOnly}
-              reviewing={workflow?.state === "in_review"}
-              onClose={onClose}
-              onEnterImmersive={
-                mode?.kind === "artboard" && activeBoard
-                  ? () => {
-                      setAnnotate(false);
-                      setImmersive(true);
-                    }
-                  : undefined
-              }
-              onMore={showChrome && current ? () => setMenuOpen(true) : undefined}
-            />
-          ) : null}
-          {!isImmersive && viewingVersion && viewingVersionLabel ? (
-            <MobileHistoryBanner
-              theme={theme}
-              t={t}
-              versionLabel={viewingVersionLabel}
-              loading={baselineLoading}
-              onReturn={() => setViewingVersion(null)}
-            />
-          ) : null}
-          {!isImmersive ? (
-            <MobilePublishedBanner
-              theme={theme}
-              t={t}
-              published={actions.published}
-              activeSlug={activeSlug}
-              onOpenUrl={(url) => void actions.openUrl(url)}
-              onCopyLink={(url) => void actions.copyLink(url)}
-              onDismiss={() => actions.setPublished(null)}
-            />
-          ) : null}
-          {!isImmersive && actions.publishError ? (
-            <View
-              testID="mobile-publish-error"
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.sm,
-                paddingHorizontal: space.lg,
-                paddingVertical: space.xs,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.border,
-                backgroundColor: colors.surface1,
-              }}
-            >
-              <Text style={{ flex: 1, color: colors.statusDanger, fontSize: fontSize.small }}>
-                {actions.publishError}
-              </Text>
-              <Pressable
-                testID="mobile-publish-error-dismiss"
-                accessibilityRole="button"
-                accessibilityLabel={t("close")}
-                hitSlop={6}
-                onPress={() => ctrl.setPublishError(null)}
-                style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
-              >
-                <Icon name="X" size={16} color={colors.foregroundMuted} />
-              </Pressable>
-            </View>
+          {showBars ? (
+            <>
+              <MobileTopBar
+                theme={theme}
+                t={t}
+                title={title}
+                statusLabel={ctrl.statusLabel}
+                versionLabel={showChrome ? (viewingVersionLabel ?? currentVersionLabel) : null}
+                isDirty={isDirty}
+                isReadOnly={isReadOnly}
+                reviewing={workflow?.state === "in_review"}
+                onClose={onClose}
+                onOpenHistory={showChrome ? () => setHistoryOpen(true) : undefined}
+                onEnterImmersive={mode?.kind === "artboard" && activeBoard ? () => { setAnnotate(false); setImmersive(true); } : undefined}
+                onMore={showChrome && current ? () => setMenuOpen(true) : undefined}
+              />
+              {viewingVersion && viewingVersionLabel ? (
+                <MobileHistoryBanner theme={theme} t={t} versionLabel={viewingVersionLabel} loading={baselineLoading} onReturn={() => setViewingVersion(null)} />
+              ) : null}
+              <MobilePublishedBanner
+                theme={theme} t={t} published={actions.published} activeSlug={activeSlug}
+                onOpenUrl={(url) => void actions.openUrl(url)} onCopyLink={(url) => void actions.copyLink(url)} onDismiss={() => actions.setPublished(null)}
+              />
+              {actions.publishError ? (
+                <View testID="mobile-publish-error" style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.xs, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+                  <Text style={{ flex: 1, color: colors.statusDanger, fontSize: fontSize.small }}>{actions.publishError}</Text>
+                  <Pressable testID="mobile-publish-error-dismiss" accessibilityRole="button" accessibilityLabel={t("close")} hitSlop={6} onPress={() => ctrl.setPublishError(null)} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="X" size={16} color={colors.foregroundMuted} />
+                  </Pressable>
+                </View>
+              ) : null}
+            </>
           ) : null}
           {body()}
-          {!isImmersive && annotateOffHint ? <MobileAnnotateOffHint theme={theme} t={t} /> : null}
-          {!isImmersive && showChrome && workflow ? (
+          {showBars && annotateOffHint ? <MobileAnnotateOffHint theme={theme} t={t} /> : null}
+          {bottomBarVisible ? (
             <SafeAreaView style={{ backgroundColor: colors.surface0 }}>
               <MobileBottomBar
                 orderedArtboards={orderedArtboards}
@@ -895,10 +849,7 @@ function MobileCanvasPanelBody({
                 onOpenOverview={openOverview}
                 onOpenDrawer={() => setDrawerOpen(true)}
                 onToggleAnnotate={toggleAnnotate}
-                onOpenComments={() => {
-                  actions.setCommentsError(null);
-                  actions.setCommentsOpen(true);
-                }}
+                onOpenComments={() => { actions.setCommentsError(null); actions.setCommentsOpen(true); }}
                 onDeliver={() => void actions.publishTarget(false)}
                 onAskAgentDraft={() => void actions.runAskAgentDraft()}
                 onStartImplementation={() => void actions.runStartImplementation()}
@@ -908,7 +859,13 @@ function MobileCanvasPanelBody({
             </SafeAreaView>
           ) : null}
 
-          <MobileCanvasOverlays />
+          <MobileCanvasOverlays
+            isDirty={isDirty}
+            addArtboardOpen={addArtboardOpen}
+            addArtboardBusy={mobileWriteBusy === "add-artboard"}
+            onCloseAddArtboard={() => setAddArtboardOpen(false)}
+            onSubmitAddArtboard={handleAddArtboard}
+          />
 
           <MobileInlineNotice theme={theme} t={t} notice={inlineNotice} onDismiss={() => setInlineNotice(null)} />
         </View>

@@ -64,8 +64,11 @@ export async function unlinkDesignFromTask(opts: {
   } else {
     const listed = await callRpc(designLibraryListRpc, { filter: "designs", includeComments: false });
     const found = (listed.designs ?? []).find(entry => entry.key === design.key && entry.slug === design.slug);
-    currentIds = found ? existingTaskIdsOf(found) : [taskId];
-    currentNoteId = found?.noteId ?? design.noteId;
+    if (!found) {
+      throw new Error(t("reportExport.errorDesignNotFound", { design: `${design.key}/${design.slug}` }));
+    }
+    currentIds = existingTaskIdsOf(found);
+    currentNoteId = found.noteId ?? design.noteId;
   }
   const nextTaskIds = currentIds.filter(id => id !== taskId);
   await callRpc(designLibraryUpdateMetaRpc, {
@@ -204,8 +207,9 @@ function DesignLinkPickerContent({
     if (saving) return;
     setSaving(true);
     setSaveError(null);
+    const updates: Array<{ entry: DesignLibraryEntryView; nextTaskIds: string[]; nextNoteId?: string | null }> = [];
+    let appliedCount = 0;
     try {
-      const updates: Array<{ entry: DesignLibraryEntryView; nextTaskIds: string[]; nextNoteId?: string | null }> = [];
       for (const entry of activeDesigns) {
         const ref = designRefKey(entry);
         const currentIds = existingTaskIdsOf(entry);
@@ -229,9 +233,10 @@ function DesignLinkPickerContent({
           taskIds: item.nextTaskIds,
           ...(item.nextNoteId !== undefined ? { noteId: item.nextNoteId } : {}),
         });
+        appliedCount += 1;
       }
 
-      if (updates.length > 0) {
+      if (appliedCount > 0) {
         await invalidateProjectNotesQueries(queryClient, hostId, {
           itemId: taskId,
           includeDesigns: true,
@@ -244,6 +249,37 @@ function DesignLinkPickerContent({
       onSaved?.(selectedRefs.size);
       onClose();
     } catch (failure) {
+      if (appliedCount > 0) {
+        await invalidateProjectNotesQueries(queryClient, hostId, {
+          itemId: taskId,
+          includeDesigns: true,
+          includeTaskContext: true,
+          includeSpaceInbox: true,
+          includeDashboard: false,
+        }).catch(() => undefined);
+      }
+      const refreshed = await listQuery.refetch().catch(() => null);
+      if (refreshed?.isSuccess && refreshed.data?.designs) {
+        const freshLinked = new Set<string>();
+        for (const entry of refreshed.data.designs) {
+          if (entry.kind === "report" || entry.key === "reports" || entry.archived) continue;
+          if (existingTaskIdsOf(entry).includes(taskId)) {
+            freshLinked.add(designRefKey(entry));
+          }
+        }
+        setSelectedRefs(freshLinked);
+      } else {
+        const synced = new Set<string>();
+        for (const entry of activeDesigns) {
+          if (existingTaskIdsOf(entry).includes(taskId)) synced.add(designRefKey(entry));
+        }
+        for (const applied of updates.slice(0, appliedCount)) {
+          const ref = designRefKey(applied.entry);
+          if (applied.nextTaskIds.includes(taskId)) synced.add(ref);
+          else synced.delete(ref);
+        }
+        setSelectedRefs(synced);
+      }
       setSaveError(errorMessage(failure, t("board.operationFailed")));
     } finally {
       setSaving(false);
@@ -380,11 +416,22 @@ function DesignLinkPickerContent({
             </Text>
           </View>
         ) : filteredDesigns.length === 0 ? (
-          <View style={{ alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.xl, gap: space.xs }}>
+          <View testID="design-link-picker-no-match" style={{ alignItems: "center", paddingHorizontal: space.lg, paddingVertical: space.xl, gap: space.sm }}>
             <Icon name="Search" size={iconSize.lg} color={colors.foregroundMuted} />
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, textAlign: "center" }}>
-              {t("vNext.linkDesignEmpty")}
+              {t("vNext.linkDesignNoMatch")}
             </Text>
+            <Button
+              testID="design-link-picker-clear-search"
+              theme={theme}
+              size="sm"
+              compact={compact}
+              variant="secondary"
+              icon="X"
+              label={t("vNext.clearSearch")}
+              disabled={saving}
+              onPress={() => setSearch("")}
+            />
           </View>
         ) : (
           <VirtualFlatList

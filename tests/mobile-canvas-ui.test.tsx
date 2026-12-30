@@ -587,4 +587,130 @@ describe("native mobile canvas viewer", () => {
       handlers["project-notes.canvas.publish_design"] = original;
     }
   });
+
+  it("shows topbar current version + branch + dirty dot and runs save/fork/switch/setPrimary from MobileHistoryDialog", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    const versionNodes = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: true, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2-alt", label: "v2-alt", parentId: "v1", branch: "alt-mobile", snapshotRef: "versions/v2-alt", fingerprint: "ccccccc", approved: false, createdAt: "2026-12-19T12:00:00.000Z", createdBy: "user" as const },
+    ];
+    let currentWorkflow = { ...DESIGN.workflow, versions: versionNodes, currentVersionId: "v2-alt", primaryVersionId: "v1" };
+    let dirty = true;
+    handlers["project-notes.canvas.get_design"] = () => ({ ...DESIGN, workflow: currentWorkflow, isDirty: dirty });
+    handlers["project-notes.canvas.save_version"] = () => {
+      const saved = { id: "v3-alt", label: "v3-alt", parentId: "v2-alt", branch: "alt-mobile", snapshotRef: "versions/v3-alt", fingerprint: "ddddddd", approved: false, createdAt: "2026-12-20T10:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, saved], currentVersionId: saved.id };
+      dirty = false;
+      return { versionNode: saved, workflow: currentWorkflow };
+    };
+    handlers["project-notes.canvas.fork_version"] = (input) => {
+      const req = input as { fromVersionId?: string; branch: string };
+      const forked = { id: "v4-exp", label: "v4-exp", parentId: req.fromVersionId ?? "v2-alt", branch: req.branch, snapshotRef: "versions/v4-exp", fingerprint: "eeeeeee", approved: false, createdAt: "2026-12-20T11:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, forked], currentVersionId: forked.id };
+      return { versionNode: forked, workflow: currentWorkflow };
+    };
+    handlers["project-notes.canvas.switch_version"] = (input) => {
+      const req = input as { versionId: string };
+      const active = currentWorkflow.versions.find(v => v.id === req.versionId)!;
+      currentWorkflow = { ...currentWorkflow, currentVersionId: active.id };
+      return { activeVersion: active, autoSavedVersion: null, workflow: currentWorkflow };
+    };
+    handlers["project-notes.canvas.set_primary_version"] = (input) => {
+      const req = input as { versionId: string };
+      currentWorkflow = { ...currentWorkflow, primaryVersionId: req.versionId };
+      return { primaryVersionId: req.versionId, workflow: currentWorkflow };
+    };
+    try {
+      const renderer = await mount({});
+      const pill = renderer.root.find(n => n.props?.testID === "mobile-topbar-version-pill");
+      expect(textOf(renderer)).toContain("v2-alt (alt-mobile)");
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-version-dirty-dot")).toHaveLength(1);
+
+      // Open version tree dialog via topbar pill
+      await act(async () => { pill.props.onPress(); });
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-version-tree")).toHaveLength(1);
+      expect(textOf(renderer)).toContain("↳");
+      expect(textOf(renderer)).toContain("versionDirty");
+
+      // Quick save current version
+      const saveBtn = renderer.root.find(n => n.props?.testID === "mobile-version-save-btn");
+      await act(async () => { await saveBtn.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.some(c => c.name === "project-notes.canvas.save_version")).toBe(true);
+
+      // Create new branch inline (fontSize >= 16 to avoid iOS zoom)
+      const forkToggle = renderer.root.find(n => n.props?.testID === "mobile-version-fork-toggle");
+      await act(async () => { forkToggle.props.onPress(); });
+      const branchInput = renderer.root.find(n => n.props?.testID === "mobile-version-branch-input");
+      expect(branchInput.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      await act(async () => { branchInput.props.onChangeText("alt-compact"); });
+      const branchSubmit = renderer.root.find(n => n.props?.testID === "mobile-version-branch-submit");
+      await act(async () => { await branchSubmit.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.canvas.fork_version")?.input).toMatchObject({ branch: "alt-compact" });
+
+      // Re-open history: switch to v1 and set v2 as primary
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-topbar-version-pill").props.onPress(); });
+      const setPrimaryV2 = renderer.root.find(n => n.props?.testID === "mobile-version-primary-v2");
+      await act(async () => { await setPrimaryV2.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.canvas.set_primary_version")?.input).toMatchObject({ versionId: "v2" });
+
+      const switchV1 = renderer.root.find(n => n.props?.testID === "mobile-version-switch-v1");
+      await act(async () => { await switchV1.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.canvas.switch_version")?.input).toMatchObject({ versionId: "v1" });
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers["project-notes.canvas.save_version"];
+      delete handlers["project-notes.canvas.fork_version"];
+      delete handlers["project-notes.canvas.switch_version"];
+      delete handlers["project-notes.canvas.set_primary_version"];
+    }
+  });
+
+  it("supports mobile manual add artboard dialog (390px/1440px presets) and archive/unarchive toggle in overflow menu", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    let artboards = [...DESIGN.artboards];
+    handlers["project-notes.canvas.get_design"] = () => ({ ...DESIGN, artboards });
+    handlers["project-notes.canvas.add_manual_artboard"] = (input) => {
+      const req = input as { title: string; layout?: "flow" | "fixed" };
+      const added = { ...DESIGN.artboards[0]!, id: "board-2", title: req.title, file: "board-2.html", width: req.layout === "fixed" ? 390 : 1440 };
+      artboards = [...artboards, added];
+      return { artboard: added, version: "v2" };
+    };
+    const onToggleArchive = vi.fn(async () => undefined);
+    try {
+      const renderer = await mount({ isArchived: false, onToggleArchive });
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(renderer)).toEqual(expect.arrayContaining(["mobileAddArtboard", "menuArchive"]));
+
+      // Open Add Artboard dialog, select 1440px desktop preset and submit
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "mobileAddArtboard").props.onPress(); });
+      const titleInput = renderer.root.find(n => n.props?.testID === "mobile-add-artboard-title");
+      expect(titleInput.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      await act(async () => { titleInput.props.onChangeText("详情页"); });
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-add-artboard-preset-desktop").props.onPress(); });
+      await act(async () => { await renderer.root.find(n => n.props?.testID === "mobile-add-artboard-submit").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.canvas.add_manual_artboard")?.input).toMatchObject({ title: "详情页", layout: "flow" });
+
+      // Trigger archive from More menu
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      await act(async () => { await renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "menuArchive").props.onPress(); });
+      expect(onToggleArchive).toHaveBeenCalledTimes(1);
+
+      // Archived read-only design hides mobileAddArtboard but keeps menuUnarchive enabled
+      const archivedRenderer = await mount({ readOnly: true, isArchived: true, onToggleArchive });
+      await act(async () => { archivedRenderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(archivedRenderer)).not.toContain("mobileAddArtboard");
+      expect(labels(archivedRenderer)).toContain("menuUnarchive");
+      await act(async () => { await archivedRenderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "menuUnarchive").props.onPress(); });
+      expect(onToggleArchive).toHaveBeenCalledTimes(2);
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers["project-notes.canvas.add_manual_artboard"];
+    }
+  });
 });

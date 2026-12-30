@@ -1,8 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useMemo } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   deriveVersionTree,
+  type ArtboardLayout,
   type Comment,
   type DesignBaseline,
   type DesignDecision,
@@ -11,18 +12,10 @@ import {
 } from "../../shared/canvas/design";
 import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { groupRevisionRounds } from "../../shared/canvas/view";
-import {
-  deriveConfirmPresentation,
-  type WorkflowConfirmKind,
-} from "../../shared/canvas/workflow-presenter";
+import { deriveConfirmPresentation, flattenVersionTreeRows, type WorkflowConfirmKind } from "../../shared/canvas/workflow-presenter";
 import { fontSize, radius, space, toneColor } from "../kit";
 import { MobileOverlay } from "./mobile-drawer";
-import {
-  CanvasBaselineCardBody,
-  CanvasConfirmBody,
-  CanvasGateIssueRow,
-  CanvasGateSummaryHeader,
-} from "./shared-views";
+import { CanvasBaselineCardBody, CanvasConfirmBody, CanvasGateIssueRow, CanvasGateSummaryHeader } from "./shared-views";
 import { formatShortTime } from "./use-design-workflow";
 
 export {
@@ -40,6 +33,35 @@ export {
 export type ConfirmKind = WorkflowConfirmKind;
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
+const BTN = { minHeight: 44, paddingHorizontal: 14, alignItems: "center" as const, justifyContent: "center" as const, borderRadius: radius.md };
+const ROW = { flexDirection: "row" as const, alignItems: "center" as const };
+const ROW_W = { ...ROW, flexWrap: "wrap" as const };
+const txt = (c: ReactNode, color: string, sz: number = fontSize.small, w?: "500" | "600" | "700", extra?: object, lines?: number) => (
+  <Text numberOfLines={lines} style={{ color, fontSize: sz, ...(w ? { fontWeight: w } : {}), ...extra }}>{c}</Text>
+);
+const btn = (
+  label: string,
+  onPress: () => void,
+  style: object | ((s: { pressed: boolean }) => object),
+  children: ReactNode,
+  opts?: { key?: string; testID?: string; disabled?: boolean; selected?: boolean },
+) => (
+  <Pressable
+    key={opts?.key}
+    testID={opts?.testID}
+    accessibilityRole="button"
+    accessibilityLabel={label}
+    accessibilityState={opts?.selected !== undefined ? { selected: opts.selected } : undefined}
+    disabled={opts?.disabled}
+    onPress={onPress}
+    style={style as never}
+  >
+    {children}
+  </Pressable>
+);
+
+const tn = (t: PluginTheme, k: "accent" | "success" | "warning") =>
+  [toneColor(t, k, "text"), toneColor(t, k, "soft"), toneColor(t, k, "line")] as const;
 
 export interface MobileConfirmDialogProps {
   theme: PluginTheme;
@@ -59,114 +81,27 @@ export interface MobileConfirmDialogProps {
 }
 
 export function MobileConfirmDialog({
-  theme,
-  t,
-  confirm,
-  workflow,
-  activeBaseline,
-  activeBaselineRecord,
-  confirmVersion,
-  blocking,
-  busy,
-  error,
-  onClose,
-  onCancel,
-  onResolveDecisions,
-  onConfirm,
+  theme, t, confirm, workflow, activeBaseline, activeBaselineRecord, confirmVersion,
+  blocking, busy, error, onClose, onCancel, onResolveDecisions, onConfirm,
 }: MobileConfirmDialogProps) {
-  const colors = theme.colors;
+  const { colors: c } = theme;
   if (!confirm || !workflow) return null;
-  const presentation = deriveConfirmPresentation(
-    {
-      confirm,
-      workflow,
-      activeBaseline,
-      workingVersion: confirmVersion,
-      blockingCount: blocking.length,
-    },
-    t,
-  );
+  const p = deriveConfirmPresentation({ confirm, workflow, activeBaseline, workingVersion: confirmVersion, blockingCount: blocking.length }, t);
+  const out = { ...BTN, borderWidth: 1, borderColor: c.border };
   return (
-    <MobileOverlay
-      open={confirm !== null}
-      theme={theme}
-      title={presentation.title}
-      closeLabel={t("close")}
-      dismissible={!busy}
-      onClose={onClose}
-      placement="center"
-      zIndex={60}
-    >
+    <MobileOverlay open theme={theme} title={p.title} closeLabel={t("close")} dismissible={!busy} onClose={onClose} placement="center" zIndex={60}>
       <View style={{ gap: space.md }}>
-        <CanvasConfirmBody
-          theme={theme}
-          t={t}
-          confirm={confirm}
-          activeBaseline={activeBaseline}
-          activeBaselineRecord={activeBaselineRecord}
-          blocking={blocking}
-          error={error}
-        />
+        <CanvasConfirmBody theme={theme} t={t} confirm={confirm} activeBaseline={activeBaseline} activeBaselineRecord={activeBaselineRecord} blocking={blocking} error={error} />
         <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap", justifyContent: "flex-end" }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("cancel")}
-            disabled={busy}
-            onPress={onCancel}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: 14,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
-          >
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("cancel")}</Text>
-          </Pressable>
-          {presentation.showGoResolveDecisions ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("goResolveDecisions")}
-              disabled={busy}
-              onPress={onResolveDecisions}
-              style={{
-                minHeight: 44,
-                paddingHorizontal: 14,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            >
-              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{t("goResolveDecisions")}</Text>
-            </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={presentation.primaryLabel}
-            disabled={busy}
-            onPress={() => onConfirm(confirm)}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: 14,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.md,
-              backgroundColor: presentation.isDestructive ? colors.statusDanger : colors.accent,
-              opacity: busy ? 0.5 : 1,
-            }}
-          >
-            {busy ? (
-              <ActivityIndicator size="small" color={colors.accentForeground} />
-            ) : (
-              <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
-                {presentation.primaryLabel}
-              </Text>
-            )}
-          </Pressable>
+          {btn(t("cancel"), onCancel, out, txt(t("cancel"), c.foregroundMuted), { disabled: busy })}
+          {p.showGoResolveDecisions ? btn(t("goResolveDecisions"), onResolveDecisions, out, txt(t("goResolveDecisions"), c.foreground), { disabled: busy }) : null}
+          {btn(
+            p.primaryLabel,
+            () => onConfirm(confirm),
+            { ...BTN, backgroundColor: p.isDestructive ? c.statusDanger : c.accent, opacity: busy ? 0.5 : 1 },
+            busy ? <ActivityIndicator size="small" color={c.accentForeground} /> : txt(p.primaryLabel, c.accentForeground, fontSize.small, "600"),
+            { disabled: busy },
+          )}
         </View>
       </View>
     </MobileOverlay>
@@ -183,335 +118,262 @@ export interface MobileHistoryDialogProps {
   revisions?: readonly DesignRevisionSnapshot[];
   /** Currently previewed historical baseline version or revision snapshot id (null = live working version). */
   viewingVersion?: string | null;
+  isReadOnly?: boolean;
+  isDirty?: boolean;
+  actionBusy?: string | null;
   onSelectVersion?(version: string | null): void;
+  onSaveVersion?(note?: string): Promise<boolean> | void;
+  onForkVersion?(fromVersionId: string, branch: string): Promise<boolean> | void;
+  onSwitchVersion?(versionId: string): Promise<boolean> | void;
+  onSetPrimaryVersion?(versionId: string): Promise<boolean> | void;
   onClose(): void;
 }
 
 export function MobileHistoryDialog({
-  open,
-  theme,
-  t,
-  workflow,
-  activeBaseline,
-  comments = [],
-  revisions = [],
-  viewingVersion = null,
-  onSelectVersion,
-  onClose,
+  open, theme, t, workflow, activeBaseline, comments = [], revisions = [],
+  viewingVersion = null, isReadOnly = false, isDirty = false, actionBusy = null,
+  onSelectVersion, onSaveVersion, onForkVersion, onSwitchVersion, onSetPrimaryVersion, onClose,
 }: MobileHistoryDialogProps) {
-  const colors = theme.colors;
-  const muted = { color: colors.foregroundMuted, fontSize: fontSize.small };
-  const versionTree = useMemo(() => deriveVersionTree(workflow), [workflow]);
-  const hasVersions = Boolean(workflow?.versions && workflow.versions.length > 0);
+  const { colors: c } = theme;
+  const [forkOpen, setForkOpen] = useState(false);
+  const [branchName, setBranchName] = useState("");
+  useEffect(() => { if (!open) { setForkOpen(false); setBranchName(""); } }, [open]);
+
+  const vt = useMemo(() => deriveVersionTree(workflow), [workflow]);
+  const treeRows = useMemo(() => flattenVersionTreeRows(vt.versions), [vt.versions]);
+  const hasVersions = Boolean(workflow?.versions?.length);
   const baselines = workflow?.baselines ?? [];
   const rounds = useMemo(() => groupRevisionRounds(comments, revisions), [comments, revisions]);
-  const viewingLabel = useMemo(() => {
-    if (!viewingVersion) return null;
-    const matched = versionTree.versions.find((node) => node.id === viewingVersion || node.label === viewingVersion);
-    return matched?.label ?? viewingVersion;
-  }, [versionTree.versions, viewingVersion]);
-  const hasPrimaryList = hasVersions ? versionTree.versions.length > 0 : baselines.length > 0;
-  const accentText = toneColor(theme, "accent", "text");
-  const accentSoft = toneColor(theme, "accent", "soft");
-  const successText = toneColor(theme, "success", "text");
-  const successSoft = toneColor(theme, "success", "soft");
+  const viewingLabel = viewingVersion
+    ? (vt.versions.find((n) => n.id === viewingVersion || n.label === viewingVersion)?.label ?? viewingVersion)
+    : null;
+  const hasPrimaryList = hasVersions ? vt.versions.length > 0 : baselines.length > 0;
+  const busy = actionBusy !== null;
+  const [acT, acS, acL] = tn(theme, "accent");
+  const [okT, okS] = tn(theme, "success");
+  const [wnT, wnS, wnL] = tn(theme, "warning");
 
-  const chooseVersion = (version: string | null) => {
-    if (!onSelectVersion) return;
-    onSelectVersion(version);
-    onClose();
+  const choose = (v: string | null) => { if (onSelectVersion) { onSelectVersion(v); onClose(); } };
+  const submitFork = () => {
+    const clean = branchName.trim();
+    if (!onForkVersion || !clean || busy) return;
+    void Promise.resolve(onForkVersion(vt.currentVersionId ?? "", clean)).then((ok) => {
+      if (ok !== false) { setBranchName(""); setForkOpen(false); onClose(); }
+    });
   };
+  const pill = (bg: string, color: string, label: string, bdr = false) => (
+    <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: bg, ...(bdr ? { borderWidth: 1, borderColor: c.border } : {}) }}>
+      {txt(label, color, fontSize.meta, "600")}
+    </View>
+  );
+  const actBtn = { minHeight: 40, paddingHorizontal: space.md, alignItems: "center" as const, justifyContent: "center" as const, borderRadius: radius.md };
+  const chip = { minHeight: 34, paddingHorizontal: 10, justifyContent: "center" as const, alignItems: "center" as const, borderRadius: radius.sm, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, opacity: busy ? 0.45 : 1 };
+  const card = (hi: boolean, pressed = false) => ({
+    gap: space.xxs, padding: space.sm, minHeight: 44, justifyContent: "center" as const, borderRadius: radius.md, borderWidth: 1,
+    borderColor: hi ? c.accent : c.border, backgroundColor: hi || pressed ? c.surface2 : c.surface1,
+  });
 
   return (
-    <MobileOverlay open={open} theme={theme} title={t("historyTitle")} closeLabel={t("close")} onClose={onClose} placement="sheet" zIndex={50}>
-      {viewingVersion && onSelectVersion ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("mobileHistoryReturn")}
-          onPress={() => chooseVersion(null)}
-          style={({ pressed }) => ({
-            minHeight: 44,
-            paddingHorizontal: space.md,
-            borderRadius: radius.md,
-            borderWidth: 1,
-            borderColor: colors.accent,
-            backgroundColor: pressed ? colors.surface2 : colors.surface1,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-          })}
-        >
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-            {t("mobileHistoryViewing", { version: viewingLabel ?? viewingVersion })}
-          </Text>
-          <Text style={{ color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
-            {t("mobileHistoryReturn")}
-          </Text>
-        </Pressable>
+    <MobileOverlay open={open} theme={theme} title={t(hasVersions ? "mobileVersionTreeTitle" : "historyTitle")} closeLabel={t("close")} onClose={onClose} placement="sheet" zIndex={50}>
+      {!isReadOnly && (onSaveVersion || onForkVersion) ? (
+        <View style={{ gap: space.xs }}>
+          <View style={{ flexDirection: "row", gap: space.xs }}>
+            {onSaveVersion ? btn(
+              t("saveVersionQuick"),
+              () => void onSaveVersion(),
+              { ...actBtn, flex: 1, paddingHorizontal: space.sm, ...ROW, gap: 6, borderWidth: 1, borderColor: isDirty ? wnL : acL, backgroundColor: isDirty ? wnS : acS, opacity: busy ? 0.5 : 1 },
+              txt(isDirty ? `${t("saveVersionQuick")} · ${t("versionDirty")}` : t("saveVersionQuick"), isDirty ? wnT : acT, fontSize.small, "600", undefined, 1),
+              { testID: "mobile-version-save-btn", disabled: busy },
+            ) : null}
+            {onForkVersion ? btn(
+              t("mobileNewBranch"),
+              () => setForkOpen((v) => !v),
+              { ...actBtn, borderWidth: 1, borderColor: forkOpen ? acL : c.border, backgroundColor: forkOpen ? acS : c.surface1, opacity: busy ? 0.5 : 1 },
+              txt(t("mobileNewBranch"), forkOpen ? acT : c.foreground, fontSize.small, "600"),
+              { testID: "mobile-version-fork-toggle", disabled: busy },
+            ) : null}
+          </View>
+          {forkOpen && onForkVersion ? (
+            <View testID="mobile-version-fork-form" style={{ ...ROW, gap: space.xs }}>
+              <TextInput testID="mobile-version-branch-input" accessibilityLabel={t("mobileBranchPlaceholder")} placeholder={t("mobileBranchPlaceholder")} placeholderTextColor={c.foregroundMuted}
+                value={branchName} editable={!busy} onChangeText={setBranchName} onSubmitEditing={submitFork}
+                style={{ flex: 1, minWidth: 0, minHeight: 40, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }} />
+              {btn(
+                t("versionForkSubmit"),
+                submitFork,
+                { ...actBtn, backgroundColor: c.accent, opacity: busy || !branchName.trim() ? 0.5 : 1 },
+                txt(t("versionForkSubmit"), c.accentForeground, fontSize.small, "600"),
+                { testID: "mobile-version-branch-submit", disabled: busy || !branchName.trim() },
+              )}
+            </View>
+          ) : null}
+        </View>
       ) : null}
+
+      {viewingVersion && onSelectVersion ? btn(
+        t("mobileHistoryReturn"),
+        () => choose(null),
+        ({ pressed }) => ({ minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: c.accent, backgroundColor: pressed ? c.surface2 : c.surface1, ...ROW, justifyContent: "space-between" }),
+        <>
+          {txt(t("mobileHistoryViewing", { version: viewingLabel ?? viewingVersion }), c.foreground, fontSize.small, "600", { flex: 1 }, 1)}
+          {txt(t("mobileHistoryReturn"), acT, fontSize.small, "600")}
+        </>,
+      ) : null}
+
       <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
-        {!hasPrimaryList && rounds.length === 0 ? (
-          <Text style={muted}>{t("historyEmpty")}</Text>
-        ) : (
+        {!hasPrimaryList && rounds.length === 0 ? txt(t("historyEmpty"), c.foregroundMuted) : (
           <>
             {hasVersions ? (
               <View testID="mobile-version-tree" style={{ gap: 6 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("versionTreeTitle", { count: versionTree.versions.length })}
-                </Text>
-                {[...versionTree.versions].reverse().map((node) => {
-                  const isCurrent = node.id === versionTree.currentVersionId;
-                  const isPrimary = node.id === versionTree.primaryVersionId;
+                {txt(t("versionTreeTitle", { count: vt.versions.length }), c.foregroundMuted, fontSize.meta, "600")}
+                {treeRows.map(({ node, depth }) => {
+                  const isCur = node.id === vt.currentVersionId;
+                  const isPri = node.id === vt.primaryVersionId;
                   const viewing = viewingVersion === node.id || viewingVersion === node.label;
-                  const interactive = Boolean(onSelectVersion);
                   const ts = Date.parse(node.createdAt);
-                  const metaLine = [Number.isFinite(ts) ? formatShortTime(ts) : "", node.fingerprint ? node.fingerprint.slice(0, 7) : ""].filter(Boolean).join(" · ");
-                  const cardBody = (
+                  const meta = [Number.isFinite(ts) ? formatShortTime(ts) : "", node.fingerprint ? node.fingerprint.slice(0, 7) : ""].filter(Boolean).join(" · ");
+                  const showActs = !isReadOnly && ((!isCur && Boolean(onSwitchVersion)) || (!isPri && Boolean(onSetPrimaryVersion)));
+                  const header = (
                     <>
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "700" }}>
-                          {node.label}
-                        </Text>
-                        <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
-                          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
-                            {node.branch}
-                          </Text>
-                        </View>
-                        {isCurrent ? (
-                          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: accentSoft }}>
-                            <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                              {t("versionCurrentBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {isPrimary ? (
-                          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: successSoft }}>
-                            <Text style={{ color: successText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                              {t("versionPrimaryBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {node.approved ? (
-                          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                            <Text style={{ color: successText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                              {t("versionApprovedBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
+                      <View style={{ ...ROW_W, gap: 6 }}>
+                        {depth > 0 ? txt("↳", c.foregroundMuted, fontSize.meta, "700") : null}
+                        {txt(node.label, c.foreground, fontSize.small, "700", { flexShrink: 1, minWidth: 0 }, 1)}
+                        {pill(c.surface2, c.foregroundMuted, node.branch)}
+                        {isCur ? pill(acS, acT, t("versionCurrentBadge")) : null}
+                        {isCur && isDirty ? pill(wnS, wnT, t("versionDirty")) : null}
+                        {isPri ? pill(okS, okT, t("versionPrimaryBadge")) : null}
+                        {node.approved ? pill(c.surface0, okT, t("versionApprovedBadge"), true) : null}
                         <View style={{ flex: 1 }} />
-                        {viewing ? (
-                          <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "700" }}>
-                            {t("desktopHistoryViewingSnapshot")}
-                          </Text>
-                        ) : interactive ? (
-                          <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                            {t("desktopViewBaseline")}
-                          </Text>
-                        ) : null}
+                        {viewing ? txt(t("desktopHistoryViewingSnapshot"), acT, fontSize.meta, "700")
+                          : onSelectVersion ? txt(t("desktopViewBaseline"), acT, fontSize.meta, "600") : null}
                       </View>
-                      {metaLine ? <Text style={muted}>{metaLine}</Text> : null}
-                      {node.note ? (
-                        <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>
-                          {node.note}
-                        </Text>
-                      ) : null}
+                      {meta ? txt(meta, c.foregroundMuted) : null}
+                      {node.note ? txt(node.note, c.foreground, fontSize.small, undefined, { lineHeight: 18 }, 2) : null}
                     </>
                   );
-                  if (!interactive) {
-                    return (
-                      <View
-                        key={node.id}
-                        testID={`mobile-version-node-${node.id}`}
-                        style={{
-                          gap: space.xxs,
-                          padding: space.sm,
-                          minHeight: 44,
-                          justifyContent: "center",
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: isCurrent ? colors.accent : colors.border,
-                          backgroundColor: colors.surface1,
-                        }}
-                      >
-                        {cardBody}
-                      </View>
-                    );
-                  }
                   return (
-                    <Pressable
-                      key={node.id}
-                      testID={`mobile-version-node-${node.id}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={node.label}
-                      accessibilityState={{ selected: viewing }}
-                      onPress={() => chooseVersion(viewing ? null : node.id)}
-                      style={({ pressed }) => ({
-                        gap: space.xxs,
-                        padding: space.sm,
-                        minHeight: 44,
-                        justifyContent: "center",
-                        borderRadius: radius.md,
-                        borderWidth: 1,
-                        borderColor: viewing || isCurrent ? colors.accent : colors.border,
-                        backgroundColor: viewing || pressed ? colors.surface2 : colors.surface1,
-                      })}
-                    >
-                      {cardBody}
-                    </Pressable>
+                    <View key={node.id}
+                      style={{ ...card(viewing || isCur), marginLeft: Math.min(depth, 3) * 12, gap: space.xs }}>
+                      {onSelectVersion
+                        ? btn(node.label, () => choose(viewing ? null : node.id), { gap: space.xxs }, header, { testID: `mobile-version-node-${node.id}`, selected: viewing })
+                        : <View testID={`mobile-version-node-${node.id}`} style={{ gap: space.xxs }}>{header}</View>}
+                      {showActs ? (
+                        <View style={{ ...ROW_W, gap: 6, paddingTop: 2 }}>
+                          {!isCur && onSwitchVersion ? btn(
+                            `${t("switchToWorking")} ${node.label}`,
+                            () => void Promise.resolve(onSwitchVersion(node.id)).then((ok) => { if (ok !== false) onClose(); }),
+                            chip,
+                            txt(t("switchToWorking"), c.foreground, fontSize.meta, "600"),
+                            { testID: `mobile-version-switch-${node.id}`, disabled: busy },
+                          ) : null}
+                          {!isPri && onSetPrimaryVersion ? btn(
+                            `${t("versionSetPrimary")} ${node.label}`,
+                            () => void onSetPrimaryVersion(node.id),
+                            chip,
+                            txt(t("versionSetPrimary"), c.foreground, fontSize.meta, "600"),
+                            { testID: `mobile-version-primary-${node.id}`, disabled: busy },
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
                   );
                 })}
               </View>
             ) : baselines.length > 0 ? (
               <View style={{ gap: 6 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("desktopHistoryBaselinesSection", { count: baselines.length })}
-                </Text>
-                {[...baselines].reverse().map((baseline) => {
-                  const viewing = viewingVersion === baseline.version;
-                  const interactive = Boolean(onSelectVersion);
-                  const cardBody = (
-                    <CanvasBaselineCardBody
-                      theme={theme}
-                      t={t}
-                      baseline={baseline}
-                      isActive={baseline.version === activeBaseline}
-                      actions={
-                        viewing ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "700" }}>
-                            {t("desktopHistoryViewingSnapshot")}
-                          </Text>
-                        ) : interactive ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
-                            {t("desktopViewBaseline")}
-                          </Text>
-                        ) : null
-                      }
-                    />
+                {txt(t("desktopHistoryBaselinesSection", { count: baselines.length }), c.foregroundMuted, fontSize.meta, "600")}
+                {[...baselines].reverse().map((b) => {
+                  const viewing = viewingVersion === b.version;
+                  const body = (
+                    <CanvasBaselineCardBody theme={theme} t={t} baseline={b} isActive={b.version === activeBaseline}
+                      actions={viewing ? txt(t("desktopHistoryViewingSnapshot"), acT, fontSize.meta, "700")
+                        : onSelectVersion ? txt(t("desktopViewBaseline"), acT, fontSize.meta, "600") : null} />
                   );
-                  if (!interactive) {
-                    return (
-                      <View
-                        key={baseline.version}
-                        style={{
-                          gap: space.xxs,
-                          padding: space.sm,
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface1,
-                        }}
-                      >
-                        {cardBody}
-                      </View>
-                    );
-                  }
-                  return (
-                    <Pressable
-                      key={baseline.version}
-                      accessibilityRole="button"
-                      accessibilityLabel={t("desktopBaselineOption", { version: baseline.version })}
-                      accessibilityState={{ selected: viewing }}
-                      onPress={() => chooseVersion(viewing ? null : baseline.version)}
-                      style={({ pressed }) => ({
-                        gap: space.xxs,
-                        padding: space.sm,
-                        borderRadius: radius.md,
-                        borderWidth: 1,
-                        borderColor: viewing ? colors.accent : colors.border,
-                        backgroundColor: viewing || pressed ? colors.surface2 : colors.surface1,
-                      })}
-                    >
-                      {cardBody}
-                    </Pressable>
-                  );
+                  return onSelectVersion
+                    ? btn(t("desktopBaselineOption", { version: b.version }), () => choose(viewing ? null : b.version), ({ pressed }) => card(viewing, pressed), body, { key: b.version, selected: viewing })
+                    : <View key={b.version} style={card(false)}>{body}</View>;
                 })}
               </View>
             ) : null}
 
             {rounds.length > 0 ? (
               <View style={{ gap: 6, marginTop: hasPrimaryList ? space.xs : 0 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("mobileHistoryRevisions")}
-                </Text>
-                {rounds.map((round) => {
-                  const snapshotId = round.snapshot?.id ?? null;
-                  const viewing = Boolean(snapshotId && viewingVersion === snapshotId);
-                  const canPreview = Boolean(snapshotId && onSelectVersion);
-                  const timeLabel = formatShortTime(round.at);
+                {txt(t("mobileHistoryRevisions"), c.foregroundMuted, fontSize.meta, "600")}
+                {rounds.map((r) => {
+                  const sid = r.snapshot?.id ?? null;
+                  const viewing = Boolean(sid && viewingVersion === sid);
+                  const tl = formatShortTime(r.at);
                   const body = (
                     <>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-                          {round.comments.length === 0 && round.snapshot?.trigger === "review"
-                            ? t("desktopHistoryRoundReview", { round: round.round })
-                            : t("desktopHistoryRoundTitle", { round: round.round })}
-                        </Text>
-                        {round.comments.length > 0 ? (
-                          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-                            {t("desktopHistoryRoundCount", { count: round.comments.length })}
-                          </Text>
-                        ) : null}
+                      <View style={{ ...ROW, gap: space.sm }}>
+                        {txt(t(r.comments.length === 0 && r.snapshot?.trigger === "review" ? "desktopHistoryRoundReview" : "desktopHistoryRoundTitle", { round: r.round }), c.foreground, fontSize.small, "600")}
+                        {r.comments.length > 0 ? txt(t("desktopHistoryRoundCount", { count: r.comments.length }), c.foregroundMuted, fontSize.meta) : null}
                         <View style={{ flex: 1 }} />
-                        {viewing ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "700" }}>
-                            {t("desktopHistoryViewingSnapshot")}
-                          </Text>
-                        ) : canPreview ? (
-                          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
-                            {t("desktopHistoryViewSnapshot")}
-                          </Text>
-                        ) : null}
+                        {viewing ? txt(t("desktopHistoryViewingSnapshot"), acT, fontSize.meta, "700")
+                          : sid && onSelectVersion ? txt(t("desktopHistoryViewSnapshot"), acT, fontSize.meta, "600") : null}
                       </View>
-                      {timeLabel ? <Text style={muted}>{timeLabel}</Text> : null}
-                      {round.snapshot?.summary ? (
-                        <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>
-                          {round.snapshot.summary}
-                        </Text>
-                      ) : null}
+                      {tl ? txt(tl, c.foregroundMuted) : null}
+                      {r.snapshot?.summary ? txt(r.snapshot.summary, c.foreground, fontSize.small, undefined, { lineHeight: 18 }, 2) : null}
                     </>
                   );
-                  if (!canPreview || !snapshotId) {
-                    return (
-                      <View
-                        key={round.id}
-                        style={{
-                          gap: space.xxs,
-                          padding: space.sm,
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface1,
-                        }}
-                      >
-                        {body}
-                      </View>
-                    );
-                  }
-                  return (
-                    <Pressable
-                      key={round.id}
-                      accessibilityRole="button"
-                      accessibilityLabel={t("desktopRevisionOption", { round: round.round, time: timeLabel })}
-                      accessibilityState={{ selected: viewing }}
-                      onPress={() => chooseVersion(viewing ? null : snapshotId)}
-                      style={({ pressed }) => ({
-                        gap: space.xxs,
-                        padding: space.sm,
-                        borderRadius: radius.md,
-                        borderWidth: 1,
-                        borderColor: viewing ? colors.accent : colors.border,
-                        backgroundColor: viewing || pressed ? colors.surface2 : colors.surface1,
-                      })}
-                    >
-                      {body}
-                    </Pressable>
-                  );
+                  return sid && onSelectVersion
+                    ? btn(t("desktopRevisionOption", { round: r.round, time: tl }), () => choose(viewing ? null : sid), ({ pressed }) => card(viewing, pressed), body, { key: r.id, selected: viewing })
+                    : <View key={r.id} style={card(false)}>{body}</View>;
                 })}
               </View>
             ) : null}
           </>
         )}
       </ScrollView>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileAddArtboardDialogProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  busy: boolean;
+  onClose(): void;
+  onSubmit(input: { title: string; layout: ArtboardLayout }): Promise<void> | void;
+}
+
+export function MobileAddArtboardDialog({ open, theme, t, busy, onClose, onSubmit }: MobileAddArtboardDialogProps) {
+  const { colors: c } = theme;
+  const [title, setTitle] = useState("");
+  const [layout, setLayout] = useState<ArtboardLayout>("fixed");
+  useEffect(() => { if (open) { setTitle(""); setLayout("fixed"); } }, [open]);
+  const [acT, acS, acL] = tn(theme, "accent");
+  const submit = () => { const clean = title.trim(); if (clean && !busy) void onSubmit({ title: clean, layout }); };
+  return (
+    <MobileOverlay open={open} theme={theme} title={t("mobileAddArtboard")} closeLabel={t("close")} dismissible={!busy} onClose={onClose} placement="center" zIndex={55}
+      footer={
+        <>
+          {btn(t("cancel"), onClose, { ...BTN, borderWidth: 1, borderColor: c.border }, txt(t("cancel"), c.foregroundMuted), { disabled: busy })}
+          {btn(t("mobileAddArtboard"), submit, { ...BTN, backgroundColor: c.accent, opacity: busy || !title.trim() ? 0.5 : 1 }, txt(t("mobileAddArtboard"), c.accentForeground, fontSize.small, "600"), { testID: "mobile-add-artboard-submit", disabled: busy || !title.trim() })}
+        </>
+      }
+    >
+      <View style={{ gap: space.sm }}>
+        <TextInput testID="mobile-add-artboard-title" accessibilityLabel={t("addArtboardTitlePlaceholder")} placeholder={t("addArtboardTitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
+          value={title} editable={!busy} onChangeText={setTitle} onSubmitEditing={submit}
+          style={{ minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }} />
+        <View style={{ flexDirection: "row", gap: space.xs }}>
+          {([
+            ["fixed", "mobile-add-artboard-preset-mobile", `${t("demoMobile")} (390px)`],
+            ["flow", "mobile-add-artboard-preset-desktop", `${t("demoDesktop")} (1440px)`],
+          ] as const).map(([id, testID, label]) => {
+            const on = layout === id;
+            return btn(
+              label,
+              () => setLayout(id),
+              { flex: 1, minHeight: 42, paddingHorizontal: space.sm, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1 },
+              txt(label, on ? acT : c.foreground, fontSize.small, on ? "600" : "500", undefined, 1),
+              { key: id, testID, disabled: busy, selected: on },
+            );
+          })}
+        </View>
+      </View>
     </MobileOverlay>
   );
 }
@@ -531,139 +393,33 @@ export interface MobileGateResultDialogProps {
 }
 
 export function MobileGateResultDialog({
-  open,
-  theme,
-  t,
-  result,
-  artboards,
-  busy,
-  onRerun,
-  onAttachReport,
-  onOpenReport,
-  onLocateArtboard,
-  onClose,
+  open, theme, t, result, artboards, busy, onRerun, onAttachReport, onOpenReport, onLocateArtboard, onClose,
 }: MobileGateResultDialogProps) {
-  const colors = theme.colors;
+  const { colors: c } = theme;
   if (!result) return null;
+  const acT = toneColor(theme, "accent", "text");
+  const foot = (ac = false) => ({ ...BTN, paddingHorizontal: space.md, borderWidth: 1, borderColor: ac ? c.accent : c.border, opacity: busy ? 0.5 : 1 });
   return (
-    <MobileOverlay
-      open={open}
-      theme={theme}
-      title={t("gateReportTitle")}
-      closeLabel={t("close")}
-      dismissible={!busy}
-      onClose={onClose}
-      placement="sheet"
-      zIndex={55}
+    <MobileOverlay open={open} theme={theme} title={t("gateReportTitle")} closeLabel={t("close")} dismissible={!busy} onClose={onClose} placement="sheet" zIndex={55}
       footer={
         <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("gateRerun")}
-            disabled={busy}
-            onPress={onRerun}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: space.md,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: colors.border,
-              opacity: busy ? 0.5 : 1,
-            }}
-          >
-            <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-              {busy ? t("gateRunning") : t("gateRerun")}
-            </Text>
-          </Pressable>
-          {result.reportId && onOpenReport ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("gateViewReport")}
-              disabled={busy}
-              onPress={() => onOpenReport(result.reportId!)}
-              style={{
-                minHeight: 44,
-                paddingHorizontal: space.md,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: colors.accent,
-                opacity: busy ? 0.5 : 1,
-              }}
-            >
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
-                {t("gateViewReport")}
-              </Text>
-            </Pressable>
-          ) : onAttachReport ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("gateAttachReport")}
-              disabled={busy}
-              onPress={onAttachReport}
-              style={{
-                minHeight: 44,
-                paddingHorizontal: space.md,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: colors.accent,
-                opacity: busy ? 0.5 : 1,
-              }}
-            >
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>
-                {t("gateAttachReport")}
-              </Text>
-            </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("close")}
-            disabled={busy}
-            onPress={onClose}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: 14,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.md,
-              backgroundColor: colors.accent,
-            }}
-          >
-            <Text style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>{t("close")}</Text>
-          </Pressable>
+          {btn(t("gateRerun"), onRerun, foot(), txt(t(busy ? "gateRunning" : "gateRerun"), c.foreground, fontSize.small, "600"), { disabled: busy })}
+          {result.reportId && onOpenReport
+            ? btn(t("gateViewReport"), () => onOpenReport(result.reportId!), foot(true), txt(t("gateViewReport"), acT, fontSize.small, "600"), { disabled: busy })
+            : onAttachReport
+              ? btn(t("gateAttachReport"), onAttachReport, foot(true), txt(t("gateAttachReport"), acT, fontSize.small, "600"), { disabled: busy })
+              : null}
+          {btn(t("close"), onClose, { ...BTN, backgroundColor: c.accent }, txt(t("close"), c.accentForeground, fontSize.small, "600"), { disabled: busy })}
         </>
       }
     >
       <View testID="mobile-gate-report" style={{ flexShrink: 1, minHeight: 0, gap: space.sm }}>
         <CanvasGateSummaryHeader theme={theme} t={t} result={result} showSummary pillBorder />
         <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
-          {result.issues.length === 0 ? (
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
-              {t("gateNoIssues", { count: result.artboardCount })}
-            </Text>
-          ) : (
+          {result.issues.length === 0 ? txt(t("gateNoIssues", { count: result.artboardCount }), c.foregroundMuted) : (
             result.issues.map((issue, idx) => (
-              <CanvasGateIssueRow
-                key={`${issue.code}-${idx}`}
-                theme={theme}
-                t={t}
-                issue={issue}
-                artboards={artboards}
-                density="mobile"
-                onJumpToArtboard={
-                  onLocateArtboard
-                    ? (boardId) => {
-                        onClose();
-                        onLocateArtboard(boardId);
-                      }
-                    : undefined
-                }
-              />
+              <CanvasGateIssueRow key={`${issue.code}-${idx}`} theme={theme} t={t} issue={issue} artboards={artboards} density="mobile"
+                onJumpToArtboard={onLocateArtboard ? (id) => { onClose(); onLocateArtboard(id); } : undefined} />
             ))
           )}
         </ScrollView>

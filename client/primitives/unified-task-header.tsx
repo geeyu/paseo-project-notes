@@ -90,7 +90,7 @@ export interface UnifiedTaskHeaderProps {
  * Unified task header shared across Board (`NoteDetail`), Space Cockpit, ChatFooter, and Sidebar (`TaskDialog`):
  * - Ancestor breadcrumbs (with optional promote button)
  * - Task title
- * - Converged metadata strip (<=4 capsules: interactive status dropdown + project + parent[when present]/workType + time)
+ * - Converged metadata strip (<=4 capsules: interactive status dropdown + project + parent[fallback when breadcrumbs absent]/workType + time)
  * - Honest AI auto-transition undo strip (when lastActor === "reconciler")
  * - Read-only trash state (no status dropdown, no move/reparent triggers)
  */
@@ -342,7 +342,7 @@ export function UnifiedTaskHeader({
             </View>
           )}
 
-          {isWorkNode && parentTitle ? (
+          {isWorkNode && ancestors.length === 0 && parentTitle ? (
             !trashed && onOpenReparent ? (
               <Pressable
                 testID="detail-reparent-trigger"

@@ -1,7 +1,7 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { artboardConnectionSchema } from "../../shared/canvas/design";
+import { artboardConnectionSchema, deriveVersionTree } from "../../shared/canvas/design";
 import {
   isSafeRelativeFile,
   reportNoteSchema,
@@ -164,10 +164,26 @@ export async function readDesignShareExtras(designDir: string): Promise<{ workfl
     : rawDelivery === null
       ? null
       : undefined;
+  const versionTree = deriveVersionTree(state.workflow);
+  const currentNode = versionTree.currentVersionId
+    ? versionTree.versions.find(node => node.id === versionTree.currentVersionId)
+    : undefined;
+  const currentVersionLabel =
+    currentNode?.label?.trim()
+    || state.workflow.activeBaseline?.trim()
+    || state.workflow.workingVersion?.trim()
+    || undefined;
+  const currentBranch = currentNode?.branch?.trim() || undefined;
+  const isPrimaryVersion = currentNode
+    ? Boolean(versionTree.primaryVersionId && currentNode.id === versionTree.primaryVersionId)
+    : undefined;
   const workflow: ReportWorkflow = {
     state: state.workflow.state,
     ...(state.workflow.activeBaseline !== undefined ? { activeBaseline: state.workflow.activeBaseline } : {}),
     ...(state.workflow.workingVersion ? { workingVersion: state.workflow.workingVersion } : {}),
+    ...(currentVersionLabel ? { currentVersionLabel } : {}),
+    ...(currentBranch ? { currentBranch } : {}),
+    ...(isPrimaryVersion !== undefined ? { isPrimaryVersion } : {}),
     ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
     ...(delivery !== undefined ? { delivery } : {}),
     decisions: state.workflow.decisions.map(decision => {

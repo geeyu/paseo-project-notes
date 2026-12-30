@@ -435,6 +435,14 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
             onCreatedDesign={created => {
               const matchedPool = created.poolId ? pools.find(p => p.id === created.poolId) ?? null : null;
               const matchedTask = created.taskIds[0] ? activeWorkItems.find(item => item.id === created.taskIds[0]) ?? null : null;
+              const ext = created as typeof created & {
+                initialArtboardId?: string;
+                initialArtboardTitle?: string;
+                artboards?: Array<{ id: string; title: string; file?: string; width?: number; height?: number }>;
+              };
+              const firstBoard = ext.artboards?.[0];
+              const initialArtboardId = ext.initialArtboardId ?? firstBoard?.id ?? "board-1";
+              const initialBoardTitle = firstBoard?.title ?? ext.initialArtboardTitle ?? created.title;
               openDesignEntry({
                 key: created.key,
                 slug: created.slug,
@@ -443,8 +451,11 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
                 createdAt: new Date().toISOString(),
                 live: true,
                 archived: false,
-                artboards: [],
-                artboardRefs: [],
+                artboards: ext.artboards?.length ? ext.artboards.map(a => a.title) : [initialBoardTitle],
+                artboardRefs: ext.artboards?.length
+                  ? ext.artboards.map(a => ({ id: a.id, title: a.title, file: a.file ?? `${a.id}.html`, ...(a.width ? { width: a.width } : {}), ...(a.height ? { height: a.height } : {}) }))
+                  : [{ id: initialArtboardId, title: initialBoardTitle, file: `${initialArtboardId}.html` }],
+                artboardCount: ext.artboards?.length || 1,
                 poolId: created.poolId,
                 ...(matchedPool ? { poolName: matchedPool.name } : {}),
                 ...(created.taskIds[0] ? { noteId: created.taskIds[0] } : {}),
@@ -454,7 +465,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
                 versionCount: 1,
                 branchCount: 1,
                 currentVersionId: created.versionId,
-              });
+              }, null, initialArtboardId);
             }}
             onClose={closeDesignCreate}
           />

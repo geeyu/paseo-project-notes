@@ -33,7 +33,18 @@ export { isLocalPathRef };
 const DOC_EXT_RE = /\.(?:md|mdx|txt|pdf|docx?|rst|org|adoc)$/i;
 const CODE_EXT_RE = /\.(?:tsx?|jsx?|mjs|cjs|json|ya?ml|toml|go|py|rs|sql|s?css|html?|sh|zsh|bash|xml|proto|graphql|vue|svelte|java|kt|swift|c|cpp|h|hpp|env)$/i;
 const DESIGN_PREFIX_IN_TEXT_RE = /(?:design:)?(?:pn:(?:key|snap):)?((?:note-[0-9a-f-]{8,}|(?:dsn|ws)-[0-9a-f]{6,})\/([a-z0-9][a-z0-9._-]*))/gi;
+const CJK_WIDE_CHAR_RE = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE10-\uFE6F\uFF00-\uFFEF]/;
 const DEFAULT_VISIBLE_SUMMARIES = 2;
+
+/** Estimates visual text width in CJK-equivalent columns (CJK/fullwidth = 1.0, ASCII/digits/punctuation = 0.55). */
+export function approxVisualLength(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    if (ch === "\n" || ch === "\r") continue;
+    width += CJK_WIDE_CHAR_RE.test(ch) ? 1.0 : 0.55;
+  }
+  return width;
+}
 
 function lookupDesignTitle(
   designTitles: ReadonlyMap<string, string> | Record<string, string> | undefined,
@@ -230,6 +241,7 @@ export function TaskSnapshotCard({
   compact = false,
   onOpenRef: _onOpenRef,
   onOpenCommit,
+  commitActionMode = "diff",
   showHeader = true,
 }: {
   snapshot?: TaskSnapshot | null;
@@ -241,6 +253,7 @@ export function TaskSnapshotCard({
   compact?: boolean;
   onOpenRef?: (ref: string) => void;
   onOpenCommit?: (sha: string) => void;
+  commitActionMode?: "diff" | "copy";
   showHeader?: boolean;
 }): React.ReactElement | null {
   const entries = useMemo(
@@ -255,11 +268,13 @@ export function TaskSnapshotCard({
   const resetSignature = `${entries[0]?.id ?? ""}:${entries.length}:${entries[0]?.summary ?? ""}:${branch}:${headCommit}`;
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [measuredOverflow, setMeasuredOverflow] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setShowAllHistory(false);
     setExpandedIds({});
-  }, [resetSignature]);
+    setMeasuredOverflow({});
+  }, [resetSignature, compact]);
 
   if (entries.length === 0 && !branch && !headCommit) return null;
 
@@ -271,6 +286,33 @@ export function TaskSnapshotCard({
   const chipHitSlop = { top: chipSlopV, bottom: chipSlopV, left: 6, right: 6 };
   const shortSha = headCommit ? headCommit.slice(0, 7) : "";
   const pointerLabel = branch && shortSha ? `${branch} @ ${shortSha}` : branch || shortSha;
+  const isCopyCommit = commitActionMode === "copy";
+  const visualThreshold = compact ? 84 : 140;
+
+  const handleSummaryTextLayout = (
+    entryId: string,
+    summaryText: string,
+    event: { nativeEvent?: { lines?: ReadonlyArray<{ text?: string }> } },
+  ) => {
+    const lines = event?.nativeEvent?.lines;
+    if (!Array.isArray(lines) || lines.length === 0) return;
+    let overflows: boolean;
+    if (lines.length > 3) {
+      overflows = true;
+    } else if (lines.length < 3) {
+      overflows = false;
+    } else {
+      const hasLineTexts = lines.every(line => typeof line?.text === "string");
+      if (hasLineTexts) {
+        const renderedCompact = lines.map(line => line.text ?? "").join("").replace(/[\s\u2026]+/g, "");
+        const sourceCompact = summaryText.replace(/\s+/g, "");
+        overflows = renderedCompact.length > 0 && renderedCompact.length < sourceCompact.length;
+      } else {
+        overflows = false;
+      }
+    }
+    setMeasuredOverflow(prev => (prev[entryId] === overflows ? prev : { ...prev, [entryId]: overflows }));
+  };
 
   return (
     <View
@@ -302,8 +344,11 @@ export function TaskSnapshotCard({
       {visibleEntries.length > 0 ? (
         <View style={{ gap: space.xs + 2 }}>
           {visibleEntries.map(entry => {
-            const needsToggle = entry.summary.length > 90 || entry.summary.split("\n").length > 3;
             const isExpanded = Boolean(expandedIds[entry.id]);
+            const lineCount = entry.summary.split("\n").length;
+            const heuristicNeedsToggle = approxVisualLength(entry.summary) > visualThreshold || lineCount > 3;
+            const measured = measuredOverflow[entry.id];
+            const needsToggle = isExpanded || (measured !== undefined ? measured : heuristicNeedsToggle);
             return (
               <View
                 key={entry.id}
@@ -348,6 +393,7 @@ export function TaskSnapshotCard({
                 <Text
                   selectable
                   numberOfLines={!needsToggle || isExpanded ? undefined : 3}
+                  onTextLayout={e => handleSummaryTextLayout(entry.id, entry.summary, e)}
                   style={{
                     color: colors.foreground,
                     fontSize: compact ? fontSize.small : fontSize.body,
@@ -421,7 +467,7 @@ export function TaskSnapshotCard({
               testID="snapshot-commit-pill"
               {...dcProps("commit-chip")}
               accessibilityRole="button"
-              accessibilityLabel={t("peek.commitOpenDiff", { sha: shortSha })}
+              accessibilityLabel={isCopyCommit ? t("detailUi.copyCommit", { sha: shortSha }) : t("peek.commitOpenDiff", { sha: shortSha })}
               onPress={() => onOpenCommit(headCommit)}
               hitSlop={chipHitSlop}
               style={state => {
@@ -455,7 +501,7 @@ export function TaskSnapshotCard({
               >
                 {pointerLabel}
               </Text>
-              <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
+              <Icon name={isCopyCommit ? "Copy" : "ArrowUpRight"} size={iconSize.sm} color={toneColor(theme, "info", "mark")} />
             </Pressable>
           ) : (
             <View

@@ -11,9 +11,12 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
-import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, collectCanvasLocaleUsage, collectChunkLocaleUsage, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
 import { BOOT_RESOURCES } from "../client/boot-translations";
+import { FULL_RESOURCES } from "../client/full-translations";
 import canvasEn from "../client/canvas/locales/en.json";
+import canvasZh from "../client/canvas/locales/zh-CN.json";
+import { lookup, mergeCatalogs, type Catalog } from "../shared/i18n";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
@@ -400,4 +403,176 @@ describe("client chunks", () => {
       expect(Buffer.byteLength(JSON.stringify(part)) - 2).toBeLessThanOrEqual(128);
     }
   });
+
+  it("hard gate 1: FULL_RESOURCES covers 100% of non-server top-level namespaces in shared/locales/{en,zh-CN}.json and kit", () => {
+    const serverOnly = SERVER_ONLY_LOCALE_NAMESPACES as Set<string>;
+    const expectedMainEn = Object.keys(en).filter(ns => ns !== "$meta" && !serverOnly.has(ns)).sort();
+    const expectedMainZh = Object.keys(zh).filter(ns => ns !== "$meta" && !serverOnly.has(ns)).sort();
+    const expectedKitEn = Object.keys(kitEn).filter(ns => ns !== "$meta" && !serverOnly.has(ns)).sort();
+    const expectedKitZh = Object.keys(kitZh).filter(ns => ns !== "$meta" && !serverOnly.has(ns)).sort();
+    expect(expectedMainEn).toEqual(expectedMainZh);
+    expect(expectedKitEn).toEqual(expectedKitZh);
+
+    const expectedAll = [...new Set([...expectedMainEn, ...expectedKitEn])].sort();
+    const actualEn = Object.keys(FULL_RESOURCES.en).sort();
+    const actualZh = Object.keys(FULL_RESOURCES["zh-CN"]).sort();
+    expect(actualEn, "FULL_RESOURCES.en is missing client namespaces from shared/locales").toEqual(expectedAll);
+    expect(actualZh, "FULL_RESOURCES[\"zh-CN\"] is missing client namespaces from shared/locales").toEqual(expectedAll);
+    expect(actualEn).toContain("vNext");
+    expect(actualZh).toContain("vNext");
+  });
+
+  it("hard gate 2: every ns.key and canvas key referenced by ui/cockpit/dialogs/prompt/design-desktop/design-mobile/quick resolves to real bundled translations", async () => {
+    type CapturedCatalog = { en?: Record<string, unknown>; "zh-CN"?: Record<string, unknown> };
+    const evalChunkCatalogs = (code: string): CapturedCatalog[] => {
+      const captured: CapturedCatalog[] = [];
+      const factory = (0, eval)(code) as (resolve: (name: string) => unknown) => { default?: () => { api: number; createSurfaces: unknown } };
+      const hostModules: Record<string, unknown> = {
+        "@getpaseo/plugin": paseoPlugin,
+        "@getpaseo/plugin/client": {
+          defineTranslations: (def: { resources: CapturedCatalog }) => {
+            captured.push(def.resources);
+            return { resources: def.resources, message: () => ({}) };
+          },
+          useTranslation: () => ({ locale: "zh-CN", t: (key: string) => key }),
+          useRpc: () => () => Promise.resolve(null),
+          useWorkspace: () => null,
+          useAgent: () => null,
+          usePaseo: () => null,
+          openExternalUrl: () => Promise.resolve(),
+        },
+        "@getpaseo/plugin/client/react-native": {},
+        "@getpaseo/plugin/client/ui": {},
+        "@tanstack/react-query": reactQuery,
+        react,
+        "react/jsx-runtime": reactJsxRuntime,
+        "react-native": {
+          Platform: { OS: "ios" },
+          StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 0.5 },
+          AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+          Dimensions: { get: () => ({ width: 390, height: 844 }) },
+          Linking: { openURL: () => Promise.resolve() },
+          Easing: { linear: (v: number) => v, quad: (v: number) => v, cubic: (v: number) => v, bezier: () => (v: number) => v, in: (fn: unknown) => fn, out: (fn: unknown) => fn, inOut: (fn: unknown) => fn },
+          Animated: { Value: class { constructor(public v: number) {} }, timing: () => ({ start() {}, stop() {} }), loop: () => ({ start() {}, stop() {} }) },
+        },
+        zod,
+      };
+      factory(name => {
+        if (!(name in hostModules)) throw new Error(`Unexpected host module required: ${name}`);
+        return hostModules[name];
+      });
+      return captured;
+    };
+
+    const canonicalEn = mergeCatalogs([en as unknown as Catalog, kitEn as unknown as Catalog]);
+    const canonicalZh = mergeCatalogs([zh as unknown as Catalog, kitZh as unknown as Catalog]);
+    const knownSharedSections = new Set(Object.keys(canonicalEn));
+    const knownCanvasKeys = new Set(Object.keys(canvasEn));
+    const serverOnly = SERVER_ONLY_LOCALE_NAMESPACES as Set<string>;
+
+    const [desktopInputs, mobileInputs, canvasInputs] = await Promise.all([
+      bundleInputs("design-desktop-chunk.client.tsx"),
+      bundleInputs("design-mobile-chunk.client.tsx"),
+      bundleInputs("canvas-chunk.client.tsx"),
+    ]);
+
+    // 1. Verify full-locale host chunks (`ui`, `cockpit`, `dialogs`, `prompt`) bundle 100% of their own
+    //    referenced keys AND (for design hosts) 100% of design-desktop / design-mobile / canvas shared keys.
+    const hostChunkCatalogs = new Map<string, { en: Catalog; "zh-CN": Catalog }>();
+    for (const chunkName of ["ui", "cockpit", "dialogs", "prompt"] as const) {
+      const chunk = chunks.find(c => c.name === chunkName)!;
+      const [{ code }, ownInputs] = await Promise.all([renderChunk(chunk), bundleInputs(chunk.entry)]);
+      const captured = evalChunkCatalogs(code);
+      const bundled = captured.find(res => res.en && res["zh-CN"] && typeof (res.en as Record<string, unknown>).board === "object");
+      expect(bundled, `${chunkName}: failed to capture bundled FULL_RESOURCES`).toBeDefined();
+      const bundledEn = bundled!.en as unknown as Catalog;
+      const bundledZh = bundled!["zh-CN"] as unknown as Catalog;
+      hostChunkCatalogs.set(chunkName, { en: bundledEn, "zh-CN": bundledZh });
+
+      const loadsDesign = ownInputs.includes("client/design-canvas-view.tsx");
+      const effectiveInputs = loadsDesign
+        ? [...new Set([...ownInputs, ...desktopInputs, ...mobileInputs, ...canvasInputs])]
+        : ownInputs;
+      const usage = await collectChunkLocaleUsage(root, effectiveInputs, knownSharedSections) as {
+        usedIds: Set<string>;
+        usedSections: Set<string>;
+        dynamicSections: Set<string>;
+      };
+
+      const missing: string[] = [];
+      for (const id of usage.usedIds) {
+        const expectedEn = lookup(canonicalEn, id);
+        const expectedZh = lookup(canonicalZh, id);
+        if (expectedEn === undefined && expectedZh === undefined) continue;
+        if (lookup(bundledEn, id) !== expectedEn) missing.push(`${chunkName}:en:${id}`);
+        if (lookup(bundledZh, id) !== expectedZh) missing.push(`${chunkName}:zh-CN:${id}`);
+      }
+      for (const section of usage.dynamicSections) {
+        if (!usage.usedSections.has(section) || serverOnly.has(section)) continue;
+        const secEn = canonicalEn[section] ?? {};
+        const secZh = canonicalZh[section] ?? {};
+        for (const [k, val] of Object.entries(secEn)) {
+          if ((bundledEn[section] as Record<string, string> | undefined)?.[k] !== val) {
+            missing.push(`${chunkName}:en:${section}.${k}`);
+          }
+        }
+        for (const [k, val] of Object.entries(secZh)) {
+          if ((bundledZh[section] as Record<string, string> | undefined)?.[k] !== val) {
+            missing.push(`${chunkName}:zh-CN:${section}.${k}`);
+          }
+        }
+      }
+      expect(missing, `${chunkName} is missing bundled translations`).toEqual([]);
+    }
+
+    // 2. Verify design-desktop (+ lazy canvas) and design-mobile bundle 100% of their canvas locale keys,
+    //    and every shared/locales key they reference is covered by all design host chunks (ui, cockpit, dialogs).
+    for (const [chunkName, sourceInputs] of [
+      ["design-desktop", [...new Set([...desktopInputs, ...canvasInputs])]],
+      ["design-mobile", mobileInputs],
+    ] as const) {
+      const chunk = chunks.find(c => c.name === chunkName)!;
+      const { code } = await renderChunk(chunk);
+      const captured = evalChunkCatalogs(code);
+      const bundledCanvas = captured.find(res => res.en && res["zh-CN"] && typeof (res.en as Record<string, unknown>).panelTitle === "string");
+      expect(bundledCanvas, `${chunkName}: failed to capture bundled CANVAS_RESOURCES`).toBeDefined();
+      const canvasBundleEn = bundledCanvas!.en as Record<string, string>;
+      const canvasBundleZh = bundledCanvas!["zh-CN"] as Record<string, string>;
+
+      const canvasUsage = await collectCanvasLocaleUsage(root, sourceInputs, knownCanvasKeys) as { usedKeys: Set<string> };
+      const missingCanvas: string[] = [];
+      for (const key of canvasUsage.usedKeys) {
+        if (canvasBundleEn[key] !== (canvasEn as Record<string, string>)[key]) missingCanvas.push(`${chunkName}:en:${key}`);
+        if (canvasBundleZh[key] !== (canvasZh as Record<string, string>)[key]) missingCanvas.push(`${chunkName}:zh-CN:${key}`);
+      }
+      expect(missingCanvas, `${chunkName} is missing bundled canvas translations`).toEqual([]);
+
+      const sharedUsage = await collectChunkLocaleUsage(root, sourceInputs, knownSharedSections) as { usedIds: Set<string> };
+      const missingInherited: string[] = [];
+      for (const hostName of ["ui", "cockpit", "dialogs"] as const) {
+        const hostCat = hostChunkCatalogs.get(hostName)!;
+        for (const id of sharedUsage.usedIds) {
+          const expectedEn = lookup(canonicalEn, id);
+          const expectedZh = lookup(canonicalZh, id);
+          if (expectedEn === undefined && expectedZh === undefined) continue;
+          if (lookup(hostCat.en, id) !== expectedEn) missingInherited.push(`${hostName}->${chunkName}:en:${id}`);
+          if (lookup(hostCat["zh-CN"], id) !== expectedZh) missingInherited.push(`${hostName}->${chunkName}:zh-CN:${id}`);
+        }
+      }
+      expect(missingInherited, `Host chunks missing shared translations required by ${chunkName}`).toEqual([]);
+    }
+
+    // 3. Verify `quick` chunk's referenced shared/locales keys are 100% covered by inherited BOOT_RESOURCES.
+    const quickInputs = await bundleInputs("quick-chunk.client.tsx");
+    const quickUsage = await collectChunkLocaleUsage(root, quickInputs, knownSharedSections) as { usedIds: Set<string> };
+    const missingQuick: string[] = [];
+    for (const id of quickUsage.usedIds) {
+      const expectedEn = lookup(canonicalEn, id);
+      const expectedZh = lookup(canonicalZh, id);
+      if (expectedEn === undefined && expectedZh === undefined) continue;
+      if (lookup(BOOT_RESOURCES.en as unknown as Catalog, id) !== expectedEn) missingQuick.push(`quick:en:${id}`);
+      if (lookup(BOOT_RESOURCES["zh-CN"] as unknown as Catalog, id) !== expectedZh) missingQuick.push(`quick:zh-CN:${id}`);
+    }
+    expect(missingQuick, "BOOT_RESOURCES missing translations required by quick chunk").toEqual([]);
+  }, 30_000);
 });

@@ -482,5 +482,20 @@
   "menuArchive": "Archive design",
   "menuUnarchive": "Unarchive design",
   "archivedToast": "Design archived",
-  "unarchivedToast": "Design unarchived"
+  "unarchivedToast": "Design unarchived",
+  "versionDirty": "Unsaved changes",
+  "saveVersionQuick": "Save current version",
+  "switchToWorking": "Switch working",
+  "renameArtboard": "Rename artboard",
+  "deleteArtboard": "Delete artboard",
+  "deleteArtboardConfirm": "Delete artboard \"{{title}}\" from the working draft?",
+  "artboardWidthLabel": "Viewport width (px)",
+  "artboardUpdated": "Artboard updated",
+  "artboardDeleted": "Artboard deleted",
+  "mobileVersionTreeTitle": "Versions & Branches",
+  "mobileNewBranch": "New branch",
+  "mobileAddArtboard": "Add artboard",
+  "mobileBranchPlaceholder": "Branch name, e.g. alt-mobile",
+  "statusSwitchToInReview": "Submit for review",
+  "statusBackToDraft": "Back to draft"
 }

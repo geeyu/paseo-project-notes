@@ -41,7 +41,6 @@
     "quickMenuLabel": "One-tap {{count}}",
     "quickMenuNarrow": "{{count}}",
     "quickManage": "Manage one-tap prompts…",
-    "backToNotesLabel": "Project notes",
     "dotNeeds": "{{count}} need you",
     "dotRunning": "{{count}} running",
     "dotReview": "{{count}} to review",
@@ -1293,7 +1292,9 @@
     "viewRevision": "Review and confirm revision",
     "syncDev": "Sync changes to development",
     "developFromDesign": "Start development from design",
-    "expandAllSubtasks": "Show all {{count}}"
+    "expandAllSubtasks": "Show all {{count}}",
+    "openInBoard": "Open in Board",
+    "copyCommit": "Copy commit {{sha}}"
   },
   "spacePanelUi": {
     "roleDesign": "Design",
@@ -1486,6 +1487,11 @@
     "manualCreatedToast": "Design created with initial v1 version",
     "designLinksMultiHint": "{{count}} linked tasks",
     "versionBadge": "{{versions}} ver",
-    "branchBadge": "{{branches}} branches"
+    "branchBadge": "{{branches}} branches",
+    "linkDesignNoMatch": "No matching designs",
+    "clearSearch": "Clear search",
+    "confirmDowngradeDelivered": "This design is already implementing/delivered. Downgrade state?",
+    "blockingDecisionsHint": "Open decisions block approval. Open canvas to resolve them first.",
+    "openCanvasToResolve": "Open canvas to resolve"
   }
 }

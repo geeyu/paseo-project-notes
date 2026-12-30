@@ -250,15 +250,12 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
         merged.includeTaskContext = true;
         break;
       case "design":
-        // Bare design event (including comment/tweak edits): refresh design views + lightweight totals without heavy space-inbox fan-out.
-        merged.includeDesigns = true;
-        merged.includeSpaceTotals = true;
-        break;
       case "design:totals":
-        // Design workflow transition carrying totals signal: refresh design views and space inbox.
+        // Design metadata, workflow, decision, or link changes affect Space Cockpit, TaskDialog, and ChatFooter.
         merged.includeDesigns = true;
         merged.includeSpaceInbox = true;
         merged.includeSpaceTotals = true;
+        merged.includeTaskContext = true;
         break;
       case "design:comment":
       case "design:tweak":

@@ -128,7 +128,7 @@ describe("chat footer", () => {
     await act(async () => { await vi.waitFor(() => expect(tree.root.findAll(node => node.props.testID === "detail-status-trigger").length).toBeGreaterThan(0)); });
     expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
     expect(text(tree)).toContain("任务详情");
-    await press(tree, "项目");
+    await press(tree, "在看板中打开");
     expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { itemId: note.itemId } });
   });
 

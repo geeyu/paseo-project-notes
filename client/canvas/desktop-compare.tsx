@@ -1,9 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { effectiveDesignArchetype, type DesignVersionNode } from "../../shared/canvas/design";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
+import { formatVersionNodeTag } from "../../shared/canvas/workflow-presenter";
 import {
   fromRuntimeSchema,
   HOST_CAPS,
@@ -250,22 +251,17 @@ export function DesktopCompare({
   const leftOptions = useMemo(() => {
     const out: Array<{ id: string; label: string }> = [];
     const seen = new Set<string>();
-    if (versionNodes && versionNodes.length > 0) {
-      for (const node of [...versionNodes].reverse()) {
-        if (seen.has(node.id)) continue;
-        seen.add(node.id);
-        const label = node.branch && node.branch !== "main" ? `${node.label} (${node.branch})` : node.label;
-        out.push({ id: node.id, label });
-      }
+    for (const node of [...(versionNodes ?? [])].reverse()) {
+      if (seen.has(node.id)) continue;
+      seen.add(node.id);
+      out.push({ id: node.id, label: formatVersionNodeTag(node) });
     }
     for (const ver of availableBaselines) {
       if (seen.has(ver)) continue;
       seen.add(ver);
       out.push({ id: ver, label: ver });
     }
-    if (baselineVersion && !seen.has(baselineVersion)) {
-      out.unshift({ id: baselineVersion, label: baselineVersion });
-    }
+    if (baselineVersion && !seen.has(baselineVersion)) out.unshift({ id: baselineVersion, label: baselineVersion });
     return out;
   }, [availableBaselines, baselineVersion, versionNodes]);
 
@@ -274,35 +270,49 @@ export function DesktopCompare({
     [leftOptions, t],
   );
 
-  const leftLabel = useMemo(() => {
-    const matched = leftOptions.find((opt) => opt.id === baselineVersion);
-    return matched ? matched.label : baselineVersion;
-  }, [baselineVersion, leftOptions]);
+  const explicitVersionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const v of workingView.workflow?.versions ?? []) ids.add(v.id.toLowerCase());
+    for (const v of versionNodes ?? []) {
+      if (v.snapshotRef.startsWith("versions/")) ids.add(v.id.toLowerCase());
+    }
+    return [...ids];
+  }, [versionNodes, workingView.workflow?.versions]);
 
-  const rightLabel = useMemo(() => {
-    if (rightIsWorking) return t("versionWorkingDraft");
-    const matched = leftOptions.find((opt) => opt.id === activeRightId);
-    return matched ? matched.label : activeRightId;
-  }, [activeRightId, leftOptions, rightIsWorking, t]);
+  const isExplicitVersionNode = useCallback(
+    (id: string | null | undefined) => Boolean(id && explicitVersionIds.includes(id.toLowerCase())),
+    [explicitVersionIds],
+  );
 
+  const leftLabel = leftOptions.find((opt) => opt.id === baselineVersion)?.label ?? baselineVersion;
+  const rightLabel = rightIsWorking
+    ? t("versionWorkingDraft")
+    : leftOptions.find((opt) => opt.id === activeRightId)?.label ?? activeRightId;
+
+  const leftIsVersionNode = isExplicitVersionNode(baselineVersion);
   const baselineSession = useDesignSession({
     hostId,
     workspaceId,
     slug,
     callRpc,
     enabled: Boolean(slug && baselineVersion),
-    version: baselineVersion,
+    version: leftIsVersionNode ? null : baselineVersion,
+    versionId: leftIsVersionNode ? baselineVersion : null,
+    knownVersionIds: explicitVersionIds,
     includeLive: false,
     poll: false,
   });
 
+  const rightIsVersionNode = !rightIsWorking && isExplicitVersionNode(activeRightId);
   const rightSession = useDesignSession({
     hostId,
     workspaceId,
     slug,
     callRpc,
     enabled: Boolean(slug && !rightIsWorking && activeRightId),
-    version: rightIsWorking ? null : activeRightId,
+    version: rightIsWorking || rightIsVersionNode ? null : activeRightId,
+    versionId: rightIsVersionNode ? activeRightId : null,
+    knownVersionIds: explicitVersionIds,
     includeLive: false,
     poll: false,
   });
@@ -373,137 +383,70 @@ export function DesktopCompare({
     );
   };
 
-  const sharedWidth = Math.max(
-    activeEntry?.working?.width ?? 0,
-    activeEntry?.baseline?.width ?? 0,
-  ) || 1280;
+  const sharedWidth = Math.max(activeEntry?.working?.width ?? 0, activeEntry?.baseline?.width ?? 0) || 1280;
+  const row = { flexDirection: "row" as const, alignItems: "center" as const };
+  const centerBox = { flex: 1, alignItems: "center" as const, justifyContent: "center" as const, padding: space.xl };
+  const pillBtn = (active: boolean, extra?: object) => ({
+    flexShrink: 0, ...row, justifyContent: "center" as const, borderRadius: radius.sm, borderWidth: 1,
+    borderColor: active ? accentLine : colors.border, backgroundColor: active ? accentSoft : colors.surface0, ...extra,
+  });
+  const sl = (c: ReactNode, color: string, sz: number = fontSize.meta, w: "400" | "500" | "600" = "600", extra?: object) => (
+    <SingleLineText style={{ color, fontSize: sz, fontWeight: w, ...extra }}>{c}</SingleLineText>
+  );
+  const cBtn = (
+    label: string,
+    onPress: () => void,
+    style: object | ((s: { pressed: boolean }) => object),
+    children: ReactNode,
+    opts?: { key?: string | number; testID?: string; disabled?: boolean; selected?: boolean },
+  ) => (
+    <Pressable key={opts?.key} testID={opts?.testID} accessibilityRole="button" accessibilityLabel={label}
+      accessibilityState={opts?.selected !== undefined ? { selected: opts.selected } : undefined}
+      disabled={opts?.disabled} onPress={onPress} style={style as never}>
+      {children}
+    </Pressable>
+  );
 
   return (
     <View testID="desktop-compare-stage" style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: colors.surface0 }}>
-      {openPicker ? (
-        <Pressable
-          testID="compare-picker-backdrop"
-          accessibilityRole="button"
-          accessibilityLabel={t("close")}
-          onPress={() => setOpenPicker(null)}
-          style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 35 }}
-        />
-      ) : null}
-      <View
-        style={{
-          position: "relative" as never,
-          zIndex: 40,
-          overflow: "visible" as never,
-          flexDirection: "row",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: 8,
-          paddingHorizontal: 14,
-          paddingVertical: 8,
-          borderBottomWidth: 1,
-          borderBottomColor: colors.border,
-          backgroundColor: colors.surface1,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      {openPicker ? cBtn(t("close"), () => setOpenPicker(null), { position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 35 }, null, { testID: "compare-picker-backdrop" }) : null}
+      <View style={{ position: "relative" as never, zIndex: 40, overflow: "visible" as never, ...row, flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+        <View style={{ ...row, gap: 6 }}>
           <Icon name="GitCompare" size={15} color={accentText} />
           <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "700" }}>{t("compareTitle")}</Text>
         </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, zIndex: 45 }}>
-          {(
-            [
-              {
-                side: "left" as const,
-                prefix: t("versionCompareLeft"),
-                value: baselineVersion,
-                label: leftLabel,
-                labelColor: colors.foreground,
-                options: leftOptions,
-                onPick: (id: string) => { onChangeBaseline(id); setOpenPicker(null); },
-              },
-              {
-                side: "right" as const,
-                prefix: t("versionCompareRight"),
-                value: activeRightId,
-                label: rightLabel,
-                labelColor: accentText,
-                options: rightOptions,
-                onPick: selectRightVersion,
-              },
-            ]
-          ).map((picker, idx) => {
+        <View style={{ ...row, gap: 6, zIndex: 45 }}>
+          {([
+            { side: "left" as const, prefix: t("versionCompareLeft"), value: baselineVersion, label: leftLabel, labelColor: colors.foreground, options: leftOptions, onPick: (id: string) => { onChangeBaseline(id); setOpenPicker(null); } },
+            { side: "right" as const, prefix: t("versionCompareRight"), value: activeRightId, label: rightLabel, labelColor: accentText, options: rightOptions, onPick: selectRightVersion },
+          ]).map((picker, idx) => {
             const isOpen = openPicker === picker.side;
             return (
-              <View key={picker.side} style={{ flexDirection: "row", alignItems: "center", gap: 6, zIndex: isOpen ? 50 : 1 }}>
-                {idx === 1 ? <SingleLineText style={{ color: muted, fontSize: fontSize.meta }}>{t("compareVs")}</SingleLineText> : null}
+              <View key={picker.side} style={{ ...row, gap: 6, zIndex: isOpen ? 50 : 1 }}>
+                {idx === 1 ? sl(t("compareVs"), muted, fontSize.meta, "400") : null}
                 <View style={{ position: "relative" as never, zIndex: isOpen ? 50 : 1 }}>
-                  <Pressable
-                    testID={`compare-${picker.side}-picker`}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${picker.prefix}: ${picker.label}`}
-                    onPress={() => setOpenPicker((prev) => (prev === picker.side ? null : picker.side))}
-                    style={{
-                      flexShrink: 0,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      minHeight: 28,
-                      paddingHorizontal: space.sm,
-                      borderRadius: radius.sm,
-                      borderWidth: 1,
-                      borderColor: isOpen ? accentLine : colors.border,
-                      backgroundColor: colors.surface0,
-                    }}
-                  >
-                    <SingleLineText style={{ color: muted, fontSize: fontSize.meta }}>{picker.prefix}</SingleLineText>
-                    <SingleLineText style={{ color: picker.labelColor, fontSize: fontSize.meta, fontWeight: "600" }}>{picker.label}</SingleLineText>
-                    <Icon name="ChevronDown" size={12} color={muted} />
-                  </Pressable>
+                  {cBtn(
+                    `${picker.prefix}: ${picker.label}`,
+                    () => setOpenPicker((p) => (p === picker.side ? null : picker.side)),
+                    pillBtn(false, { gap: 5, minHeight: 28, paddingHorizontal: space.sm, borderColor: isOpen ? accentLine : colors.border }),
+                    <>
+                      {sl(picker.prefix, muted, fontSize.meta, "400")}
+                      {sl(picker.label, picker.labelColor)}
+                      <Icon name="ChevronDown" size={12} color={muted} />
+                    </>,
+                    { testID: `compare-${picker.side}-picker` },
+                  )}
                   {isOpen ? (
-                    <View
-                      testID={`compare-${picker.side}-menu`}
-                      style={[
-                        {
-                          position: "absolute" as never,
-                          top: 32,
-                          left: 0,
-                          minWidth: 180,
-                          maxHeight: 280,
-                          ...WEB_SCROLL_Y,
-                          padding: 5,
-                          gap: 2,
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                          backgroundColor: colors.surface1,
-                          zIndex: 55,
-                        },
-                        dropdownShadow,
-                      ]}
-                    >
+                    <View testID={`compare-${picker.side}-menu`} style={[{ position: "absolute" as never, top: 32, left: 0, minWidth: 180, maxHeight: 280, ...WEB_SCROLL_Y, padding: 5, gap: 2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 55 }, dropdownShadow]}>
                       {picker.options.map((opt) => {
-                        const selected = opt.id === picker.value;
-                        return (
-                          <Pressable
-                            key={opt.id}
-                            testID={`compare-${picker.side}-option-${opt.id}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={`${picker.prefix}: ${opt.label}`}
-                            accessibilityState={{ selected }}
-                            onPress={() => picker.onPick(opt.id)}
-                            style={{
-                              minHeight: 28,
-                              paddingHorizontal: space.sm,
-                              justifyContent: "center",
-                              borderRadius: radius.sm,
-                              backgroundColor: selected ? accentSoft : "transparent",
-                            }}
-                          >
-                            <SingleLineText style={{ color: selected ? accentText : colors.foreground, fontSize: fontSize.meta, fontWeight: selected ? "600" : "400" }}>
-                              {opt.label}
-                            </SingleLineText>
-                          </Pressable>
+                        const sel = opt.id === picker.value;
+                        return cBtn(
+                          `${picker.prefix}: ${opt.label}`,
+                          () => picker.onPick(opt.id),
+                          { minHeight: 28, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.sm, backgroundColor: sel ? accentSoft : "transparent" },
+                          sl(opt.label, sel ? accentText : colors.foreground, fontSize.meta, sel ? "600" : "400"),
+                          { key: opt.id, testID: `compare-${picker.side}-option-${opt.id}`, selected: sel },
                         );
                       })}
                     </View>
@@ -517,189 +460,87 @@ export function DesktopCompare({
         <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
 
         {artboardEntries.length > 1 ? (() => {
-          const stepBtn = (delta: -1 | 1) => {
-            const disabled = delta < 0 ? activeIdx <= 0 : activeIdx >= artboardEntries.length - 1;
-            return (
-              <Pressable accessibilityRole="button" accessibilityLabel={t(delta < 0 ? "artboardPrev" : "artboardNext")} disabled={disabled}
-                onPress={() => { const next = artboardEntries[activeIdx + delta]; if (next) setSelectedId(next.id); }}
-                style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.4 : 1 }}>
-                <Icon name={delta < 0 ? "ChevronLeft" : "ChevronRight"} size={14} color={colors.foreground} />
-              </Pressable>
+          const step = (d: -1 | 1) => {
+            const dis = d < 0 ? activeIdx <= 0 : activeIdx >= artboardEntries.length - 1;
+            return cBtn(
+              t(d < 0 ? "artboardPrev" : "artboardNext"),
+              () => { const n = artboardEntries[activeIdx + d]; if (n) setSelectedId(n.id); },
+              { flexShrink: 0, width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", opacity: dis ? 0.4 : 1 },
+              <Icon name={d < 0 ? "ChevronLeft" : "ChevronRight"} size={14} color={colors.foreground} />,
+              { disabled: dis },
             );
           };
           return (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
-              {stepBtn(-1)}
-              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-                {`${activeIdx + 1}/${artboardEntries.length} · ${activeEntry?.title ?? ""}`}
-              </Text>
-              {stepBtn(1)}
+            <View style={{ ...row, gap: 4, flexShrink: 1, minWidth: 0 }}>
+              {step(-1)}
+              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, maxWidth: 200, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{`${activeIdx + 1}/${artboardEntries.length} · ${activeEntry?.title ?? ""}`}</Text>
+              {step(1)}
             </View>
           );
         })() : activeEntry ? (
-          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-            {activeEntry.title}
-          </Text>
+          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{activeEntry.title}</Text>
         ) : null}
 
         <View style={{ flex: 1 }} />
 
-        <View
-          style={{
-            flexShrink: 0,
-            flexDirection: "row",
-            gap: 2,
-            padding: 2,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface0,
-          }}
-        >
-          {(
-            [
-              { key: "side" as const, label: t("compareSideBySide") },
-              { key: "overlay" as const, label: t("compareOverlay") },
-            ]
-          ).map((opt) => {
-            const on = compareMode === opt.key;
-            return (
-              <Pressable
-                key={opt.key}
-                accessibilityRole="button"
-                accessibilityLabel={opt.label}
-                accessibilityState={{ selected: on }}
-                onPress={() => setCompareMode(opt.key)}
-                style={{
-                  flexShrink: 0,
-                  minHeight: 26,
-                  paddingHorizontal: 10,
-                  justifyContent: "center",
-                  borderRadius: 6,
-                  backgroundColor: on ? accentSoft : "transparent",
-                }}
-              >
-                <SingleLineText style={{ color: on ? accentText : muted, fontSize: fontSize.meta, fontWeight: on ? "600" : "500" }}>
-                  {opt.label}
-                </SingleLineText>
-              </Pressable>
-            );
+        <View style={{ flexShrink: 0, flexDirection: "row", gap: 2, padding: 2, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+          {([["side", t("compareSideBySide")], ["overlay", t("compareOverlay")]] as const).map(([key, label]) => {
+            const on = compareMode === key;
+            return cBtn(label, () => setCompareMode(key), { flexShrink: 0, minHeight: 26, paddingHorizontal: 10, justifyContent: "center", borderRadius: 6, backgroundColor: on ? accentSoft : "transparent" }, sl(label, on ? accentText : muted, fontSize.meta, on ? "600" : "500"), { key, selected: on });
           })}
         </View>
 
         {compareMode === "overlay" ? (
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+          <View style={{ ...row, flexWrap: "wrap", gap: 6 }}>
             {hasWebDocument()
               ? createElement("input", {
-                  type: "range",
-                  min: 0,
-                  max: 100,
-                  step: 5,
-                  value: overlayPct,
-                  "aria-label": t("compareOverlay"),
-                  onChange: (event: Event) => {
-                    const target = event.target as HTMLInputElement;
-                    setOverlayPct(Number(target.value));
-                  },
+                  type: "range", min: 0, max: 100, step: 5, value: overlayPct, "aria-label": t("compareOverlay"),
+                  onChange: (e: Event) => setOverlayPct(Number((e.target as HTMLInputElement).value)),
                   style: { width: "96px", accentColor: colors.accent, cursor: "pointer" },
                 })
               : null}
-            <SingleLineText style={{ minWidth: 36, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-              {`${overlayPct}%`}
-            </SingleLineText>
-            {([0, 50, 100] as const).map((pct) => (
-              <Pressable
-                key={pct}
-                accessibilityRole="button"
-                accessibilityLabel={`${t("compareOverlay")} ${pct}%`}
-                onPress={() => setOverlayPct(pct)}
-                style={{
-                  flexShrink: 0,
-                  minHeight: 22,
-                  paddingHorizontal: 6,
-                  justifyContent: "center",
-                  borderRadius: radius.sm,
-                  borderWidth: 1,
-                  borderColor: overlayPct === pct ? accentLine : colors.border,
-                  backgroundColor: overlayPct === pct ? accentSoft : colors.surface0,
-                }}
-              >
-                <SingleLineText style={{ color: overlayPct === pct ? accentText : muted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-                  {`${pct}%`}
-                </SingleLineText>
-              </Pressable>
-            ))}
+            {sl(`${overlayPct}%`, colors.foreground, fontSize.meta, "600", { minWidth: 36, fontVariant: ["tabular-nums"] })}
+            {([0, 50, 100] as const).map((pct) =>
+              cBtn(`${t("compareOverlay")} ${pct}%`, () => setOverlayPct(pct), pillBtn(overlayPct === pct, { minHeight: 22, paddingHorizontal: 6 }), sl(`${pct}%`, overlayPct === pct ? accentText : muted, fontSize.meta, "600", { fontVariant: ["tabular-nums"] }), { key: pct }),
+            )}
           </View>
         ) : null}
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("compareExit")}
-          onPress={onExit}
-          style={({ pressed }) => ({
-            flexShrink: 0,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            minHeight: 28,
-            paddingHorizontal: 10,
-            borderRadius: 7,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: pressed ? colors.surface2 : colors.surface0,
-          })}
-        >
-          <Icon name="X" size={13} color={colors.foregroundMuted} />
-          <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("compareExit")}</SingleLineText>
-        </Pressable>
+        {cBtn(
+          t("compareExit"),
+          onExit,
+          ({ pressed }) => pillBtn(false, { gap: 4, minHeight: 28, paddingHorizontal: 10, borderRadius: 7, backgroundColor: pressed ? colors.surface2 : colors.surface0 }),
+          <><Icon name="X" size={13} color={muted} />{sl(t("compareExit"), colors.foreground)}</>,
+        )}
       </View>
 
       {isLoadingCompare ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
-          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("loading")}</Text>
-        </View>
+        <View style={centerBox}><Text style={{ color: muted, fontSize: fontSize.small }}>{t("loading")}</Text></View>
       ) : compareError ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: 10 }}>
-          <Text style={{ color: danger, fontSize: fontSize.small }}>
-            {t("desktopBaselineLoadFailed", { error: describeError(compareError) })}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("retry")}
-            onPress={() => {
+        <View style={{ ...centerBox, gap: 10 }}>
+          <Text style={{ color: danger, fontSize: fontSize.small }}>{t("desktopBaselineLoadFailed", { error: describeError(compareError) })}</Text>
+          {cBtn(
+            t("retry"),
+            () => {
               if (baselineSession.isVersionError) void baselineSession.refetchVersion();
               if (!rightIsWorking && rightSession.isVersionError) void rightSession.refetchVersion();
-            }}
-            style={{
-              flexShrink: 0,
-              minHeight: 30,
-              paddingHorizontal: space.md,
-              justifyContent: "center",
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface1,
-            }}
-          >
-            <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("retry")}</SingleLineText>
-          </Pressable>
+            },
+            pillBtn(false, { minHeight: 30, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: colors.surface1 }),
+            sl(t("retry"), colors.foreground, fontSize.small),
+          )}
         </View>
       ) : !activeEntry ? (
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
-          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("overviewNoStages")}</Text>
-        </View>
+        <View style={centerBox}><Text style={{ color: muted, fontSize: fontSize.small }}>{t("overviewNoStages")}</Text></View>
       ) : compareMode === "side" ? (
         <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          {(
-            [
-              { side: "left" as const, title: leftPaneTitle, color: muted, artboard: activeEntry.baseline, hideProtoNav: hideProtoNavBaseline, scrollRef: leftScrollRef, bordered: true },
-              { side: "right" as const, title: rightPaneTitle, color: accentText, artboard: activeEntry.working, hideProtoNav: hideProtoNavWorking, scrollRef: rightScrollRef, bordered: false },
-            ]
-          ).map((pane) => {
+          {([
+            { side: "left" as const, title: leftPaneTitle, color: muted, artboard: activeEntry.baseline, hideProtoNav: hideProtoNavBaseline, scrollRef: leftScrollRef, bordered: true },
+            { side: "right" as const, title: rightPaneTitle, color: accentText, artboard: activeEntry.working, hideProtoNav: hideProtoNavWorking, scrollRef: rightScrollRef, bordered: false },
+          ]).map((pane) => {
             const content = <CompareArtboardPane theme={theme} t={t} artboard={pane.artboard} widthHint={sharedWidth} hideProtoNav={pane.hideProtoNav} />;
             return (
               <View key={pane.side} style={{ flex: 1, minWidth: 0, minHeight: 0, ...(pane.bordered ? { borderRightWidth: 1, borderRightColor: colors.border } : {}) }}>
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+                <View style={{ ...row, justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
                   <Text style={{ color: pane.color, fontSize: fontSize.meta, fontWeight: "600" }}>{pane.title}</Text>
                 </View>
                 {hasWebDocument()
@@ -711,54 +552,15 @@ export function DesktopCompare({
         </View>
       ) : (
         <View style={{ flex: 1, minHeight: 0, padding: 14, ...WEB_SCROLL_Y }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, marginBottom: 10 }}>
-            <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
-              {`${leftPaneTitle} (${100 - overlayPct}%)`}
-            </Text>
+          <View style={{ ...row, justifyContent: "center", gap: 10, marginBottom: 10 }}>
+            <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{`${leftPaneTitle} (${100 - overlayPct}%)`}</Text>
             <Text style={{ color: muted, fontSize: fontSize.meta }}>{t("compareVs")}</Text>
-            <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-              {`${rightPaneTitle} (${overlayPct}%)`}
-            </Text>
+            <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>{`${rightPaneTitle} (${overlayPct}%)`}</Text>
           </View>
-          <View
-            style={{
-              width: "100%",
-              maxWidth: 1280,
-              minHeight: Math.max(overlayBaseH, overlayWorkH, 240),
-              alignSelf: "center",
-              position: "relative" as never,
-              borderRadius: 10,
-              overflow: "hidden",
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
-          >
-            <CompareArtboardPane
-              theme={theme}
-              t={t}
-              artboard={activeEntry.baseline}
-              widthHint={sharedWidth}
-              hideProtoNav={hideProtoNavBaseline}
-              onScaledHeight={setOverlayBaseH}
-            />
-            <View
-              style={{
-                position: "absolute" as never,
-                top: 0,
-                left: 0,
-                right: 0,
-                opacity: overlayPct / 100,
-                pointerEvents: "none",
-              }}
-            >
-              <CompareArtboardPane
-                theme={theme}
-                t={t}
-                artboard={activeEntry.working}
-                widthHint={sharedWidth}
-                hideProtoNav={hideProtoNavWorking}
-                onScaledHeight={setOverlayWorkH}
-              />
+          <View style={{ width: "100%", maxWidth: 1280, minHeight: Math.max(overlayBaseH, overlayWorkH, 240), alignSelf: "center", position: "relative" as never, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
+            <CompareArtboardPane theme={theme} t={t} artboard={activeEntry.baseline} widthHint={sharedWidth} hideProtoNav={hideProtoNavBaseline} onScaledHeight={setOverlayBaseH} />
+            <View style={{ position: "absolute" as never, top: 0, left: 0, right: 0, opacity: overlayPct / 100, pointerEvents: "none" }}>
+              <CompareArtboardPane theme={theme} t={t} artboard={activeEntry.working} widthHint={sharedWidth} hideProtoNav={hideProtoNavWorking} onScaledHeight={setOverlayWorkH} />
             </View>
           </View>
         </View>

@@ -543,6 +543,7 @@ export function NoteDetail({
           <TaskSnapshotCard
             snapshot={displayItem.snapshot ?? null} autoSummary={displayItem.autoSummary} summaries={contextSummaries}
             designTitles={designTitles} theme={theme} compact={compact}
+            commitActionMode={onOpenCommit || wsLayout ? "diff" : "copy"}
             onOpenCommit={sha => {
               if (onOpenCommit) onOpenCommit(sha);
               else openTaskCommitDiff(sha, { wsLayout, toast, copiedMessage: short => `${t("board.copied")} ${short}` });

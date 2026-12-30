@@ -728,6 +728,14 @@ export function artboardSrc(artboard: ReportArtboard, design: ReportDesign): str
   return `./${encodeRelPath(rel)}`;
 }
 
+export interface ShareVersionMeta {
+  versionLabel: string | null;
+  branch: string | null;
+  isPrimary: boolean;
+  /** True when the status badge already includes this exact version label on desktop. */
+  duplicatedInStatus: boolean;
+}
+
 export function statusOf(design: ReportDesign, L: ShareLabels): { label: string; tone: "success" | "warning" | "info" | "neutral" } {
   const state = design.workflow?.state;
   const version = design.workflow?.activeBaseline ?? design.workflow?.workingVersion ?? "";
@@ -737,6 +745,22 @@ export function statusOf(design: ReportDesign, L: ShareLabels): { label: string;
   if (state === "in_review") return { label: L.pending, tone: "warning" };
   if (state === "revising") return { label: L.revising, tone: "info" };
   return { label: L.draft, tone: "neutral" };
+}
+
+export function versionMetaOf(design: ReportDesign): ShareVersionMeta {
+  const wf = design.workflow;
+  const versionLabel =
+    wf?.currentVersionLabel?.trim()
+    || wf?.activeBaseline?.trim()
+    || wf?.workingVersion?.trim()
+    || null;
+  const rawBranch = wf?.currentBranch?.trim() ?? "";
+  const branch = rawBranch && rawBranch.toLowerCase() !== "main" ? rawBranch : null;
+  const isPrimary = wf?.isPrimaryVersion === true;
+  const statusVersion = (wf?.activeBaseline ?? wf?.workingVersion ?? "").trim();
+  const statusShowsVersion = wf?.state === "approved" || wf?.state === "implementing" || wf?.state === "delivered";
+  const duplicatedInStatus = Boolean(statusShowsVersion && versionLabel && statusVersion && versionLabel === statusVersion);
+  return { versionLabel, branch, isPrimary, duplicatedInStatus };
 }
 
 export function stripLeadingNumber(text: string): string {
@@ -805,6 +829,7 @@ export function buildSharePayload(snapshot: ExportSnapshot, design: ReportDesign
     }
   }
   const status = statusOf(design, L);
+  const versionMeta = versionMetaOf(design);
   const title = design.title || snapshot.title;
   const commentsList = design.comments ?? [];
   const commentsCount = commentsList.length;
@@ -820,6 +845,9 @@ export function buildSharePayload(snapshot: ExportSnapshot, design: ReportDesign
     statusVersion: design.workflow?.activeBaseline ?? design.workflow?.workingVersion ?? "",
     statusLabel: status.label,
     statusTone: status.tone,
+    ...(versionMeta.versionLabel ? { currentVersionLabel: versionMeta.versionLabel } : {}),
+    ...(versionMeta.branch ? { currentBranch: versionMeta.branch } : {}),
+    ...(design.workflow?.isPrimaryVersion !== undefined ? { isPrimaryVersion: versionMeta.isPrimary } : {}),
     labels: { "zh-CN": LABELS_ZH, en: LABELS_EN },
     reportKindLabels: REPORT_KIND_LABELS,
     boards: allBoards.map(artboard => {
@@ -859,6 +887,7 @@ export function buildSharePayload(snapshot: ExportSnapshot, design: ReportDesign
     allBoards,
     noteTitles,
     status,
+    versionMeta,
     title,
     commentsCount,
     resolvedCommentsCount,

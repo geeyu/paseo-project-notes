@@ -23,6 +23,7 @@ import {
   addManualArtboard,
   deleteComment,
   deleteDesign,
+  deleteManualArtboard,
   editText,
   exportDesign,
   forkDesignVersion,
@@ -41,6 +42,7 @@ import {
   setPrimaryDesignVersion,
   switchDesignVersion,
   updateComment,
+  updateManualArtboard,
   type DesignView,
 } from "../shared/canvas/rpc";
 import { currentLanguage } from "../shared/i18n";
@@ -71,6 +73,8 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   const callSwitchVersion = useRpc(switchDesignVersion);
   const callSetPrimaryVersion = useRpc(setPrimaryDesignVersion);
   const callAddManualArtboard = useRpc(addManualArtboard);
+  const callUpdateManualArtboard = useRpc(updateManualArtboard);
+  const callDeleteManualArtboard = useRpc(deleteManualArtboard);
   const callUpdateMeta = useRpc(canvasUpdateDesignMetaRpc);
   const callReadPools = useRpc(canvasReadPoolsRpc);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
@@ -81,10 +85,12 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
       [switchDesignVersion, callSwitchVersion],
       [setPrimaryDesignVersion, callSetPrimaryVersion],
       [addManualArtboard, callAddManualArtboard],
+      [updateManualArtboard, callUpdateManualArtboard],
+      [deleteManualArtboard, callDeleteManualArtboard],
       [canvasUpdateDesignMetaRpc, callUpdateMeta],
       [canvasReadPoolsRpc, callReadPools],
     ],
-    [callGetClientChunk, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateMeta, callReadPools],
+    [callGetClientChunk, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callUpdateMeta, callReadPools],
   );
   const callRpc = useDesignCanvasHostRpc(extra);
   return <DesignCanvasDesktopBody {...props} callRpc={callRpc} />;

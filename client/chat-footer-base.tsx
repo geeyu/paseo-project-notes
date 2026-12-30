@@ -114,6 +114,41 @@ function designStatusFromSpaceSummary(summary: SpaceDesignSummary): DesignStatus
   };
 }
 
+/**
+ * Merges and deduplicates a task's linked designs with Space-level standalone design summaries
+ * so binding a task never hides Space-level designs in ChatFooter.
+ */
+export function mergeTaskAndSpaceDesigns(
+  linkedDesigns: readonly TaskContextLinkedDesign[] | undefined,
+  spaceDesign: SpaceDesignSummary | null,
+  spaceDesignCount: number,
+): { status: DesignStatus | null; count: number; targetMode: "design" | "latest" } {
+  const derived = designStatusFromLinkedDesigns(linkedDesigns);
+  const safeSpaceCount = spaceDesign ? Math.max(1, spaceDesignCount || 0) : 0;
+  if (!spaceDesign) {
+    return { status: derived.status, count: derived.count, targetMode: "design" };
+  }
+  if (!derived.status) {
+    return {
+      status: designStatusFromSpaceSummary(spaceDesign),
+      count: safeSpaceCount,
+      targetMode: "latest",
+    };
+  }
+  const linkedRefs = new Set((linkedDesigns ?? []).map(d => `${d.key}/${d.slug}`));
+  const spaceRef = `${spaceDesign.key}/${spaceDesign.slug}`;
+  const spacePrimaryAlreadyLinked = linkedRefs.has(spaceRef);
+  const mergedCount = spacePrimaryAlreadyLinked
+    ? Math.max(derived.count, safeSpaceCount)
+    : Math.max(derived.count + 1, safeSpaceCount);
+  const hasStandaloneSpaceDesign = !spacePrimaryAlreadyLinked || safeSpaceCount > derived.count;
+  return {
+    status: derived.status,
+    count: mergedCount,
+    targetMode: hasStandaloneSpaceDesign ? "latest" : "design",
+  };
+}
+
 interface InlineDesignState {
   resolved: boolean;
   itemId: string | null;
@@ -163,10 +198,10 @@ async function fetchWorkspaceFooterData(
         notes: list,
         spaceDesign: nextSpaceDesign,
         spaceDesignCount: nextSpaceDesignCount,
-        inlineDesign: nextSpaceDesign
+        inlineDesign: !primary && nextSpaceDesign
           ? {
               resolved: true,
-              itemId: primary?.itemId ?? null,
+              itemId: null,
               status: designStatusFromSpaceSummary(nextSpaceDesign),
               count: nextSpaceDesignCount,
               targetMode: "latest",
@@ -185,18 +220,21 @@ async function fetchWorkspaceFooterData(
     const found = ctx.task && ctx.task.deletedAt === null ? ctx.task : null;
     if (found) {
       const primary = chatNote(found);
-      const derived = designStatusFromLinkedDesigns(ctx.linkedDesigns);
+      const wsResult = await client.rpc(workspaceNoteRpc, { workspaceId }).catch(() => null);
+      const nextSpaceDesign = wsResult?.spaceDesign ?? null;
+      const nextSpaceDesignCount = wsResult?.spaceDesignCount ?? (nextSpaceDesign ? 1 : 0);
+      const merged = mergeTaskAndSpaceDesigns(ctx.linkedDesigns, nextSpaceDesign, nextSpaceDesignCount);
       return {
         note: primary,
         notes: [primary],
-        spaceDesign: null,
-        spaceDesignCount: 0,
+        spaceDesign: nextSpaceDesign,
+        spaceDesignCount: nextSpaceDesignCount,
         inlineDesign: {
           resolved: true,
           itemId: found.id,
-          status: derived.status,
-          count: derived.count,
-          targetMode: "design",
+          status: merged.status,
+          count: merged.count,
+          targetMode: merged.targetMode,
         },
       };
     }
@@ -415,7 +453,7 @@ function ChatNoteFooterInner({
           refetchFallbackDesign();
         }
       } else if (
-        (previous === "latest-design" && !activeNoteRef.current)
+        previous === "latest-design"
         || inlineDesignRef.current.resolved
       ) {
         scheduleRefresh(true);
@@ -591,10 +629,45 @@ function ChatNoteFooterInner({
     if (dialog) closeDesignDialog();
   };
 
-  const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (designStatus ?? spaceDesign);
-  const effectiveDesignCount = inlineCoversActiveNote
-    ? inlineDesign.count
-    : (designStatus ? (designStatus.designs?.length || 1) : spaceDesignCount);
+  const fallbackMerged = useMemo(() => {
+    if (inlineCoversActiveNote) return null;
+    if (!designStatus && !spaceDesign) {
+      return { status: null as DesignStatus | null, count: 0, hasStandaloneSpace: false };
+    }
+    if (!designStatus) {
+      return {
+        status: designStatusFromSpaceSummary(spaceDesign!),
+        count: Math.max(1, spaceDesignCount || 0),
+        hasStandaloneSpace: true,
+      };
+    }
+    if (!spaceDesign) {
+      return {
+        status: designStatus,
+        count: designStatus.designs?.length || 1,
+        hasStandaloneSpace: false,
+      };
+    }
+    const taskRefs = new Set<string>();
+    if (designStatus.key && designStatus.slug) taskRefs.add(`${designStatus.key}/${designStatus.slug}`);
+    for (const d of designStatus.designs ?? []) {
+      if (designStatus.key && d.slug) taskRefs.add(`${designStatus.key}/${d.slug}`);
+      else if (d.slug) taskRefs.add(d.slug);
+    }
+    const spaceRef = `${spaceDesign.key}/${spaceDesign.slug}`;
+    const spaceMatched = taskRefs.has(spaceRef) || taskRefs.has(spaceDesign.slug);
+    const taskCount = designStatus.designs?.length || 1;
+    const safeSpaceCount = Math.max(1, spaceDesignCount || 0);
+    const mergedCount = spaceMatched ? Math.max(taskCount, safeSpaceCount) : Math.max(taskCount + 1, safeSpaceCount);
+    return {
+      status: designStatus,
+      count: mergedCount,
+      hasStandaloneSpace: !spaceMatched || safeSpaceCount > taskCount,
+    };
+  }, [inlineCoversActiveNote, designStatus, spaceDesign, spaceDesignCount]);
+
+  const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (fallbackMerged?.status ?? null);
+  const effectiveDesignCount = inlineCoversActiveNote ? inlineDesign.count : (fallbackMerged?.count ?? 0);
   const designPill = formatDesignPill(effectiveDesign, effectiveDesignCount);
 
   return (
@@ -623,7 +696,15 @@ function ChatNoteFooterInner({
               if (next) setSelectedNoteId(next.itemId);
             }}
             onOpenDesign={() => {
-              if ((inlineCoversActiveNote && inlineDesign.targetMode === "design" && inlineDesign.status) || designStatus) {
+              if (inlineCoversActiveNote) {
+                if (inlineDesign.targetMode === "design" && inlineDesign.status) {
+                  openDesignDialog(activeNote.itemId, agentId);
+                } else {
+                  openLatestDesignDialog(workspaceId, agentId, activeNote.itemId);
+                }
+                return;
+              }
+              if (designStatus && !fallbackMerged?.hasStandaloneSpace) {
                 openDesignDialog(activeNote.itemId, agentId);
               } else {
                 openLatestDesignDialog(workspaceId, agentId, activeNote.itemId);

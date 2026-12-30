@@ -108,29 +108,38 @@ export function resolveCanvasHostId(hostId?: string | null): string {
   return hostId?.trim() || "default";
 }
 
-/** Invalidates design library and status caches strictly for `hostId`. */
-export async function invalidateDesignLibraryForHost(
+const DESIGN_LIBRARY_INVALIDATE_PREFIXES = [
+  "designs",
+  "design",
+  "task-context",
+  "space-inbox",
+  "chat-footer",
+  "chat-footer-design",
+] as const;
+
+/** Invalidates design library, task/space context, and chat-footer status caches strictly for `hostId`. */
+export function invalidateDesignLibraryForHost(
   queryClient: QueryClient,
   hostId?: string | null,
 ): Promise<void> {
   const resolvedHostId = resolveCanvasHostId(hostId);
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
-  ]);
+  return Promise.all(
+    DESIGN_LIBRARY_INVALIDATE_PREFIXES.map((k) =>
+      queryClient.invalidateQueries({ queryKey: ["project-notes", k, resolvedHostId] }),
+    ),
+  ).then(() => undefined);
 }
 
 /** Invalidates exported report/share caches strictly for `hostId`. */
-export async function invalidateDesignReportsForHost(
+export function invalidateDesignReportsForHost(
   queryClient: QueryClient,
   hostId?: string | null,
 ): Promise<void> {
-  const resolvedHostId = resolveCanvasHostId(hostId);
-  await queryClient.invalidateQueries({ queryKey: queryKeys.reportExports(resolvedHostId) });
+  return queryClient.invalidateQueries({ queryKey: queryKeys.reportExports(resolveCanvasHostId(hostId)) });
 }
 
 /** Invalidates a single canvas design session and optionally its host-scoped library and export caches. */
-export async function invalidateDesignSession(
+export function invalidateDesignSession(
   queryClient: QueryClient,
   hostId: string | null | undefined,
   workspaceId: string,
@@ -141,13 +150,9 @@ export async function invalidateDesignSession(
   const tasks: Promise<unknown>[] = [
     queryClient.invalidateQueries({ queryKey: queryKeys.canvasDesign(resolvedHostId, workspaceId, slug) }),
   ];
-  if (opts?.includeLibrary !== false) {
-    tasks.push(invalidateDesignLibraryForHost(queryClient, resolvedHostId));
-  }
-  if (opts?.includeReports) {
-    tasks.push(invalidateDesignReportsForHost(queryClient, resolvedHostId));
-  }
-  await Promise.all(tasks);
+  if (opts?.includeLibrary !== false) tasks.push(invalidateDesignLibraryForHost(queryClient, resolvedHostId));
+  if (opts?.includeReports) tasks.push(invalidateDesignReportsForHost(queryClient, resolvedHostId));
+  return Promise.all(tasks).then(() => undefined);
 }
 
 /** Applies an in-place update to the cached live `DesignView` for `(hostId, workspaceId, slug)`. */
@@ -204,6 +209,8 @@ export interface UseDesignSessionOptions {
   version?: string | null;
   /** Optional explicit version tree node id or snapshot ref passed directly via `getDesign({ versionId })`. */
   versionId?: string | null;
+  /** Known version tree node ids for routing when `includeLive: false` (prevents `versions/vX.Y` from routing to `baselineVersion`). */
+  knownVersionIds?: readonly string[];
   /** Whether to fetch the live working design document (set false for version-only readers like DesktopCompare). */
   includeLive?: boolean;
   /** Enables lightweight background version polling for live working designs. */
@@ -258,6 +265,7 @@ export function useDesignSession({
   enabled = true,
   version = null,
   versionId = null,
+  knownVersionIds,
   includeLive = true,
   poll = false,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -348,16 +356,17 @@ export function useDesignSession({
   const pollQuery = useQuery<{ version: string }>(
     {
       queryKey: pollKey,
-      queryFn: async () => {
-        try {
-          const result = await callRpc(getDesignVersion, { workspaceId, slug: activeSlug! });
-          setPollFailures((prev) => (prev === 0 ? prev : 0));
-          return result;
-        } catch (err) {
-          setPollFailures((prev) => Math.min(prev + 1, 3));
-          throw err;
-        }
-      },
+      queryFn: () =>
+        callRpc(getDesignVersion, { workspaceId, slug: activeSlug! }).then(
+          (result) => {
+            setPollFailures((prev) => (prev === 0 ? prev : 0));
+            return result;
+          },
+          (err) => {
+            setPollFailures((prev) => Math.min(prev + 1, 3));
+            throw err;
+          },
+        ),
       enabled: pollQueryActive,
       retry: false,
       refetchOnMount: false,
@@ -375,8 +384,12 @@ export function useDesignSession({
         if (activeVersionId) {
           return callRpc(getDesign, { workspaceId, slug: activeSlug!, versionId: activeVersionId });
         }
+        const lower = activeVersion!.toLowerCase();
+        const cachedVersions = liveQuery.data?.workflow?.versions
+          ?? queryClient.getQueryData<DesignView>(designKey)?.workflow?.versions;
         const isExplicitVersionNode = Boolean(
-          liveQuery.data?.workflow?.versions?.some(v => v.id === activeVersion || v.id.toLowerCase() === activeVersion!.toLowerCase()),
+          knownVersionIds?.some((id) => id === activeVersion || id.toLowerCase() === lower)
+          || cachedVersions?.some((v) => v.id === activeVersion || v.id.toLowerCase() === lower),
         );
         if (!isExplicitVersionNode && (LEGACY_BASELINE_RE.test(activeVersion!) || REVISION_SNAPSHOT_RE.test(activeVersion!))) {
           return callRpc(getDesign, { workspaceId, slug: activeSlug!, baselineVersion: activeVersion! });
@@ -441,38 +454,38 @@ export function useDesignSession({
   const versionView = versionEnabled ? (versionQuery.data ?? null) : null;
   const displayedView = activeVersion ? versionView : liveView;
 
-  const refetch = useCallback(async (): Promise<DesignView | null> => {
-    if (!activeSlug) return null;
-    const result = await liveRefetchRef.current();
-    return result.data ?? null;
+  const refetch = useCallback((): Promise<DesignView | null> => {
+    if (!activeSlug) return Promise.resolve(null);
+    return liveRefetchRef.current().then((r) => r.data ?? null);
   }, [activeSlug]);
 
   const refreshLive = useCallback(
-    async (options?: { force?: boolean; slug?: string }): Promise<DesignView | null> => {
+    (options?: { force?: boolean; slug?: string }): Promise<DesignView | null> => {
       const targetSlug = options?.slug?.trim() || activeSlugRef.current;
-      if (!targetSlug) return null;
+      if (!targetSlug) return Promise.resolve(null);
       const key = queryKeys.canvasDesign(resolvedHostId, workspaceId, targetSlug);
       const cached = queryClient.getQueryData<DesignView>(key);
+      const fetchFull = () =>
+        targetSlug === activeSlugRef.current
+          ? liveRefetchRef.current().then((r) => r.data ?? null)
+          : callRpc(getDesign, { workspaceId, slug: targetSlug }).then((next) => {
+              queryClient.setQueryData<DesignView>(key, next);
+              return next;
+            });
       if (!options?.force && cached) {
-        const { version: remoteVersion } = await callRpc(getDesignVersion, { workspaceId, slug: targetSlug });
-        if (activeSlugRef.current !== targetSlug) return null;
-        if (remoteVersion === cached.version) return cached;
+        return callRpc(getDesignVersion, { workspaceId, slug: targetSlug }).then(({ version: remoteVersion }) => {
+          if (activeSlugRef.current !== targetSlug) return null;
+          return remoteVersion === cached.version ? cached : fetchFull();
+        });
       }
-      if (targetSlug === activeSlugRef.current) {
-        const result = await liveRefetchRef.current();
-        return result.data ?? null;
-      }
-      const next = await callRpc(getDesign, { workspaceId, slug: targetSlug });
-      queryClient.setQueryData<DesignView>(key, next);
-      return next;
+      return fetchFull();
     },
     [resolvedHostId, workspaceId, queryClient, callRpc],
   );
 
-  const refetchVersion = useCallback(async (): Promise<DesignView | null> => {
-    if (!activeSlug || !activeVersion) return null;
-    const result = await versionRefetchRef.current();
-    return result.data ?? null;
+  const refetchVersion = useCallback((): Promise<DesignView | null> => {
+    if (!activeSlug || !activeVersion) return Promise.resolve(null);
+    return versionRefetchRef.current().then((r) => r.data ?? null);
   }, [activeSlug, activeVersion]);
 
   const setLiveData = useCallback(
@@ -515,10 +528,9 @@ export function useDesignSession({
   );
 
   const invalidate = useCallback(
-    async (opts?: { includeLibrary?: boolean; includeReports?: boolean }) => {
+    (opts?: { includeLibrary?: boolean; includeReports?: boolean }) => {
       const slugKey = activeSlugRef.current;
-      if (!slugKey) return;
-      await invalidateDesignSession(queryClient, resolvedHostId, workspaceId, slugKey, opts);
+      return slugKey ? invalidateDesignSession(queryClient, resolvedHostId, workspaceId, slugKey, opts) : Promise.resolve();
     },
     [queryClient, resolvedHostId, workspaceId],
   );

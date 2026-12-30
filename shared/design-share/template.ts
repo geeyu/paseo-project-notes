@@ -466,6 +466,7 @@ export function renderDesignShareDocument(snapshot: ExportSnapshot, design: Repo
     allBoards,
     noteTitles,
     status,
+    versionMeta,
     title,
     commentsCount,
     resolvedCommentsCount,
@@ -478,6 +479,19 @@ export function renderDesignShareDocument(snapshot: ExportSnapshot, design: Repo
 
   const nav = renderNavGroup(groups, design, L, reportKindLabels);
   const safeRuntimeSource = SHARE_RUNTIME_SOURCE.replace(/<\/script/gi, "<\\/script");
+  const versionPillHtml = versionMeta.versionLabel
+    ? `<span class="share-ver-pill mono${versionMeta.duplicatedInStatus ? " share-ver-mobile-only" : ""}" data-version-badge${versionMeta.isPrimary ? ' data-primary-version="true"' : ""} title="${escapeHtml(versionMeta.versionLabel)}">${escapeHtml(versionMeta.versionLabel)}</span>`
+    : "";
+  const branchPillHtml = versionMeta.branch
+    ? `<span class="share-branch-pill mono" data-branch-badge title="${escapeHtml(versionMeta.branch)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span>${escapeHtml(versionMeta.branch)}</span></span>`
+    : "";
+  const versionMetaCss = `.share-ver-pill,.share-branch-pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:var(--t-r-pill);font-size:var(--t-fs-caption);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;line-height:1;}
+.share-ver-pill{background:var(--t-bg-subtle);color:var(--t-text-primary);border:1px solid var(--t-border-subtle);max-width:108px;}
+.share-branch-pill{background:var(--t-accent-soft);color:var(--t-accent);border:1px solid color-mix(in srgb,var(--t-accent) 26%,transparent);max-width:120px;}
+.share-branch-pill svg{flex-shrink:0;}
+.share-branch-pill span{min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.share-ver-mobile-only{display:none;}
+@media (max-width:899px){.share-ver-mobile-only{display:inline-flex;}.share-ver-pill{flex-shrink:1;max-width:68px;padding:0 6px;}.share-branch-pill{flex-shrink:1;max-width:78px;padding:0 6px;}}`;
 
   return `<!doctype html>
 <html lang="${lang}">
@@ -491,6 +505,7 @@ export function renderDesignShareDocument(snapshot: ExportSnapshot, design: Repo
 <style>
 ${PRECISION_TOKENS_CSS}
 ${SHARE_PAGE_CSS}
+${versionMetaCss}
 </style>
 </head>
 <body data-view="deck">
@@ -505,12 +520,12 @@ ${SHARE_PAGE_CSS}
     </button>
     <div class="title-wrap standalone-only">
       <h1 id="share-title">${escapeHtml(title)}</h1>
-      <span id="status-badge" class="badge ${status.tone}" data-status-badge>${escapeHtml(status.label)}</span>
+      <span id="status-badge" class="badge ${status.tone}" data-status-badge>${escapeHtml(status.label)}</span>${versionPillHtml}${branchPillHtml}
     </div>
     <div class="embed-only embed-crumb">
       <span class="embed-crumb-seq mono" id="embed-seq">${allBoards.length ? `01/${String(allBoards.length).padStart(2, "0")}` : "00"}</span>
       <span class="embed-crumb-text" id="embed-label">${escapeHtml(firstBoard ? stripLeadingNumber(firstBoard.title) : L.navOverview)}</span>
-      <span class="badge ${status.tone}" data-status-badge>${escapeHtml(status.label)}</span>
+      <span class="badge ${status.tone}" data-status-badge>${escapeHtml(status.label)}</span>${versionPillHtml}${branchPillHtml}
     </div>
   </div>
 

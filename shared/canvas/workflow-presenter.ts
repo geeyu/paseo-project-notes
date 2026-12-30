@@ -7,6 +7,7 @@ import type {
   DesignDelivery,
   DesignLifecycleState,
   DesignRevisionSnapshot,
+  DesignVersionNode,
   DesignWorkflowFile,
   RevisionChangeItem,
   WorkflowTransitionAudit,
@@ -172,13 +173,12 @@ export function deriveWorkflowStatus(
   t: WorkflowPresenterTranslate,
 ): WorkflowStatusPresentation | null {
   const activeBaseline = workflow?.activeBaseline ?? null;
+  const shareMeta = workflow ? SHARE_STATUS_META[workflow.state] : SHARE_STATUS_META.drafting;
   if (isReadOnly) {
-    const label = activeBaseline ? `${t("statusArchived")} · ${activeBaseline}` : t("statusArchived");
-    const shareMeta = workflow ? SHARE_STATUS_META[workflow.state] : SHARE_STATUS_META.drafting;
     return {
       state: "archived",
       version: activeBaseline,
-      label,
+      label: activeBaseline ? `${t("statusArchived")} · ${activeBaseline}` : t("statusArchived"),
       desktopTone: "neutral",
       shareTone: shareMeta.tone,
       shareStatusKey: shareMeta.key,
@@ -187,35 +187,22 @@ export function deriveWorkflowStatus(
     };
   }
   if (!workflow) return null;
+  const s = workflow.state;
   const version = activeBaseline ?? workflow.workingVersion;
-  const shareMeta = SHARE_STATUS_META[workflow.state];
   const label =
-    workflow.state === "drafting"
-      ? t("statusDraft")
-      : workflow.state === "in_review"
-        ? t("statusInReview")
-        : workflow.state === "revising"
-          ? t("statusRevising", { version: workflow.workingVersion })
-          : workflow.state === "delivered"
-            ? t("statusDelivered", { version })
-            : workflow.state === "implementing"
-              ? t("statusImplementing", { version })
-              : t("statusApproved", { version });
-  const desktopTone: WorkflowDesktopStatusTone =
-    workflow.state === "in_review"
-      ? "warning"
-      : workflow.state === "approved" || workflow.state === "delivered"
-        ? "success"
-        : "accent";
+    s === "drafting" ? t("statusDraft")
+      : s === "in_review" ? t("statusInReview")
+        : s === "revising" ? t("statusRevising", { version: workflow.workingVersion })
+          : t(s === "delivered" ? "statusDelivered" : s === "implementing" ? "statusImplementing" : "statusApproved", { version });
   return {
-    state: workflow.state,
+    state: s,
     version,
     label,
-    desktopTone,
+    desktopTone: s === "in_review" ? "warning" : s === "approved" || s === "delivered" ? "success" : "accent",
     shareTone: shareMeta.tone,
     shareStatusKey: shareMeta.key,
     showVersionInShare: shareMeta.showVersion,
-    isReviewing: workflow.state === "in_review",
+    isReviewing: s === "in_review",
   };
 }
 
@@ -253,30 +240,17 @@ export function deriveShareStatus(
 /** Derives the single primary workflow CTA descriptor used identically by Desktop topbar and Mobile bottom bar. */
 export function derivePrimaryWorkflowAction(input: PrimaryWorkflowActionInput): PrimaryWorkflowActionDescriptor {
   const { isReadOnly, hasManifest, workflow, starter, devAgents, busy = false } = input;
-  if (isReadOnly || !hasManifest) {
-    return { key: "share", labelKey: "actionShare", confirmKind: null, disabled: busy };
-  }
-  if (workflow?.state === "drafting" && starter) {
-    return { key: "ask-agent-draft", labelKey: "actionAskAgentDraft", confirmKind: null, disabled: busy };
-  }
-  if (workflow?.state === "drafting" || workflow?.state === "in_review") {
-    return { key: "confirm-design", labelKey: "actionConfirmDesign", confirmKind: "approve", disabled: busy };
-  }
-  if (workflow?.state === "revising") {
-    return { key: "confirm-revision", labelKey: "actionConfirmRevision", confirmKind: "approve", disabled: busy };
-  }
-  if (workflow?.state === "delivered") {
-    return { key: "share", labelKey: "actionShare", confirmKind: null, disabled: busy };
-  }
-  if (devAgents.length === 0) {
-    return { key: "start-implementation", labelKey: "actionStartImplementation", confirmKind: null, disabled: busy };
-  }
-  const needsSync =
-    input.needsSync ?? (workflow ? needsDevSyncOf(workflow as DesignWorkflowFile, devAgents) : false);
-  if (needsSync) {
-    return { key: "sync-dev", labelKey: "actionSyncToDev", confirmKind: "sync", disabled: busy };
-  }
-  return { key: "open-dev", labelKey: "actionOpenDevPage", confirmKind: null, disabled: false };
+  const mk = (key: WorkflowPrimaryActionKind, labelKey: string, confirmKind: "approve" | "sync" | null = null, disabled = busy): PrimaryWorkflowActionDescriptor =>
+    ({ key, labelKey, confirmKind, disabled });
+  if (isReadOnly || !hasManifest) return mk("share", "actionShare");
+  const s = workflow?.state;
+  if (s === "drafting" && starter) return mk("ask-agent-draft", "actionAskAgentDraft");
+  if (s === "drafting" || s === "in_review") return mk("confirm-design", "actionConfirmDesign", "approve");
+  if (s === "revising") return mk("confirm-revision", "actionConfirmRevision", "approve");
+  if (s === "delivered") return mk("share", "actionShare");
+  if (devAgents.length === 0) return mk("start-implementation", "actionStartImplementation");
+  const needsSync = input.needsSync ?? (workflow ? needsDevSyncOf(workflow as DesignWorkflowFile, devAgents) : false);
+  return needsSync ? mk("sync-dev", "actionSyncToDev", "sync") : mk("open-dev", "actionOpenDevPage", null, false);
 }
 
 /** True when a design requires human attention (review, revision, open decisions, or pending dev sync). */
@@ -341,105 +315,44 @@ export function deriveOverviewBanner(
     devAgents: readonly DevAgent[];
     readOnly: boolean;
     readOnlyReason?: string | null;
-    /** Mobile shows archived notice whenever readOnly; Desktop suppresses it on snapshot previews without readOnlyReason. */
     showArchivedWithoutReason?: boolean;
-    /** Mobile displays workingVersion badge note when approved workingVersion differs from activeBaseline. */
     showApprovedWorkingHint?: boolean;
   },
   t: WorkflowPresenterTranslate,
 ): OverviewBannerPresentation | null {
-  const {
-    workflow,
-    devAgents,
-    readOnly,
-    readOnlyReason,
-    showArchivedWithoutReason = false,
-    showApprovedWorkingHint = false,
-  } = input;
+  const { workflow, devAgents, readOnly, readOnlyReason, showArchivedWithoutReason = false, showApprovedWorkingHint = false } = input;
   const baseline = workflow.activeBaseline;
   const version = workflow.workingVersion;
-  const needsSync = needsDevSyncOf(workflow, devAgents);
-  const autoAudit = latestReconcilerTransition(workflow);
-  const deliverySummary = deriveDeliverySummary(workflow.delivery, t);
+  const ver = baseline ?? version;
+  const base = {
+    autoAudit: latestReconcilerTransition(workflow),
+    pendingChanges: [] as readonly RevisionChangeItem[],
+    deliverySummary: deriveDeliverySummary(workflow.delivery, t),
+  };
+  const mk = (kind: OverviewBannerPresentation["kind"], title: string, text: string, tone: WorkflowBannerTone, pendingChanges = base.pendingChanges): OverviewBannerPresentation =>
+    ({ ...base, kind, title, text, tone, pendingChanges });
 
   if (readOnly) {
     if (!readOnlyReason && !showArchivedWithoutReason) return null;
-    return {
-      kind: "archived",
-      title: t("overviewArchived"),
-      text: readOnlyReason || t("overviewArchivedBody"),
-      tone: "neutral",
-      autoAudit,
-      pendingChanges: [],
-      deliverySummary,
-    };
+    return mk("archived", t("overviewArchived"), readOnlyReason || t("overviewArchivedBody"), "neutral");
   }
   if (workflow.state === "revising") {
-    return {
-      kind: "revising",
-      title: t("overviewRevising", { version }),
-      text: t("overviewRevisingBody", { baseline: baseline ?? "-", version }),
-      tone: "warning",
-      autoAudit,
-      pendingChanges: workflow.pendingChanges,
-      deliverySummary,
-    };
+    return mk("revising", t("overviewRevising", { version }), t("overviewRevisingBody", { baseline: baseline ?? "-", version }), "warning", workflow.pendingChanges);
   }
-  if (needsSync) {
-    return {
-      kind: "unsynced",
-      title: t("overviewApprovedUnsynced", { version: baseline ?? version }),
-      text: t("overviewApprovedUnsyncedBody"),
-      tone: "accent",
-      autoAudit,
-      pendingChanges: [],
-      deliverySummary,
-    };
+  if (needsDevSyncOf(workflow, devAgents)) {
+    return mk("unsynced", t("overviewApprovedUnsynced", { version: ver }), t("overviewApprovedUnsyncedBody"), "accent");
   }
   if (workflow.state === "in_review") {
-    return {
-      kind: "in_review",
-      title: t("overviewAwaitingReview"),
-      text: t("overviewAwaitingReviewBody", { version }),
-      tone: "warning",
-      autoAudit,
-      pendingChanges: [],
-      deliverySummary,
-    };
+    return mk("in_review", t("overviewAwaitingReview"), t("overviewAwaitingReviewBody", { version }), "warning");
   }
   if (workflow.state === "delivered") {
-    return {
-      kind: "delivered",
-      title: t("overviewDelivered", { version: baseline ?? version }),
-      text: deliverySummary ? t("overviewDeliveredBody", { summary: deliverySummary }) : "",
-      tone: "success",
-      autoAudit,
-      pendingChanges: [],
-      deliverySummary,
-    };
+    return mk("delivered", t("overviewDelivered", { version: ver }), base.deliverySummary ? t("overviewDeliveredBody", { summary: base.deliverySummary }) : "", "success");
   }
   if (workflow.state === "implementing") {
-    return {
-      kind: "implementing",
-      title: t("overviewImplementing", { version: baseline ?? version }),
-      text: t("overviewImplementingBody"),
-      tone: "accent",
-      autoAudit,
-      pendingChanges: [],
-      deliverySummary,
-    };
+    return mk("implementing", t("overviewImplementing", { version: ver }), t("overviewImplementingBody"), "accent");
   }
   if (workflow.state === "approved") {
-    const approvedVer = baseline ?? version;
-    return {
-      kind: "approved",
-      title: t("overviewApproved", { version: approvedVer }),
-      text: showApprovedWorkingHint && version !== approvedVer ? t("overviewWorkingBadge", { version }) : "",
-      tone: "success",
-      autoAudit,
-      pendingChanges: [],
-      deliverySummary,
-    };
+    return mk("approved", t("overviewApproved", { version: ver }), showApprovedWorkingHint && version !== ver ? t("overviewWorkingBadge", { version }) : "", "success");
   }
   return null;
 }
@@ -448,21 +361,11 @@ export function deriveOverviewBanner(
 export function deriveBlockingDecisionSummary(
   workflow: DesignWorkflowFile | null | undefined,
 ): BlockingDecisionSummary {
-  if (!workflow) {
-    return {
-      openDecisions: [],
-      openCount: 0,
-      blockingDecisions: [],
-      blockingCount: 0,
-      hasBlocking: false,
-      sortedDecisions: [],
-    };
-  }
-  const openDecisions = openDecisionsOf(workflow);
-  const blockingDecisions = blockingOpenDecisions(workflow);
-  const sortedDecisions = [...workflow.decisions].sort(
-    (a, b) => Number(a.status !== "open") - Number(b.status !== "open"),
-  );
+  const openDecisions = workflow ? openDecisionsOf(workflow) : [];
+  const blockingDecisions = workflow ? blockingOpenDecisions(workflow) : [];
+  const sortedDecisions = workflow
+    ? [...workflow.decisions].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open"))
+    : [];
   return {
     openDecisions,
     openCount: openDecisions.length,
@@ -528,19 +431,59 @@ export function deriveWorkflowMenuFlags(input: {
   };
 }
 
-/** Derives desktop baseline/version picker label for live working versions, baselines, and revision snapshots. */
+/** Flattens version tree nodes into DFS order with nesting depth for Desktop & Mobile version lists. */
+export function flattenVersionTreeRows(nodes: readonly DesignVersionNode[]): Array<{ node: DesignVersionNode; depth: number }> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const ch = new Map<string | null, DesignVersionNode[]>();
+  for (const n of nodes) {
+    const p = n.parentId && byId.has(n.parentId) && n.parentId !== n.id ? n.parentId : null;
+    (ch.get(p) ?? ch.set(p, []).get(p)!).push(n);
+  }
+  const rows: Array<{ node: DesignVersionNode; depth: number }> = [];
+  const seen = new Set<string>();
+  const walk = (p: string | null, d: number) => {
+    for (const n of ch.get(p) ?? []) {
+      if (seen.has(n.id)) continue;
+      seen.add(n.id);
+      rows.push({ node: n, depth: d });
+      walk(n.id, d + 1);
+    }
+  };
+  walk(null, 0);
+  for (const n of nodes) if (!seen.has(n.id)) { seen.add(n.id); rows.push({ node: n, depth: 0 }); }
+  return rows;
+}
+
+/** Formats a version tree node tag (`v2` on `main`, or `alt-1 (alt)` on non-main branches). */
+export function formatVersionNodeTag(node: Pick<DesignVersionNode, "label" | "branch">): string {
+  return node.branch && node.branch !== "main" ? `${node.label} (${node.branch})` : node.label;
+}
+
+/** Derives desktop baseline/version picker label for live working versions, version tree nodes, baselines, and revision snapshots. */
 export function deriveBaselinePickerLabel(
-  workflow: Pick<DesignWorkflowFile, "state" | "activeBaseline" | "workingVersion"> | null | undefined,
+  workflow:
+    | (Pick<DesignWorkflowFile, "state" | "activeBaseline" | "workingVersion"> &
+        Partial<Pick<DesignWorkflowFile, "versions" | "baselines" | "currentVersionId" | "primaryVersionId">>)
+    | null
+    | undefined,
   baselineVersion: string | null,
   activeRevisionRound: Pick<RevisionRound, "round"> | null,
   t: WorkflowPresenterTranslate,
 ): string {
+  const versions = workflow?.versions?.length ? workflow.versions : null;
   if (baselineVersion) {
-    return isRevisionSnapshotId(baselineVersion)
-      ? t("desktopViewingRevision", { round: activeRevisionRound?.round ?? 1 })
-      : t("desktopViewingBaseline", { version: baselineVersion });
+    if (isRevisionSnapshotId(baselineVersion)) {
+      return t("desktopViewingRevision", { round: activeRevisionRound?.round ?? 1 });
+    }
+    const matched = versions?.find((n) => n.id === baselineVersion || n.label === baselineVersion);
+    return t("desktopViewingBaseline", { version: matched ? formatVersionNodeTag(matched) : baselineVersion });
   }
   if (!workflow) return "";
+  if (versions) {
+    const curId = workflow.currentVersionId ?? versions[versions.length - 1]?.id ?? null;
+    const cur = curId ? versions.find((n) => n.id === curId) : undefined;
+    if (cur) return formatVersionNodeTag(cur);
+  }
   if (workflow.state === "approved" || workflow.state === "implementing" || workflow.state === "delivered") {
     return t("desktopCurrentBaseline", { version: workflow.activeBaseline ?? workflow.workingVersion });
   }

@@ -376,7 +376,28 @@ export async function renderChunk(chunk, base = root) {
         if (section !== "$meta") knownSections.add(section);
       }
     }
-    sharedLocaleUsage = await collectChunkLocaleUsage(base, inputFiles, knownSections);
+    // Host chunks that lazily mount design-desktop / design-mobile share their pruned translator with those child chunks at runtime.
+    let sharedSourceInputs = inputFiles;
+    const loadsDesignChunks =
+      inputFiles.includes("client/design-canvas-view.tsx")
+      || inputFiles.some((rel) => /^client\/canvas\/.*load.*\.tsx?$/i.test(rel) && rel !== "client/canvas/load-canvas-chunk.ts");
+    const loadsCanvasChunk = inputFiles.includes("client/canvas/load-canvas-chunk.ts");
+    const childEntries = [];
+    if (loadsDesignChunks) {
+      childEntries.push("design-desktop-chunk.client.tsx", "design-mobile-chunk.client.tsx", "canvas-chunk.client.tsx");
+    } else if (loadsCanvasChunk) {
+      childEntries.push("canvas-chunk.client.tsx");
+    }
+    if (childEntries.length > 0) {
+      const mergedInputs = new Set(inputFiles);
+      for (const childEntry of childEntries) {
+        if (childEntry === chunk.entry || !existsSync(resolve(base, childEntry))) continue;
+        const childBuild = await build({ ...buildOptions, entryPoints: [childEntry], metafile: true });
+        for (const rel of Object.keys(childBuild.metafile.inputs)) mergedInputs.add(rel);
+      }
+      sharedSourceInputs = [...mergedInputs];
+    }
+    sharedLocaleUsage = await collectChunkLocaleUsage(base, sharedSourceInputs, knownSections);
   }
 
   let canvasLocaleUsage = null;
