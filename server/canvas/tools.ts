@@ -348,7 +348,6 @@ export function createDesignTools(
       let slug: string;
       try {
         ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
-        await assertNotArchived(agent.cwd, designKey, slug);
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }

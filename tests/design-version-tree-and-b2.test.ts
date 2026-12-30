@@ -1300,9 +1300,15 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         workflowSvc.updateMeta({ key: created.key, slug: created.slug, title: "Sneaky Rename" }),
       ).rejects.toThrow(/DESIGN_ARCHIVED/);
 
-      // Legacy canvas tools block archived designs too (tested with process.env.PASEO_HOME aligned temporarily)
+      // Legacy canvas tools: read-only design_read SUCCEEDS on archived design while write tools block!
       process.env.PASEO_HOME = home;
       const legacyTools = createDesignTools();
+      const readTool = legacyTools.find(t => t.name === "design_read")!;
+      const readRes = await readTool.execute(
+        { slug: `${created.key}/${created.slug}` },
+        { agent: { id: "agt_r3", workspaceId: null, cwd: home }, paseo: {} } as never,
+      );
+      expect(readRes.isError).not.toBe(true);
       const submitReviewTool = legacyTools.find(t => t.name === "design_submit_review")!;
       const legacyRes = await submitReviewTool.execute(
         { slug: `${created.key}/${created.slug}` },

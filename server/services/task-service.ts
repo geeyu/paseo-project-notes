@@ -317,7 +317,7 @@ export class TaskService {
     itemId: string,
     writeInput: WriteBoardInput,
     options?: {
-      boardOpts?: Pick<BoardWriteOptions, "clearAutoTransitionOnStatus" | "force">;
+      boardOpts?: Pick<BoardWriteOptions, "clearAutoTransitionOnStatus" | "force" | "deriveUserLocks">;
       summary?: PendingSummaryRecord | null;
       prefetchedLinkIndex?: LinkSnapshotIndex | null;
     },
