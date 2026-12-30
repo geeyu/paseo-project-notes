@@ -1,14 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderDesignShareDocument } from "../shared/design-share/template";
+import { renderReportIndexHtml, type ExportSnapshot } from "../shared/report";
 import { updateExportRecord, upsertExportRecord } from "../server/report/export-store";
 import {
   clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, desiredHubBindHost, ensureHubServer, findFreeReportPort,
-  listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, reportServerStateFile, selectReportHost, shareConfigFile,
+  listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, reportServerStateFile, resolveHubNodeRuntime, selectReportHost, shareConfigFile,
   stopHubProcess, verifyReportServer, writeReportServerState, writeShareConfig,
 } from "../server/report-server";
 import { clearServingRecordsCache, readServingRecordsCached, resolveServingDirCached } from "../server/report-server/config";
@@ -16,11 +18,14 @@ import {
   ACTIVE_NON_HTML_CSP,
   applySecurityHeaders,
   inlineLocalStylesheets,
+  IOS26_LIQUID_GLASS_OVERRIDE,
   MAX_HTML_INLINE_BYTES,
   MAX_INLINE_CSS_FILE_BYTES,
   MAX_INLINE_CSS_FILES,
   MAX_INLINE_CSS_TOTAL_BYTES,
+  patchEmbedShareIndexHtml,
 } from "../server/report-server/html-shell";
+import { isSupportedNodeSqliteVersion } from "../server/report-server/hub-process";
 import { closeUnifiedDb, openUnifiedDb, setMeta } from "../server/unified-db";
 
 const directories: string[] = [];
@@ -603,5 +608,107 @@ describe("report-server P0 hardening (active non-HTML CSP, DoS caps, exports cac
     } finally {
       await lanHub.close();
     }
+  });
+});
+
+describe("E2E-Alpha regressions: share HTML CSS scoping & resolveHubNodeRuntime version gate", () => {
+  it("Alpha-P1-1 & P1-5 & P2-6: scopes IOS26 override to single-design share pages, preserves two-row mobile bar, hides duplicate embed badge, and fixes dark contrast", () => {
+    const genericSnapshot: ExportSnapshot = {
+      version: 1,
+      id: "exp-generic-1",
+      title: "Sprint Board Report",
+      scope: "board",
+      generatedAt: "2026-12-30T00:00:00.000Z",
+      snapshotAt: "2026-12-30T00:00:00.000Z",
+      include: { notes: true, designs: true, comments: false, spacePages: false, launches: false },
+      notes: [],
+      designs: [],
+    };
+    const genericReportHtml = renderReportIndexHtml(genericSnapshot);
+    const patchedReport = patchEmbedShareIndexHtml(genericReportHtml);
+    expect(patchedReport).not.toContain('id="kw-ios26-glass"');
+    expect(patchedReport).not.toContain("background:#f2f2f7!important");
+
+    const designSnapshot: ExportSnapshot = {
+      version: 1,
+      id: "exp-design-1",
+      title: "Checkout Share",
+      scope: "design",
+      generatedAt: "2026-12-30T00:00:00.000Z",
+      snapshotAt: "2026-12-30T00:00:00.000Z",
+      include: { notes: false, designs: true, comments: false, spacePages: false, launches: false },
+      notes: [],
+      designs: [
+        {
+          key: "dsn-1",
+          slug: "checkout",
+          title: "Checkout Flow",
+          snapshotPath: "designs/checkout",
+          exportPath: "designs/checkout",
+          artboards: [{ id: "main", title: "Main", file: "main.html", width: 1440 }],
+        },
+      ],
+    };
+    const shareHtml = renderDesignShareDocument(designSnapshot, designSnapshot.designs[0]!);
+    expect(shareHtml).toContain("html.kw-embed .embed-crumb .share-ver-mobile-only{display:none;}");
+    expect(shareHtml).toContain('html[data-theme="dark"] .decision-option.chosen .option-dot { color: var(--t-ink-fg); }');
+    expect(shareHtml).toContain(".deck-hero .btn-sec { padding: 0 14px; }");
+
+    const patchedShare = patchEmbedShareIndexHtml(shareHtml);
+    expect(patchedShare).toContain('id="kw-ios26-glass"');
+    expect(IOS26_LIQUID_GLASS_OVERRIDE).not.toContain("left:16px!important");
+    expect(IOS26_LIQUID_GLASS_OVERRIDE).not.toContain("right:16px!important");
+    expect(IOS26_LIQUID_GLASS_OVERRIDE).not.toContain("padding:5px 8px!important");
+    expect(IOS26_LIQUID_GLASS_OVERRIDE).not.toMatch(/\.mobile-bar\{[^}]*border-radius:9999px!important/);
+
+    const legacyDataViewShare = patchEmbedShareIndexHtml(
+      '<!doctype html><html><head><title>Legacy</title></head><body data-view="deck">ok</body></html>',
+    );
+    expect(legacyDataViewShare).toContain('id="kw-ios26-glass"');
+  });
+
+  it("Alpha-P1-4: resolveHubNodeRuntime reuses standalone Node 22.13+ directly and skips outdated PATH nodes in Electron mode", async () => {
+    expect(isSupportedNodeSqliteVersion("v20.11.0")).toBe(false);
+    expect(isSupportedNodeSqliteVersion("v22.4.0")).toBe(false);
+    expect(isSupportedNodeSqliteVersion("v22.12.0")).toBe(false);
+    expect(isSupportedNodeSqliteVersion("v22.13.0")).toBe(true);
+    expect(isSupportedNodeSqliteVersion("v24.0.0")).toBe(true);
+
+    const tmpRoot = await mkdtemp(path.join(tmpdir(), "pn-node-ver-"));
+    directories.push(tmpRoot);
+    const oldDir = path.join(tmpRoot, "old");
+    const newDir = path.join(tmpRoot, "new");
+    await mkdir(oldDir, { recursive: true });
+    await mkdir(newDir, { recursive: true });
+    const binName = process.platform === "win32" ? "node.exe" : "node";
+    const oldNode = path.join(oldDir, binName);
+    const newNode = path.join(newDir, binName);
+    await writeFile(oldNode, "#!/bin/sh\necho v20.11.0\n", "utf8");
+    await writeFile(newNode, "#!/bin/sh\necho v22.14.0\n", "utf8");
+    await chmod(oldNode, 0o755);
+    await chmod(newNode, 0o755);
+
+    // 1. Standalone Node 22.13+ process ignores outdated PATH node and reuses process.execPath directly.
+    const standalone = await resolveHubNodeRuntime({ PATH: oldDir }, process.execPath, []);
+    expect(standalone.command).toBe(process.execPath);
+    expect(standalone.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+
+    // 2. Electron-style execPath skips old v20.11.0 and picks v22.14.0.
+    const electronWithNew = await resolveHubNodeRuntime(
+      { PATH: `${oldDir}${path.delimiter}${newDir}` },
+      "/Applications/Paseo.app/Contents/MacOS/Paseo",
+      [],
+    );
+    expect(electronWithNew.command).toBe(newNode);
+    expect(electronWithNew.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+
+    // 3. Electron-style execPath with only outdated v20.11.0 falls back to execPath + ELECTRON_RUN_AS_NODE=1.
+    const electronFallback = await resolveHubNodeRuntime(
+      { PATH: oldDir },
+      "/Applications/Paseo.app/Contents/MacOS/Paseo",
+      [],
+    );
+    expect(electronFallback.command).toBe("/Applications/Paseo.app/Contents/MacOS/Paseo");
+    expect(electronFallback.env.ELECTRON_RUN_AS_NODE).toBe("1");
   });
 });

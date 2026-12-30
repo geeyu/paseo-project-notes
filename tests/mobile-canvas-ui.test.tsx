@@ -713,4 +713,112 @@ describe("native mobile canvas viewer", () => {
       delete handlers["project-notes.canvas.add_manual_artboard"];
     }
   });
+
+  it("splits baseReadOnly vs effectiveReadOnly on snapshot preview, enforces 390px topbar layout + 44px hitSlop, resets annotate on readOnly, and locks double-tap writes (Beta-P1-1/2/3 & P2-2)", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    const versionNodes = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: false, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+    ];
+    let resolveSave!: () => void;
+    let saveCalls = 0;
+    handlers["project-notes.canvas.get_design"] = () => ({
+      ...DESIGN,
+      comments: [],
+      workflow: { ...DESIGN.workflow, state: "in_review", versions: versionNodes, currentVersionId: "v2", primaryVersionId: "v2" },
+    });
+    handlers["project-notes.canvas.save_version"] = () => {
+      saveCalls += 1;
+      return new Promise((resolve) => {
+        resolveSave = () => resolve({
+          versionNode: { id: "v3", label: "v3", parentId: "v2", branch: "main", snapshotRef: "versions/v3", fingerprint: "ccccccc", approved: false, createdAt: "2026-12-20T10:00:00.000Z", createdBy: "user" as const },
+          workflow: { ...DESIGN.workflow, state: "in_review", versions: versionNodes, currentVersionId: "v2", primaryVersionId: "v2" },
+        });
+      });
+    };
+    handlers["project-notes.canvas.switch_version"] = () => ({
+      activeVersion: versionNodes[0]!,
+      workflow: { ...DESIGN.workflow, state: "in_review", versions: versionNodes, currentVersionId: "v1", primaryVersionId: "v2" },
+    });
+
+    try {
+      const renderer = await mount({});
+
+      // Beta-P1-3: 390px topbar overflow containment, title minWidth >= 72, version pill maxWidth <= 84 + flexShrink: 1 + 44px hitSlop
+      const versionPill = renderer.root.find(n => n.props?.testID === "mobile-topbar-version-pill");
+      expect(versionPill.props.style).toMatchObject({ maxWidth: 84, flexShrink: 1, minHeight: 24 });
+      expect(versionPill.props.hitSlop).toEqual({ top: 10, bottom: 10, left: 4, right: 4 });
+      const titleNode = renderer.root.find(n => isType(n, "Text") && n.props.children === "结果页改版");
+      expect(titleNode.props.style).toMatchObject({ minWidth: 72, flexShrink: 1 });
+      const middleContainer = titleNode.parent!;
+      expect(middleContainer.props.style).toMatchObject({ overflow: "hidden", minWidth: 0, flex: 1 });
+
+      // Beta-P2-2: Synchronous double-tap mutex lock prevents duplicate save_version writes
+      await act(async () => { versionPill.props.onPress(); });
+      const saveBtn = renderer.root.find(n => n.props?.testID === "mobile-version-save-btn");
+      await act(async () => {
+        saveBtn.props.onPress();
+        saveBtn.props.onPress();
+      });
+      expect(saveCalls).toBe(1);
+      await act(async () => { resolveSave(); await Promise.resolve(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+
+      // Beta-P1-1 & P1-2: Enable annotate mode on artboard, then preview historical snapshot v1
+      const closeHistory = renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "close");
+      await act(async () => { closeHistory.props.onPress(); });
+      const startReading = renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "mobileStartReading");
+      await act(async () => { startReading.props.onPress(); });
+      const annotateBtn = renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "annotate");
+      await act(async () => { annotateBtn.props.onPress(); });
+      expect(textOf(renderer)).toContain("annotateHint");
+
+      // Enter historical version v1 preview
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-topbar-version-pill").props.onPress(); });
+      const v1Node = renderer.root.find(n => n.props?.testID === "mobile-version-node-v1");
+      await act(async () => { v1Node.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+
+      // P1-1: Topbar must NOT mislabel live snapshot preview as statusArchived
+      expect(textOf(renderer)).not.toContain("statusArchived");
+      expect(textOf(renderer)).toContain("statusInReview");
+
+      // P1-2: Annotate mode is immediately reset and runtime picked message is blocked in snapshot readOnly mode
+      expect(textOf(renderer)).not.toContain("annotateHint");
+      const frame = renderer.root.find(n => isType(n, "HtmlFrame"));
+      await act(async () => {
+        frame.props.onMessage?.({
+          __dc: "design-canvas-v1",
+          type: "picked",
+          dcId: "title",
+          path: "body > main",
+          tag: "main",
+          text: "结果页",
+          html: "<main>",
+          rect: { x: 0, y: 0, width: 10, height: 10 },
+        });
+      });
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-draft-submit")).toHaveLength(0);
+      expect(host.calls.filter(c => c.name === "project-notes.canvas.add_comment")).toHaveLength(0);
+
+      // P1-1: Re-opening MobileHistoryDialog while viewing snapshot v1 disables save-version, but keeps switch/setPrimary/new-branch active
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-topbar-version-pill").props.onPress(); });
+      const saveWhileSnapshot = renderer.root.find(n => n.props?.testID === "mobile-version-save-btn");
+      expect(saveWhileSnapshot.props.disabled).toBe(true);
+      await act(async () => { saveWhileSnapshot.props.onPress(); });
+      expect(saveCalls).toBe(1);
+
+      const forkWhileSnapshot = renderer.root.find(n => n.props?.testID === "mobile-version-fork-toggle");
+      expect(forkWhileSnapshot.props.disabled).toBe(false);
+      const switchV1WhileSnapshot = renderer.root.find(n => n.props?.testID === "mobile-version-switch-v1");
+      expect(switchV1WhileSnapshot.props.disabled).toBe(false);
+      await act(async () => { await switchV1WhileSnapshot.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.some(c => c.name === "project-notes.canvas.switch_version")).toBe(true);
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers["project-notes.canvas.save_version"];
+      delete handlers["project-notes.canvas.switch_version"];
+    }
+  });
 });

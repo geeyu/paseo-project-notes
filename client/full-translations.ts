@@ -97,7 +97,7 @@ import {
 } from "../shared/locales/kit/zh-CN.json";
 import { sdkExport } from "./boot-translations";
 import { createSdkTranslator } from "./i18n-client";
-import { bindTranslator, createTranslator, type Catalog, type TextSource } from "../shared/i18n";
+import { bindTranslator, createTranslator, setTextSource, type Catalog, type TextSource } from "../shared/i18n";
 
 /**
  * Client-only translation catalog bundled into lazy UI chunks.
@@ -218,6 +218,7 @@ let stopFollowingFullText: (() => void) | null = null;
 export function followFullText(paseoI18n: PluginI18n | undefined, source: TextSource | undefined): () => void {
   stopFollowingFullText?.();
   stopFollowingFullText = null;
+  if (source) setTextSource(source);
   const apply = () => {
     const locale = paseoI18n?.locale || source?.translator().language || "zh-CN";
     if (paseoI18n && fullTranslations) {

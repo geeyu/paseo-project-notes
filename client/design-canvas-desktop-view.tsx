@@ -68,6 +68,9 @@ export function DesignCanvasDesktopView(props: DesignCanvasViewProps) {
 
 function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   const callGetClientChunk = useRpc(getClientChunk);
+  const callMoveElement = useRpc(moveElement), callEditText = useRpc(editText), callSaveTweaks = useRpc(saveTweaks);
+  const callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign), callDelete = useRpc(deleteDesign);
+  const callExport = useRpc(exportDesign), callImport = useRpc(importDesign);
   const callSaveVersion = useRpc(saveDesignVersion);
   const callForkVersion = useRpc(forkDesignVersion);
   const callSwitchVersion = useRpc(switchDesignVersion);
@@ -80,6 +83,9 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   const extra = useMemo<readonly ExtraRpcEntry[]>(
     () => [
       [getClientChunk, callGetClientChunk],
+      [moveElement, callMoveElement], [editText, callEditText], [saveTweaks, callSaveTweaks],
+      [moveArtboard, callMoveArtboard], [renameDesign, callRename], [deleteDesign, callDelete],
+      [exportDesign, callExport], [importDesign, callImport],
       [saveDesignVersion, callSaveVersion],
       [forkDesignVersion, callForkVersion],
       [switchDesignVersion, callSwitchVersion],
@@ -90,7 +96,7 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
       [canvasUpdateDesignMetaRpc, callUpdateMeta],
       [canvasReadPoolsRpc, callReadPools],
     ],
-    [callGetClientChunk, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callUpdateMeta, callReadPools],
+    [callGetClientChunk, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callUpdateMeta, callReadPools],
   );
   const callRpc = useDesignCanvasHostRpc(extra);
   return <DesignCanvasDesktopBody {...props} callRpc={callRpc} />;

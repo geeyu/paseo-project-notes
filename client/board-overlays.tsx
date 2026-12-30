@@ -365,6 +365,10 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
               <DetailMarkButtons theme={theme} item={sheetItem} busy={isSheetItemBusy} size="sm" compact={compact}
                 onUpdate={patch => actions.update(sheetItem, patch)} />
             ) : null}
+            {!sheetItem.deletedAt && isWorkItem(sheetItem) && !(sheetItem.parentId && allItems.some(e => e.id === sheetItem.parentId)) ? (
+              <IconButton testID="detail-set-parent" theme={theme} icon="CornerDownRight" size="sm" compact={compact}
+                label={t("reparent.action")} disabled={isSheetItemBusy} onPress={() => openReparent(sheetItem)} />
+            ) : null}
             <IconButton theme={theme} icon="Pencil" size="sm" compact={compact} label={t("detail.edit")}
               disabled={isSheetItemBusy} onPress={() => actions.edit(sheetItem)} />
           </View>

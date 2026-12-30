@@ -50,7 +50,6 @@ import { t } from "../../shared/text";
 import {
   assertSafeSegment,
   designLibraryRoot,
-  fingerprintDesignWorkingTree,
   forkVersionNode,
   listRevisionSnapshots,
   readDesignMeta,
@@ -65,7 +64,11 @@ import {
   updateDesignMetaInTx,
 } from "../design-library";
 import { deleteDesignMeta } from "../design-library/meta";
-import { resolveSafeSubdir } from "../design-library/version-tree";
+import {
+  fingerprintDesignWorkingTreeCached,
+  resolveSafeSubdir,
+  resolveVersionNodeContentFingerprint,
+} from "../design-library/version-tree";
 import {
   ITEM_LABEL,
   resolveTaskDevAgents,
@@ -586,8 +589,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       : undefined;
     let isDirty = false;
     if (currentVersionNode) {
-      const liveFp = await fingerprintDesignWorkingTree(liveDir).catch(() => null);
-      if (liveFp !== null && liveFp !== currentVersionNode.fingerprint) {
+      const [liveFp, nodeFp] = await Promise.all([
+        fingerprintDesignWorkingTreeCached(liveDir).catch(() => null),
+        resolveVersionNodeContentFingerprint(liveDir, currentVersionNode, view.workflow).catch(
+          () => currentVersionNode.fingerprint,
+        ),
+      ]);
+      if (liveFp !== null && liveFp !== nodeFp) {
         isDirty = true;
       }
     }

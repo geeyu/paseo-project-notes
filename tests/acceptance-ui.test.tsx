@@ -112,6 +112,7 @@ vi.mock("../client/design-canvas-view", () => ({
 }));
 
 const { NoteDetail } = await import("../client/detail");
+const { designStatusList } = await import("../client/design");
 const { TaskDialog } = await import("../client/design-popover");
 const { DesignGallery } = await import("../client/design-gallery");
 const { DesignCardMenu, NewDesignDialog } = await import("../client/design-gallery-dialogs");
@@ -840,11 +841,12 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     expect(desktopFold.root.findAllByProps({ testID: "fold-desktop-actions" })).toHaveLength(0);
   });
 
-  it("P1 #13 & P1 #14: UnifiedTaskHeader hides duplicate parent pill when breadcrumbs exist, and TaskDialog keeps reparent button + openInBoard label", async () => {
+  it("P1 #13 & P1 #14 & Beta-P1-4: UnifiedTaskHeader always shows workType pill, exposes breadcrumb reparent button without duplicate parent pill, and NoteDetail opens ReparentPicker", async () => {
     const parent = makeTask({ id: "11111111-1111-4111-8111-111111111111", title: "父任务标题" });
     const subtask = makeTask({ id: "22222222-2222-4222-8222-222222222222", parentId: parent.id, title: "子任务标题", workType: "bug" });
 
-    // With ancestors (breadcrumbs present): shows workType pill ("缺陷"), hides duplicate detail-reparent-trigger pill.
+    // With ancestors (breadcrumbs present): shows workType pill ("缺陷"), hides duplicate detail-reparent-trigger pill, and provides compact breadcrumb reparent button.
+    const onOpenReparent = vi.fn();
     let subHeader!: ReactTestRenderer;
     act(() => {
       subHeader = create(
@@ -854,7 +856,7 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
           ancestors={[{ id: parent.id, title: parent.title, status: parent.status }]}
           projectLabel="核心项目"
           parentTitle={parent.title}
-          onOpenReparent={vi.fn()}
+          onOpenReparent={onOpenReparent}
         />,
       );
     });
@@ -862,11 +864,14 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     expect(subHeader.root.findAllByProps({ testID: "detail-worktype-pill" })).toHaveLength(1);
     expect(textContent(subHeader.root.findByProps({ testID: "detail-worktype-pill" }))).toContain("缺陷");
     expect(subHeader.root.findAllByProps({ testID: "detail-reparent-trigger" })).toHaveLength(0);
+    const breadcrumbReparent = subHeader.root.findByProps({ testID: "detail-breadcrumb-reparent" });
+    act(() => { breadcrumbReparent.props.onPress(); });
+    expect(onOpenReparent).toHaveBeenCalledTimes(1);
 
-    // Fallback (no ancestors, parentTitle provided): renders parentTitle capsule.
-    let fallbackHeader!: ReactTestRenderer;
+    // Without ancestors: dead ancestors.length===0 && parentTitle branch is removed; workType pill always renders.
+    let rootHeader!: ReactTestRenderer;
     act(() => {
-      fallbackHeader = create(
+      rootHeader = create(
         <UnifiedTaskHeader
           theme={theme}
           item={subtask}
@@ -877,8 +882,45 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
         />,
       );
     });
-    expect(fallbackHeader.root.findAllByProps({ testID: "detail-reparent-trigger" })).toHaveLength(1);
-    expect(fallbackHeader.root.findAllByProps({ testID: "detail-worktype-pill" })).toHaveLength(0);
+    expect(rootHeader.root.findAllByProps({ testID: "detail-reparent-trigger" })).toHaveLength(0);
+    expect(rootHeader.root.findAllByProps({ testID: "detail-worktype-pill" })).toHaveLength(1);
+
+    // NoteDetail subtask: breadcrumb reparent button opens embedded ReparentPicker and triggers onReparent.
+    env.hostHandlers.set("project-notes.workflows.read", async () => ({
+      config: { version: 1, workflows: { default: "direct", items: {} }, space: { mode: "per-task", concurrent: 1 } },
+      issues: [],
+    }));
+    const onReparent = vi.fn();
+    let detailTree!: ReactTestRenderer;
+    act(() => {
+      detailTree = create(
+        <QueryClientProvider client={queryClient}>
+          <NoteDetail
+            theme={theme}
+            hostId="test-host"
+            item={subtask}
+            project={{ id: "prj-1", name: "核心项目", path: "/tmp/p", retired: false }}
+            actions={{ open: vi.fn(), edit: vi.fn(), remove: vi.fn(), restore: vi.fn(), copy: vi.fn(), start: vi.fn(), status: vi.fn(), update: vi.fn() } as never}
+            busy={false}
+            compact={false}
+            allItems={[parent, subtask]}
+            onReparent={onReparent}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 20));
+    });
+    await act(async () => {
+      detailTree.root.findByProps({ testID: "detail-breadcrumb-reparent" }).props.onPress();
+    });
+    expect(textContent(detailTree)).toContain(t("reparent.moveToTop"));
+    const moveToTopBtn = detailTree.root.find(n => typeof n.type === "string" && n.props.accessibilityLabel === t("reparent.moveToTop") && typeof n.props.onPress === "function");
+    await act(async () => { moveToTopBtn.props.onPress(); });
+    expect(onReparent).toHaveBeenCalledWith(subtask, null);
+    act(() => { detailTree.unmount(); });
+    queryClient.clear();
 
     // TaskDialog on subtask: keeps top-bar reparent button AND uses detailUi.openInBoard instead of boot.openNotes.
     const openScreen = vi.fn();
@@ -1033,5 +1075,92 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     expect(pickerTree.root.findByProps({ testID: "design-link-option-dsn-b/beta" }).props.accessibilityState.checked).toBe(false);
     expect(textContent(pickerTree)).toContain("beta save failed");
     act(() => { modalTree.unmount(); pickerTree.unmount(); });
+  });
+
+  it("Beta-P0-2, P2-4 & P2-5: preserves per-design key in multi-design status, filters ghost/archived refs in DesignLinkPickerModal, and strips ellipsis in TaskSnapshotCard overflow check", async () => {
+    // 1. Beta-P0-2: designStatusList keeps each decoupled design's own key instead of overwriting with top-level status.key
+    const list = designStatusList({
+      branch: "main",
+      commit: "abcdef1",
+      updatedAt: "2026-12-30T10:00:00.000Z",
+      key: "dsn-1",
+      slug: "first",
+      designs: [
+        { key: "dsn-1", slug: "first", title: "第一份" } as never,
+        { key: "dsn-2", slug: "second", title: "第二份" } as never,
+        { slug: "legacy", title: "历史份" },
+      ],
+    });
+    expect(list.map(item => `${item.key}/${item.slug}`)).toEqual(["dsn-1/first", "dsn-2/second", "dsn-1/legacy"]);
+
+    // 2. Beta-P2-5: DesignLinkPickerModal excludes archived & missing ghost refs from selected count once list loads
+    const activeA: DesignLibraryEntryView = {
+      key: "dsn-a", slug: "alpha", title: "活跃稿 A", commit: "111", createdAt: "2026-12-30T10:00:00.000Z",
+      archived: false, artboards: [], artboardRefs: [], taskIds: ["task-ghost-check"],
+    };
+    const archivedOld: DesignLibraryEntryView = {
+      key: "dsn-old", slug: "archived-one", title: "已归档稿", commit: "222", createdAt: "2026-12-29T10:00:00.000Z",
+      archived: true, artboards: [], artboardRefs: [], taskIds: ["task-ghost-check"],
+    };
+    const ghostRpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.design-library.list") return { designs: [activeA, archivedOld] };
+      return {};
+    });
+    let ghostPicker!: ReactTestRenderer;
+    act(() => {
+      ghostPicker = create(
+        <QueryClientProvider client={queryClient}>
+          <DesignLinkPickerModal
+            theme={theme}
+            hostId="test-host"
+            taskId="task-ghost-check"
+            open
+            initialLinkedRefs={["dsn-a/alpha", "dsn-old/archived-one", "dsn-missing/ghost"]}
+            callRpc={ghostRpc as never}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 30));
+    });
+    expect(ghostPicker.root.findByProps({ testID: "design-link-option-dsn-a/alpha" }).props.accessibilityState.checked).toBe(true);
+    expect(textContent(ghostPicker)).toContain(t("detail.designsTitle", { count: 1 }));
+    expect(textContent(ghostPicker)).not.toContain(t("detail.designsTitle", { count: 3 }));
+    act(() => { ghostPicker.unmount(); });
+
+    // 3. Beta-P2-4: Native TaskSnapshotCard does not falsely show expand toggle when a 3-line summary contains ellipsis (…)
+    const prevPlatform = env.platform;
+    env.platform = "ios";
+    try {
+      const ellipsisSummary = "第一行说明进度…\n第二行记录验收\n第三行已完结";
+      let snapTree!: ReactTestRenderer;
+      act(() => {
+        snapTree = create(
+          <TaskSnapshotCard
+            theme={theme}
+            snapshot={null}
+            autoSummary={ellipsisSummary}
+          />,
+        );
+      });
+      const summaryTextNode = snapTree.root.find(n => typeof n.props?.onTextLayout === "function");
+      act(() => {
+        summaryTextNode.props.onTextLayout({
+          nativeEvent: {
+            lines: [
+              { text: "第一行说明进度…" },
+              { text: "第二行记录验收" },
+              { text: "第三行已完结" },
+            ],
+          },
+        });
+      });
+      expect(snapTree.root.findAll(n => n.props?.accessibilityLabel === t("vNext.aiSummaryExpand"))).toHaveLength(0);
+      act(() => { snapTree.unmount(); });
+    } finally {
+      env.platform = prevPlatform;
+    }
   });
 });

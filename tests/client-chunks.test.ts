@@ -13,10 +13,10 @@ import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
 import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, collectCanvasLocaleUsage, collectChunkLocaleUsage, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
 import { BOOT_RESOURCES } from "../client/boot-translations";
-import { FULL_RESOURCES } from "../client/full-translations";
+import { followFullText, FULL_RESOURCES } from "../client/full-translations";
 import canvasEn from "../client/canvas/locales/en.json";
 import canvasZh from "../client/canvas/locales/zh-CN.json";
-import { lookup, mergeCatalogs, type Catalog } from "../shared/i18n";
+import { lookup, mergeCatalogs, readyText, refreshText, type Catalog, type TextSource } from "../shared/i18n";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
@@ -422,7 +422,7 @@ describe("client chunks", () => {
     expect(actualZh).toContain("vNext");
   });
 
-  it("hard gate 2: every ns.key and canvas key referenced by ui/cockpit/dialogs/prompt/design-desktop/design-mobile/quick resolves to real bundled translations", async () => {
+  it("hard gate 2: every ns.key and canvas key referenced by ui/cockpit/dialogs/prompt/design-desktop/design-mobile/quick/index.client resolves to real bundled translations (including plural variants)", async () => {
     type CapturedCatalog = { en?: Record<string, unknown>; "zh-CN"?: Record<string, unknown> };
     const evalChunkCatalogs = (code: string): CapturedCatalog[] => {
       const captured: CapturedCatalog[] = [];
@@ -469,6 +469,42 @@ describe("client chunks", () => {
     const knownSharedSections = new Set(Object.keys(canonicalEn));
     const knownCanvasKeys = new Set(Object.keys(canvasEn));
     const serverOnly = SERVER_ONLY_LOCALE_NAMESPACES as Set<string>;
+    const pluralSuffixes = ["_zero", "_one", "_two", "_few", "_many", "_other"] as const;
+
+    const checkSharedIdWithPlurals = (
+      prefix: string,
+      targetEn: Catalog,
+      targetZh: Catalog,
+      id: string,
+      missing: string[],
+    ) => {
+      const expectedEn = lookup(canonicalEn, id);
+      const expectedZh = lookup(canonicalZh, id);
+      if (expectedEn === undefined && expectedZh === undefined) return;
+      if (lookup(targetEn, id) !== expectedEn) missing.push(`${prefix}:en:${id}`);
+      if (lookup(targetZh, id) !== expectedZh) missing.push(`${prefix}:zh-CN:${id}`);
+      const dot = id.indexOf(".");
+      if (dot <= 0) return;
+      const section = id.slice(0, dot);
+      const key = id.slice(dot + 1);
+      const canonEnSec = canonicalEn[section] as Record<string, string> | undefined;
+      const targetEnSec = targetEn[section] as Record<string, string> | undefined;
+      const canonZhSec = canonicalZh[section] as Record<string, string> | undefined;
+      const targetZhSec = targetZh[section] as Record<string, string> | undefined;
+      for (const suffix of pluralSuffixes) {
+        const variantKey = `${key}${suffix}`;
+        if (canonEnSec && Object.prototype.hasOwnProperty.call(canonEnSec, variantKey)) {
+          if (targetEnSec?.[variantKey] !== canonEnSec[variantKey]) {
+            missing.push(`${prefix}:en:${section}.${variantKey}`);
+          }
+        }
+        if (canonZhSec && Object.prototype.hasOwnProperty.call(canonZhSec, variantKey)) {
+          if (targetZhSec?.[variantKey] !== canonZhSec[variantKey]) {
+            missing.push(`${prefix}:zh-CN:${section}.${variantKey}`);
+          }
+        }
+      }
+    };
 
     const [desktopInputs, mobileInputs, canvasInputs] = await Promise.all([
       bundleInputs("design-desktop-chunk.client.tsx"),
@@ -477,7 +513,8 @@ describe("client chunks", () => {
     ]);
 
     // 1. Verify full-locale host chunks (`ui`, `cockpit`, `dialogs`, `prompt`) bundle 100% of their own
-    //    referenced keys AND (for design hosts) 100% of design-desktop / design-mobile / canvas shared keys.
+    //    referenced keys (including `_one` / `_other` plural variants) AND (for design hosts) 100% of
+    //    design-desktop / design-mobile / canvas shared keys.
     const hostChunkCatalogs = new Map<string, { en: Catalog; "zh-CN": Catalog }>();
     for (const chunkName of ["ui", "cockpit", "dialogs", "prompt"] as const) {
       const chunk = chunks.find(c => c.name === chunkName)!;
@@ -501,11 +538,7 @@ describe("client chunks", () => {
 
       const missing: string[] = [];
       for (const id of usage.usedIds) {
-        const expectedEn = lookup(canonicalEn, id);
-        const expectedZh = lookup(canonicalZh, id);
-        if (expectedEn === undefined && expectedZh === undefined) continue;
-        if (lookup(bundledEn, id) !== expectedEn) missing.push(`${chunkName}:en:${id}`);
-        if (lookup(bundledZh, id) !== expectedZh) missing.push(`${chunkName}:zh-CN:${id}`);
+        checkSharedIdWithPlurals(chunkName, bundledEn, bundledZh, id, missing);
       }
       for (const section of usage.dynamicSections) {
         if (!usage.usedSections.has(section) || serverOnly.has(section)) continue;
@@ -552,27 +585,69 @@ describe("client chunks", () => {
       for (const hostName of ["ui", "cockpit", "dialogs"] as const) {
         const hostCat = hostChunkCatalogs.get(hostName)!;
         for (const id of sharedUsage.usedIds) {
-          const expectedEn = lookup(canonicalEn, id);
-          const expectedZh = lookup(canonicalZh, id);
-          if (expectedEn === undefined && expectedZh === undefined) continue;
-          if (lookup(hostCat.en, id) !== expectedEn) missingInherited.push(`${hostName}->${chunkName}:en:${id}`);
-          if (lookup(hostCat["zh-CN"], id) !== expectedZh) missingInherited.push(`${hostName}->${chunkName}:zh-CN:${id}`);
+          checkSharedIdWithPlurals(`${hostName}->${chunkName}`, hostCat.en, hostCat["zh-CN"], id, missingInherited);
         }
       }
       expect(missingInherited, `Host chunks missing shared translations required by ${chunkName}`).toEqual([]);
     }
 
-    // 3. Verify `quick` chunk's referenced shared/locales keys are 100% covered by inherited BOOT_RESOURCES.
+    // 3. Verify `quick` chunk's referenced shared/locales keys (including `_one` plurals) are 100% covered by BOOT_RESOURCES.
+    const bootEnCat = BOOT_RESOURCES.en as unknown as Catalog;
+    const bootZhCat = BOOT_RESOURCES["zh-CN"] as unknown as Catalog;
     const quickInputs = await bundleInputs("quick-chunk.client.tsx");
     const quickUsage = await collectChunkLocaleUsage(root, quickInputs, knownSharedSections) as { usedIds: Set<string> };
     const missingQuick: string[] = [];
     for (const id of quickUsage.usedIds) {
-      const expectedEn = lookup(canonicalEn, id);
-      const expectedZh = lookup(canonicalZh, id);
-      if (expectedEn === undefined && expectedZh === undefined) continue;
-      if (lookup(BOOT_RESOURCES.en as unknown as Catalog, id) !== expectedEn) missingQuick.push(`quick:en:${id}`);
-      if (lookup(BOOT_RESOURCES["zh-CN"] as unknown as Catalog, id) !== expectedZh) missingQuick.push(`quick:zh-CN:${id}`);
+      checkSharedIdWithPlurals("quick", bootEnCat, bootZhCat, id, missingQuick);
     }
     expect(missingQuick, "BOOT_RESOURCES missing translations required by quick chunk").toEqual([]);
+
+    // 4. Verify resident entrypoint `index.client.tsx` is 100% covered by BOOT_RESOURCES (including dynamic sections and English `_one` plurals).
+    const bootEntryInputs = await bundleInputs("index.client.tsx");
+    const bootEntryUsage = await collectChunkLocaleUsage(root, bootEntryInputs, knownSharedSections) as {
+      usedIds: Set<string>;
+      usedSections: Set<string>;
+      dynamicSections: Set<string>;
+    };
+    const missingBootEntry: string[] = [];
+    for (const id of bootEntryUsage.usedIds) {
+      checkSharedIdWithPlurals("index.client", bootEnCat, bootZhCat, id, missingBootEntry);
+    }
+    for (const section of bootEntryUsage.dynamicSections) {
+      if (!bootEntryUsage.usedSections.has(section) || serverOnly.has(section)) continue;
+      const secEn = canonicalEn[section] ?? {};
+      const secZh = canonicalZh[section] ?? {};
+      for (const [k, val] of Object.entries(secEn)) {
+        if ((bootEnCat[section] as Record<string, string> | undefined)?.[k] !== val) {
+          missingBootEntry.push(`index.client:en:${section}.${k}`);
+        }
+      }
+      for (const [k, val] of Object.entries(secZh)) {
+        if ((bootZhCat[section] as Record<string, string> | undefined)?.[k] !== val) {
+          missingBootEntry.push(`index.client:zh-CN:${section}.${k}`);
+        }
+      }
+    }
+    expect(missingBootEntry, "BOOT_RESOURCES missing translations required by index.client.tsx").toEqual([]);
   }, 30_000);
+
+  it("followFullText registers the passed TextSource so readyText/refreshText synchronize inside lazy chunks", async () => {
+    let readyCalls = 0;
+    let refreshCalls = 0;
+    const source: TextSource = {
+      ready: async () => { readyCalls += 1; },
+      refresh: async () => { refreshCalls += 1; },
+      translator: () => ({ language: "en", hash: "t", t: (id) => id }),
+      subscribe: () => () => {},
+    };
+    const stop = followFullText(undefined, source);
+    try {
+      await readyText();
+      await refreshText();
+      expect(readyCalls).toBe(1);
+      expect(refreshCalls).toBe(1);
+    } finally {
+      stop();
+    }
+  });
 });

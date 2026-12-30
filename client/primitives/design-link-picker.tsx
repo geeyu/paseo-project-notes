@@ -162,19 +162,31 @@ function DesignLinkPickerContent({
       .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
   }, [listQuery.data?.designs]);
 
+  const activeDesignRefs = useMemo(
+    () => new Set(activeDesigns.map(designRefKey)),
+    [activeDesigns],
+  );
+
   const initialLinkedSet = useMemo(() => {
     const set = new Set<string>();
+    if (!listQuery.isSuccess) {
+      for (const ref of initialLinkedRefs ?? []) {
+        const clean = ref.trim();
+        if (clean) set.add(clean);
+      }
+      return set;
+    }
     for (const ref of initialLinkedRefs ?? []) {
-      if (ref.trim()) set.add(ref.trim());
+      const clean = ref.trim();
+      if (clean && activeDesignRefs.has(clean)) set.add(clean);
     }
     for (const entry of activeDesigns) {
-      const ids = existingTaskIdsOf(entry);
-      if (ids.includes(taskId)) {
+      if (existingTaskIdsOf(entry).includes(taskId)) {
         set.add(designRefKey(entry));
       }
     }
     return set;
-  }, [activeDesigns, initialLinkedRefs, taskId]);
+  }, [activeDesignRefs, activeDesigns, initialLinkedRefs, listQuery.isSuccess, taskId]);
 
   useEffect(() => {
     if (!initialized && listQuery.isSuccess) {

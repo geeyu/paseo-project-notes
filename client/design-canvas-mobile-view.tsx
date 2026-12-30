@@ -1,15 +1,12 @@
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ArtboardLayout } from "../shared/canvas/design";
 import {
   addManualArtboard,
-  deleteManualArtboard,
   forkDesignVersion,
   saveDesignVersion,
   setPrimaryDesignVersion,
   switchDesignVersion,
-  updateManualArtboard,
 } from "../shared/canvas/rpc";
 import { canvasUpdateDesignMetaRpc } from "./canvas/desktop-meta-rpc";
 import { MobileCanvasPanel } from "./canvas/mobile";
@@ -45,9 +42,7 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
   const c2 = useRpc(switchDesignVersion);
   const c3 = useRpc(setPrimaryDesignVersion);
   const c4 = useRpc(addManualArtboard);
-  const c5 = useRpc(updateManualArtboard);
-  const c6 = useRpc(deleteManualArtboard);
-  const c7 = useRpc(canvasUpdateDesignMetaRpc);
+  const c5 = useRpc(canvasUpdateDesignMetaRpc);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
     () => [
       [saveDesignVersion, c0],
@@ -55,11 +50,9 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
       [switchDesignVersion, c2],
       [setPrimaryDesignVersion, c3],
       [addManualArtboard, c4],
-      [updateManualArtboard, c5],
-      [deleteManualArtboard, c6],
-      [canvasUpdateDesignMetaRpc, c7],
+      [canvasUpdateDesignMetaRpc, c5],
     ],
-    [c0, c1, c2, c3, c4, c5, c6, c7],
+    [c0, c1, c2, c3, c4, c5],
   );
   return <DesignCanvasMobileBody {...props} callRpc={useDesignCanvasHostRpc(extra)} />;
 }
@@ -125,7 +118,6 @@ function DesignCanvasMobileBody({
         });
       }
     : undefined;
-  const base = { workspaceId, slug: entry.slug };
 
   return (
     <MobileCanvasPanel
@@ -137,13 +129,6 @@ function DesignCanvasMobileBody({
       readOnly={readOnly}
       isArchived={isArchived}
       onToggleArchive={onToggleArchive}
-      onSaveVersion={(note) => mobileRpc(saveDesignVersion, { ...base, ...(note?.trim() ? { note: note.trim() } : {}) })}
-      onForkVersion={(fromVersionId, branch) => mobileRpc(forkDesignVersion, { ...base, ...(fromVersionId ? { fromVersionId } : {}), branch: branch.trim() })}
-      onSwitchVersion={(versionId) => mobileRpc(switchDesignVersion, { ...base, versionId })}
-      onSetPrimaryVersion={(versionId) => mobileRpc(setPrimaryDesignVersion, { ...base, versionId })}
-      onAddArtboard={(input: { title: string; layout?: ArtboardLayout }) =>
-        mobileRpc(addManualArtboard, { ...base, title: input.title.trim(), ...(input.layout ? { layout: input.layout } : {}) })
-      }
       agentId={effectiveAgentId}
       sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent}

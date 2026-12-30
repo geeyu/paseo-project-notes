@@ -261,6 +261,7 @@ const designReportSchema = z.object({
 });
 /** One design under a note; the top-level design status keeps the same fields for the newest one. */
 const designDetailSchema = z.object({
+  key: z.string().nullable().optional(),
   slug: z.string().nullable().optional(),
   title: z.string().nullable().optional(),
   lifecycleState: designLifecycleStateSchema.optional(),
@@ -281,7 +282,6 @@ const designDetailSchema = z.object({
 /** One note's design, as the design canvas's index knows it: unknown parts are null, never an error. */
 export const designStatusSchema = z.object({
   branch: z.string().nullable(), commit: z.string().nullable(), updatedAt: z.string().nullable(),
-  key: z.string().nullable().optional(),
   ...designDetailSchema.shape,
   /** Every design under the note, newest updated first; the top-level fields above are the first entry. */
   designs: z.array(designDetailSchema).optional(),

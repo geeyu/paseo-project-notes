@@ -515,11 +515,16 @@ export function discardRevision(
       throw new DesignWorkflowError("INVALID_STATE", tr.reason);
     }
     await restore(baseline.version);
+    const restoredVersionId =
+      [...(current.versions ?? [])].reverse().find((v) => v.approved && v.label === current.activeBaseline)?.id
+      ?? current.primaryVersionId
+      ?? (current.currentVersionId !== undefined ? current.activeBaseline.toLowerCase() : undefined);
     const next: DesignWorkflowFile = {
       ...current,
       state: tr.next,
       workingVersion: current.activeBaseline,
       pendingChanges: [],
+      ...(restoredVersionId !== undefined ? { currentVersionId: restoredVersionId } : {}),
       lastActor: "user",
       stateHistory: appendAudit(current.stateHistory, {
         id: newAuditId(),

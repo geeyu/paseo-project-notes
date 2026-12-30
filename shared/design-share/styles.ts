@@ -183,6 +183,7 @@ html.kw-embed .embed-only { display: inline-flex; }
 .decision-option-head { display: flex; align-items: center; gap: 7px; }
 .option-dot { width: 17px; height: 17px; border-radius: 50%; border: 1px solid var(--t-border-control); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; background: var(--t-bg-surface); flex-shrink: 0; }
 .decision-option.chosen .option-dot { background: var(--t-ok); border-color: var(--t-ok); color: #fff; }
+html[data-theme="dark"] .decision-option.chosen .option-dot { color: var(--t-ink-fg); }
 .option-label { font-weight: 600; font-size: var(--t-fs-meta); }
 .option-desc { font-size: var(--t-fs-caption); color: var(--t-text-secondary); margin: 3px 0 0 23px; }
 .chosen-line { margin: 8px 0 0; font-size: var(--t-fs-meta); }
@@ -216,6 +217,7 @@ html.kw-embed .embed-only { display: inline-flex; }
 
 .deck-wrap { width: 100%; max-width: 1640px; margin: 0 auto; padding: var(--t-sp-4) var(--t-sp-5) 56px; display: flex; flex-direction: column; gap: var(--t-sp-4); }
 .deck-hero { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--t-sp-3); padding: var(--t-sp-3) var(--t-sp-4); background: var(--t-bg-surface); border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-lg); }
+.deck-hero .btn-sec { padding: 0 14px; }
 .deck-hero-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 3px; }
 .deck-hero-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .deck-hero h2 { margin: 0; font-size: var(--t-fs-section); font-weight: 600; letter-spacing: -0.01em; }

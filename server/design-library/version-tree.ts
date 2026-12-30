@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
+import pLimit from "p-limit";
 import {
   defaultWorkflow,
   deriveVersionTree,
@@ -288,10 +290,75 @@ export async function resolveVersionSnapshotDir(designDir: string, versionRef: s
   return null;
 }
 
+const workingTreeFpCache = new LRUCache<string, { signature: string; fingerprint: string }>({ max: 256 });
+
 /** Computes content fingerprint of live design working files, excluding governance metadata and snapshot dirs. */
 export async function fingerprintDesignWorkingTree(designDir: string): Promise<string> {
   const fp = await fingerprintDesignDir(designDir, { excludeTopLevel: VERSION_CONTENT_IGNORE });
   return fp.commit.length >= 7 ? fp.commit : "0000000";
+}
+
+async function workingTreeStatSignature(resolvedDir: string): Promise<string | null> {
+  const files = (await workingFiles(resolvedDir)).filter((relative) => {
+    const top = relative.split("/")[0]!;
+    return top !== VERSIONS_DIR && !VERSION_CONTENT_IGNORE.has(top);
+  });
+  files.sort();
+  const limit = pLimit(16);
+  const entries = await Promise.all(
+    files.map((relative) =>
+      limit(async () => {
+        const full = path.join(resolvedDir, ...relative.split("/"));
+        const info = await stat(full, { bigint: true }).catch(() => null);
+        if (!info?.isFile()) return null;
+        return `${relative}\0${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      }),
+    ),
+  );
+  if (entries.some((entry) => entry === null)) return null;
+  return entries.join("\n");
+}
+
+/**
+ * Computes (and caches by `(dir, workingStatSignature)`) the working-tree content fingerprint
+ * excluding `VERSION_CONTENT_IGNORE`. Avoids reading file contents from disk when file stats are unchanged.
+ */
+export async function fingerprintDesignWorkingTreeCached(designDir: string): Promise<string> {
+  const resolved = path.resolve(designDir);
+  const signature = await workingTreeStatSignature(resolved);
+  if (signature !== null) {
+    const cached = workingTreeFpCache.get(resolved);
+    if (cached && cached.signature === signature) {
+      return cached.fingerprint;
+    }
+  }
+  const fingerprint = await fingerprintDesignWorkingTree(resolved);
+  if (signature !== null) {
+    workingTreeFpCache.set(resolved, { signature, fingerprint });
+  }
+  return fingerprint;
+}
+
+/**
+ * Resolves the comparable working-tree content fingerprint for `node` using the same `VERSION_CONTENT_IGNORE`
+ * exclusion set as `fingerprintDesignWorkingTreeCached`. Legacy baseline nodes (`snapshotRef.startsWith("baselines/")`
+ * or workflows without `versions[]`) stored a legacy `b.commit` that hashed `workflow.json`, so we compare against
+ * the cached working-tree fingerprint of their baseline snapshot directory instead.
+ */
+export async function resolveVersionNodeContentFingerprint(
+  designDir: string,
+  node: Pick<DesignVersionNode, "snapshotRef" | "fingerprint">,
+  workflow?: Pick<DesignWorkflowFile, "versions"> | null,
+): Promise<string> {
+  const isLegacyBaselineNode =
+    node.snapshotRef.startsWith(`${BASELINES_DIR}/`) || !workflow?.versions?.length;
+  if (isLegacyBaselineNode) {
+    const baselineDir = await resolveVersionSnapshotDir(designDir, node.snapshotRef);
+    if (baselineDir) {
+      return fingerprintDesignWorkingTreeCached(baselineDir);
+    }
+  }
+  return node.fingerprint;
 }
 
 async function copyToImmutableSnapshotDir(
@@ -478,6 +545,7 @@ async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: stri
 
   clearJsonCache(path.join(resolvedDir, "design.json"));
   fingerprintCache.delete(resolvedDir);
+  workingTreeFpCache.delete(resolvedDir);
   return snapFiles;
 }
 
@@ -558,10 +626,16 @@ async function saveVersionNodeUnlocked(
       const activeBaselineObj = current.activeBaseline
         ? current.baselines.find(b => b.version === current.activeBaseline)
         : undefined;
-      const liveFp = await fingerprintDesignWorkingTree(resolved);
-      const expectedLockedFp = activeVersion?.approved
-        ? activeVersion.fingerprint
-        : activeBaselineObj?.commit;
+      const liveFp = await fingerprintDesignWorkingTreeCached(resolved);
+      let expectedLockedFp: string | undefined;
+      if (activeVersion?.approved) {
+        expectedLockedFp = await resolveVersionNodeContentFingerprint(resolved, activeVersion, current);
+      } else if (activeBaselineObj) {
+        const baselineDir = await resolveVersionSnapshotDir(resolved, `${BASELINES_DIR}/${activeBaselineObj.version}`);
+        expectedLockedFp = baselineDir
+          ? await fingerprintDesignWorkingTreeCached(baselineDir)
+          : activeBaselineObj.commit;
+      }
       if (
         current.state === "approved"
         && Boolean(current.activeBaseline)
@@ -749,10 +823,13 @@ export function forkVersionNode(
       // 2. Protect unsaved edits relative to currentVersionId (or fallback to latest/known nodes) before switching/forking.
       const activeId = current.currentVersionId ?? derived.currentVersionId;
       const currentNode = (activeId ? baseVersions.find(v => v.id === activeId) : undefined) ?? baseVersions.at(-1);
-      const liveFp = await fingerprintDesignWorkingTree(resolved);
+      const liveFp = await fingerprintDesignWorkingTreeCached(resolved);
+      const currentNodeFp = currentNode
+        ? await resolveVersionNodeContentFingerprint(resolved, currentNode, current)
+        : null;
       const isDirty = currentNode
-        ? liveFp !== currentNode.fingerprint
-        : !baseVersions.some(v => v.fingerprint === liveFp);
+        ? liveFp !== currentNodeFp
+        : !(await Promise.all(baseVersions.map(v => resolveVersionNodeContentFingerprint(resolved, v, current)))).includes(liveFp);
       const requiredNodes = isDirty ? 2 : 1;
       if (baseVersions.length + requiredNodes > MAX_VERSION_NODES) {
         throw workflowRuleError(
@@ -908,10 +985,13 @@ export function switchVersionNode(
 
     const activeId = current.currentVersionId ?? derived.currentVersionId;
     const currentNode = (activeId ? baseVersions.find(v => v.id === activeId) : undefined) ?? baseVersions.at(-1);
-    const liveFp = await fingerprintDesignWorkingTree(resolved);
+    const liveFp = await fingerprintDesignWorkingTreeCached(resolved);
+    const currentNodeFp = currentNode
+      ? await resolveVersionNodeContentFingerprint(resolved, currentNode, current)
+      : null;
 
     // Already on target version with clean working tree -> idempotent return.
-    if (currentNode && currentNode.id === targetNode.id && liveFp === currentNode.fingerprint) {
+    if (currentNode && currentNode.id === targetNode.id && liveFp === currentNodeFp) {
       if (!current.versions?.length && baseVersions.length > 0) {
         current = await writeWorkflowSafe(resolved, {
           ...current,
@@ -927,8 +1007,8 @@ export function switchVersionNode(
     // Protect unsaved working edits before replacing working directory files (including stale currentVersionId).
     let autoSavedVersion: DesignVersionNode | null = null;
     const isDirty = currentNode
-      ? liveFp !== currentNode.fingerprint
-      : !baseVersions.some(v => v.fingerprint === liveFp);
+      ? liveFp !== currentNodeFp
+      : !(await Promise.all(baseVersions.map(v => resolveVersionNodeContentFingerprint(resolved, v, current)))).includes(liveFp);
     if (isDirty) {
       const saved = await saveVersionNodeUnlocked(resolved, {
         branch: currentNode?.branch ?? "main",

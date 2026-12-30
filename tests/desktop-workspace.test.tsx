@@ -1643,6 +1643,9 @@ describe("Slice C regressions (topbar currentVersionId + dirty, compare routing,
     // Initial artboard lands directly on board without flashing overview
     expect(allText(renderer)).not.toContain("设计目标与范围");
     await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-actions-bar").length === 1);
+    const actionsBar = renderer.root.find(n => n.props?.testID === "artboard-actions-bar");
+    expect(actionsBar.props.style).toMatchObject({ position: "absolute", top: 12, left: 14, zIndex: 45 });
+    expect(actionsBar.props.style.right).toBeUndefined();
 
     // drafting -> in_review -> drafting in More menu + unified cache invalidation (including chat-footer)
     await press(renderer, "更多操作");
@@ -1722,5 +1725,60 @@ describe("Slice C regressions (topbar currentVersionId + dirty, compare routing,
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenCanvas).toHaveBeenCalledWith(deliveredEntry);
     await act(async () => renderer.unmount());
+
+    // Beta-P2-3: Returning to menu and re-entering status resets blockingDecisionsError & pendingDowngrade
+    const menuRenderer = await act(async () => create(
+      createElement(QueryClientProvider, { client },
+        createElement(DesignCardMenu, {
+          theme, hostId: "default", design: deliveredEntry, initialStep: "menu",
+          pools: [], tasks: [], poolNameOf: () => "", onClose: vi.fn(), onOpenCanvas: vi.fn(), onExport: () => undefined,
+        } as never),
+      ) as never,
+      { createNodeMock: () => ({}) },
+    ));
+    await press(menuRenderer, "调整状态");
+    await act(async () => { menuRenderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-drafting").props.onPress(); });
+    expect(menuRenderer.root.findAll(n => n.props?.testID === "design-status-downgrade-confirm")).toHaveLength(1);
+    await act(async () => { await menuRenderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-approved").props.onPress(); });
+    await waitFor(() => menuRenderer.root.findAll(n => n.props?.testID === "design-status-blocking-decisions").length === 1);
+    await press(menuRenderer, "返回菜单");
+    await press(menuRenderer, "调整状态");
+    expect(menuRenderer.root.findAll(n => n.props?.testID === "design-status-downgrade-confirm")).toHaveLength(0);
+    expect(menuRenderer.root.findAll(n => n.props?.testID === "design-status-blocking-decisions")).toHaveLength(0);
+    await act(async () => menuRenderer.unmount());
+  });
+
+  it("gates desktop More menu edit-links/archive on !baseReadOnly and status transitions on !effectiveReadOnly (Beta-P2-3)", async () => {
+    const versionNodes: DesignVersionNode[] = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: false, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+    ];
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({
+      workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [], versions: versionNodes, currentVersionId: "v2", primaryVersionId: "v2" },
+    }));
+
+    // 1. Live design previewing historical version v1: hides to-in-review, keeps edit-links & archive
+    const liveRenderer = await mount();
+    await press(liveRenderer, "版本切换");
+    await press(liveRenderer, "查看历史正式版 v1");
+    await press(liveRenderer, "更多操作");
+    const previewLabels = liveRenderer.root.findAll(n => is(n, "Pressable") && typeof n.props.accessibilityLabel === "string").map(n => n.props.accessibilityLabel as string);
+    expect(previewLabels).not.toContain("提交待确认");
+    expect(previewLabels).toContain("管理关联");
+    expect(previewLabels).toContain("归档设计稿");
+    await act(async () => liveRenderer.unmount());
+
+    // 2. Read-only snapshot design (entry.live = false): hides edit-links, archive, and to-in-review
+    const snapClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const snapEntry: DesignLibraryEntryView = { ...entry, live: false };
+    const snapRenderer = await act(async () => create(canvasElement(snapClient, snapEntry, { workspaceId: "pn:snap:note-00000000-0000-4000-8000-000000000001" }) as never, { createNodeMock: () => ({}) }));
+    await waitFor(() => allText(snapRenderer).includes("项目插件设计稿"));
+    expect(snapRenderer.root.findAll(n => n.props?.testID === "overview-edit-links-btn")).toHaveLength(0);
+    await press(snapRenderer, "更多操作");
+    const snapLabels = snapRenderer.root.findAll(n => is(n, "Pressable") && typeof n.props.accessibilityLabel === "string").map(n => n.props.accessibilityLabel as string);
+    expect(snapLabels).not.toContain("管理关联");
+    expect(snapLabels).not.toContain("归档设计稿");
+    expect(snapLabels).not.toContain("提交待确认");
+    await act(async () => snapRenderer.unmount());
   });
 });

@@ -108,8 +108,8 @@ export function MobileTopBar({
   return (
     <View style={{ ...ROW, gap: 4, minHeight: 48, maxHeight: 52, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: c.border, backgroundColor: c.surface0 }}>
       {onClose ? mBtn(t("back"), onClose, iBtn, <Icon name="ChevronLeft" size={19} color={c.foreground} />) : null}
-      <View style={{ flex: 1, minWidth: 0, ...ROW, gap: 5 }}>
-        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title ?? t("panelTitle")}</Text>
+      <View style={{ flex: 1, minWidth: 0, overflow: "hidden", ...ROW, gap: 5 }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 72, color: c.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title ?? t("panelTitle")}</Text>
         {statusLabel ? (
           <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: space.xxs, borderRadius: radius.full, backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border }}>
             <Text numberOfLines={1} style={{ color: isReadOnly ? c.foregroundMuted : reviewing ? c.statusWarning : toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{statusLabel}</Text>
@@ -118,12 +118,12 @@ export function MobileTopBar({
         {versionLabel ? mBtn(
           `${t("mobileVersionTreeTitle")} ${versionLabel}`,
           onOpenHistory,
-          { flexShrink: 0, ...ROW, gap: 4, maxWidth: 112, minHeight: 24, paddingHorizontal: 6, borderRadius: radius.full, backgroundColor: c.surface1, borderWidth: 1, borderColor: isDirty ? warn : c.border },
+          { flexShrink: 1, ...ROW, gap: 4, maxWidth: 84, minHeight: 24, paddingHorizontal: 6, borderRadius: radius.full, backgroundColor: c.surface1, borderWidth: 1, borderColor: isDirty ? warn : c.border },
           <>
             {isDirty ? <View testID="mobile-version-dirty-dot" style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: warn }} /> : null}
             <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{versionLabel}</Text>
           </>,
-          { testID: "mobile-topbar-version-pill", disabled: !onOpenHistory },
+          { testID: "mobile-topbar-version-pill", disabled: !onOpenHistory, hitSlop: { top: 10, bottom: 10, left: 4, right: 4 } },
         ) : null}
       </View>
       {onEnterImmersive ? mBtn(t("mobileImmersiveEnter"), onEnterImmersive, iBtn, <Icon name="Maximize2" size={17} color={c.foregroundMuted} />) : null}
@@ -270,12 +270,14 @@ export function MobileInlineNotice({
 
 /** Mobile overlay orchestrator reading state and callbacks from CanvasSessionContext & CanvasUiContext. */
 export function MobileCanvasOverlays({
+  isBaseReadOnly,
   isDirty = false,
   addArtboardOpen = false,
   addArtboardBusy = false,
   onCloseAddArtboard,
   onSubmitAddArtboard,
 }: {
+  isBaseReadOnly?: boolean;
   isDirty?: boolean;
   addArtboardOpen?: boolean;
   addArtboardBusy?: boolean;
@@ -295,7 +297,7 @@ export function MobileCanvasOverlays({
           <MobileMoreMenu open={m.menuOpen} theme={s.theme} title={s.t("more")} closeLabel={s.t("close")} actions={m.moreActions} onClose={m.onCloseMenu} />
         </>
       ) : null}
-      <MobileHistoryDialog {...base} open={m.historyOpen} workflow={m.historyWorkflow} activeBaseline={m.historyWorkflow?.activeBaseline ?? null} comments={m.historyComments} revisions={m.historyRevisions} viewingVersion={m.viewingVersion} isReadOnly={s.isReadOnly} isDirty={isDirty} actionBusy={s.actionBusy} onSelectVersion={m.onSelectVersion} onSaveVersion={s.saveVersion} onForkVersion={s.forkVersion} onSwitchVersion={s.switchVersion} onSetPrimaryVersion={s.setPrimaryVersion} onClose={m.onCloseHistory} />
+      <MobileHistoryDialog {...base} open={m.historyOpen} workflow={m.historyWorkflow} activeBaseline={m.historyWorkflow?.activeBaseline ?? null} comments={m.historyComments} revisions={m.historyRevisions} viewingVersion={m.viewingVersion} isReadOnly={isBaseReadOnly ?? s.isReadOnly} isViewingSnapshot={m.viewingVersion !== null} isDirty={isDirty} actionBusy={s.actionBusy} onSelectVersion={m.onSelectVersion} onSaveVersion={s.saveVersion} onForkVersion={s.forkVersion} onSwitchVersion={s.switchVersion} onSetPrimaryVersion={s.setPrimaryVersion} onClose={m.onCloseHistory} />
       {onCloseAddArtboard && onSubmitAddArtboard ? <MobileAddArtboardDialog {...base} open={addArtboardOpen} busy={addArtboardBusy} onClose={onCloseAddArtboard} onSubmit={onSubmitAddArtboard} /> : null}
       <MobileConfirmDialog {...base} confirm={u.confirm} workflow={s.workflow ?? undefined} activeBaseline={s.activeBaseline} activeBaselineRecord={s.activeBaselineRecord} confirmVersion={s.workingVersion} blocking={s.blockingDecisions} busy={u.confirmBusy} error={u.confirmError} onClose={u.cancelConfirm} onCancel={u.cancelConfirm} onResolveDecisions={m.onResolveDecisions} onConfirm={(k) => u.executeConfirm(k)} />
       <MobileCommentDraftOverlay {...base} draft={m.draft} saving={m.savingDraft} error={m.draftError} onPickStep={m.onPickStep} onClose={m.onCloseDraft} onCancel={m.onCancelDraft} onChangeText={m.onChangeDraftText} onSubmit={m.onSubmitDraft} />

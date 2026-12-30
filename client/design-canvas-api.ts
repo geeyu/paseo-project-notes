@@ -6,24 +6,16 @@ import {
   addComment,
   approveDesign,
   deleteComment,
-  deleteDesign,
   discardRevision,
-  editText,
-  exportDesign,
   getDesign,
   getDesignVersion,
   getReport,
   handoffDesign,
-  importDesign,
   listDesigns,
   markCommentsSent,
-  moveArtboard,
-  moveElement,
   publishDesign,
-  renameDesign,
   resolveDecision,
   runDesignGate,
-  saveTweaks,
   startRevision,
   submitReview,
   syncRevisionToDev,
@@ -186,14 +178,12 @@ export interface StartImplementationContext {
 
 export type ExtraRpcEntry = RpcHandlerEntry;
 
-/** Binds the design canvas RPC contracts against the host surface via `useRpc`. */
+/** Binds the shared desktop + mobile design canvas RPC contracts against the host surface via `useRpc`. */
 export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRpc {
   const callList = useRpc(listDesigns), callGet = useRpc(getDesign), callVersion = useRpc(getDesignVersion);
   const callDashboard = useRpc(readDashboardRpc), callWorkflows = useRpc(workflowsReadRpc), callOrchestrate = useRpc(orchestrateRpc), callLaunchOptions = useRpc(launchOptionsRpc);
   const callAddComment = useRpc(addComment), callUpdateComment = useRpc(updateComment), callDeleteComment = useRpc(deleteComment);
-  const callMarkSent = useRpc(markCommentsSent), callMoveElement = useRpc(moveElement), callEditText = useRpc(editText);
-  const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
-  const callDelete = useRpc(deleteDesign), callExport = useRpc(exportDesign), callImport = useRpc(importDesign);
+  const callMarkSent = useRpc(markCommentsSent);
   const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
   const callSubmitReview = useRpc(submitReview), callApprove = useRpc(approveDesign), callStartRevision = useRpc(startRevision);
   const callDiscardRevision = useRpc(discardRevision), callResolveDecision = useRpc(resolveDecision);
@@ -203,9 +193,7 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
   return useMemo<CallRpc>(() => createRpcDispatcher<CallRpc>([
     [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
     [addComment, callAddComment], [updateComment, callUpdateComment], [deleteComment, callDeleteComment],
-    [markCommentsSent, callMarkSent], [moveElement, callMoveElement], [editText, callEditText],
-    [saveTweaks, callSaveTweaks], [moveArtboard, callMoveArtboard], [renameDesign, callRename],
-    [deleteDesign, callDelete], [exportDesign, callExport], [importDesign, callImport],
+    [markCommentsSent, callMarkSent],
     [publishDesign, callPublish], [handoffDesign, callHandoff],
     [submitReview, callSubmitReview], [approveDesign, callApprove], [startRevision, callStartRevision],
     [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
@@ -214,7 +202,7 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
     [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
     [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate], [launchOptionsRpc, callLaunchOptions],
     ...(extra ?? []),
-  ]), [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
+  ]), [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
 }
 
 /** Shared implementation-handoff action used by both the desktop workbench and mobile viewer. */

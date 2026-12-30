@@ -128,8 +128,8 @@ export async function ensureDesignExists(dir: string, slug: string): Promise<voi
 
 export async function statKey(file: string): Promise<string> {
   try {
-    const info = await stat(file);
-    return `${file}:${info.size}:${info.mtimeMs}`;
+    const info = await stat(file, { bigint: true });
+    return `${file}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   } catch {
     return `${file}:missing`;
   }
@@ -215,21 +215,21 @@ export async function renderArtboardFromDir(
   if (artboardKind(artboard) === "image") {
     try {
       const file = await resolveInside(dir, dir, artboard.file);
-      const info = await stat(file);
+      const info = await stat(file, { bigint: true });
       if (!info.isFile()) {
         return { ...artboard, html: null, image: null, error: `${artboard.file} is not a file`, version: "missing", source: "missing" };
       }
-      if (info.size > MAX_ARTBOARD_IMAGE_BYTES) {
+      const fileStatKey = `${file}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      if (info.size > BigInt(MAX_ARTBOARD_IMAGE_BYTES)) {
         return {
           ...artboard,
           html: null,
           image: null,
-          error: `${artboard.file} exceeds ${MAX_ARTBOARD_IMAGE_BYTES / 1024 / 1024} MB image artboard limit (${info.size} bytes)`,
-          version: hash([`${file}:${info.size}:${info.mtimeMs}`]),
+          error: `${artboard.file} exceeds ${MAX_ARTBOARD_IMAGE_BYTES / 1024 / 1024} MB image artboard limit (${info.size.toString()} bytes)`,
+          version: hash([fileStatKey]),
           source: "too-large",
         };
       }
-      const fileStatKey = `${file}:${info.size}:${info.mtimeMs}`;
       const cacheKey = `img:${file}`;
       const cached = artboardRenderCache.get(cacheKey);
       if (cached?.kind === "image" && cached.statKey === fileStatKey) {

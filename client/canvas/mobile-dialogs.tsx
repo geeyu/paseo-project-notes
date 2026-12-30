@@ -119,6 +119,7 @@ export interface MobileHistoryDialogProps {
   /** Currently previewed historical baseline version or revision snapshot id (null = live working version). */
   viewingVersion?: string | null;
   isReadOnly?: boolean;
+  isViewingSnapshot?: boolean;
   isDirty?: boolean;
   actionBusy?: string | null;
   onSelectVersion?(version: string | null): void;
@@ -131,7 +132,7 @@ export interface MobileHistoryDialogProps {
 
 export function MobileHistoryDialog({
   open, theme, t, workflow, activeBaseline, comments = [], revisions = [],
-  viewingVersion = null, isReadOnly = false, isDirty = false, actionBusy = null,
+  viewingVersion = null, isReadOnly = false, isViewingSnapshot, isDirty = false, actionBusy = null,
   onSelectVersion, onSaveVersion, onForkVersion, onSwitchVersion, onSetPrimaryVersion, onClose,
 }: MobileHistoryDialogProps) {
   const { colors: c } = theme;
@@ -149,6 +150,8 @@ export function MobileHistoryDialog({
     : null;
   const hasPrimaryList = hasVersions ? vt.versions.length > 0 : baselines.length > 0;
   const busy = actionBusy !== null;
+  const viewingSnapshot = isViewingSnapshot ?? (viewingVersion !== null);
+  const saveDisabled = busy || viewingSnapshot;
   const [acT, acS, acL] = tn(theme, "accent");
   const [okT, okS] = tn(theme, "success");
   const [wnT, wnS, wnL] = tn(theme, "warning");
@@ -180,10 +183,10 @@ export function MobileHistoryDialog({
           <View style={{ flexDirection: "row", gap: space.xs }}>
             {onSaveVersion ? btn(
               t("saveVersionQuick"),
-              () => void onSaveVersion(),
-              { ...actBtn, flex: 1, paddingHorizontal: space.sm, ...ROW, gap: 6, borderWidth: 1, borderColor: isDirty ? wnL : acL, backgroundColor: isDirty ? wnS : acS, opacity: busy ? 0.5 : 1 },
+              () => { if (!saveDisabled) void onSaveVersion(); },
+              { ...actBtn, flex: 1, paddingHorizontal: space.sm, ...ROW, gap: 6, borderWidth: 1, borderColor: isDirty ? wnL : acL, backgroundColor: isDirty ? wnS : acS, opacity: saveDisabled ? 0.5 : 1 },
               txt(isDirty ? `${t("saveVersionQuick")} · ${t("versionDirty")}` : t("saveVersionQuick"), isDirty ? wnT : acT, fontSize.small, "600", undefined, 1),
-              { testID: "mobile-version-save-btn", disabled: busy },
+              { testID: "mobile-version-save-btn", disabled: saveDisabled },
             ) : null}
             {onForkVersion ? btn(
               t("mobileNewBranch"),

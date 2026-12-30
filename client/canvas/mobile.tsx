@@ -91,16 +91,6 @@ export interface MobileCanvasPanelProps {
   isArchived?: boolean;
   /** Archives or unarchives the design from the overflow menu. */
   onToggleArchive?(): Promise<void> | void;
-  /** Saves current working changes into a new version tree node. */
-  onSaveVersion?(note?: string): Promise<unknown>;
-  /** Forks a new branch version node from a parent version node. */
-  onForkVersion?(fromVersionId: string, branch: string): Promise<unknown>;
-  /** Checks out a version node as the live working version. */
-  onSwitchVersion?(versionId: string): Promise<unknown>;
-  /** Designates a version node as the primary version. */
-  onSetPrimaryVersion?(versionId: string): Promise<unknown>;
-  /** Appends a new editable manual artboard. */
-  onAddArtboard?(input: { title: string; layout?: ArtboardLayout }): Promise<unknown>;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -126,11 +116,6 @@ function MobileCanvasPanelBody({
   onRenameDesign,
   isArchived = false,
   onToggleArchive,
-  onSaveVersion,
-  onForkVersion,
-  onSwitchVersion,
-  onSetPrimaryVersion,
-  onAddArtboard,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -152,6 +137,7 @@ function MobileCanvasPanelBody({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
   const [mobileWriteBusy, setMobileWriteBusy] = useState<string | null>(null);
+  const mobileWriteLockRef = useRef(false);
   const [immersive, setImmersive] = useState(false);
   const [viewingVersion, setViewingVersion] = useState<string | null>(null);
   const [annotate, setAnnotate] = useState(false);
@@ -201,6 +187,10 @@ function MobileCanvasPanelBody({
   useEffect(() => () => clearTimeout(noticeTimer.current ?? undefined), []);
 
   function toggleAnnotate() {
+    if (effectiveReadOnly) {
+      setAnnotate(false);
+      return;
+    }
     clearTimeout(annotateOffTimer.current ?? undefined);
     annotateOffTimer.current = null;
     if (annotate) {
@@ -225,7 +215,16 @@ function MobileCanvasPanelBody({
     setAddArtboardOpen(false);
   }, [activeSlug]);
 
-  const isReadOnly = baseReadOnly || viewingVersion !== null;
+  const effectiveReadOnly = baseReadOnly || viewingVersion !== null;
+  const effectiveReadOnlyRef = useRef(effectiveReadOnly);
+  effectiveReadOnlyRef.current = effectiveReadOnly;
+  useEffect(() => {
+    if (effectiveReadOnly) {
+      setAnnotate(false);
+      actionsRef.current?.setDraft(null);
+      actionsRef.current?.setDraftError(null);
+    }
+  }, [effectiveReadOnly]);
   const pendingComments = useMemo(
     () => (current?.comments ?? []).filter((c) => c.status === "pending").sort((a, b) => a.number - b.number),
     [current],
@@ -277,11 +276,12 @@ function MobileCanvasPanelBody({
     manifest: current?.manifest ?? null,
     artboards,
     activeBoard,
-    annotate,
+    annotate: annotate && !effectiveReadOnly,
     onNavigateIndex: go,
     onStepArtboard: stepArtboard,
     onTapStage: toggleImmersiveFromCanvas,
     onPickElement: ({ artboardId, anchor, canExpand, canShrink }) => {
+      if (effectiveReadOnlyRef.current) return;
       actionsRef.current?.setDraft((previous) => ({
         text: previous && previous.anchor.artboardId === artboardId ? previous.text : "",
         anchor,
@@ -305,7 +305,7 @@ function MobileCanvasPanelBody({
     activeSlugRef,
     session,
     current,
-    isReadOnly,
+    isReadOnly: baseReadOnly,
     activeBoard,
     pendingComments,
     agentId,
@@ -329,11 +329,11 @@ function MobileCanvasPanelBody({
   );
 
   const addAnotherComment = useCallback(() => {
-    if (!activeBoard || activeBoard.kind === "image" || isReadOnly) return;
+    if (!activeBoard || activeBoard.kind === "image" || effectiveReadOnly) return;
     setAnnotate(true);
     actionsRef.current?.setCommentsOpen(false);
     actionsRef.current?.setCommentsError(null);
-  }, [activeBoard, isReadOnly]);
+  }, [activeBoard, effectiveReadOnly]);
 
   const showChrome = Boolean(current?.manifest && !listError && !designError && designs && designs.length > 0);
   useEffect(() => {
@@ -378,7 +378,7 @@ function MobileCanvasPanelBody({
               measuredHeight={viewport.heights[viewport.heightKey(artboard)]}
               zoom={viewport.pageScales.current[viewport.scaleKey(artboard)]}
               pan={viewport.pagePans.current[viewport.scaleKey(artboard)] ?? { x: 0, y: 0 }}
-              annotate={annotate && artboard.kind !== "image"}
+              annotate={annotate && !effectiveReadOnly && artboard.kind !== "image"}
               pins={boardComments}
               compare={
                 compareBoard?.image ? { source: compareBoard.image, opacity: COMPARE_OPACITIES[viewport.compareStep] ?? 0 } : null
@@ -457,8 +457,8 @@ function MobileCanvasPanelBody({
       <MobileOverview
         theme={theme}
         view={current}
-        readOnly={isReadOnly}
-        readOnlyReason={isReadOnly ? sendDisabledReason : null}
+        readOnly={effectiveReadOnly}
+        readOnlyReason={effectiveReadOnly ? sendDisabledReason : null}
         t={t}
         onOpenArtboard={openArtboard}
         onOpenStage={(stageId) => {
@@ -521,46 +521,55 @@ function MobileCanvasPanelBody({
       })();
 
   const effectiveActionBusy = actions.actionBusy ?? mobileWriteBusy;
-  const runMobileWrite = <T,>(key: string, fn: () => Promise<T>, onOk?: (out: T) => string | null): Promise<T | null> => {
-    if (!activeSlug || effectiveActionBusy) return Promise.resolve(null);
+  const runMobileWrite = <T,>(key: string, fn: (targetSlug: string) => Promise<T>, onOk?: (out: T) => string | null): Promise<T | null> => {
+    const targetSlug = activeSlugRef.current;
+    if (!targetSlug || effectiveActionBusy || mobileWriteLockRef.current) return Promise.resolve(null);
+    mobileWriteLockRef.current = true;
     setMobileWriteBusy(key);
-    return fn()
+    return fn(targetSlug)
       .then((out) => {
-        const msg = onOk?.(out);
-        if (msg) { toast.show(msg, { variant: "success" }); notify("success", msg); }
         void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+        if (activeSlugRef.current === targetSlug) {
+          const msg = onOk?.(out);
+          if (msg) { toast.show(msg, { variant: "success" }); notify("success", msg); }
+        }
         return out;
       })
       .catch((failure) => {
-        const msg = t("actionFailed", { error: describeError(failure) });
-        toast.error(msg);
-        notify("error", msg);
+        if (activeSlugRef.current === targetSlug) {
+          const msg = t("actionFailed", { error: describeError(failure) });
+          toast.error(msg);
+          notify("error", msg);
+        }
         return null;
       })
-      .finally(() => setMobileWriteBusy(null));
+      .finally(() => {
+        mobileWriteLockRef.current = false;
+        setMobileWriteBusy(null);
+      });
   };
 
   const runVer = <T extends { workflow?: DesignWorkflowFile }>(
     key: string,
-    fn: () => Promise<T>,
+    fn: (targetSlug: string) => Promise<T>,
     exitPreview: boolean,
     onOk?: (out: T) => string | null,
   ): Promise<boolean> =>
     runMobileWrite(
       key,
-      () => fn().then((out) => {
-        if (out?.workflow && activeSlug) session.updateWorkflow(out.workflow, activeSlug);
+      (targetSlug) => fn(targetSlug).then((out) => {
+        if (activeSlugRef.current !== targetSlug) return out;
+        if (out?.workflow) session.updateWorkflow(out.workflow, targetSlug);
         if (exitPreview) setViewingVersion(null);
         return session.refetch().then(() => out);
       }),
       onOk,
     ).then((r) => r !== null);
 
-  const reqBase = { workspaceId, slug: activeSlug! };
   const handleSaveVersion = (note?: string) =>
     runVer(
       "save-version",
-      () => (onSaveVersion ? onSaveVersion(note) : callRpc(saveDesignVersion, { ...reqBase, ...(note?.trim() ? { note: note.trim() } : {}) })) as Promise<{ workflow?: DesignWorkflowFile; versionNode?: { label?: string } }>,
+      (slug) => callRpc(saveDesignVersion, { workspaceId, slug, ...(note?.trim() ? { note: note.trim() } : {}) }),
       false,
       (o) => t("versionSavedToast", { label: o?.versionNode?.label ?? "" }),
     );
@@ -568,7 +577,7 @@ function MobileCanvasPanelBody({
     branch.trim()
       ? runVer(
           "fork-version",
-          () => (onForkVersion ? onForkVersion(fromVersionId, branch.trim()) : callRpc(forkDesignVersion, { ...reqBase, ...(fromVersionId ? { fromVersionId } : {}), branch: branch.trim() })) as Promise<{ workflow?: DesignWorkflowFile; versionNode?: { label?: string } }>,
+          (slug) => callRpc(forkDesignVersion, { workspaceId, slug, ...(fromVersionId ? { fromVersionId } : {}), branch: branch.trim() }),
           true,
           (o) => t("versionForkedToast", { label: o?.versionNode?.label ?? branch.trim() }),
         )
@@ -576,26 +585,27 @@ function MobileCanvasPanelBody({
   const handleSwitchVersion = (versionId: string) =>
     runVer(
       "switch-version",
-      () => (onSwitchVersion ? onSwitchVersion(versionId) : callRpc(switchDesignVersion, { ...reqBase, versionId })) as Promise<{ workflow?: DesignWorkflowFile; activeVersion?: { label?: string } }>,
+      (slug) => callRpc(switchDesignVersion, { workspaceId, slug, versionId }),
       true,
       (o) => t("versionSwitchedToast", { label: o?.activeVersion?.label ?? versionId }),
     );
   const handleSetPrimaryVersion = (versionId: string) =>
     runVer(
       "set-primary-version",
-      () => (onSetPrimaryVersion ? onSetPrimaryVersion(versionId) : callRpc(setPrimaryDesignVersion, { ...reqBase, versionId })) as Promise<{ workflow?: DesignWorkflowFile }>,
+      (slug) => callRpc(setPrimaryDesignVersion, { workspaceId, slug, versionId }),
       false,
     );
   const handleAddArtboard = (input: { title: string; layout: ArtboardLayout }) => {
     const clean = input.title.trim();
-    if (!clean) return;
+    const targetSlug = activeSlugRef.current;
+    if (!clean || !targetSlug) return;
     void runMobileWrite(
       "add-artboard",
-      () => (onAddArtboard ? onAddArtboard({ title: clean, layout: input.layout }) : callRpc(addManualArtboard, { ...reqBase, title: clean, layout: input.layout }))
-        .then((res) => session.refetch().then(() => res as { artboard?: { id?: string; title?: string } })),
+      (slug) => callRpc(addManualArtboard, { workspaceId, slug, title: clean, layout: input.layout })
+        .then((res) => (activeSlugRef.current === slug ? session.refetch() : Promise.resolve()).then(() => res)),
       (res) => t("addArtboardCreatedToast", { title: res?.artboard?.title ?? clean }),
     ).then((out) => {
-      if (!out) return;
+      if (!out || activeSlugRef.current !== targetSlug) return;
       setAddArtboardOpen(false);
       if (out.artboard?.id) openArtboard(out.artboard.id);
     });
@@ -620,7 +630,7 @@ function MobileCanvasPanelBody({
         gateBusy: actions.gateBusy,
         gateResult: actions.gateResult,
         hasManifest: Boolean(current?.manifest),
-        isReadOnly,
+        isReadOnly: effectiveReadOnly,
         isArchived,
         workflow,
         starter,
@@ -639,7 +649,7 @@ function MobileCanvasPanelBody({
         onConfirmApprove: () => { act()?.setConfirmError(null); act()?.setConfirm("approve"); },
         onStartRevision: () => void act()?.runStartRevision(),
         onConfirmDiscard: () => { act()?.setConfirmError(null); act()?.setConfirm("discard"); },
-        onOpenAddArtboard: !isReadOnly ? () => setAddArtboardOpen(true) : undefined,
+        onOpenAddArtboard: !effectiveReadOnly ? () => setAddArtboardOpen(true) : undefined,
         onToggleArchive: onToggleArchive ? handleToggleArchive : undefined,
         onDeliverDemo: () => void act()?.publishTarget(true),
         onDeliver: () => void act()?.publishTarget(false),
@@ -658,7 +668,7 @@ function MobileCanvasPanelBody({
     slug: activeSlug,
     title: title ?? t("panelTitle"),
     callRpc,
-    isReadOnly,
+    isReadOnly: effectiveReadOnly,
     agentId,
     sendDisabledReason,
     view: liveView,
@@ -758,12 +768,12 @@ function MobileCanvasPanelBody({
       onCloseDraft: () => { if (!act()?.savingDraft) clearDraft(); },
       onCancelDraft: clearDraft,
       onChangeDraftText: (text) => act()?.setDraft((p) => (p ? { ...p, text } : p)),
-      onSubmitDraft: () => void act()?.submitDraft(),
+      onSubmitDraft: () => { if (effectiveReadOnlyRef.current) return; void act()?.submitDraft(); },
       onUpdateComment: (id, patch) => act()?.updateOpenComment(id, patch) ?? Promise.resolve(false),
       onDeleteComment: (id) => act()?.deleteOpenComment(id) ?? Promise.resolve(),
       onCloseComment: () => { if (!act()?.commentBusy) { act()?.setOpenComment(null); act()?.setCommentError(null); } },
       onRerunGate: () => void act()?.runMobileGate(false),
-      onAttachGateReport: !isReadOnly ? () => void act()?.runMobileGate(true) : undefined,
+      onAttachGateReport: !effectiveReadOnly ? () => void act()?.runMobileGate(true) : undefined,
       onOpenGateReport: (reportId) => { act()?.setGateOpen(false); openReport(reportId); },
       onCloseGate: () => act()?.setGateOpen(false),
       onCloseComments: () => { if (!act()?.sendingComments) { act()?.setCommentsOpen(false); act()?.setCommentsError(null); } },
@@ -810,7 +820,7 @@ function MobileCanvasPanelBody({
                 statusLabel={ctrl.statusLabel}
                 versionLabel={showChrome ? (viewingVersionLabel ?? currentVersionLabel) : null}
                 isDirty={isDirty}
-                isReadOnly={isReadOnly}
+                isReadOnly={baseReadOnly}
                 reviewing={workflow?.state === "in_review"}
                 onClose={onClose}
                 onOpenHistory={showChrome ? () => setHistoryOpen(true) : undefined}
@@ -860,6 +870,7 @@ function MobileCanvasPanelBody({
           ) : null}
 
           <MobileCanvasOverlays
+            isBaseReadOnly={baseReadOnly}
             isDirty={isDirty}
             addArtboardOpen={addArtboardOpen}
             addArtboardBusy={mobileWriteBusy === "add-artboard"}

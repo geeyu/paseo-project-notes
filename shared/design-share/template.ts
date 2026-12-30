@@ -491,7 +491,8 @@ export function renderDesignShareDocument(snapshot: ExportSnapshot, design: Repo
 .share-branch-pill svg{flex-shrink:0;}
 .share-branch-pill span{min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .share-ver-mobile-only{display:none;}
-@media (max-width:899px){.share-ver-mobile-only{display:inline-flex;}.share-ver-pill{flex-shrink:1;max-width:68px;padding:0 6px;}.share-branch-pill{flex-shrink:1;max-width:78px;padding:0 6px;}}`;
+@media (max-width:899px){.share-ver-mobile-only{display:inline-flex;}.share-ver-pill{flex-shrink:1;max-width:68px;padding:0 6px;}.share-branch-pill{flex-shrink:1;max-width:78px;padding:0 6px;}}
+html.kw-embed .embed-crumb .share-ver-mobile-only{display:none;}`;
 
   return `<!doctype html>
 <html lang="${lang}">

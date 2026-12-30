@@ -179,15 +179,55 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
   }
 }
 
+const MIN_NODE_SQLITE_MAJOR = 22;
+const MIN_NODE_SQLITE_MINOR = 13;
+
+export function isSupportedNodeSqliteVersion(rawVersion: string): boolean {
+  const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(rawVersion.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > MIN_NODE_SQLITE_MAJOR || (major === MIN_NODE_SQLITE_MAJOR && minor >= MIN_NODE_SQLITE_MINOR);
+}
+
+function isStandaloneNodeExecPath(execPath: string): boolean {
+  return /^node(?:\.exe)?$/i.test(path.basename(execPath));
+}
+
+function probeNodeCandidate(candidate: string): "supported" | "unsupported" | "empty_stub" {
+  try {
+    const out = execFileSync(candidate, ["-v"], {
+      encoding: "utf8",
+      timeout: 1500,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!out) return "empty_stub";
+    return isSupportedNodeSqliteVersion(out) ? "supported" : "unsupported";
+  } catch {
+    return "unsupported";
+  }
+}
+
 /**
- * Prefers a system `node` binary over Electron's `process.execPath` so detached report hubs never spawn
- * a full Electron app instance; when falling back to `process.execPath`, injects `ELECTRON_RUN_AS_NODE=1`.
+ * Reuses the current standalone Node 22.13+ binary directly when not inside Electron so an outdated
+ * `/usr/bin/node` (without unflagged `node:sqlite`) never crashes the detached hub.
+ * Inside Electron, prefers a verified Node >= 22.13 binary on PATH/standard dirs, falling back to
+ * `process.execPath` with `ELECTRON_RUN_AS_NODE=1`.
  */
 export async function resolveHubNodeRuntime(
   env: NodeJS.ProcessEnv = process.env,
   execPath: string = process.execPath,
   extraDirs: readonly string[] = EXTRA_NODE_DIRS,
 ): Promise<{ command: string; env: NodeJS.ProcessEnv }> {
+  const inElectron = Boolean(process.versions?.electron);
+  if (
+    !inElectron &&
+    isStandaloneNodeExecPath(execPath) &&
+    (execPath !== process.execPath || isSupportedNodeSqliteVersion(process.versions?.node ?? ""))
+  ) {
+    return { command: execPath, env: { ...env } };
+  }
+
   const seen = new Set<string>();
   const candidates: string[] = [];
   const addDir = (dir: string | undefined) => {
@@ -202,7 +242,9 @@ export async function resolveHubNodeRuntime(
   for (const dir of (env.PATH ?? "").split(path.delimiter)) addDir(dir);
   for (const dir of extraDirs) addDir(dir);
   for (const candidate of candidates) {
-    if (await isExecutableFile(candidate)) {
+    if (!(await isExecutableFile(candidate))) continue;
+    const probe = probeNodeCandidate(candidate);
+    if (probe === "supported" || (!inElectron && probe === "empty_stub")) {
       return { command: candidate, env: { ...env } };
     }
   }

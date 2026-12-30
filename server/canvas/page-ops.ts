@@ -357,7 +357,7 @@ export function addManualArtboard(
       const safeDesc = escapeHtml(input.description.trim());
       html = html.replace(
         /<p>请替换为[^<]*<\/p>/,
-        `<p data-dc-id="board-description">${safeDesc}</p>`,
+        () => `<p data-dc-id="board-description">${safeDesc}</p>`,
       );
     }
 
@@ -379,9 +379,16 @@ export interface UpdateManualArtboardInput {
   group?: string;
 }
 
+function replaceHeadTitle(rawHtml: string, nextTitle: string): string {
+  const safeTitle = escapeHtml(nextTitle);
+  return rawHtml.replace(/<head\b[^>]*>[\s\S]*?<\/head>/i, (headBlock) =>
+    headBlock.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`),
+  );
+}
+
 /**
  * Updates an existing artboard's metadata (`title`, `width`, `group`) in `design.json`
- * and syncs `<title>` inside its HTML file when renamed.
+ * and syncs `<head><title>` inside its HTML file when renamed.
  */
 export function updateManualArtboard(
   root: string,
@@ -398,37 +405,50 @@ export function updateManualArtboard(
     if (index < 0) throw new Error(`No artboard ${input.artboardId}`);
 
     const current = read.manifest.artboards[index]!;
-    const nextTitle = input.title !== undefined ? input.title.trim().slice(0, 120) : current.title;
-    if (!nextTitle) throw new Error("Artboard title is required");
-    const nextWidth = input.width !== undefined ? Math.round(input.width) : current.width;
-    const nextGroup = input.group !== undefined ? input.group.trim().slice(0, 80) : current.group;
+    return withPathLock(externalLockFile(dir, `artboard-${current.id}`, env), async () => {
+      const nextTitle = input.title !== undefined ? input.title.trim().slice(0, 120) : current.title;
+      if (!nextTitle) throw new Error("Artboard title is required");
+      const nextWidth = input.width !== undefined ? Math.round(input.width) : current.width;
+      const nextGroup = input.group !== undefined ? input.group.trim().slice(0, 80) : current.group;
 
-    const updated = artboardSchema.parse({
-      ...current,
-      title: nextTitle,
-      width: nextWidth,
-      ...(nextGroup ? { group: nextGroup } : {}),
-    });
+      const updated = artboardSchema.parse({
+        ...current,
+        title: nextTitle,
+        width: nextWidth,
+        ...(nextGroup ? { group: nextGroup } : {}),
+      });
 
-    const artboards = [...read.manifest.artboards];
-    artboards[index] = updated;
-    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
-    clearJsonCache(path.join(dir, MANIFEST_FILE));
-
-    if (input.title !== undefined && artboardKind(updated) === "html") {
-      try {
+      let pendingHtmlWrite: { file: string; rawHtml: string; nextHtml: string } | null = null;
+      if (input.title !== undefined && artboardKind(updated) === "html") {
         const htmlFile = await resolveInside(dir, dir, updated.file);
-        const rawHtml = await readFile(htmlFile, "utf8");
-        const nextHtml = rawHtml.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(updated.title)}</title>`);
-        if (nextHtml !== rawHtml) {
-          await writeFileAtomic(htmlFile, nextHtml);
+        try {
+          const rawHtml = await readFile(htmlFile, "utf8");
+          const nextHtml = replaceHeadTitle(rawHtml, updated.title);
+          if (nextHtml !== rawHtml) {
+            pendingHtmlWrite = { file: htmlFile, rawHtml, nextHtml };
+          }
+        } catch (error) {
+          if (!isMissing(error)) throw error;
         }
-      } catch (error) {
-        if (!isMissing(error)) throw error;
       }
-    }
 
-    return { artboard: updated };
+      if (pendingHtmlWrite) {
+        await writeFileAtomic(pendingHtmlWrite.file, pendingHtmlWrite.nextHtml);
+      }
+      try {
+        const artboards = [...read.manifest!.artboards];
+        artboards[index] = updated;
+        await writeManifest(root, slug, { ...read.manifest!, artboards }, designKey, env);
+        clearJsonCache(path.join(dir, MANIFEST_FILE));
+      } catch (error) {
+        if (pendingHtmlWrite) {
+          await writeFileAtomic(pendingHtmlWrite.file, pendingHtmlWrite.rawHtml).catch(() => undefined);
+        }
+        throw error;
+      }
+
+      return { artboard: updated };
+    });
   }).then(async (result) => {
     await enterRevisingIfApproved(root, slug, designKey, env);
     return result;
@@ -461,53 +481,56 @@ export function deleteManualArtboard(
       throw err;
     }
 
-    const remainingArtboards = read.manifest.artboards
-      .filter((candidate) => candidate.id !== artboardId)
-      .map((candidate) => {
-        if (candidate.pairWith !== artboardId) return candidate;
-        const { pairWith: _removed, ...rest } = candidate;
-        return rest;
-      });
+    return withPathLock(externalLockFile(dir, `artboard-${target.id}`, env), async () => {
+      const remainingArtboards = read.manifest!.artboards
+        .filter((candidate) => candidate.id !== artboardId)
+        .map((candidate) => {
+          if (candidate.pairWith !== artboardId) return candidate;
+          const { pairWith: _removed, ...rest } = candidate;
+          return rest;
+        });
 
-    const nextManifest: Manifest = { ...read.manifest, artboards: remainingArtboards };
-    if (read.manifest.connections) {
-      const filteredConnections = read.manifest.connections.filter(
-        (conn) => conn.from !== artboardId && conn.to !== artboardId,
-      );
-      if (filteredConnections.length > 0) nextManifest.connections = filteredConnections;
-      else delete nextManifest.connections;
-    }
-    if (read.manifest.storyOrder) {
-      const filteredStory = read.manifest.storyOrder.filter((id) => id !== artboardId);
-      if (filteredStory.length > 0) nextManifest.storyOrder = filteredStory;
-      else delete nextManifest.storyOrder;
-    }
+      const nextManifest: Manifest = { ...read.manifest!, artboards: remainingArtboards };
+      if (read.manifest!.connections) {
+        const filteredConnections = read.manifest!.connections.filter(
+          (conn) => conn.from !== artboardId && conn.to !== artboardId,
+        );
+        if (filteredConnections.length > 0) nextManifest.connections = filteredConnections;
+        else delete nextManifest.connections;
+      }
+      if (read.manifest!.storyOrder) {
+        const filteredStory = read.manifest!.storyOrder.filter((id) => id !== artboardId);
+        if (filteredStory.length > 0) nextManifest.storyOrder = filteredStory;
+        else delete nextManifest.storyOrder;
+      }
 
-    await writeManifest(root, slug, nextManifest, designKey, env);
-    clearJsonCache(path.join(dir, MANIFEST_FILE));
+      await writeManifest(root, slug, nextManifest, designKey, env);
+      clearJsonCache(path.join(dir, MANIFEST_FILE));
 
-    if (
-      artboardKind(target) === "html"
-      && !target.file.includes("/")
-      && !target.file.includes("\\")
-      && !target.file.includes("..")
-      && /\.html$/i.test(target.file)
-      && !remainingArtboards.some((candidate) => candidate.file === target.file)
-    ) {
-      const candidate = path.join(dir, target.file);
-      const info = await lstat(candidate).catch(() => null);
-      if (info && !info.isSymbolicLink() && info.isFile()) {
-        const [realDir, realFile] = await Promise.all([
-          realpath(dir).catch(() => null),
-          realpath(candidate).catch(() => null),
-        ]);
-        if (realDir && realFile && path.dirname(realFile) === realDir) {
-          await rm(realFile, { force: true }).catch(() => undefined);
+      const targetFileLower = target.file.toLowerCase();
+      if (
+        artboardKind(target) === "html"
+        && !target.file.includes("/")
+        && !target.file.includes("\\")
+        && !target.file.includes("..")
+        && /\.html$/i.test(target.file)
+        && !remainingArtboards.some((candidate) => candidate.file.toLowerCase() === targetFileLower)
+      ) {
+        const candidate = path.join(dir, target.file);
+        const info = await lstat(candidate).catch(() => null);
+        if (info && !info.isSymbolicLink() && info.isFile()) {
+          const [realDir, realFile] = await Promise.all([
+            realpath(dir).catch(() => null),
+            realpath(candidate).catch(() => null),
+          ]);
+          if (realDir && realFile && path.dirname(realFile) === realDir) {
+            await rm(realFile, { force: true }).catch(() => undefined);
+          }
         }
       }
-    }
 
-    return { removedId: target.id, remainingCount: remainingArtboards.length };
+      return { removedId: target.id, remainingCount: remainingArtboards.length };
+    });
   }).then(async (result) => {
     await enterRevisingIfApproved(root, slug, designKey, env);
     return result;

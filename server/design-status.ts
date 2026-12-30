@@ -223,6 +223,7 @@ export class DesignStatusService {
         const dir = join(root, entry.key, entry.slug);
         const state = await readDesignState(dir).catch(() => null);
         const detail: NonNullable<DesignStatus["designs"]>[number] = {
+          key: entry.key,
           slug: entry.slug,
           title: entry.title,
           ...(state ? {

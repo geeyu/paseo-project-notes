@@ -305,7 +305,7 @@ export function TaskSnapshotCard({
       const hasLineTexts = lines.every(line => typeof line?.text === "string");
       if (hasLineTexts) {
         const renderedCompact = lines.map(line => line.text ?? "").join("").replace(/[\s\u2026]+/g, "");
-        const sourceCompact = summaryText.replace(/\s+/g, "");
+        const sourceCompact = summaryText.replace(/[\s\u2026]+/g, "");
         overflows = renderedCompact.length > 0 && renderedCompact.length < sourceCompact.length;
       } else {
         overflows = false;

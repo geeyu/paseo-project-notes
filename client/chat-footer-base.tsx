@@ -651,7 +651,8 @@ function ChatNoteFooterInner({
     const taskRefs = new Set<string>();
     if (designStatus.key && designStatus.slug) taskRefs.add(`${designStatus.key}/${designStatus.slug}`);
     for (const d of designStatus.designs ?? []) {
-      if (designStatus.key && d.slug) taskRefs.add(`${designStatus.key}/${d.slug}`);
+      const entryKey = (d as { key?: string | null }).key ?? designStatus.key;
+      if (entryKey && d.slug) taskRefs.add(`${entryKey}/${d.slug}`);
       else if (d.slug) taskRefs.add(d.slug);
     }
     const spaceRef = `${spaceDesign.key}/${spaceDesign.slug}`;

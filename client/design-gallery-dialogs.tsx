@@ -200,10 +200,11 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     </View>
     {selected ? <Icon name="Check" size={14} color={toneColor(theme, "accent", "mark")} /> : null}
   </Pressable>;
+  const resetStatusTransient = () => { setError(null); setBlockingDecisionsError(false); setPendingDowngrade(null); };
   const canBackToMenu = initialStep === "menu" && step !== "menu";
   const backBar = canBackToMenu ? <View style={{ paddingHorizontal: space.sm, paddingBottom: space.xs }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.backToMenu")} disabled={busy}
-      onPress={() => { setError(null); setStep("menu"); }}
+      onPress={() => { resetStatusTransient(); setStep("menu"); }}
       style={state => {
         const { pressed, hovered } = hoverable(state);
         return {
@@ -265,7 +266,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
           </Text>
         </View>
         {row("open", t("designGallery.openCanvas"), "Maximize2", () => { onClose(); onOpenCanvas(design); })}
-        {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { setError(null); setStep("status"); }, { trailing: currentStatusLabel })}
+        {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { resetStatusTransient(); setStep("status"); }, { trailing: currentStatusLabel })}
         {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(displayTitle); setStep("rename"); })}
         {row("project", t("designGallery.changeProject"), "FolderInput", () => { setError(null); setStep("project"); }, { trailing: projectName })}
         {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}

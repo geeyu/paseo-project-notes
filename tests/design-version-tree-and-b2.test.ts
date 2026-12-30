@@ -8,6 +8,7 @@ import {
   addComment,
   addManualArtboard,
   deleteComment,
+  deleteManualArtboard,
   editText,
   exportDesign,
   forkDesignVersion,
@@ -22,21 +23,27 @@ import {
   switchDesignVersion,
   syncRevisionToDev,
   updateComment,
+  updateManualArtboard,
 } from "../shared/canvas/rpc";
+import { designStatusSchema } from "../shared/launch";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 import { AdminService, getAdminSchemaManifest } from "../server/admin-service";
 import { computeDesignDiffForDir } from "../server/canvas/baseline-diff";
 import { registerHandlers } from "../server/canvas/handlers";
+import { statKey } from "../server/canvas/store-core";
 import { createDesignTools } from "../server/canvas/tools";
 import {
   addDecision,
   approveDesign,
+  discardRevision,
   readWorkflowFromDir,
   reconcileDesignWorkflow,
   reopenDecision,
   resolveDecision,
+  startRevision,
 } from "../server/canvas/workflow-store";
 import { runCli } from "../server/cli";
+import { DesignStatusService } from "../server/design-status";
 import {
   captureRevisionSnapshot,
   copyDesignTree,
@@ -54,7 +61,7 @@ import {
   snapshotDesign,
   switchVersionNode,
 } from "../server/design-library";
-import { resolveSafeSubdir } from "../server/design-library/version-tree";
+import { fingerprintDesignWorkingTreeCached, resolveSafeSubdir } from "../server/design-library/version-tree";
 import { runDataDoctor } from "../server/doctor";
 import { buildDesignLibraryView } from "../server/design-library-view";
 import { ActiveAgentsGuard, checkGitWorkspaceClean } from "../server/git-gate";
@@ -1374,6 +1381,252 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       );
       const doctor = await runDataDoctor(env);
       expect(doctor.summary.fail).toBe(0);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Beta-P0-2 (backend/schema): preserves each design's real key when multiple decoupled designs link to the same task", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-beta-p0-2-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const taskId = "44444444-4444-4444-8444-444444444444";
+      const d1 = await createBlankDesignInLibrary({ title: "Alpha Flow", archetype: "ui", taskIds: [taskId] }, { env, links });
+      const d2 = await createBlankDesignInLibrary({ title: "Beta Flow", archetype: "ui", taskIds: [taskId] }, { env, links });
+      expect(d1.key).not.toBe(d2.key);
+
+      const service = new DesignStatusService({
+        root: () => designLibraryRoot(env),
+        links,
+        noteLaunchRecords: async () => [],
+      });
+      const statuses = await service.status([taskId]);
+      const parsed = designStatusSchema.parse(statuses[taskId]);
+      expect(parsed.designs).toHaveLength(2);
+      const bySlug = new Map((parsed.designs ?? []).map(d => [d.slug, d.key]));
+      expect(bySlug.get(d1.slug)).toBe(d1.key);
+      expect(bySlug.get(d2.slug)).toBe(d2.key);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Alpha-P1-2 & P2-2 & P2-3: legacy baselines report clean isDirty=false without bogus auto-save, working-tree fp caches by stat, and discardRevision syncs currentVersionId", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-alpha-p1-2-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const legacyKey = "dsn-legacy01";
+      const legacySlug = "legacy-baseline";
+      const legacyDir = path.join(designLibraryRoot(env), legacyKey, legacySlug);
+      await mkdir(legacyDir, { recursive: true });
+      await writeFile(
+        path.join(legacyDir, "design.json"),
+        JSON.stringify({
+          version: 1,
+          title: "Legacy Baseline",
+          kind: "prototype",
+          artboards: [{ id: "board-1", title: "Board 1", file: "board-1.html", width: 1440 }],
+        }, null, 2),
+        "utf8",
+      );
+      await writeFile(path.join(legacyDir, "board-1.html"), "<!doctype html><html><head><title>Legacy</title></head><body><h1>V1</h1></body></html>", "utf8");
+      await writeFile(
+        path.join(legacyDir, "workflow.json"),
+        JSON.stringify({
+          version: 1,
+          state: "approved",
+          activeBaseline: "v1.0",
+          workingVersion: "v1.0",
+          pendingChanges: [],
+          baselines: [],
+          decisions: [],
+          updatedAt: "2026-12-30T00:00:00.000Z",
+        }, null, 2),
+        "utf8",
+      );
+      // Snapshot the legacy baseline: snapshot.commit hashes workflow.json too (old baseline format),
+      // so it diverges from VERSION_CONTENT_IGNORE working-tree hash!
+      const snap = await snapshotDesign(
+        { key: legacyKey, slug: legacySlug, sourceDir: legacyDir, title: "Legacy Baseline", version: "v1.0" },
+        { env },
+      );
+      await writeFile(
+        path.join(legacyDir, "workflow.json"),
+        JSON.stringify({
+          version: 1,
+          state: "approved",
+          activeBaseline: "v1.0",
+          workingVersion: "v1.0",
+          pendingChanges: [],
+          baselines: [{ version: "v1.0", commit: snap.commit, approvedAt: "2026-12-30T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
+          decisions: [],
+          updatedAt: "2026-12-30T00:00:01.000Z",
+        }, null, 2),
+        "utf8",
+      );
+
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => { handlers.set(contract.name, fn); } } as never,
+        () => 1_700_000_000_000,
+        { links, env },
+      );
+      const wsId = `pn:key:${legacyKey}`;
+
+      // 1. Clean legacy baseline MUST report isDirty=false in getDesign
+      const cleanView = await handlers.get(getDesign.name)!({ workspaceId: wsId, slug: legacySlug }, { paseo: {} }) as { isDirty: boolean };
+      expect(cleanView.isDirty).toBe(false);
+
+      // 2. Cached working-tree fingerprint hits LRU when stats are unchanged and invalidates on write
+      const fp1 = await fingerprintDesignWorkingTreeCached(legacyDir);
+      const fp2 = await fingerprintDesignWorkingTreeCached(legacyDir);
+      expect(fp2).toBe(fp1);
+
+      // 3. switchVersionNode / forkVersionNode on clean legacy baseline MUST NOT auto-create bogus protection nodes
+      const switchedSame = await switchVersionNode(legacyDir, "v1.0", { env });
+      expect(switchedSame.autoSavedVersion).toBeNull();
+      const forkedClean = await forkVersionNode(legacyDir, { fromVersionId: "v1.0", branch: "clean-fork", env });
+      expect(forkedClean.autoSavedVersion).toBeNull();
+      expect(forkedClean.versionNode.branch).toBe("clean-fork");
+
+      // 4. Editing working file triggers isDirty=true and cache invalidation immediately
+      await writeFile(path.join(legacyDir, "board-1.html"), "<!doctype html><html><head><title>Legacy</title></head><body><h1>Edited</h1></body></html>", "utf8");
+      const fpAfterEdit = await fingerprintDesignWorkingTreeCached(legacyDir);
+      expect(fpAfterEdit).not.toBe(fp1);
+      const dirtyView = await handlers.get(getDesign.name)!({ workspaceId: wsId, slug: legacySlug }, { paseo: {} }) as { isDirty: boolean };
+      expect(dirtyView.isDirty).toBe(true);
+
+      // 5. Alpha-P2-3: discardRevision restores activeBaseline AND resets currentVersionId to the approved baseline node
+      const dRev = await createBlankDesignInLibrary({ title: "Discard Sync", archetype: "ui" }, { env, links });
+      const approvedRes = await approveDesign(
+        `pn:key:${dRev.key}`,
+        dRev.slug,
+        { requestId: "req-discard-sync-1" },
+        "2026-12-30T01:00:00.000Z",
+        async (ver) => {
+          const s = await snapshotDesign({ key: dRev.key, slug: dRev.slug, sourceDir: dRev.directory, title: "Discard Sync", version: ver }, { env });
+          return { commit: s.commit };
+        },
+        dRev.key,
+        env,
+      );
+      const approvedVersionId = approvedRes.workflow.currentVersionId!;
+      await startRevision(`pn:key:${dRev.key}`, dRev.slug, "Try revision", "2026-12-30T01:05:00.000Z", dRev.key, env);
+      await writeFile(path.join(dRev.directory, "board-1.html"), "<!doctype html><html><head><title>Rev</title></head><body><h1>Rev</h1></body></html>", "utf8");
+      const revNode = await saveVersionNode(dRev.directory, { label: "rev-wip", env });
+      expect(revNode.workflow.currentVersionId).toBe(revNode.versionNode.id);
+      expect(revNode.workflow.currentVersionId).not.toBe(approvedVersionId);
+
+      const afterDiscard = await discardRevision(
+        `pn:key:${dRev.key}`,
+        dRev.slug,
+        { requestId: "req-discard-sync-2" },
+        "2026-12-30T01:10:00.000Z",
+        async (ver) => {
+          await restoreDesignSnapshot({ key: dRev.key, slug: dRev.slug, version: ver, targetDir: dRev.directory }, { env });
+        },
+        dRev.key,
+        env,
+      );
+      expect(afterDiscard.state).toBe("approved");
+      expect(afterDiscard.currentVersionId).toBe(approvedVersionId);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Alpha-P1-3 & P2-4 & P2-5 & P2-7b: hardens manual artboard replacement ($-safe, head-only title, atomic path check, case-insensitive delete) and high-res statKey", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-alpha-p1-3-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const created = await createBlankDesignInLibrary({ title: "Manual Ops Hardening", archetype: "ui" }, { env, links });
+      const wsId = `pn:key:${created.key}`;
+
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => { handlers.set(contract.name, fn); } } as never,
+        () => 1_700_000_000_000,
+        { links, env },
+      );
+
+      // 1. addManualArtboard description with $`, $$, $&, $' must not corrupt HTML
+      const dollarDesc = "Price $100 with $`backtick` and $$ and $& and $' preserved";
+      const added = await handlers.get(addManualArtboard.name)!(
+        { workspaceId: wsId, slug: created.slug, title: "Pricing Page", description: dollarDesc },
+        { paseo: {} },
+      ) as { artboard: { id: string; file: string } };
+      const addedHtml = await readFile(path.join(created.directory, added.artboard.file), "utf8");
+      expect(addedHtml).toContain("Price $100 with $`backtick` and $$ and $&amp; and $&#39; preserved");
+      expect(addedHtml.match(/<!doctype html>/gi)).toHaveLength(1);
+
+      // 2. updateManualArtboard only replaces <head><title>, preserves <svg><title>, and stays immune to $` / $$
+      const svgHtml = `<!doctype html><html><head><title lang="zh">Old Head Title</title></head><body><svg><title>Keep SVG Title</title></svg></body></html>`;
+      await writeFile(path.join(created.directory, added.artboard.file), svgHtml, "utf8");
+      const dollarTitle = "Pay $`50` $$ & $'";
+      await handlers.get(updateManualArtboard.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: added.artboard.id, title: dollarTitle },
+        { paseo: {} },
+      );
+      const updatedHtml = await readFile(path.join(created.directory, added.artboard.file), "utf8");
+      expect(updatedHtml).toContain("<title>Pay $`50` $$ &amp; $&#39;</title>");
+      expect(updatedHtml).toContain("<svg><title>Keep SVG Title</title></svg>");
+      expect(updatedHtml.match(/<!doctype html>/gi)).toHaveLength(1);
+
+      // 3. Symlink escape in artboard.file aborts BEFORE writing design.json
+      const outsideTarget = path.join(home, "outside-artboard.html");
+      await writeFile(outsideTarget, "<!doctype html><html><head><title>Outside</title></head></html>", "utf8");
+      await symlink(outsideTarget, path.join(created.directory, "escape-link.html"));
+      const manifestPath = path.join(created.directory, "design.json");
+      const rawManifest = JSON.parse(await readFile(manifestPath, "utf8"));
+      rawManifest.artboards.push({ id: "escape-board", title: "Escape", file: "escape-link.html", width: 1200 });
+      await writeFile(manifestPath, JSON.stringify(rawManifest, null, 2), "utf8");
+      await expect(
+        handlers.get(updateManualArtboard.name)!(
+          { workspaceId: wsId, slug: created.slug, artboardId: "escape-board", title: "Mutated Title" },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow();
+      const manifestAfterErr = JSON.parse(await readFile(manifestPath, "utf8")) as { artboards: Array<{ id: string; title: string }> };
+      expect(manifestAfterErr.artboards.find(b => b.id === "escape-board")?.title).toBe("Escape");
+      expect(await readFile(outsideTarget, "utf8")).toContain("<title>Outside</title>");
+
+      // 4. deleteManualArtboard preserves shared HTML file across case-only filename differences
+      const sharedFile = path.join(created.directory, "shared-page.html");
+      await writeFile(sharedFile, "<!doctype html><p>Shared</p>", "utf8");
+      const m2 = JSON.parse(await readFile(manifestPath, "utf8"));
+      m2.artboards = m2.artboards.filter((b: { id: string }) => b.id !== "escape-board");
+      m2.artboards.push(
+        { id: "case-lower", title: "Lower", file: "shared-page.html", width: 1200 },
+        { id: "case-upper", title: "Upper", file: "Shared-Page.html", width: 1200 },
+      );
+      await writeFile(manifestPath, JSON.stringify(m2, null, 2), "utf8");
+      await handlers.get(deleteManualArtboard.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "case-lower" },
+        { paseo: {} },
+      );
+      expect((await stat(sharedFile)).isFile()).toBe(true);
+
+      // 5. statKey includes ino:size:mtimeNs:ctimeNs and detects same-length replacement immediately
+      const probeFile = path.join(created.directory, "probe.txt");
+      await writeFile(probeFile, "AAAA", "utf8");
+      const key1 = await statKey(probeFile);
+      expect(key1.split(":").length).toBeGreaterThanOrEqual(5);
+      // Replace via temp-file rename (different inode, identical byte length)
+      const tmpProbe = path.join(created.directory, "probe.tmp");
+      await writeFile(tmpProbe, "BBBB", "utf8");
+      const { rename } = await import("node:fs/promises");
+      await rename(tmpProbe, probeFile);
+      const key2 = await statKey(probeFile);
+      expect(key2).not.toBe(key1);
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

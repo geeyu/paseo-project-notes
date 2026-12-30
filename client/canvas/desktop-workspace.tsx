@@ -773,15 +773,15 @@ export function DesktopWorkspace({
           ({ key, label, icon, danger, disabled, onPress });
         return [
           mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
-          ...(!isReadOnly && workflow?.state === "drafting" ? [mi("to-in-review", t("statusSwitchToInReview"), "CheckCircle2", () => void switchReviewDraftAction("in_review"))] : []),
-          ...(!isReadOnly && workflow?.state === "in_review" ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
+          ...(!effectiveReadOnly && workflow?.state === "drafting" ? [mi("to-in-review", t("statusSwitchToInReview"), "CheckCircle2", () => void switchReviewDraftAction("in_review"))] : []),
+          ...(!effectiveReadOnly && workflow?.state === "in_review" ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
           ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
           ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
           ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
           ...(!effectiveReadOnly && activeArtboard ? [mi("edit-artboard", t("renameArtboard"), "Pencil", () => openEditArtboard(activeArtboard))] : []),
           ...(!effectiveReadOnly && activeArtboard && (view?.artboards.length ?? 0) > 1 ? [mi("delete-artboard", t("deleteArtboard"), "Archive", () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), true)] : []),
-          mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks),
-          mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction()),
+          ...(!baseReadOnly ? [mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks)] : []),
+          ...(!baseReadOnly ? [mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction())] : []),
           ...(workflowMenuFlags.showStartRevision ? [mi("start-revision", t("desktopStartRevision"), "GitBranch", () => void controller.startRevision())] : []),
           ...(workflowMenuFlags.showDiscardRevision ? [mi("discard-revision", t("menuDiscardRevision"), "RotateCcw", () => openConfirm("discard"), true)] : []),
         ];
@@ -1065,7 +1065,7 @@ export function DesktopWorkspace({
       openReport,
       openCompare,
       openAddArtboard,
-      openMetaLinks,
+      openMetaLinks: baseReadOnly ? undefined : openMetaLinks,
       metaInfo,
       locateComment: (commentId, artboardId) => { setPendingCommentFocus(commentId); openBoard(artboardId); },
       onSummaryCopied: () => toast?.show(t("drawerSummaryCopied"), { variant: "success" }),
@@ -1119,7 +1119,7 @@ export function DesktopWorkspace({
               <View ref={hostRef as never} style={{ flex: 1, minHeight: 0, display: showCanvas ? "flex" : "none" }} />
 
               {showCanvas && !effectiveReadOnly && activeArtboard ? (
-                <View testID="artboard-actions-bar" style={{ position: "absolute" as never, top: 10, right: 12, zIndex: 25, flexDirection: "row", alignItems: "center", gap: 4, padding: 3, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                <View testID="artboard-actions-bar" style={{ position: "absolute" as never, top: 12, left: 14, zIndex: 45, flexDirection: "row", alignItems: "center", gap: 4, padding: 3, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
                   {sl(activeArtboard.title, muted, fontSize.meta, "600", { maxWidth: 160, paddingHorizontal: 6 })}
                   {wBtn(t("renameArtboard"), () => openEditArtboard(activeArtboard), iconBox, <Icon name="Pencil" size={13} color={colors.foreground} />, { testID: "artboard-edit-trigger", disabled: actionBusy !== null })}
                   {(view?.artboards.length ?? 0) > 1

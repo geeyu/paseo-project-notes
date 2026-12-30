@@ -100,7 +100,7 @@ export function UnifiedTaskHeader({
   ancestors,
   projectLabel,
   repoLabel: _repoLabel,
-  parentTitle,
+  parentTitle: _parentTitle,
   compact = false,
   busy = false,
   canMove = false,
@@ -165,6 +165,18 @@ export function UnifiedTaskHeader({
               onSelect={ancestorId => onSelectAncestor?.(ancestorId)}
             />
           </View>
+          {!trashed && onOpenReparent ? (
+            <IconButton
+              testID="detail-breadcrumb-reparent"
+              theme={theme}
+              icon="CornerDownRight"
+              size="sm"
+              compact={compact}
+              label={t("reparent.action")}
+              disabled={busy}
+              onPress={onOpenReparent}
+            />
+          ) : null}
           {!trashed && onPromoteSelf && item.parentId ? (
             <IconButton
               theme={theme}
@@ -342,70 +354,7 @@ export function UnifiedTaskHeader({
             </View>
           )}
 
-          {isWorkNode && ancestors.length === 0 && parentTitle ? (
-            !trashed && onOpenReparent ? (
-              <Pressable
-                testID="detail-reparent-trigger"
-                accessibilityRole="button"
-                accessibilityLabel={t("reparent.action")}
-                disabled={busy}
-                hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8}
-                onPress={() => { if (!busy) onOpenReparent(); }}
-                style={state => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  flexShrink: 0,
-                  gap: 4,
-                  maxWidth: "100%",
-                  minHeight: metaPillHeight,
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: radius.full,
-                  borderWidth: hairline,
-                  borderColor: toneColor(theme, "accent", "line"),
-                  backgroundColor: hoverable(state).pressed || hoverable(state).hovered
-                    ? colors.surface2
-                    : toneColor(theme, "accent", "soft"),
-                  opacity: busy ? 0.5 : hoverable(state).pressed ? 0.8 : 1,
-                })}
-              >
-                <Icon name="GitBranch" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
-                <Text
-                  numberOfLines={isWeb() ? undefined : 1}
-                  style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}
-                >
-                  {parentTitle}
-                </Text>
-                <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
-              </Pressable>
-            ) : (
-              <View
-                testID="detail-reparent-trigger"
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  flexShrink: 0,
-                  gap: 4,
-                  maxWidth: "100%",
-                  minHeight: metaPillHeight,
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: radius.full,
-                  borderWidth: hairline,
-                  borderColor: toneColor(theme, "accent", "line"),
-                  backgroundColor: toneColor(theme, "accent", "soft"),
-                }}
-              >
-                <Icon name="GitBranch" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
-                <Text
-                  numberOfLines={isWeb() ? undefined : 1}
-                  style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}
-                >
-                  {parentTitle}
-                </Text>
-              </View>
-            )
-          ) : isWorkNode ? (
+          {isWorkNode ? (
             <View
               testID="detail-worktype-pill"
               accessibilityLabel={t("filters.chipLabel", { name: t("editor.workType"), value: workTypeLabel(workType) })}

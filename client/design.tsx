@@ -108,13 +108,16 @@ export function designLegacyLabel(status: DesignStatus): string {
 export function designStatusList(status?: DesignStatus | null): DesignStatus[] {
   if (!status) return [];
   if (!status.designs?.length) return [status];
-  return status.designs.map(detail => ({
-    branch: status.branch,
-    commit: status.commit,
-    updatedAt: status.updatedAt,
-    ...(status.key !== undefined ? { key: status.key } : {}),
-    ...detail,
-  }));
+  return status.designs.map(detail => {
+    const entryKey = (detail as { key?: string | null }).key ?? status.key;
+    return {
+      branch: status.branch,
+      commit: status.commit,
+      updatedAt: status.updatedAt,
+      ...detail,
+      ...(entryKey !== undefined ? { key: entryKey } : {}),
+    };
+  });
 }
 
 function pillStyle(theme: PluginTheme, tone: Tone) {
