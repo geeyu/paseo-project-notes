@@ -779,7 +779,7 @@ function MobileCanvasPanelBody({
       onCloseComments: () => { if (!act()?.sendingComments) { act()?.setCommentsOpen(false); act()?.setCommentsError(null); } },
       onLocateComment: locateComment,
       onAddAnotherComment: addAnotherComment,
-      onSendPendingComments: () => void act()?.sendPendingComments(),
+      onSendPendingComments: () => { if (effectiveReadOnlyRef.current) return; void act()?.sendPendingComments(); },
     },
   };
 

@@ -226,7 +226,7 @@ export function useMobileCanvasActions({
 
   async function sendPendingComments() {
     const batch = pendingComments;
-    if (!batch.length || !activeSlug || !current || sendingComments) return;
+    if (isReadOnly || !batch.length || !activeSlug || !current || sendingComments) return;
     const slug = activeSlug;
     if (!agentId || sendDisabledReason) {
       const message = sendDisabledReason ?? t("mobileNoAgent");

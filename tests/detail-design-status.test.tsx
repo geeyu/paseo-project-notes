@@ -140,9 +140,9 @@ describe("board card design pill and detail design list", () => {
     expect(tree).not.toContain("03 完整流程");
     expect(tree).not.toContain("概念图");
     await press(renderer, "打开设计（项目插件重设计）");
-    expect(onOpen).toHaveBeenCalledWith("project-ui");
+    expect(onOpen).toHaveBeenCalledWith("project-ui", "note-task-1");
     await press(renderer, "打开报告：实现还原验收报告");
-    expect(onOpenReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
+    expect(onOpenReport).toHaveBeenCalledWith("r-verify-1", "project-ui", "note-task-1");
     await act(async () => renderer.unmount());
   });
 
@@ -205,9 +205,9 @@ describe("board card design pill and detail design list", () => {
     expect(textOf(renderer)).toContain("项目");
 
     await press(renderer, "打开设计（项目插件重设计）");
-    expect(onOpenDesign).toHaveBeenLastCalledWith("project-ui");
+    expect(onOpenDesign).toHaveBeenLastCalledWith("project-ui", "note-task-1");
     await press(renderer, "打开报告：实现还原验收报告");
-    expect(onOpenDesignReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
+    expect(onOpenDesignReport).toHaveBeenCalledWith("r-verify-1", "project-ui", "note-task-1");
     await press(renderer, "新建设计");
     expect(textOf(renderer)).toContain("新建设计");
     const starts = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "让 Agent 开始设计");
@@ -282,7 +282,31 @@ describe("board card design pill and detail design list", () => {
     expect(textOf(renderer)).toContain("关联设计 · 2");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["打开设计（项目插件重设计）", "打开设计（第二份设计）"]));
     await press(renderer, "打开设计（第二份设计）");
-    expect(onOpenDesign).toHaveBeenLastCalledWith("second-design");
+    expect(onOpenDesign).toHaveBeenLastCalledWith("second-design", "note-task-1");
+    await act(async () => renderer.unmount());
+  });
+
+  it("preserves per-design key when opening duplicate-slug designs and reports from NoteDetail and resolves the exact key", async () => {
+    const { resolveDesignFocus } = await import("../client/design-gallery-dialogs");
+    const dupA = { key: "ws-a", slug: "checkout", title: "结账流 A", lifecycleState: "in_review" as const, openDecisions: 0, openComments: 0, reportCount: 1, needsDevSync: false, reports: [{ id: "r-a", title: "A 报告", kind: "verify" as const }] };
+    const dupB = { key: "ws-b", slug: "checkout", title: "结账流 B", lifecycleState: "drafting" as const, openDecisions: 0, openComments: 0, reportCount: 1, needsDevSync: false, reports: [{ id: "r-b", title: "B 报告", kind: "verify" as const }] };
+    const { renderer, onOpenDesign, onOpenDesignReport } = await mountDetail({
+      ...statusBase,
+      key: "ws-a",
+      slug: "checkout",
+      designs: [dupA, dupB],
+    });
+    await press(renderer, "打开设计（结账流 B）");
+    expect(onOpenDesign).toHaveBeenLastCalledWith("checkout", "ws-b");
+    await press(renderer, "打开报告：B 报告");
+    expect(onOpenDesignReport).toHaveBeenLastCalledWith("r-b", "checkout", "ws-b");
+
+    const library = [
+      { key: "ws-a", slug: "checkout", title: "结账流 A", noteId: item.id, taskIds: [item.id], updatedAt: "2026-12-30T10:00:00.000Z" },
+      { key: "ws-b", slug: "checkout", title: "结账流 B", noteId: item.id, taskIds: [item.id], updatedAt: "2026-12-29T10:00:00.000Z" },
+    ] as never;
+    expect(resolveDesignFocus({ noteId: item.id, slug: "checkout", designKey: "ws-b", reportId: "r-b" }, library)?.key).toBe("ws-b");
+    expect(resolveDesignFocus({ noteId: item.id, slug: "checkout", designKey: "ws-a" }, library)?.key).toBe("ws-a");
     await act(async () => renderer.unmount());
   });
 
@@ -295,7 +319,7 @@ describe("board card design pill and detail design list", () => {
     };
     const single = await mountDetail(statusBase, vi.fn(), vi.fn(), links);
     await press(single.renderer, "打开设计（项目插件重设计）");
-    expect(single.onOpenDesign).toHaveBeenCalledWith("project-ui");
+    expect(single.onOpenDesign).toHaveBeenCalledWith("project-ui", "note-task-1");
     const fold = single.renderer.root.find(node => is(node, "Pressable") && node.props.testID === "detail-activity-fold-toggle");
     await act(async () => { await fold.props.onPress(); });
     expect(single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计")).toHaveLength(0);

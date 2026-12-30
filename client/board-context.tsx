@@ -188,9 +188,9 @@ export interface BoardActionsContextValue {
   openWorkspace(workspaceId: string): void;
   openPromptsScreen(): void;
   openSpaceCockpitEntry(opts?: { tab?: "space" | "global"; workspaceId?: string | null }): void;
-  openDesign(itemId: string, artboardId?: string | null, slug?: string | null): void;
-  openDesignArtboard(itemId: string, artboardId: string, slug?: string | null): void;
-  openDesignReport(itemId: string, reportId: string, slug?: string | null): void;
+  openDesign(itemId: string, artboardId?: string | null, slug?: string | null, designKey?: string | null): void;
+  openDesignArtboard(itemId: string, artboardId: string, slug?: string | null, designKey?: string | null): void;
+  openDesignReport(itemId: string, reportId: string, slug?: string | null, designKey?: string | null): void;
   openDesignEntry(entry: DesignLibraryEntryView, reportId?: string | null, artboardId?: string | null): void;
   openAuthorityDesign(item: BoardItem, target: ResolvedDesignAuthorityRef): void;
   promoteToDesign(item: BoardItem): void;
@@ -333,9 +333,9 @@ export function BoardProvider({
     openWorkspace: workspaceId => actionsRef.current.openWorkspace(workspaceId),
     openPromptsScreen: () => actionsRef.current.openPromptsScreen(),
     openSpaceCockpitEntry: opts => actionsRef.current.openSpaceCockpitEntry(opts),
-    openDesign: (itemId, artboardId, slug) => actionsRef.current.openDesign(itemId, artboardId, slug),
-    openDesignArtboard: (itemId, artboardId, slug) => actionsRef.current.openDesignArtboard(itemId, artboardId, slug),
-    openDesignReport: (itemId, reportId, slug) => actionsRef.current.openDesignReport(itemId, reportId, slug),
+    openDesign: (itemId, artboardId, slug, designKey) => actionsRef.current.openDesign(itemId, artboardId, slug, designKey),
+    openDesignArtboard: (itemId, artboardId, slug, designKey) => actionsRef.current.openDesignArtboard(itemId, artboardId, slug, designKey),
+    openDesignReport: (itemId, reportId, slug, designKey) => actionsRef.current.openDesignReport(itemId, reportId, slug, designKey),
     openDesignEntry: (entry, reportId, artboardId) => actionsRef.current.openDesignEntry(entry, reportId, artboardId),
     openAuthorityDesign: (item, target) => actionsRef.current.openAuthorityDesign(item, target),
     promoteToDesign: item => actionsRef.current.promoteToDesign(item),

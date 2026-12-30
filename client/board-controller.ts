@@ -606,24 +606,24 @@ export function useBoardController({
     };
   }, [setQuickError]);
 
-  const openDesignTarget = useCallback((itemId: string, target: { artboardId: string | null; reportId: string | null; slug: string | null }) => {
+  const openDesignTarget = useCallback((itemId: string, target: { artboardId: string | null; reportId: string | null; slug: string | null; designKey?: string | null }) => {
     const cleanId = itemId.trim();
     const hasRawMatch = Boolean(cleanId && rawDesigns.some(e =>
       e.noteId === cleanId || Boolean(e.taskIds?.includes(cleanId)) || e.key === cleanId || e.key === `note-${cleanId}`,
     ));
-    if (!cleanId && !target.slug && !hasRawMatch && !designs[cleanId]) {
+    if (!cleanId && !target.slug && !target.designKey && !hasRawMatch && !designs[cleanId]) {
       toast.show(t("designs.noLaunch"), { variant: "error" });
       return;
     }
     overlayOps.openDesignFocus({ ...(cleanId ? { noteId: cleanId } : {}), ...target }, true);
   }, [designs, rawDesigns, toast, overlayOps]);
 
-  const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) =>
-    openDesignTarget(itemId, { artboardId, reportId: null, slug }), [openDesignTarget]);
-  const openDesignArtboard = useCallback((itemId: string, artboardId: string, slug: string | null = null) =>
-    openDesignTarget(itemId, { artboardId, reportId: null, slug }), [openDesignTarget]);
-  const openDesignReport = useCallback((itemId: string, reportId: string, slug: string | null = null) =>
-    openDesignTarget(itemId, { artboardId: null, reportId, slug }), [openDesignTarget]);
+  const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null, designKey: string | null = null) =>
+    openDesignTarget(itemId, { artboardId, reportId: null, slug, designKey }), [openDesignTarget]);
+  const openDesignArtboard = useCallback((itemId: string, artboardId: string, slug: string | null = null, designKey: string | null = null) =>
+    openDesignTarget(itemId, { artboardId, reportId: null, slug, designKey }), [openDesignTarget]);
+  const openDesignReport = useCallback((itemId: string, reportId: string, slug: string | null = null, designKey: string | null = null) =>
+    openDesignTarget(itemId, { artboardId: null, reportId, slug, designKey }), [openDesignTarget]);
   const openDesignEntry = useCallback((entry: DesignLibraryEntryView, reportId: string | null = null, artboardId: string | null = null) =>
     overlayOps.openDesignFocus({ design: entry, reportId, artboardId }, true), [overlayOps]);
 
@@ -651,7 +651,7 @@ export function useBoardController({
       if (matched) { overlayOps.openDesignFocus({ design: matched, reportId: paramReport, artboardId: paramArtboard }); return; }
     }
     if (designItem || paramSlug || paramReport || paramArtboard) {
-      overlayOps.openDesignFocus({ ...(designItem ? { noteId: designItem } : {}), slug: paramSlug, reportId: paramReport, artboardId: paramArtboard });
+      overlayOps.openDesignFocus({ ...(designItem ? { noteId: designItem } : {}), ...(parsedDesignRef ? { designKey: parsedDesignRef.key } : {}), slug: paramSlug, reportId: paramReport, artboardId: paramArtboard });
     }
   }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, parsedDesignRef, rawDesigns, designLibrary.isPending, wbSwitchView, overlayOps]);
 

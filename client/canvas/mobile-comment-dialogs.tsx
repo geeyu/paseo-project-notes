@@ -445,7 +445,7 @@ export function MobilePendingCommentsSheet({
     { id: "all", label: t("mobileReviewTabAll"), count: counts.all },
   ];
 
-  const canSend = openTotal > 0 && agentId !== null && !sendDisabledReason && !sending;
+  const canSend = !isReadOnly && openTotal > 0 && agentId !== null && !sendDisabledReason && !sending;
   const addDisabled = !activeBoard || activeBoard.kind === "image" || sending || isReadOnly;
   return (
     <MobileOverlay
@@ -555,8 +555,8 @@ export function MobilePendingCommentsSheet({
           </ScrollView>
         )}
         {error ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.small }}>{t("error", { error })}</Text> : null}
-        {openTotal > 0 && (agentId === null || sendDisabledReason) ? (
-          <Text style={muted}>{sendDisabledReason ?? t("mobileNoAgent")}</Text>
+        {openTotal > 0 && (isReadOnly || agentId === null || sendDisabledReason) ? (
+          <Text style={muted}>{sendDisabledReason ?? (isReadOnly ? t("snapshotNoAgent") : t("mobileNoAgent"))}</Text>
         ) : null}
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.md }}>
           <Pressable
@@ -574,7 +574,8 @@ export function MobilePendingCommentsSheet({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("send")}
-            disabled={openTotal === 0 || agentId === null || Boolean(sendDisabledReason) || sending}
+            accessibilityState={{ disabled: !canSend }}
+            disabled={!canSend}
             onPress={onSend}
             style={{
               minHeight: 44,

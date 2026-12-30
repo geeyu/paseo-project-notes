@@ -1008,20 +1008,33 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   );
 }
 
-function resolveDesign(focus: DesignFocusRequest, designs: readonly DesignLibraryEntryView[]): DesignLibraryEntryView | null {
+export function resolveDesignFocus(focus: DesignFocusRequest, designs: readonly DesignLibraryEntryView[]): DesignLibraryEntryView | null {
   if (focus.design) {
     return designs.find(design => design.key === focus.design!.key && design.slug === focus.design!.slug) ?? focus.design;
   }
   const real = designs.filter(design => design.kind !== "report" && design.key !== "reports");
+  if (focus.designKey && focus.slug) {
+    const exact = real.find(design => design.key === focus.designKey && design.slug === focus.slug);
+    if (exact) return exact;
+  }
   if (focus.noteId) {
     const owned = real
       .filter(design => design.noteId === focus.noteId || Boolean(design.taskIds?.includes(focus.noteId!)) || design.key === focus.noteId || design.key === `note-${focus.noteId}`)
       .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
-    return (focus.slug ? owned.find(design => design.slug === focus.slug) : undefined) ?? owned[0] ?? null;
+    return (focus.slug ? owned.find(design => design.slug === focus.slug && (!focus.designKey || design.key === focus.designKey)) : undefined)
+      ?? (focus.slug ? owned.find(design => design.slug === focus.slug) : undefined)
+      ?? owned[0]
+      ?? null;
   }
-  if (focus.slug) return real.find(design => design.slug === focus.slug) ?? null;
+  if (focus.slug) {
+    return (focus.designKey ? real.find(design => design.key === focus.designKey && design.slug === focus.slug) : undefined)
+      ?? real.find(design => design.slug === focus.slug)
+      ?? null;
+  }
   return null;
 }
+
+const resolveDesign = resolveDesignFocus;
 
 type DesignCanvasOverlayHostProps = {
   theme: PluginTheme;

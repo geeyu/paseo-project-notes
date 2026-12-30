@@ -278,11 +278,11 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         quick={quickFor(item)}
         launches={launches}
         design={designs[item.id] ?? null}
-        onOpenDesign={slug => openDesign(item.id, null, slug ?? null)}
+        onOpenDesign={(slug, designKey) => openDesign(item.id, null, slug ?? null, designKey ?? null)}
         onRequestNewDesign={() => openNewDesignForTask(item)}
         onOpenAuthorityDesign={target => openAuthorityDesign(item, target)}
-        onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(item.id, artboardId, slug ?? null)}
-        onOpenDesignReport={(reportId, slug) => openDesignReport(item.id, reportId, slug ?? null)}
+        onOpenDesignArtboard={(artboardId, slug, designKey) => openDesignArtboard(item.id, artboardId, slug ?? null, designKey ?? null)}
+        onOpenDesignReport={(reportId, slug, designKey) => openDesignReport(item.id, reportId, slug ?? null, designKey ?? null)}
         {...filing(item)}
         onManage={openPoolManager}
         onPromoteToTask={isInboxItem(item) && !item.deletedAt ? () => void moveInboxToTodo(item) : undefined}

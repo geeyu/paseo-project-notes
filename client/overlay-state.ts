@@ -11,6 +11,7 @@ export type DoneConfirmation =
 export interface DesignFocusRequest {
   design?: DesignLibraryEntryView;
   noteId?: string;
+  designKey?: string | null;
   slug?: string | null;
   reportId?: string | null;
   artboardId?: string | null;

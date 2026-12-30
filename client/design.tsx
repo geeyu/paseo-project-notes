@@ -157,12 +157,13 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
 export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
   theme: PluginTheme;
   status?: DesignStatus | null;
-  onOpen?: (slug?: string | null) => void;
-  onOpenReport?: (reportId: string, slug?: string | null) => void;
+  onOpen?: (slug?: string | null, designKey?: string | null) => void;
+  onOpenReport?: (reportId: string, slug?: string | null, designKey?: string | null) => void;
 }) {
   const { colors } = theme;
   if (!status) return null;
   const slug = status.slug ?? null;
+  const designKey = status.key ?? null;
   const badge = designStatusBadge(status) ?? { label: designLegacyLabel(status), tone: "info" as Tone };
   const title = sanitizeDesignLabel({ title: status.title, slug: status.slug, key: status.key }, t("designs.cardUntitled"));
   const artboards = (status.stageArtboards ?? []).reduce((sum, stage) => sum + stage.artboards.length, 0);
@@ -180,7 +181,7 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
   ].filter((text): text is string => text !== null);
   const color = pillColor(theme, badge.tone);
   return <View style={[{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug)}
+    <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug, designKey)}
       style={state => {
         const { pressed, hovered } = hoverable(state);
         return { width: "100%", gap: space.xs + 2, padding: space.md, backgroundColor: pressed || hovered ? colors.surface2 : "transparent" };
@@ -208,7 +209,7 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
       {status.reports.map(report => {
         const reportTitle = sanitizeDisplayTitle(report.title) ?? t("designGallery.statusReport");
         return <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("designs.openReport", { title: reportTitle })}
-          onPress={() => onOpenReport?.(report.id, slug)}
+          onPress={() => onOpenReport?.(report.id, slug, designKey)}
           style={state => {
             const { pressed, hovered } = hoverable(state);
             return { width: "100%", flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed || hovered ? colors.surface2 : "transparent" };

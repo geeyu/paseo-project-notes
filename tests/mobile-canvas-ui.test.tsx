@@ -109,6 +109,7 @@ afterEach(async () => {
 
 async function mount(overrides: Record<string, unknown>) {
   host.calls.length = 0;
+  host.sent.length = 0;
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(createElement(MobileCanvasPanel, { theme, workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", initialSlug: "result-page", agentId: "agent-1", sendDisabledReason: null, t, rpc, ...overrides } as never), { unstable_isConcurrent: true } as never);
@@ -819,6 +820,44 @@ describe("native mobile canvas viewer", () => {
       handlers["project-notes.canvas.get_design"] = originalGet;
       delete handlers["project-notes.canvas.save_version"];
       delete handlers["project-notes.canvas.switch_version"];
+    }
+  });
+
+  it("blocks sending pending comments to a live agent when the mobile design is archived/readOnly or previewing a historical snapshot (P1-2)", async () => {
+    const renderer = await mount({ readOnly: true, isArchived: true, agentId: "agent-1", sendDisabledReason: null });
+    const comments = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "comments");
+    await act(async () => { comments.props.onPress(); });
+    const send = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "send");
+    expect(send.props.disabled).toBe(true);
+    await act(async () => { send.props.onPress(); });
+    expect(host.sent).toHaveLength(0);
+    expect(host.calls.filter(c => c.name === "project-notes.canvas.mark_comments_sent")).toHaveLength(0);
+    await act(async () => renderer.unmount());
+
+    // Historical snapshot preview on a live design with pending comments and an active agent must also block sending
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    const versionNodes = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: false, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+    ];
+    handlers["project-notes.canvas.get_design"] = () => ({
+      ...DESIGN,
+      workflow: { ...DESIGN.workflow, state: "in_review", versions: versionNodes, currentVersionId: "v2", primaryVersionId: "v2" },
+    });
+    try {
+      const liveSnap = await mount({ agentId: "agent-1", sendDisabledReason: null });
+      await act(async () => { liveSnap.root.find(n => n.props?.testID === "mobile-topbar-version-pill").props.onPress(); });
+      await act(async () => { liveSnap.root.find(n => n.props?.testID === "mobile-version-node-v1").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      await act(async () => { liveSnap.root.find(n => isPressable(n) && n.props.accessibilityLabel === "comments").props.onPress(); });
+      const snapSend = liveSnap.root.find(n => isPressable(n) && n.props.accessibilityLabel === "send");
+      expect(snapSend.props.disabled).toBe(true);
+      await act(async () => { snapSend.props.onPress(); });
+      expect(host.sent).toHaveLength(0);
+      expect(host.calls.filter(c => c.name === "project-notes.canvas.mark_comments_sent")).toHaveLength(0);
+      await act(async () => liveSnap.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
     }
   });
 });

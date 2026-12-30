@@ -130,7 +130,7 @@ function DesignCanvasMobileBody({
       isArchived={isArchived}
       onToggleArchive={onToggleArchive}
       agentId={effectiveAgentId}
-      sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
+      sendDisabledReason={isArchived ? translate("overviewArchived") : effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent}
       onClose={onClose}
       t={translate}

@@ -166,9 +166,9 @@ export function NoteDetail({
 }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
-  quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
+  quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null, designKey?: string | null) => void;
   onRequestNewDesign?: () => void; onOpenAuthorityDesign?: (target: ResolvedDesignAuthorityRef) => void;
-  onOpenDesignArtboard?: (artboardId: string, slug?: string | null) => void; onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
+  onOpenDesignArtboard?: (artboardId: string, slug?: string | null, designKey?: string | null) => void; onOpenDesignReport?: (reportId: string, slug?: string | null, designKey?: string | null) => void;
   onOpenCommit?: (sha: string) => void; wsLayout?: PluginWorkspaceLayout | null;
   poolName?: string; repoName?: string | null; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string | null) => void;
   hideStart?: boolean; hideEdit?: boolean; onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
@@ -621,7 +621,7 @@ export function NoteDetail({
 
       <TaskMovePoolModal theme={theme} open={moveOpen && canMove} compact={compact} currentPoolId={itemPoolId} pools={pools ?? []} unassignedTestID="detail-move-unassigned" onClose={() => setMoveOpen(false)} onSelectPool={poolId => onFiling?.(poolId)} />
       <TaskImagePreviewModal theme={theme} image={imagePreview} compact={compact} onClose={() => setImagePreview(null)} />
-      <TaskNewDesignModal theme={theme} hostId={hostId} item={item} poolId={itemPoolId} open={newDesignOpen} compact={compact} defaultMode="ai" callRpc={designCallRpc} onSubmitAiBrief={submitNewDesignAi} onCreatedBlank={created => onOpenDesign?.(created.slug)} onClose={() => setNewDesignOpen(false)} />
+      <TaskNewDesignModal theme={theme} hostId={hostId} item={item} poolId={itemPoolId} open={newDesignOpen} compact={compact} defaultMode="ai" callRpc={designCallRpc} onSubmitAiBrief={submitNewDesignAi} onCreatedBlank={created => onOpenDesign?.(created.slug, created.key)} onClose={() => setNewDesignOpen(false)} />
       <DesignLinkPickerModal theme={theme} hostId={hostId} taskId={item.id} open={linkDesignOpen && canCreateDesign} compact={compact} initialLinkedRefs={linkedDesignRefs} callRpc={designCallRpc} onClose={() => setLinkDesignOpen(false)} />
       {reparentOpen && allItems !== undefined && triggerReparent ? (
         <ReparentPicker itemId={item.id} currentParentId={item.parentId ?? null} items={activeAll} pools={pools} theme={theme} open={reparentOpen} busy={busy}
