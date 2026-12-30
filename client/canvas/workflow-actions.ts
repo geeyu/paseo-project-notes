@@ -1,5 +1,18 @@
-import { approveDesign, discardRevision, handoffDesign, publishDesign, resolveDecision, startRevision, syncRevisionToDev } from "../../shared/canvas/rpc";
-import type { DesignBaseline, DesignWorkflowFile } from "../../shared/canvas/design";
+import {
+  addManualArtboard,
+  approveDesign,
+  discardRevision,
+  forkDesignVersion,
+  handoffDesign,
+  publishDesign,
+  resolveDecision,
+  saveDesignVersion,
+  setPrimaryDesignVersion,
+  startRevision,
+  switchDesignVersion,
+  syncRevisionToDev,
+} from "../../shared/canvas/rpc";
+import type { Artboard, ArtboardLayout, DesignBaseline, DesignVersionNode, DesignWorkflowFile } from "../../shared/canvas/design";
 import type { CallRpc } from "./types";
 
 /** Stateless RPC wrappers shared by the phone and desktop design workbenches. */
@@ -78,4 +91,68 @@ export async function handoffDesignRpc(callRpc: CallRpc, input: WorkflowTarget &
     ...(input.reportUrl ? { reportUrl: input.reportUrl } : {}),
   });
   return result.prompt;
+}
+
+export async function saveDesignVersionRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { label?: string; note?: string; approved?: boolean; branch?: string },
+): Promise<{ versionNode: DesignVersionNode; workflow: DesignWorkflowFile }> {
+  return callRpc(saveDesignVersion, {
+    workspaceId: input.workspaceId,
+    slug: input.slug,
+    ...(input.label ? { label: input.label } : {}),
+    ...(input.note ? { note: input.note } : {}),
+    ...(input.approved !== undefined ? { approved: input.approved } : {}),
+    ...(input.branch ? { branch: input.branch } : {}),
+  });
+}
+
+export async function forkDesignVersionRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { fromVersionId?: string; branch: string; label?: string; note?: string },
+): Promise<{ versionNode: DesignVersionNode; workflow: DesignWorkflowFile }> {
+  return callRpc(forkDesignVersion, {
+    workspaceId: input.workspaceId,
+    slug: input.slug,
+    ...(input.fromVersionId ? { fromVersionId: input.fromVersionId } : {}),
+    branch: input.branch,
+    ...(input.label ? { label: input.label } : {}),
+    ...(input.note ? { note: input.note } : {}),
+  });
+}
+
+export async function switchDesignVersionRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { versionId: string },
+): Promise<{ activeVersion: DesignVersionNode; autoSavedVersion?: DesignVersionNode | null; workflow: DesignWorkflowFile }> {
+  return callRpc(switchDesignVersion, {
+    workspaceId: input.workspaceId,
+    slug: input.slug,
+    versionId: input.versionId,
+  });
+}
+
+export async function setPrimaryDesignVersionRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { versionId: string },
+): Promise<{ primaryVersionId: string; workflow: DesignWorkflowFile }> {
+  return callRpc(setPrimaryDesignVersion, {
+    workspaceId: input.workspaceId,
+    slug: input.slug,
+    versionId: input.versionId,
+  });
+}
+
+export async function addManualArtboardRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { title: string; description?: string; layout?: ArtboardLayout; stageId?: string },
+): Promise<{ artboard: Artboard; version: string }> {
+  return callRpc(addManualArtboard, {
+    workspaceId: input.workspaceId,
+    slug: input.slug,
+    title: input.title,
+    ...(input.description ? { description: input.description } : {}),
+    ...(input.layout ? { layout: input.layout } : {}),
+    ...(input.stageId ? { stageId: input.stageId } : {}),
+  });
 }

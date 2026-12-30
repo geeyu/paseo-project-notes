@@ -4,6 +4,7 @@ import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem, TaskStatus } from "../../shared/board";
+import { sanitizeUserFacingSummary } from "../../shared/schema";
 import { t } from "../../shared/text";
 import {
   buildWorkTree,
@@ -35,6 +36,18 @@ import {
   type Tone,
 } from "../kit";
 import { StatusGlyph, nextTaskStatus } from "./task-status";
+import { cleanSummaryDisplay } from "./task-snapshot-card";
+
+function activeSubtaskBlurb(child: BoardItem): { text: string; fromAi: boolean } | null {
+  const aiSummary = sanitizeUserFacingSummary(cleanSummaryDisplay(child.autoSummary));
+  if (aiSummary) return { text: aiSummary, fromAi: true };
+  const bodyLine = (child.body ?? "")
+    .split(/\r?\n/)
+    .map(line => line.replace(/^#+\s*/, "").replace(/^[-*•]\s*/, "").trim())
+    .find(Boolean);
+  if (bodyLine) return { text: bodyLine, fromAi: false };
+  return null;
+}
 
 const ACTIVE_FIRST_RANK: Record<WorkTreeItemLike["status"], number> = {
   doing: 3,
@@ -423,6 +436,7 @@ export function TaskSubtasksSection({
             const child = node.item;
             const childDone = child.status === "done";
             const childDoing = child.status === "doing";
+            const childBlurb = !childDone ? activeSubtaskBlurb(child) : null;
             const indent = Math.min(node.depth, compact ? 3 : 6) * (compact ? 10 : 14);
             const pid = child.parentId ?? parentId;
             const siblings = siblingIdsByParent.get(pid) ?? [];
@@ -466,6 +480,7 @@ export function TaskSubtasksSection({
                     minHeight: compact ? 40 : 34,
                     justifyContent: "center",
                     paddingVertical: 6,
+                    gap: 2,
                     opacity: hoverable(state).pressed ? 0.72 : 1,
                   })}
                 >
@@ -500,6 +515,26 @@ export function TaskSubtasksSection({
                       </Text>
                     ) : null}
                   </View>
+                  {childBlurb ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
+                      {childBlurb.fromAi ? (
+                        <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
+                      ) : null}
+                      <Text
+                        testID={`subtask-summary-${child.id}`}
+                        numberOfLines={1}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          color: colors.foregroundMuted,
+                          fontSize: fontSize.meta,
+                          lineHeight: 16,
+                        }}
+                      >
+                        {childBlurb.text}
+                      </Text>
+                    </View>
+                  ) : null}
                 </Pressable>
                 {!compact && !readOnly ? (
                   <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 2 }}>
@@ -656,7 +691,7 @@ export function TaskSubtasksSection({
           testID="detail-add-subtask-footer"
           {...dcProps("btn-add-subtask")}
           accessibilityRole="button"
-          accessibilityLabel={t("detail.addSubtask")}
+          accessibilityLabel={t("vNext.createSubtaskInline")}
           disabled={busy || submitting}
           hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
           onPress={handlePressAdd}
@@ -679,7 +714,7 @@ export function TaskSubtasksSection({
         >
           <Icon name="Plus" size={iconSize.md} color={colors.foregroundMuted} />
           <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>
-            {t("detail.addSubtask")}
+            {t("vNext.createSubtaskInline")}
           </Text>
         </Pressable>
       ) : null}

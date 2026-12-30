@@ -193,6 +193,10 @@ describe("task cards follow the agents their notes started", () => {
     const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
     await press(root, "修复登录超时");
     await advance(0);
+    // L2 activity fold holds session history; expanding it in 1 click loads and displays all launches.
+    const fold = root.find(node => is(node, "Pressable") && node.props.testID === "detail-activity-fold-toggle");
+    await act(async () => { await fold.props.onPress(); });
+    await advance(0);
     expect(calls("project-notes.launches")).toContainEqual({ itemId: taskId });
     expect(texts(root)).toContain("关联会话 · 1");
     await press(root, "打开 Agent（运行中）");

@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
+import type { DesignVersionNode } from "../shared/canvas/design";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
@@ -1026,6 +1027,183 @@ describe("desktop three-column design workspace", () => {
       if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
       else (globalThis as Record<string, unknown>).window = previousWindow;
     }
+  });
+
+  it("renders the version & fork tree in 修订历史, executes save/fork/switch/setPrimary, and compares any two versions", async () => {
+    const versionNodes: DesignVersionNode[] = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, note: "初版", createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: true, note: "评审定稿", createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2-alt", label: "v2-alt", parentId: "v1", branch: "alt-card", snapshotRef: "versions/v2-alt", fingerprint: "ccccccc", approved: false, note: "卡片方案B", createdAt: "2026-12-19T12:00:00.000Z", createdBy: "user" as const },
+    ];
+    let currentWorkflow = {
+      ...workflowBase,
+      versions: versionNodes,
+      currentVersionId: "v2",
+      primaryVersionId: "v2",
+    };
+    host.handlers.set("project-notes.canvas.get_design", async (input) => {
+      const req = input as { versionId?: string; baselineVersion?: string };
+      if (req.versionId === "v1") return makeView({ workflow: currentWorkflow, artboards: [{ ...artboardView(artboardsMeta[0]!), title: "V1 概念图" }] });
+      if (req.versionId === "v2-alt") return makeView({ workflow: currentWorkflow, artboards: [{ ...artboardView(artboardsMeta[0]!), title: "方案B 概念图" }] });
+      return makeView({ workflow: currentWorkflow });
+    });
+    host.handlers.set("project-notes.canvas.save_version", async (input) => {
+      const req = input as { note?: string };
+      const saved = { id: "v3", label: "v3", parentId: "v2", branch: "main", snapshotRef: "versions/v3", fingerprint: "ddddddd", approved: false, note: req.note, createdAt: "2026-12-20T10:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, saved], currentVersionId: "v3" };
+      return { versionNode: saved, workflow: currentWorkflow };
+    });
+    host.handlers.set("project-notes.canvas.fork_version", async (input) => {
+      const req = input as { fromVersionId?: string; branch: string };
+      const forked = { id: "v2-compact", label: "v2-compact", parentId: req.fromVersionId ?? "v1", branch: req.branch, snapshotRef: "versions/v2-compact", fingerprint: "eeeeeee", approved: false, createdAt: "2026-12-20T11:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, forked], currentVersionId: "v2-compact" };
+      return { versionNode: forked, workflow: currentWorkflow };
+    });
+    host.handlers.set("project-notes.canvas.switch_version", async (input) => {
+      const req = input as { versionId: string };
+      const active = currentWorkflow.versions.find(v => v.id === req.versionId)!;
+      currentWorkflow = { ...currentWorkflow, currentVersionId: active.id };
+      return { activeVersion: active, autoSavedVersion: null, workflow: currentWorkflow };
+    });
+    host.handlers.set("project-notes.canvas.set_primary_version", async (input) => {
+      const req = input as { versionId: string };
+      currentWorkflow = { ...currentWorkflow, primaryVersionId: req.versionId };
+      return { primaryVersionId: req.versionId, workflow: currentWorkflow };
+    });
+
+    const renderer = await mount();
+    await press(renderer, "评审面板");
+    await press(renderer, "修订历史");
+
+    expect(allText(renderer)).toContain("版本与分叉树（3）");
+    expect(allText(renderer)).toContain("alt-card");
+    expect(allText(renderer)).toContain("↳");
+
+    // Save a new version node
+    const saveOpen = renderer.root.find(node => node.props?.testID === "version-save-open");
+    await act(async () => { saveOpen.props.onPress(); });
+    const noteInput = renderer.root.find(node => node.props?.testID === "version-save-note-input");
+    await act(async () => { noteInput.props.onChangeText("补充空态"); });
+    const saveSubmit = renderer.root.find(node => node.props?.testID === "version-save-submit");
+    await act(async () => { saveSubmit.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.save_version"));
+    expect(host.calls.find(c => c.name === "project-notes.canvas.save_version")!.input).toMatchObject({ note: "补充空态" });
+
+    // Fork from v1
+    const forkBtn = renderer.root.find(node => node.props?.testID === "version-fork-v1");
+    await act(async () => { forkBtn.props.onPress(); });
+    const forkInput = renderer.root.find(node => node.props?.testID === "version-fork-input-v1");
+    await act(async () => { forkInput.props.onChangeText("compact-exp"); });
+    const forkSubmit = renderer.root.find(node => node.props?.testID === "version-fork-submit-v1");
+    await act(async () => { forkSubmit.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.fork_version"));
+    expect(host.calls.find(c => c.name === "project-notes.canvas.fork_version")!.input).toMatchObject({ fromVersionId: "v1", branch: "compact-exp" });
+
+    // Switch to v1 and set v2-alt as primary
+    const switchBtn = renderer.root.find(node => node.props?.testID === "version-switch-v1");
+    await act(async () => { switchBtn.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.switch_version"));
+    const primaryBtn = renderer.root.find(node => node.props?.testID === "version-set-primary-v2-alt");
+    await act(async () => { primaryBtn.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.set_primary_version"));
+
+    // Arbitrary 2-version compare: compare v1 (left) against v2-alt (right) via versionId!
+    const compareBtn = renderer.root.find(node => node.props?.testID === "version-compare-v1");
+    await act(async () => { compareBtn.props.onPress(); });
+    await waitFor(() => renderer.root.findAll(node => node.props?.testID === "desktop-compare-stage").length === 1);
+    const rightPicker = renderer.root.find(node => node.props?.testID === "compare-right-picker");
+    await act(async () => { rightPicker.props.onPress(); });
+    const rightAlt = renderer.root.find(node => node.props?.testID === "compare-right-option-v2-alt");
+    await act(async () => { rightAlt.props.onPress(); });
+    await waitFor(() =>
+      host.calls.some(c => c.name === "project-notes.canvas.get_design" && (c.input as { versionId?: string }).versionId === "v1")
+      && host.calls.some(c => c.name === "project-notes.canvas.get_design" && (c.input as { versionId?: string }).versionId === "v2-alt"),
+    );
+    await act(async () => renderer.unmount());
+  });
+
+  it("adds a manual artboard from the sidebar and manages project/task links from overview", async () => {
+    let artboards = [...artboardsMeta];
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({
+      artboards: artboards.map(artboardView),
+      manifest: { version: 1, title: "项目插件设计稿", kind: "prototype", overview: { goal: "把设计稿流转打通", inScope: [] }, stages, artboards },
+    }));
+    host.handlers.set("project-notes.canvas.add_manual_artboard", async (input) => {
+      const req = input as { title: string; layout?: "flow" | "diagram" | "fixed" };
+      const added = { id: "manual-board", title: req.title, file: "manual-board.html", width: 1200, layout: req.layout ?? "diagram" };
+      artboards = [...artboards, added as never];
+      return { artboard: added, version: "v2" };
+    });
+    host.handlers.set("project-notes.taxonomy.read", async () => ({
+      version: 1,
+      revision: 1,
+      pools: [{ id: "pool-core", name: "核心体验", color: "blue", order: 0, createdAt: "" }],
+      filters: [],
+    }));
+    const taskAId = "00000000-0000-4000-8000-00000000000a";
+    const taskBId = "00000000-0000-4000-8000-00000000000b";
+    host.handlers.set("project-notes.dashboard", async () => ({
+      unchanged: false,
+      boards: [{
+        projectId: "prj_x",
+        revision: 1,
+        items: [
+          { id: taskAId, projectId: "prj_x", kind: "task", title: "需求任务 A", body: "", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "pool-core", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "2026-12-20T00:00:00.000Z", updatedAt: "2026-12-20T00:00:00.000Z", deletedAt: null },
+          { id: taskBId, projectId: "prj_x", kind: "task", title: "需求任务 B", body: "", status: "todo", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "pool-core", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null },
+        ],
+      }],
+    }));
+    host.handlers.set("project-notes.design-library.update-meta", async (input) => ({
+      key: entry.key,
+      slug: entry.slug,
+      ...(input as object),
+    }));
+
+    const renderer = await mount();
+
+    // 1. Overview metadata card + 管理关联 modal
+    expect(allText(renderer)).toContain("所属项目与关联任务");
+    const editLinksBtn = renderer.root.find(node => node.props?.testID === "overview-edit-links-btn");
+    await act(async () => { editLinksBtn.props.onPress(); });
+    await waitFor(() =>
+      renderer.root.findAll(node => node.props?.testID === "meta-links-pool-pool-core").length === 1
+      && renderer.root.findAll(node => node.props?.testID === `meta-links-task-${taskAId}`).length === 1,
+    );
+    const poolBtn = renderer.root.find(node => node.props?.testID === "meta-links-pool-pool-core");
+    await act(async () => { poolBtn.props.onPress(); });
+    const taskABtn = renderer.root.find(node => node.props?.testID === `meta-links-task-${taskAId}`);
+    const taskBBtn = renderer.root.find(node => node.props?.testID === `meta-links-task-${taskBId}`);
+    await act(async () => { taskABtn.props.onPress(); });
+    await act(async () => { taskBBtn.props.onPress(); });
+    const saveLinksBtn = renderer.root.find(node => node.props?.testID === "meta-links-save-btn");
+    await act(async () => { saveLinksBtn.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.design-library.update-meta"));
+    expect(host.calls.find(c => c.name === "project-notes.design-library.update-meta")!.input).toEqual({
+      key: entry.key,
+      slug: entry.slug,
+      poolId: "pool-core",
+      taskIds: [taskAId, taskBId],
+      noteId: taskAId,
+    });
+    expect(allText(renderer)).toContain("核心体验");
+    expect(allText(renderer)).toContain("需求任务 A");
+    expect(allText(renderer)).toContain("需求任务 B");
+
+    // 2. Manual artboard creation from sidebar footer
+    const addBtn = renderer.root.find(node => node.props?.testID === "canvas-add-artboard-btn");
+    await act(async () => { addBtn.props.onPress(); });
+    const titleInput = renderer.root.find(node => node.props?.testID === "add-artboard-title-input");
+    await act(async () => { titleInput.props.onChangeText("状态流转图"); });
+    const diagramLayout = renderer.root.find(node => node.props?.testID === "add-artboard-layout-diagram");
+    await act(async () => { diagramLayout.props.onPress(); });
+    const submitAdd = renderer.root.find(node => node.props?.testID === "add-artboard-submit");
+    await act(async () => { submitAdd.props.onPress(); });
+    await waitFor(() => host.calls.some(c => c.name === "project-notes.canvas.add_manual_artboard"));
+    expect(host.calls.find(c => c.name === "project-notes.canvas.add_manual_artboard")!.input).toMatchObject({
+      title: "状态流转图",
+      layout: "diagram",
+    });
+    await act(async () => renderer.unmount());
   });
 });
 

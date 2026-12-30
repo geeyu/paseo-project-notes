@@ -25,6 +25,7 @@ import {
 import { joinList } from "../../shared/i18n";
 import { t } from "../../shared/text";
 import { clearJsonCache } from "../design-library/paths";
+import { buildApprovedVersionForBaselineUnlocked } from "../design-library/version-tree";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { transitionDesignState } from "../statechart";
 import { pluginDataRoot } from "../store";
@@ -391,6 +392,12 @@ export function approveDesign(
       syncedAgentIds: input.syncedAgentId ? [input.syncedAgentId] : [],
     };
     const baselineChecked = designBaselineSchema.parse(baseline);
+    const versionSync = await buildApprovedVersionForBaselineUnlocked(dir, current, {
+      baselineVersion: version,
+      commit: baselineChecked.commit,
+      ...(input.note ? { note: input.note } : {}),
+      nowIso,
+    });
     const next: DesignWorkflowFile = {
       ...current,
       state: approveTransition.next,
@@ -399,6 +406,9 @@ export function approveDesign(
       pendingChanges: [],
       baselines: [...current.baselines, baselineChecked],
       decisions,
+      versions: versionSync.versions,
+      currentVersionId: versionSync.currentVersionId,
+      primaryVersionId: versionSync.primaryVersionId,
       lastActor: "user",
       userLockedState: false,
       stateHistory: appendAudit(current.stateHistory, {
@@ -606,9 +616,10 @@ export function convergeDecision(
     const chosenOptionId = input.chosenOptionId !== undefined
       ? input.chosenOptionId
       : (current.options.find(opt => opt.recommended)?.id ?? current.chosenOptionId ?? null);
+    const normalizedStatus = input.status === "converged" ? "resolved" : input.status;
     const decision: DesignDecision = {
       ...current,
-      status: input.status,
+      status: normalizedStatus,
       actor: input.actor,
       chosenOptionId,
       resolutionNote: input.resolutionNote,
@@ -689,8 +700,9 @@ export function reconcileDesignWorkflow(
       if (isUserResolvedDecision(decision)) return decision;
       const explicit = updateMap.get(decision.id);
       if (explicit) {
+        const normalizedExplicitStatus = explicit.status === "converged" ? "resolved" : explicit.status;
         if (
-          decision.status === explicit.status
+          decision.status === normalizedExplicitStatus
           && (explicit.chosenOptionId === undefined || decision.chosenOptionId === explicit.chosenOptionId)
           && decision.resolutionNote === explicit.resolutionNote
         ) return decision;
@@ -698,7 +710,7 @@ export function reconcileDesignWorkflow(
         if (decision.status === "open") settledDecisionIds.push(decision.id);
         return {
           ...decision,
-          status: explicit.status,
+          status: normalizedExplicitStatus,
           actor: input.actor,
           ...(explicit.chosenOptionId !== undefined ? { chosenOptionId: explicit.chosenOptionId } : {}),
           resolutionNote: explicit.resolutionNote,
@@ -712,7 +724,7 @@ export function reconcileDesignWorkflow(
         settledDecisionIds.push(decision.id);
         return {
           ...decision,
-          status: "converged" as const,
+          status: "resolved" as const,
           actor: input.actor,
           chosenOptionId: chosen,
           resolutionNote: input.delivery?.summary || input.reason || t("serverCanvas.workflowAutoConvergedOnDelivery"),

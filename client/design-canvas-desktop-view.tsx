@@ -20,10 +20,12 @@ import { queryKeys } from "./queries/keys";
 import { newDesignPrompt } from "../shared/canvas/prompts";
 import {
   addComment,
+  addManualArtboard,
   deleteComment,
   deleteDesign,
   editText,
   exportDesign,
+  forkDesignVersion,
   getDesign,
   getDesignVersion,
   handoffDesign,
@@ -34,12 +36,16 @@ import {
   moveElement,
   publishDesign,
   renameDesign,
+  saveDesignVersion,
   saveTweaks,
+  setPrimaryDesignVersion,
+  switchDesignVersion,
   updateComment,
   type DesignView,
 } from "../shared/canvas/rpc";
 import { currentLanguage } from "../shared/i18n";
 import { getClientChunk } from "../shared/ui-chunk";
+import { canvasReadPoolsRpc, canvasUpdateDesignMetaRpc } from "./canvas/desktop-meta-rpc";
 import {
   canvasWorkspaceId,
   sendAgentQueued,
@@ -60,7 +66,26 @@ export function DesignCanvasDesktopView(props: DesignCanvasViewProps) {
 
 function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   const callGetClientChunk = useRpc(getClientChunk);
-  const extra = useMemo<readonly ExtraRpcEntry[]>(() => [[getClientChunk, callGetClientChunk]], [callGetClientChunk]);
+  const callSaveVersion = useRpc(saveDesignVersion);
+  const callForkVersion = useRpc(forkDesignVersion);
+  const callSwitchVersion = useRpc(switchDesignVersion);
+  const callSetPrimaryVersion = useRpc(setPrimaryDesignVersion);
+  const callAddManualArtboard = useRpc(addManualArtboard);
+  const callUpdateMeta = useRpc(canvasUpdateDesignMetaRpc);
+  const callReadPools = useRpc(canvasReadPoolsRpc);
+  const extra = useMemo<readonly ExtraRpcEntry[]>(
+    () => [
+      [getClientChunk, callGetClientChunk],
+      [saveDesignVersion, callSaveVersion],
+      [forkDesignVersion, callForkVersion],
+      [switchDesignVersion, callSwitchVersion],
+      [setPrimaryDesignVersion, callSetPrimaryVersion],
+      [addManualArtboard, callAddManualArtboard],
+      [canvasUpdateDesignMetaRpc, callUpdateMeta],
+      [canvasReadPoolsRpc, callReadPools],
+    ],
+    [callGetClientChunk, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateMeta, callReadPools],
+  );
   const callRpc = useDesignCanvasHostRpc(extra);
   return <DesignCanvasDesktopBody {...props} callRpc={callRpc} />;
 }
@@ -82,6 +107,7 @@ function DesktopAgentStatusObserver({
 function DesignCanvasDesktopBody({
   theme,
   entry,
+  designKey,
   hostId,
   currentAgentId,
   openAgent,
@@ -96,8 +122,9 @@ function DesignCanvasDesktopBody({
   fullscreen,
   onToggleFullscreen,
 }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+  const effectiveDesignKey = designKey ?? entry.key;
   const resolvedHostId = resolveCanvasHostId(hostId);
-  const workspaceId = canvasWorkspaceId(entry);
+  const workspaceId = canvasWorkspaceId({ key: effectiveDesignKey, live: entry.live });
   const translate = useCanvasTranslate();
   const effectiveAgentId = (currentAgentId ?? entry.agentId ?? null)?.trim() || null;
   const paseo = usePaseo();
@@ -281,6 +308,7 @@ function DesignCanvasDesktopBody({
         hostId={resolvedHostId}
         theme={theme}
         workspaceId={workspaceId}
+        designKey={effectiveDesignKey}
         entry={entry}
         callRpc={callRpc}
         translate={translate}

@@ -137,6 +137,8 @@ function findNoteOrigin(noteId: string, dashboard: unknown): NoteOrigin | null {
 export interface DesignCanvasViewProps {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
+  /** Optional explicit design library key override (defaults to `entry.key`). */
+  designKey?: string;
   /** Host identifier for TanStack Query cache isolation across multiple Paseo hosts (defaults to `"default"`). */
   hostId?: string;
   /** The conversation currently open in front of the canvas; takes precedence over a stale library agentId. */

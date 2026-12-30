@@ -3,6 +3,7 @@ import { buildDesignLaunchPrompt, inferDesignIntent } from "../../shared/canvas/
 import { NO_REPO_ID, designStatusRpc } from "../../shared/launch";
 import {
   designLibraryCleanRpc,
+  designLibraryCreateBlankRpc,
   designLibraryListRpc,
   designLibraryStartDesignRpc,
   designLibraryUpdateMetaRpc,
@@ -15,6 +16,7 @@ import { t } from "../../shared/text";
 import { registerHandlers as registerCanvasHandlers } from "../canvas/handlers";
 import { keyFromDirectory } from "../canvas/paths";
 import { workspaceRoot } from "../canvas/workspace";
+import { createBlankDesignInLibrary } from "../design-library";
 import { buildDesignLibraryView } from "../design-library-view";
 import { notesCliPath } from "../orchestrate";
 import { listExportRecords, reportRoot, reviveServingHub, stopExport } from "../report";
@@ -79,6 +81,24 @@ export function registerDesignRpcs(container: PluginContainer): void {
     designWorkflowService.updateMeta({ ...input, paseo }),
   );
 
+  handle(designLibraryCreateBlankRpc, async (input, { paseo }) => {
+    const result = await createBlankDesignInLibrary(input, {
+      links,
+      stateBus,
+    });
+    if (paseo && result.taskIds.length > 0) {
+      const idx = await links.snapshotIndex().catch(() => null);
+      const spaces = new Set<string>();
+      for (const tid of result.taskIds) {
+        for (const wsId of idx?.spacesByTask.get(tid) ?? []) spaces.add(wsId);
+      }
+      for (const wsId of spaces) {
+        container.syncSpaceTaskStats(paseo, wsId);
+      }
+    }
+    return result;
+  });
+
   handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, focus, theme, repoMode }, { paseo }) => {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
@@ -94,6 +114,12 @@ export function registerDesignRpcs(container: PluginContainer): void {
       const preferredWorkflow = intent.recommendedWorkflow === "tech-design" && workflowConfig?.workflows.items["tech-design"]
         ? "tech-design"
         : "design-first";
+      const ownershipHints: string[] = [];
+      const effectivePool = poolId?.trim() || (note.poolId?.trim() ?? "");
+      if (effectivePool) {
+        ownershipHints.push(`- Project (poolId / projectId): \`${effectivePool}\` (pass \`projectId: "${effectivePool}"\` to \`design_create\`)`);
+      }
+      ownershipHints.push(`- Linked task (noteId / taskId): \`${note.id}\` (pass \`taskIds: ["${note.id}"]\` to \`design_create\`)`);
       const accepted = await orchestrateNote({
         launchId,
         sourceProjectId: note.projectId,
@@ -102,7 +128,7 @@ export function registerDesignRpcs(container: PluginContainer): void {
         ...(repoMode === "none" ? { repoId: NO_REPO_ID } : {}),
         ...(profileId ? { profileId } : {}),
         workflow: preferredWorkflow,
-        brief: buildDesignLaunchPrompt(brief, intent, theme),
+        brief: `${buildDesignLaunchPrompt(brief, intent, theme)}\n\n## Ownership (must pass to design_create)\n${ownershipHints.join("\n")}`,
       }, paseo);
       const settled = await waitForLaunch(launchId, paseo);
       if (settled.stage === "rejected" || settled.stage === "uncertain") {

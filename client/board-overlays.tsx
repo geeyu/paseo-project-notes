@@ -361,10 +361,6 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         moreLabel={t("detail.more")}
         headerActions={sheetItem ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
-            {!sheetItem.deletedAt && designs[sheetItem.id] ? (
-              <IconButton theme={theme} icon="Palette" tone="accent" size="sm" compact={compact} label={t("cockpit.openCanvas")}
-                onPress={() => openDesign(sheetItem.id, null, designs[sheetItem.id]?.slug ?? null)} />
-            ) : null}
             {!compact && !sheetItem.deletedAt ? (
               <DetailMarkButtons theme={theme} item={sheetItem} busy={isSheetItemBusy} size="sm" compact={compact}
                 onUpdate={patch => actions.update(sheetItem, patch)} />
@@ -431,6 +427,26 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
           pools={pools}
           tasks={activeWorkItems}
           openAgent={openAgent}
+          onCreatedDesign={created => {
+            openDesignEntry({
+              key: created.key,
+              slug: created.slug,
+              title: created.title,
+              commit: "",
+              createdAt: new Date().toISOString(),
+              live: true,
+              archived: false,
+              artboards: [],
+              artboardRefs: [],
+              poolId: created.poolId,
+              ...(created.taskIds[0] ? { noteId: created.taskIds[0] } : {}),
+              ...(created.taskIds.length ? { taskIds: created.taskIds } : {}),
+              lifecycleState: "drafting",
+              versionCount: 1,
+              branchCount: 1,
+              currentVersionId: created.versionId,
+            });
+          }}
           onClose={closeDesignCreate}
         />
       ) : null}

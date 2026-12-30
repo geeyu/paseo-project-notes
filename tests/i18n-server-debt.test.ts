@@ -6,7 +6,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
-import { readFilePreview } from "../server/files";
 import {
   createReportHubServer,
   createReportServer,
@@ -70,22 +69,6 @@ afterEach(async () => {
 });
 
 describe("server i18n debt regression (English mode & bilingual share pages)", () => {
-  it("outputs pure English errors in server/files.ts when switched to English", async () => {
-    useEnglish();
-    const allowed = await makeTemp("pn-i18n-files-allowed-");
-    const outside = await makeTemp("pn-i18n-files-outside-");
-    await writeFile(path.join(allowed, ".env"), "SECRET=1\n", "utf8");
-    await writeFile(path.join(outside, "note.md"), "# Note\n", "utf8");
-
-    const sensitiveErr = await readFilePreview(path.join(allowed, ".env"), { allowedRoots: [allowed] }).catch((e: Error) => e.message);
-    expect(sensitiveErr).toMatch(/sensitive/i);
-    expect(sensitiveErr).not.toMatch(CJK);
-
-    const outsideErr = await readFilePreview(path.join(outside, "note.md"), { allowedRoots: [allowed] }).catch((e: Error) => e.message);
-    expect(outsideErr).toMatch(/outside allowed roots/i);
-    expect(outsideErr).not.toMatch(CJK);
-  });
-
   it("outputs pure English NIC labels and errors in server/report-server.ts", async () => {
     useEnglish();
     const candidates = listShareHostCandidates({
@@ -367,7 +350,6 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     const root = path.resolve(import.meta.dirname, "..");
     const zeroDebtFiles = [
       "server/reconciler.ts",
-      "server/files.ts",
       "server/report-server.ts",
       "server/report.ts",
       "server/design-library.ts",

@@ -8,7 +8,7 @@ const HEALTHY_RECHECK_MS = 30_000;
 /** Fast fallback poll interval when chokidar reports an error or no dirs are watched. */
 const FAULT_RECHECK_MS = 2_000;
 /** Snapshot/revision/trash subtrees never affect live design versions and must not consume watcher FDs. */
-const IGNORED_SEGMENTS = new Set(["baselines", "revisions", ".trash"]);
+const IGNORED_SEGMENTS = new Set(["baselines", "revisions", "versions", ".trash"]);
 
 function makeIgnored(dirs: readonly string[]): (filePath: string) => boolean {
   const normalizedDirs = dirs.map((dir) => path.resolve(dir));

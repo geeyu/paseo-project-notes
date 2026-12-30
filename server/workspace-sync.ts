@@ -7,36 +7,22 @@ import { z } from "zod";
 import { t } from "../shared/i18n";
 import type { BoardItem } from "../shared/schema";
 import {
-  PROJECT_ACTION_TIMELINE_KIND,
-  WORKSPACE_META_KEYS,
-  projectActionTimelineSchema,
-  spaceNeedsYouMetaSchema,
-  spaceTaskStatsSchema,
-  type ProjectActionTimelineData,
-  type SpaceTaskStats,
+  PROJECT_ACTION_TIMELINE_KIND, WORKSPACE_META_KEYS, projectActionTimelineSchema,
+  spaceNeedsYouMetaSchema, spaceTaskStatsSchema,
+  type ProjectActionTimelineData, type SpaceTaskStats,
 } from "../shared/space-checklist-schema";
 import { keyFromDirectory } from "./canvas/paths";
 import type { LinkStore } from "./links";
 import { TransactionalOutbox, type EnqueueOutboxResult } from "./outbox";
 import {
-  ERROR_AGENT_STATUSES,
-  isSubagentLike,
-  parseAgentPendingPermissions,
-  paseoHostGateway,
-  wrapPaseoHost,
-  type HostAgentSnapshot,
-  type PaseoHostLike,
+  ERROR_AGENT_STATUSES, isSubagentLike, parseAgentPendingPermissions, paseoHostGateway, wrapPaseoHost,
+  type HostAgentSnapshot, type PaseoHostLike,
 } from "./paseo-host-gateway";
 import { pluginDataRoot, type BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
 import { openUnifiedDb, unifiedDbPath, withUnifiedTx } from "./unified-db";
 
-/**
- * Structural host interface for Paseo workspace metadata, agent listing, and timeline card emission.
- * Intentionally keeps ZERO `@getpaseo/*` imports so CLI bundles (`bin/notes.mjs`) stay prod-dep-only.
- */
 export type PaseoWorkspaceSyncHost = PaseoHostLike;
-
 export const OUTBOX_KIND_WORKSPACE_SYNC_STATS = "workspace.sync_stats";
 export const OUTBOX_KIND_WORKSPACE_SYNC_METADATA = "workspace.sync_metadata";
 export const OUTBOX_KIND_PROJECT_ACTION_CARD = "workspace.project_action_card";
@@ -50,7 +36,6 @@ export interface PendingProjectActionPayload {
   repoId: string | null;
   reason: string;
   createdAt: string;
-  /** Optional fields preserving exact timeline card fidelity when flushed on first agent open. */
   actionId?: string;
   mode?: "applied" | "proposal";
   cardKind?: ProjectActionTimelineData["kind"];
@@ -59,6 +44,7 @@ export interface PendingProjectActionPayload {
 }
 
 const PENDING_ACTION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_NEEDS_YOU_COUNT = 100_000;
 
 const pendingProjectActionSchema = z.object({
   kind: z.enum(["auto_create_pool", "auto_switch_pool", "confirm_switch_pool"]),
@@ -76,92 +62,79 @@ const pendingProjectActionSchema = z.object({
   migratedTasks: z.number().int().nonnegative().optional(),
 });
 
-/** Per-workspace in-process serialization queue (`p-queue`, `concurrency: 1`) preventing races across concurrent hooks. */
 const workspaceOpQueues = new Map<string, PQueue>();
 
+/** Per-workspace in-process serialization queue (`concurrency: 1`) preventing races across concurrent hooks. */
 export function enqueueWorkspaceOp<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
   const key = workspaceId.trim();
   if (!key) return fn();
   let queue = workspaceOpQueues.get(key);
-  if (!queue) {
-    queue = new PQueue({ concurrency: 1 });
-    workspaceOpQueues.set(key, queue);
-  }
+  if (!queue) { queue = new PQueue({ concurrency: 1 }); workspaceOpQueues.set(key, queue); }
   return queue.add(fn).finally(() => {
-    if (queue!.size === 0 && queue!.pending === 0 && workspaceOpQueues.get(key) === queue) {
-      workspaceOpQueues.delete(key);
-    }
+    if (queue!.size === 0 && queue!.pending === 0 && workspaceOpQueues.get(key) === queue) workspaceOpQueues.delete(key);
   });
 }
 
-/** Awaits completion of all currently queued/running per-workspace serialized operations. */
 export async function waitAllWorkspaceOpsIdle(): Promise<void> {
   while (workspaceOpQueues.size > 0) {
-    const pending = [...workspaceOpQueues.values()].map(queue => queue.onIdle());
-    await Promise.allSettled(pending);
-    if ([...workspaceOpQueues.values()].every(queue => queue.size === 0 && queue.pending === 0)) {
-      break;
-    }
+    await Promise.allSettled([...workspaceOpQueues.values()].map(queue => queue.onIdle()));
+    if ([...workspaceOpQueues.values()].every(queue => queue.size === 0 && queue.pending === 0)) break;
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const nonEmptyString = (v: unknown): string | null => (typeof v === "string" && v.trim().length > 0 ? v.trim() : null);
 
-function nonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-/** Builds the localized title for a `project-action` interactive timeline card. */
 export function buildProjectActionCardTitle(
   mode: ProjectActionTimelineData["mode"],
   kind: ProjectActionTimelineData["kind"],
   targetPoolName: string,
 ): string {
-  if (mode === "proposal") {
-    if (kind === "create_and_switch_pool") return t("projectAction.proposalCreateSwitch", { name: targetPoolName }) || targetPoolName;
-    return t("projectAction.proposalSwitch", { name: targetPoolName }) || targetPoolName;
-  }
-  if (kind === "auto_create_pool") return t("projectAction.appliedAutoCreate", { name: targetPoolName }) || targetPoolName;
-  if (kind === "auto_bind_pool") return t("projectAction.appliedAutoBind", { name: targetPoolName }) || targetPoolName;
-  if (kind === "create_and_switch_pool") return t("projectAction.appliedCreateSwitch", { name: targetPoolName }) || targetPoolName;
-  return t("projectAction.appliedSwitch", { name: targetPoolName }) || targetPoolName;
+  const key = mode === "proposal"
+    ? (kind === "create_and_switch_pool" ? "projectAction.proposalCreateSwitch" : "projectAction.proposalSwitch")
+    : kind === "auto_create_pool" ? "projectAction.appliedAutoCreate"
+      : kind === "auto_bind_pool" ? "projectAction.appliedAutoBind"
+        : kind === "create_and_switch_pool" ? "projectAction.appliedCreateSwitch" : "projectAction.appliedSwitch";
+  return t(key, { name: targetPoolName }) || targetPoolName;
 }
 
-/** Emits a validated `project-action` timeline card via PaseoHostGateway. */
 export async function emitProjectActionTimelineCard(
   paseo: PaseoWorkspaceSyncHost | undefined,
   agentId: string | null,
   data: ProjectActionTimelineData,
 ): Promise<boolean> {
   if (!agentId || !isRecord(paseo)) return false;
-  let validated: ProjectActionTimelineData;
-  try {
-    validated = projectActionTimelineSchema.parse(data);
-  } catch {
-    return false;
-  }
+  const parsed = projectActionTimelineSchema.safeParse(data);
+  if (!parsed.success) return false;
   return paseoHostGateway.appendAgentTimeline(paseo, agentId, {
-    id: `project-action:${validated.actionId}`,
-    kind: PROJECT_ACTION_TIMELINE_KIND,
-    version: 1,
-    data: validated,
+    id: `project-action:${parsed.data.actionId}`, kind: PROJECT_ACTION_TIMELINE_KIND, version: 1, data: parsed.data,
   });
 }
 
-/** Safely writes metadata keys to a Paseo workspace; swallows unsupported-host or transient errors. */
 export async function syncWorkspaceMetadataSafe(
   paseo: PaseoWorkspaceSyncHost | undefined,
   workspaceId: string,
   patch: Record<string, unknown>,
 ): Promise<boolean> {
   const wsId = workspaceId.trim();
-  if (!wsId) return false;
-  return paseoHostGateway.setWorkspaceMetadata(paseo, wsId, patch);
+  return wsId ? paseoHostGateway.setWorkspaceMetadata(paseo, wsId, patch) : false;
 }
 
-/** Enqueues a durable, deduplicated `workspace.sync_stats` projection into `TransactionalOutbox`. */
+function enqueueWorkspaceOutbox(
+  outbox: Pick<TransactionalOutbox, "enqueue">,
+  kind: string,
+  workspaceId: string,
+  payload: Record<string, unknown>,
+  options: { db?: DatabaseSync; dedupeKey?: string | null } = {},
+): EnqueueOutboxResult | null {
+  const wsId = workspaceId.trim();
+  if (!wsId || wsId === "*") return null;
+  return outbox.enqueue(kind, { workspaceId: wsId, ...payload }, {
+    ...(options.dedupeKey !== undefined ? { dedupeKey: options.dedupeKey } : {}),
+    ...(options.db ? { db: options.db } : {}),
+  });
+}
+
 export function enqueueWorkspaceTaskStatsSync(
   outbox: Pick<TransactionalOutbox, "enqueue">,
   workspaceId: string,
@@ -169,58 +142,27 @@ export function enqueueWorkspaceTaskStatsSync(
   options: { db?: DatabaseSync } = {},
 ): EnqueueOutboxResult | null {
   const wsId = workspaceId.trim();
-  if (!wsId || wsId === "*") return null;
-  return outbox.enqueue(
-    OUTBOX_KIND_WORKSPACE_SYNC_STATS,
-    { workspaceId: wsId, ...(cwd ? { cwd } : {}) },
-    {
-      dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`,
-      ...(options.db ? { db: options.db } : {}),
-    },
-  );
+  return enqueueWorkspaceOutbox(outbox, OUTBOX_KIND_WORKSPACE_SYNC_STATS, wsId, cwd ? { cwd } : {}, {
+    dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`,
+    db: options.db,
+  });
 }
 
-/** Enqueues a durable `workspace.sync_metadata` host projection into `TransactionalOutbox`. */
 export function enqueueWorkspaceMetadataSync(
   outbox: Pick<TransactionalOutbox, "enqueue">,
   workspaceId: string,
   patch: Record<string, unknown>,
   options: { db?: DatabaseSync; dedupeKey?: string | null } = {},
 ): EnqueueOutboxResult | null {
-  const wsId = workspaceId.trim();
-  if (!wsId || wsId === "*") return null;
-  return outbox.enqueue(
-    OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
-    { workspaceId: wsId, patch },
-    {
-      ...(options.dedupeKey !== undefined ? { dedupeKey: options.dedupeKey } : {}),
-      ...(options.db ? { db: options.db } : {}),
-    },
-  );
+  return enqueueWorkspaceOutbox(outbox, OUTBOX_KIND_WORKSPACE_SYNC_METADATA, workspaceId, { patch }, options);
 }
 
 export interface WorkspaceTaskStatsDesignsProvider {
-  statusForWorkspace?: (
-    wsId: string,
-    cwdKey?: string | null,
-  ) => Promise<
+  statusForWorkspace?: (wsId: string, cwdKey?: string | null) => Promise<
     | { count: number; totalOpenDecisions?: number; design?: { lifecycleState?: string; openDecisions?: number } | null }
     | Array<{ lifecycleState?: string; openDecisionCount?: number; openDecisions?: number; archived?: boolean }>
-    | null
-    | undefined
+    | null | undefined
   >;
-}
-
-export interface SyncWorkspaceTaskStatsDeps {
-  paseo?: PaseoWorkspaceSyncHost;
-  workspaceId: string;
-  cwd?: string | null;
-  boards: BoardStore;
-  links: LinkStore;
-  designs?: WorkspaceTaskStatsDesignsProvider;
-  launches?: { taskIdsForWorkspace?: (wsId: string) => Promise<string[]> };
-  /** When true (used by `TransactionalOutbox` handlers), propagates host metadata write failures for backoff retry. */
-  throwOnMetadataError?: boolean;
 }
 
 export interface LegacySyncWorkspaceTaskStatsDeps {
@@ -230,19 +172,16 @@ export interface LegacySyncWorkspaceTaskStatsDeps {
   launches?: { taskIdsForWorkspace?: (wsId: string) => Promise<string[]> };
 }
 
-/**
- * Computes zero-polling Space task & design counts using `boards.getItemsByIds(taskIds)` (never `readAll`)
- * and syncs them into `workspace.metadata[WORKSPACE_META_KEYS.TASK_STATS]`.
- */
-export async function syncWorkspaceTaskStatsMetadata(
-  deps: SyncWorkspaceTaskStatsDeps,
-): Promise<SpaceTaskStats>;
-export async function syncWorkspaceTaskStatsMetadata(
-  deps: LegacySyncWorkspaceTaskStatsDeps,
-  paseo: PaseoWorkspaceSyncHost | unknown | undefined,
-  workspaceId: string,
-  cwd?: string | null,
-): Promise<SpaceTaskStats>;
+export interface SyncWorkspaceTaskStatsDeps extends LegacySyncWorkspaceTaskStatsDeps {
+  paseo?: PaseoWorkspaceSyncHost;
+  workspaceId: string;
+  cwd?: string | null;
+  throwOnMetadataError?: boolean;
+}
+
+/** Computes Space task & design counts via `getItemsByIds` and syncs `WORKSPACE_META_KEYS.TASK_STATS`. */
+export async function syncWorkspaceTaskStatsMetadata(deps: SyncWorkspaceTaskStatsDeps): Promise<SpaceTaskStats>;
+export async function syncWorkspaceTaskStatsMetadata(deps: LegacySyncWorkspaceTaskStatsDeps, paseo: PaseoWorkspaceSyncHost | unknown | undefined, workspaceId: string, cwd?: string | null): Promise<SpaceTaskStats>;
 export async function syncWorkspaceTaskStatsMetadata(
   deps: SyncWorkspaceTaskStatsDeps | LegacySyncWorkspaceTaskStatsDeps,
   paseoArg?: PaseoWorkspaceSyncHost | unknown | undefined,
@@ -253,7 +192,7 @@ export async function syncWorkspaceTaskStatsMetadata(
   const paseo = (isObjectCall ? deps.paseo : paseoArg) as PaseoWorkspaceSyncHost | undefined;
   const wsId = (isObjectCall ? deps.workspaceId : (workspaceIdArg ?? "")).trim();
   const cwd = isObjectCall ? deps.cwd : cwdArg;
-  const throwOnMetadataError = isObjectCall ? deps.throwOnMetadataError === true : false;
+  const throwOnMetadataError = isObjectCall && deps.throwOnMetadataError === true;
   const cwdKey = cwd && !cwd.startsWith("pn:") ? keyFromDirectory(cwd) : null;
 
   return enqueueWorkspaceOp(wsId, async () => {
@@ -263,233 +202,128 @@ export async function syncWorkspaceTaskStatsMetadata(
       deps.designs?.statusForWorkspace ? deps.designs.statusForWorkspace(wsId, cwdKey).catch(() => null) : Promise.resolve(null),
     ]);
 
-    const taskIds = new Set<string>([
-      ...(linkIndex?.tasksBySpace.get(wsId) ?? []),
-      ...launchTaskIds,
-    ]);
-
-    let active = 0;
-    let doing = 0;
-    let done = 0;
-    let inbox = 0;
+    const taskIds = new Set<string>([...(linkIndex?.tasksBySpace.get(wsId) ?? []), ...launchTaskIds]);
+    let active = 0, doing = 0, done = 0, inbox = 0;
 
     if (taskIds.size > 0) {
-      let itemsMap: Map<string, { item: BoardItem; projectId: string }>;
-      if (typeof deps.boards.getItemsByIds === "function") {
-        itemsMap = await deps.boards.getItemsByIds(taskIds).catch(() => new Map());
-      } else {
-        const foundList = await Promise.all([...taskIds].map(id => deps.boards.getItem(id).catch(() => null)));
-        itemsMap = new Map();
-        for (const found of foundList) {
-          if (found) itemsMap.set(found.item.id, found);
-        }
-      }
+      const itemsMap = typeof deps.boards.getItemsByIds === "function"
+        ? await deps.boards.getItemsByIds(taskIds).catch(() => new Map<string, { item: BoardItem; projectId: string }>())
+        : new Map(
+            (await Promise.all([...taskIds].map(id => deps.boards.getItem(id).catch(() => null))))
+              .filter((f): f is { item: BoardItem; projectId: string } => f !== null)
+              .map(f => [f.item.id, f]),
+          );
       for (const { item } of itemsMap.values()) {
         if (item.deletedAt !== null || item.kind === "prompt") continue;
-        if (item.status === "doing") {
-          doing += 1;
-          active += 1;
-        } else if (item.status === "todo") {
-          active += 1;
-        } else if (item.status === "done") {
-          done += 1;
-        } else if (item.status === "inbox") {
-          inbox += 1;
-        }
+        if (item.status === "doing") { doing += 1; active += 1; }
+        else if (item.status === "todo") active += 1;
+        else if (item.status === "done") done += 1;
+        else if (item.status === "inbox") inbox += 1;
       }
     }
 
-    let designCount: number;
-    if (Array.isArray(designStatus)) {
-      designCount = designStatus.filter(entry => !entry.archived).length;
-    } else if (isRecord(designStatus) && typeof designStatus.count === "number") {
-      designCount = Math.max(0, Math.floor(designStatus.count));
-    } else {
-      designCount = linkIndex?.designsBySpace.get(wsId)?.length ?? 0;
-    }
+    const designCount = Array.isArray(designStatus)
+      ? designStatus.filter(entry => !entry.archived).length
+      : isRecord(designStatus) && typeof designStatus.count === "number"
+        ? Math.max(0, Math.floor(designStatus.count))
+        : (linkIndex?.designsBySpace.get(wsId)?.length ?? 0);
 
-    const stats = spaceTaskStatsSchema.parse({
-      active,
-      doing,
-      done,
-      inbox,
-      designs: designCount,
-      updatedAt: new Date().toISOString(),
-    });
-
+    const stats = spaceTaskStatsSchema.parse({ active, doing, done, inbox, designs: designCount, updatedAt: new Date().toISOString() });
     if (wsId && paseo) {
       const patch = { [WORKSPACE_META_KEYS.TASK_STATS]: stats };
-      if (throwOnMetadataError) {
-        await wrapPaseoHost(paseo).setWorkspaceMetadataOrThrow(wsId, patch);
-      } else {
-        await syncWorkspaceMetadataSafe(paseo, wsId, patch);
-      }
+      if (throwOnMetadataError) await wrapPaseoHost(paseo).setWorkspaceMetadataOrThrow(wsId, patch);
+      else await syncWorkspaceMetadataSafe(paseo, wsId, patch);
     }
-
     return stats;
   });
 }
 
-const MAX_NEEDS_YOU_COUNT = 100_000;
-
-function clampNeedsCount(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(MAX_NEEDS_YOU_COUNT, Math.trunc(value)));
-}
-
 export interface RecomputeWorkspaceNeedsYouOptions {
   onAgentInspected?: (info: { agentId: string; livePermissionCount: number }) => void;
-  /** Additional candidate agent IDs for this Space (e.g. projectless agents omitted from plugin `agents.list()`). */
   knownAgentIds?: Iterable<string>;
-  /**
-   * When true, allows clearing `WORKSPACE_META_KEYS.NEEDS_YOU` to `null` even when `agents.list()` and
-   * `knownAgentIds` yield zero verified active agents (e.g. explicit clear after resolving the last known blocker).
-   */
   allowClearWhenEmpty?: boolean;
 }
 
-/**
- * Recomputes a Space's aggregate `needsYou` pending count from live non-archived top-level agents
- * and writes `WORKSPACE_META_KEYS.NEEDS_YOU` (`null` when 0 and at least one active agent was verified
- * or `allowClearWhenEmpty === true`).
- */
+/** Recomputes a Space's aggregate `needsYou` pending count from live top-level agents and updates metadata. */
 export async function recomputeWorkspaceNeedsYou(
   paseo: PaseoWorkspaceSyncHost | undefined,
   workspaceId: string,
   options?: RecomputeWorkspaceNeedsYouOptions,
 ): Promise<{ count: number; needsYou: boolean }> {
   const wsId = workspaceId.trim();
-  const agents = isRecord(paseo) && isRecord(paseo.agents)
-    ? (paseo.agents as NonNullable<PaseoWorkspaceSyncHost["agents"]>)
-    : null;
-  if (!wsId) {
+  if (!wsId) return { count: 0, needsYou: false };
+
+  const clearIfAllowed = async () => {
+    if (options?.allowClearWhenEmpty === true) await syncWorkspaceMetadataSafe(paseo, wsId, { [WORKSPACE_META_KEYS.NEEDS_YOU]: null });
     return { count: 0, needsYou: false };
-  }
+  };
+
+  const agents = isRecord(paseo) && isRecord(paseo.agents) ? (paseo.agents as NonNullable<PaseoWorkspaceSyncHost["agents"]>) : null;
   const hasList = Boolean(agents && typeof agents.list === "function");
   const hasRef = Boolean(agents && typeof agents.ref === "function");
-  if (!hasList && !hasRef) {
-    if (options?.allowClearWhenEmpty === true) {
-      await syncWorkspaceMetadataSafe(paseo, wsId, {
-        [WORKSPACE_META_KEYS.NEEDS_YOU]: null,
-      });
-    }
-    return { count: 0, needsYou: false };
-  }
+  if (!hasList && !hasRef) return clearIfAllowed();
 
-  let listedAgents: HostAgentSnapshot[] | null = null;
-  if (hasList) {
-    const listed = await paseoHostGateway.listAgents(paseo, {
-      workspaceId: wsId,
-      includeArchived: false,
-      pageLimit: 200,
-      timeoutMs: 2_500,
-    });
-    if (listed.ok) listedAgents = listed.agents;
-  }
-
-  if (!listedAgents && (!hasRef || !options?.knownAgentIds)) {
-    if (options?.allowClearWhenEmpty === true) {
-      await syncWorkspaceMetadataSafe(paseo, wsId, {
-        [WORKSPACE_META_KEYS.NEEDS_YOU]: null,
-      });
-    }
-    return { count: 0, needsYou: false };
-  }
+  const listed = hasList
+    ? await paseoHostGateway.listAgents(paseo, { workspaceId: wsId, includeArchived: false, pageLimit: 200, timeoutMs: 2_500 })
+    : null;
+  const listedAgents = listed?.ok ? listed.agents : null;
+  if (!listedAgents && (!hasRef || !options?.knownAgentIds)) return clearIfAllowed();
 
   const seenAgentIds = new Set<string>();
-  let permissionCount = 0;
-  let errorCount = 0;
-  let verifiedActiveAgents = 0;
+  let permissionCount = 0, errorCount = 0, verifiedActiveAgents = 0;
 
   const inspectAgent = (agent: HostAgentSnapshot): void => {
     if (seenAgentIds.has(agent.id)) return;
     seenAgentIds.add(agent.id);
-    if (agent.workspaceId && agent.workspaceId !== wsId) return;
-    if (agent.archivedAt || isSubagentLike(agent)) return;
-
+    if ((agent.workspaceId && agent.workspaceId !== wsId) || agent.archivedAt || isSubagentLike(agent)) return;
     verifiedActiveAgents += 1;
 
     const permInfo = parseAgentPendingPermissions(agent.raw);
     if (options?.onAgentInspected && (permInfo.liveWaitingPermission || permInfo.hasExplicitPending)) {
       options.onAgentInspected({ agentId: agent.id, livePermissionCount: permInfo.livePermissionCount });
     }
-
-    const explicitZeroLivePermissions = permInfo.hasExplicitPending && !permInfo.liveWaitingPermission;
-    const waitingPermission = permInfo.liveWaitingPermission || (!explicitZeroLivePermissions && permInfo.hasPermissionMeta);
-    if (waitingPermission) {
-      permissionCount += Math.max(
-        1,
-        permInfo.livePermissionCount,
-        permInfo.hasPermissionMeta ? permInfo.metaPermissionCount : 0,
-      );
+    const explicitZeroLive = permInfo.hasExplicitPending && !permInfo.liveWaitingPermission;
+    if (permInfo.liveWaitingPermission || (!explicitZeroLive && permInfo.hasPermissionMeta)) {
+      permissionCount += Math.max(1, permInfo.livePermissionCount, permInfo.hasPermissionMeta ? permInfo.metaPermissionCount : 0);
     }
-
-    const statusLower = (agent.status ?? "").toLowerCase();
-    const errored =
-      ERROR_AGENT_STATUSES.has(statusLower)
-      || agent.attention === "error"
-      || permInfo.hasErrorMeta;
-    if (errored) {
+    if (ERROR_AGENT_STATUSES.has((agent.status ?? "").toLowerCase()) || agent.attention === "error" || permInfo.hasErrorMeta) {
       errorCount += 1;
     }
   };
 
-  for (const agent of listedAgents ?? []) {
-    inspectAgent(agent);
-  }
+  for (const agent of listedAgents ?? []) inspectAgent(agent);
 
   if (hasRef && options?.knownAgentIds) {
-    const missingIds: string[] = [];
-    const queued = new Set<string>();
-    for (const rawId of options.knownAgentIds) {
-      const id = nonEmptyString(rawId);
-      if (!id || seenAgentIds.has(id) || queued.has(id)) continue;
-      queued.add(id);
-      missingIds.push(id);
-      if (missingIds.length >= 20) break;
-    }
+    const missingIds = [...new Set(
+      [...options.knownAgentIds].map(nonEmptyString).filter((id): id is string => Boolean(id && !seenAgentIds.has(id))),
+    )].slice(0, 20);
     if (missingIds.length > 0) {
       const limit = pLimit(6);
-      const hydrated = await Promise.all(
-        missingIds.map(id =>
-          limit(() => paseoHostGateway.inspectAgent(paseo, id, { timeoutMs: 1_500, fallbackToList: false })),
-        ),
-      );
-      for (const agent of hydrated) {
+      for (const agent of await Promise.all(missingIds.map(id => limit(() => paseoHostGateway.inspectAgent(paseo, id, { timeoutMs: 1_500, fallbackToList: false }))))) {
         if (agent) inspectAgent(agent);
       }
     }
   }
 
-  if (!listedAgents && verifiedActiveAgents === 0 && options?.allowClearWhenEmpty !== true) {
-    return { count: 0, needsYou: false };
-  }
+  if (!listedAgents && verifiedActiveAgents === 0 && options?.allowClearWhenEmpty !== true) return { count: 0, needsYou: false };
 
-  const count = clampNeedsCount(permissionCount + errorCount);
+  const rawCount = permissionCount + errorCount;
+  const count = Number.isFinite(rawCount) ? Math.max(0, Math.min(MAX_NEEDS_YOU_COUNT, Math.trunc(rawCount))) : 0;
   if (count > 0) {
-    const nowIso = new Date().toISOString();
     await syncWorkspaceMetadataSafe(paseo, wsId, {
       [WORKSPACE_META_KEYS.NEEDS_YOU]: spaceNeedsYouMetaSchema.parse({
-        count,
-        reason: permissionCount > 0 ? "permission" : "error",
-        at: nowIso,
+        count, reason: permissionCount > 0 ? "permission" : "error", at: new Date().toISOString(),
       }),
     });
     return { count, needsYou: true };
   }
-
   if (verifiedActiveAgents > 0 || options?.allowClearWhenEmpty === true) {
-    await syncWorkspaceMetadataSafe(paseo, wsId, {
-      [WORKSPACE_META_KEYS.NEEDS_YOU]: null,
-    });
+    await syncWorkspaceMetadataSafe(paseo, wsId, { [WORKSPACE_META_KEYS.NEEDS_YOU]: null });
   }
-
   return { count: 0, needsYou: false };
 }
 
-function projectActionDedupeKey(workspaceId: string): string {
-  return `project_action:${workspaceId}`;
-}
+const projectActionDedupeKey = (workspaceId: string) => `project_action:${workspaceId}`;
 
 export interface ProjectActionOutboxOptions {
   outbox?: TransactionalOutbox;
@@ -498,11 +332,22 @@ export interface ProjectActionOutboxOptions {
   env?: Record<string, string | undefined>;
 }
 
-/**
- * Persists or clears a deferred `project-action` timeline card purely in the SQLite
- * `TransactionalOutbox` (`outbox_events` kind `workspace.project_action_card`), with zero
- * workspace-metadata ad-hoc outbox writes.
- */
+function openProjectActionDb(
+  options: Pick<ProjectActionOutboxOptions, "db" | "rootDir" | "env">,
+  createIfMissing: boolean,
+): { db: DatabaseSync; rootDir: string; env: Record<string, string | undefined> } | null {
+  const env = options.env ?? process.env;
+  const rootDir = options.rootDir ?? pluginDataRoot(env);
+  if (!createIfMissing && !options.db && !existsSync(unifiedDbPath(rootDir, env))) return null;
+  return { db: options.db ?? openUnifiedDb(rootDir, env), rootDir, env };
+}
+
+function completePendingProjectAction(db: DatabaseSync, dedupeKey: string, nowIso: string): void {
+  db.prepare("UPDATE outbox_events SET status = 'completed', updated_at = ? WHERE kind = ? AND dedupe_key = ? AND status = 'pending'")
+    .run(nowIso, OUTBOX_KIND_PROJECT_ACTION_CARD, dedupeKey);
+}
+
+/** Persists or clears a deferred `project-action` timeline card in SQLite `outbox_events`. */
 export async function writePendingProjectAction(
   _paseo: PaseoWorkspaceSyncHost | undefined,
   workspaceId: string,
@@ -510,184 +355,81 @@ export async function writePendingProjectAction(
   options: ProjectActionOutboxOptions = {},
 ): Promise<void> {
   const wsId = workspaceId.trim();
-  if (!wsId) return;
-  const env = options.env ?? process.env;
-  const rootDir = options.rootDir ?? pluginDataRoot(env);
+  const opened = wsId ? openProjectActionDb(options, payload !== null) : null;
+  if (!opened) return;
+  const { db, rootDir, env } = opened;
   const dedupeKey = projectActionDedupeKey(wsId);
-
-  if (payload === null) {
-    const dbPath = unifiedDbPath(rootDir, env);
-    if (!options.db && !existsSync(dbPath)) return;
-    const db = options.db ?? openUnifiedDb(rootDir, env);
-    const nowIso = new Date().toISOString();
-    withUnifiedTx(db, () => {
-      db.prepare(
-        `UPDATE outbox_events
-         SET status = 'completed', updated_at = ?
-         WHERE kind = ? AND dedupe_key = ? AND status = 'pending'`,
-      ).run(nowIso, OUTBOX_KIND_PROJECT_ACTION_CARD, dedupeKey);
-    });
-    return;
-  }
-
-  const db = options.db ?? openUnifiedDb(rootDir, env);
-  const outbox = options.outbox ?? new TransactionalOutbox({ db, rootDir, env });
-  const nowIso = new Date().toISOString();
+  const outbox = payload !== null ? (options.outbox ?? new TransactionalOutbox({ db, rootDir, env })) : null;
   withUnifiedTx(db, () => {
-    // Supersede any older queued card for this workspace before atomically enqueuing the newest payload.
-    db.prepare(
-      `UPDATE outbox_events
-       SET status = 'completed', updated_at = ?
-       WHERE kind = ? AND dedupe_key = ? AND status = 'pending'`,
-    ).run(nowIso, OUTBOX_KIND_PROJECT_ACTION_CARD, dedupeKey);
-    outbox.enqueue(
-      OUTBOX_KIND_PROJECT_ACTION_CARD,
-      { workspaceId: wsId, ...payload },
-      { dedupeKey, db },
-    );
+    completePendingProjectAction(db, dedupeKey, new Date().toISOString());
+    if (payload !== null) outbox!.enqueue(OUTBOX_KIND_PROJECT_ACTION_CARD, { workspaceId: wsId, ...payload }, { dedupeKey, db });
   });
 }
 
-/** Fast O(log N) check on `idx_outbox_events_dedupe` for any pending project-action card in SQLite. */
 export function hasPendingProjectAction(
   workspaceId: string,
   options: { db?: DatabaseSync; rootDir?: string; env?: Record<string, string | undefined> } = {},
 ): boolean {
   const wsId = workspaceId.trim();
   if (!wsId) return false;
-  const env = options.env ?? process.env;
-  const rootDir = options.rootDir ?? pluginDataRoot(env);
-  if (!options.db && !existsSync(unifiedDbPath(rootDir, env))) return false;
   try {
-    const db = options.db ?? openUnifiedDb(rootDir, env);
-    const row = db
-      .prepare(
-        `SELECT 1 AS hit FROM outbox_events
-         WHERE kind = ? AND dedupe_key = ? AND status = 'pending'
-         LIMIT 1`,
-      )
-      .get(OUTBOX_KIND_PROJECT_ACTION_CARD, projectActionDedupeKey(wsId)) as { hit: number } | undefined;
-    return Boolean(row);
-  } catch {
-    return false;
-  }
+    const opened = openProjectActionDb(options, false);
+    if (!opened) return false;
+    return Boolean(
+      opened.db.prepare("SELECT 1 AS hit FROM outbox_events WHERE kind = ? AND dedupe_key = ? AND status = 'pending' LIMIT 1")
+        .get(OUTBOX_KIND_PROJECT_ACTION_CARD, projectActionDedupeKey(wsId)),
+    );
+  } catch { return false; }
 }
 
-/**
- * Flushes a queued `workspace.project_action_card` event from SQLite `TransactionalOutbox`
- * onto the Space's newly opened agent after verifying TTL (< 24h) and staleness against
- * `links.spaceProjectOf(workspaceId)` & `taxonomy`. Marks the row `completed` only after
- * delivery or when invalid/expired/stale (preserving it on transient emit failure).
- */
+/** Flushes a queued `workspace.project_action_card` onto the Space's newly opened agent after verifying TTL & staleness. */
 export async function flushPendingProjectAction(deps: {
-  paseo?: PaseoWorkspaceSyncHost;
-  workspaceId: string;
-  agentId: string;
-  links: LinkStore;
-  taxonomy: TaxonomyStore;
-  db?: DatabaseSync;
-  rootDir?: string;
-  env?: Record<string, string | undefined>;
-  now?: () => number;
+  paseo?: PaseoWorkspaceSyncHost; workspaceId: string; agentId: string; links: LinkStore; taxonomy: TaxonomyStore;
+  db?: DatabaseSync; rootDir?: string; env?: Record<string, string | undefined>; now?: () => number;
 }): Promise<boolean> {
-  const wsId = deps.workspaceId.trim();
-  const agentId = deps.agentId.trim();
+  const wsId = deps.workspaceId.trim(), agentId = deps.agentId.trim();
   if (!wsId || !agentId || !deps.paseo) return false;
-  const env = deps.env ?? process.env;
-  const rootDir = deps.rootDir ?? pluginDataRoot(env);
-  const dedupeKey = projectActionDedupeKey(wsId);
-
+  const env = deps.env ?? process.env, rootDir = deps.rootDir ?? pluginDataRoot(env);
   if (!deps.db && !existsSync(unifiedDbPath(rootDir, env))) return false;
 
+  const dedupeKey = projectActionDedupeKey(wsId);
   return enqueueWorkspaceOp(wsId, async () => {
     const db = deps.db ?? openUnifiedDb(rootDir, env);
     const row = db
-      .prepare(
-        `SELECT id, payload_json FROM outbox_events
-         WHERE kind = ? AND dedupe_key = ? AND status = 'pending'
-         ORDER BY created_at DESC
-         LIMIT 1`,
-      )
+      .prepare("SELECT id, payload_json FROM outbox_events WHERE kind = ? AND dedupe_key = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1")
       .get(OUTBOX_KIND_PROJECT_ACTION_CARD, dedupeKey) as { id: string; payload_json: string } | undefined;
     if (!row) return false;
 
-    const completeRow = () => {
-      const doneIso = new Date((deps.now ?? Date.now)()).toISOString();
-      withUnifiedTx(db, () => {
-        db.prepare(
-          `UPDATE outbox_events
-           SET status = 'completed', updated_at = ?
-           WHERE kind = ? AND dedupe_key = ? AND status = 'pending'`,
-        ).run(doneIso, OUTBOX_KIND_PROJECT_ACTION_CARD, dedupeKey);
-      });
-    };
+    const nowFn = deps.now ?? Date.now;
+    const completeRow = () => withUnifiedTx(db, () => completePendingProjectAction(db, dedupeKey, new Date(nowFn()).toISOString()));
 
     let raw: unknown;
-    try {
-      raw = JSON.parse(row.payload_json);
-    } catch {
-      completeRow();
-      return false;
-    }
-
+    try { raw = JSON.parse(row.payload_json); } catch { completeRow(); return false; }
     const parsed = pendingProjectActionSchema.safeParse(raw);
-    if (!parsed.success) {
-      completeRow();
-      return false;
-    }
-    const payload = parsed.data;
-    const nowMs = (deps.now ?? Date.now)();
-    const createdMs = Date.parse(payload.createdAt);
-    if (!Number.isFinite(createdMs) || nowMs - createdMs >= PENDING_ACTION_TTL_MS) {
+    const createdMs = parsed.success ? Date.parse(parsed.data.createdAt) : NaN;
+    if (!parsed.success || !Number.isFinite(createdMs) || nowFn() - createdMs >= PENDING_ACTION_TTL_MS) {
       completeRow();
       return false;
     }
 
+    const payload = parsed.data;
     const [currentPoolId, taxonomy] = await Promise.all([
       deps.links.spaceProjectOf(wsId).catch(() => null),
       deps.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
     ]);
+    const poolNameOf = (id: string | null) => (id ? taxonomy.pools.find(p => p.id === id)?.name ?? null : null);
+    const isStale = payload.kind === "auto_create_pool" || payload.kind === "auto_switch_pool"
+      ? (!payload.targetPoolId || currentPoolId !== payload.targetPoolId)
+      : (payload.targetPoolId !== null
+          ? currentPoolId === payload.targetPoolId
+          : Boolean(currentPoolId && poolNameOf(currentPoolId)?.trim().toLowerCase() === payload.targetPoolName.trim().toLowerCase()));
+    if (isStale) { completeRow(); return false; }
 
-    if (payload.kind === "auto_create_pool" || payload.kind === "auto_switch_pool") {
-      if (!payload.targetPoolId || currentPoolId !== payload.targetPoolId) {
-        completeRow();
-        return false;
-      }
-    } else {
-      // confirm_switch_pool
-      if (payload.targetPoolId !== null && currentPoolId === payload.targetPoolId) {
-        completeRow();
-        return false;
-      }
-      if (payload.targetPoolId === null && currentPoolId) {
-        const currentPool = taxonomy.pools.find(pool => pool.id === currentPoolId);
-        if (currentPool && currentPool.name.trim().toLowerCase() === payload.targetPoolName.trim().toLowerCase()) {
-          completeRow();
-          return false;
-        }
-      }
-    }
-
-    const mode: ProjectActionTimelineData["mode"] =
-      payload.mode ?? (payload.kind === "confirm_switch_pool" ? "proposal" : "applied");
-    const cardKind: ProjectActionTimelineData["kind"] =
-      payload.cardKind ??
-      (payload.kind === "auto_create_pool"
-        ? "auto_create_pool"
-        : payload.kind === "auto_switch_pool"
-          ? "switch_pool"
-          : payload.targetPoolId
-            ? "switch_pool"
-            : "create_and_switch_pool");
-
-    const targetPoolName =
-      (payload.targetPoolId ? taxonomy.pools.find(pool => pool.id === payload.targetPoolId)?.name : null)
-      ?? payload.targetPoolName;
-    const previousPoolName =
-      (payload.previousPoolId ? taxonomy.pools.find(pool => pool.id === payload.previousPoolId)?.name : null)
-      ?? payload.previousPoolName;
-
-    const cardData: ProjectActionTimelineData = {
+    const mode: ProjectActionTimelineData["mode"] = payload.mode ?? (payload.kind === "confirm_switch_pool" ? "proposal" : "applied");
+    const cardKind: ProjectActionTimelineData["kind"] = payload.cardKind
+      ?? (payload.kind === "auto_create_pool" ? "auto_create_pool" : (payload.kind === "auto_switch_pool" || payload.targetPoolId ? "switch_pool" : "create_and_switch_pool"));
+    const targetPoolName = poolNameOf(payload.targetPoolId) ?? payload.targetPoolName;
+    const emitted = await emitProjectActionTimelineCard(deps.paseo, agentId, {
       actionId: payload.actionId ?? randomUUID(),
       mode,
       kind: cardKind,
@@ -697,17 +439,13 @@ export async function flushPendingProjectAction(deps: {
       targetPoolId: payload.targetPoolId,
       targetPoolName,
       previousPoolId: payload.previousPoolId,
-      previousPoolName,
+      previousPoolName: poolNameOf(payload.previousPoolId) ?? payload.previousPoolName,
       repoId: payload.repoId,
       migrateSpaceTasks: payload.migrateSpaceTasks ?? (payload.kind !== "auto_create_pool"),
       migratedTasks: payload.migratedTasks ?? 0,
       at: payload.createdAt,
-    };
-
-    const emitted = await emitProjectActionTimelineCard(deps.paseo, agentId, cardData);
-    if (emitted) {
-      completeRow();
-    }
+    });
+    if (emitted) completeRow();
     return emitted;
   });
 }

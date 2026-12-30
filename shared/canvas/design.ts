@@ -409,7 +409,37 @@ export const designBaselineSchema = z.object({
 export type DesignBaseline = z.infer<typeof designBaselineSchema>;
 
 export const REVISIONS_DIR = "revisions";
+export const VERSIONS_DIR = "versions";
 export const revisionIdSchema = z.string().regex(/^r-[a-z0-9-]{4,30}$/);
+export const designVersionIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,48}$/);
+
+export const designVersionNodeSchema = z.object({
+  id: designVersionIdSchema,
+  /** Human-readable version label, e.g. "v1", "v2", "v2-卡片方案B". */
+  label: z.string().trim().min(1).max(80),
+  /** Parent version node ID forming a directed acyclic version/fork tree; null for root versions. */
+  parentId: designVersionIdSchema.nullable().default(null),
+  /** Logical branch name (e.g. "main", "explore-compact"). */
+  branch: z.string().trim().min(1).max(64).default("main"),
+  /** Relative immutable snapshot directory inside the design folder, e.g. "versions/v1" or "baselines/v1.0". */
+  snapshotRef: z.string().min(1).max(160),
+  fingerprint: z.string().min(7).max(64),
+  approved: z.boolean().default(false),
+  note: z.string().max(1000).optional(),
+  createdAt: z.string(),
+  createdBy: z.enum(["user", "agent"]).default("user"),
+});
+export type DesignVersionNode = z.infer<typeof designVersionNodeSchema>;
+
+export const CORE_DESIGN_STATES = ["drafting", "in_review", "approved"] as const;
+export type CoreDesignLifecycleState = (typeof CORE_DESIGN_STATES)[number];
+
+/** Collapses legacy 6-state values into the 3 canonical user-facing design states. */
+export function normalizeCoreDesignState(state: DesignLifecycleState | string | null | undefined): CoreDesignLifecycleState {
+  if (state === "in_review") return "in_review";
+  if (state === "approved" || state === "implementing" || state === "delivered") return "approved";
+  return "drafting";
+}
 
 export const designRevisionSnapshotSchema = z.object({
   id: revisionIdSchema,
@@ -440,6 +470,12 @@ export const designWorkflowFileSchema = z.object({
   lastActor: stateActorSchema.optional(),
   /** Set when the human manually undid or overrode a reconciler transition, pausing auto-advancement until new explicit user action. */
   userLockedState: z.boolean().optional(),
+  /** Version & fork tree nodes (`v1 -> v2 -> v2-alt`); immutable snapshots under `versions/` are never auto-pruned. */
+  versions: z.array(designVersionNodeSchema).max(200).optional(),
+  /** Version node ID that the current working directory was checked out from or most recently saved as. */
+  currentVersionId: designVersionIdSchema.nullable().optional(),
+  /** Designated primary/canonical version node ID for this design. */
+  primaryVersionId: designVersionIdSchema.nullable().optional(),
 });
 export type DesignWorkflowFile = z.infer<typeof designWorkflowFileSchema>;
 
@@ -564,4 +600,51 @@ export function nextMinorVersion(activeBaseline: string | null | undefined): str
   const match = /^v(\d+)\.(\d+)$/.exec(activeBaseline);
   if (!match) return "v1.0";
   return `v${match[1]}.${Number(match[2]) + 1}`;
+}
+
+/**
+ * Returns the canonical version tree for a design workflow.
+ * For legacy designs that only have linear `baselines[]`, projects them into a linear `main` version tree.
+ */
+export function deriveVersionTree(workflow: Pick<DesignWorkflowFile, "versions" | "baselines" | "activeBaseline" | "currentVersionId" | "primaryVersionId"> | null | undefined): {
+  versions: DesignVersionNode[];
+  currentVersionId: string | null;
+  primaryVersionId: string | null;
+  branchCount: number;
+} {
+  if (!workflow) return { versions: [], currentVersionId: null, primaryVersionId: null, branchCount: 0 };
+  if (workflow.versions && workflow.versions.length > 0) {
+    const branches = new Set(workflow.versions.map((v) => v.branch));
+    return {
+      versions: workflow.versions,
+      currentVersionId: workflow.currentVersionId ?? workflow.versions[workflow.versions.length - 1]?.id ?? null,
+      primaryVersionId: workflow.primaryVersionId ?? workflow.versions.find((v) => v.approved)?.id ?? workflow.versions[workflow.versions.length - 1]?.id ?? null,
+      branchCount: branches.size,
+    };
+  }
+  const derived: DesignVersionNode[] = [];
+  let prevId: string | null = null;
+  for (const b of workflow.baselines ?? []) {
+    const id = b.version.toLowerCase();
+    derived.push({
+      id,
+      label: b.version,
+      parentId: prevId,
+      branch: "main",
+      snapshotRef: `baselines/${b.version}`,
+      fingerprint: b.commit,
+      approved: true,
+      ...(b.note ? { note: b.note } : {}),
+      createdAt: b.approvedAt,
+      createdBy: "user",
+    });
+    prevId = id;
+  }
+  const activeId = workflow.activeBaseline ? workflow.activeBaseline.toLowerCase() : prevId;
+  return {
+    versions: derived,
+    currentVersionId: workflow.currentVersionId ?? activeId,
+    primaryVersionId: workflow.primaryVersionId ?? activeId,
+    branchCount: derived.length > 0 ? 1 : 0,
+  };
 }

@@ -46,6 +46,53 @@ export type LockableTaskField = z.infer<typeof lockableTaskFieldSchema>;
 /** Distinguishes cards created by the human vs automatically registered by the background state reconciler. */
 export const taskOriginSchema = z.enum(["user", "auto"]);
 export type TaskOrigin = z.infer<typeof taskOriginSchema>;
+/** One concise AI/user session summary entry attached under a Task node. */
+export const taskSummaryEntrySchema = z.object({
+  id: z.string().min(1).max(64),
+  taskId: z.string().uuid(),
+  workspaceId: z.string().max(160).nullable().optional(),
+  agentId: z.string().max(160).nullable().optional(),
+  summary: z.string().min(1).max(1200),
+  branch: z.string().max(200).nullable().optional(),
+  headCommit: z.string().max(64).nullable().optional(),
+  source: z.enum(["agent", "reconciler", "user"]).default("agent"),
+  createdAt: z.string(),
+});
+export type TaskSummaryEntry = z.infer<typeof taskSummaryEntrySchema>;
+
+const MACHINE_NOISE_SUMMARY_PATTERNS: readonly RegExp[] = [
+  /当前会话已有代码改动.*自动推进/,
+  /Active coding changes detected.*moved to doing/i,
+  /未见客观代码变更.*已拦截自动完成/,
+  /No objective code changes.*blocked auto-completion/i,
+  /自动推进为(?:进行中|已完成)/,
+];
+
+const RAW_INTERNAL_ID_RE = /\b(?:dsn-[0-9a-f]{6,}|ws-[0-9a-f]{6,}|wks_[a-z0-9]{8,}|note-[0-9a-f-]{8,})(?:\/[a-z0-9._-]+)?\b/gi;
+
+/** Detects system/reconciler boilerplate or guardrail error messages that must never pollute user-facing summaries. */
+export function isMachineNoiseSummary(raw: string | null | undefined): boolean {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return true;
+  return MACHINE_NOISE_SUMMARY_PATTERNS.some((re) => re.test(text));
+}
+
+/** Strips raw internal IDs and rejects machine noise; returns null when nothing meaningful remains. */
+export function sanitizeUserFacingSummary(raw: string | null | undefined): string | null {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text || isMachineNoiseSummary(text)) return null;
+  const cleaned = text
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(RAW_INTERNAL_ID_RE, (token) => {
+      const slash = token.indexOf("/");
+      return slash >= 0 ? token.slice(slash + 1) : "";
+    })
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 1200) : null;
+}
+
 /** Compact, pointer-only engineering handover snapshot (≤20 lines) kept fresh by the reconciler without bloating `body`. */
 export const taskSnapshotSchema = z.object({
   updatedAt: z.string().optional(),

@@ -3,9 +3,7 @@ import { onTextChange } from "../shared/i18n";
 import { reconcileNowRpc } from "../shared/reconcile";
 import {
   PROJECT_ACTION_TIMELINE_KIND,
-  TURN_DIGEST_TIMELINE_KIND,
   projectActionTimelineSchema,
-  turnDigestTimelineSchema,
 } from "../shared/space-checklist";
 import { t } from "../shared/text";
 import { showComposerNotice } from "./composer-notice";
@@ -28,7 +26,7 @@ export interface NativeHooksDeps {
  * 1. Single top-right workspace header toggle (`project-notes-hub`, unified `"ListChecks"` icon): toggles Current Space panel cleanly
  * 2. Sidebar workspace row badge (`space-status`): strictly <= 1 badge with priority `needs > doing > activeTasks`
  * 3. New workspace project pool selector (`space-project-pool`)
- * 4. Timeline renderers: `turn-digest` (1-line summary when 0 transitions, 1-click undo card otherwise) & `project-action`
+ * 4. Interactive `project-action` timeline card renderer (`turn-digest` spam permanently removed)
  * 5. Streamlined slash commands (`/summary`, `/design`) + `toggle-space-cockpit` & `toggle-project-sidebar` actions
  */
 export function contributeNativeHooks(client: PluginClientContext, deps: NativeHooksDeps): () => void {
@@ -98,20 +96,9 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     );
   }
 
-  // ---- 4. Timeline Renderers (`turn-digest` + interactive `project-action`) ---------------
+  // ---- 4. Timeline Renderer (`project-action` only; `turn-digest` spam permanently removed) ---
   if (typeof client.addTimelineRenderer === "function") {
-    const { TurnDigestCard, ProjectActionCard } = createTimelineCards(client, services);
-
-    safeRun("timeline-renderer-turn-digest", () =>
-      own(
-        client.addTimelineRenderer({
-          kind: TURN_DIGEST_TIMELINE_KIND,
-          version: 1,
-          schema: turnDigestTimelineSchema,
-          Component: TurnDigestCard,
-        }),
-      ),
-    );
+    const { ProjectActionCard } = createTimelineCards(client, services);
 
     safeRun("timeline-renderer-project-action", () =>
       own(

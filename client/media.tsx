@@ -127,7 +127,7 @@ function hasDangerousUriScheme(rawTarget: string): boolean {
   return DANGEROUS_URI_SCHEME.test(normalized);
 }
 
-/** Neutralizes dangerous URI schemes and replaces local file-path Markdown links with their display labels (previewed by `<NoteFiles>` below), keeping safe Markdown formatting intact. */
+/** Neutralizes dangerous URI schemes and replaces local file-path Markdown links with their display labels, keeping safe Markdown formatting intact. */
 function formatBodySegmentForMarkdown(text: string): string {
   const sanitizedLinks = text.replace(MARKDOWN_LINK, (match, label: string, target: string) => {
     if (hasDangerousUriScheme(target)) return label.trim();

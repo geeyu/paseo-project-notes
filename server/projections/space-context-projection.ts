@@ -6,7 +6,7 @@ import {
 } from "../../shared/display-labels";
 import type { LaunchRecord } from "../../shared/launch";
 import { parseDesignRef } from "../../shared/links";
-import type { BoardItem } from "../../shared/schema";
+import type { BoardItem, TaskSummaryEntry } from "../../shared/schema";
 import type { SpaceEntry } from "../../shared/spaces";
 import type { Taxonomy } from "../../shared/taxonomy-schema";
 import { t } from "../../shared/text";
@@ -26,6 +26,7 @@ import {
 } from "../paseo-host-gateway";
 import type { SpacesService } from "../spaces";
 import type { BoardStore } from "../store";
+import { readTaskSummariesForBoard } from "../store/summaries";
 import type { TaxonomyStore } from "../taxonomy";
 import type { WorkspaceTitleCache } from "../workspace-titles";
 import {
@@ -288,6 +289,7 @@ export interface TaskContextResult {
     activeBaseline: string | null;
     workingVersion: string | null;
   }>;
+  summaries: TaskSummaryEntry[];
 }
 
 /**
@@ -478,7 +480,7 @@ export class SpaceContextProjection {
       if (matches.length === 1) found = matches[0]!;
     }
     if (!found) {
-      return { task: null, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [] };
+      return { task: null, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [], summaries: [] };
     }
     const task = found.item;
 
@@ -707,12 +709,15 @@ export class SpaceContextProjection {
         };
       });
 
+    const summaries = await readTaskSummariesForBoard(boards, task).catch(() => [] as TaskSummaryEntry[]);
+
     return {
       task,
       ancestors,
       descendants,
       linkedSpaces,
       linkedDesigns,
+      summaries,
     };
   }
 }

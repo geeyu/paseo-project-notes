@@ -28,6 +28,7 @@ export function DesktopDrawer() {
     t,
     view,
     workflow,
+    versionNodes,
     isReadOnly,
     activeBaseline,
     openComments,
@@ -43,6 +44,10 @@ export function DesktopDrawer() {
     mutateComment,
     sendPendingComments,
     runGate,
+    saveVersion,
+    forkVersion,
+    switchVersion,
+    setPrimaryVersion,
   } = session;
   const {
     drawerOpen,
@@ -70,6 +75,8 @@ export function DesktopDrawer() {
     openReport,
     openBoard,
     openCompare,
+    openMetaLinks,
+    metaInfo,
     setMode,
   } = ui;
 
@@ -194,7 +201,7 @@ export function DesktopDrawer() {
                       ? gateResult.errors + gateResult.warnings
                       : 0
                     : tab === "baselines"
-                      ? (workflow?.baselines.length ?? 0) + revisionRounds.length
+                      ? (versionNodes?.length ?? workflow?.baselines.length ?? 0) + revisionRounds.length
                       : changedTweaks;
             const badgeTone =
               tab === "gate"
@@ -331,6 +338,8 @@ export function DesktopDrawer() {
             workflow={workflow}
             baselineVersion={baselineVersion}
             activeBaseline={activeBaseline}
+            isReadOnly={isReadOnly}
+            actionBusy={actionBusy}
             revisionRounds={revisionRounds}
             snapshotRounds={snapshotRounds}
             roundExpanded={roundExpanded}
@@ -339,6 +348,10 @@ export function DesktopDrawer() {
               setMode({ kind: "overview" });
             }}
             onCompareBaseline={openCompare}
+            onSaveVersion={saveVersion}
+            onForkVersion={forkVersion}
+            onSwitchVersion={switchVersion}
+            onSetPrimaryVersion={setPrimaryVersion}
             onViewRevisionSnapshot={(snapshotId) => {
               setBaselineVersion(snapshotId);
               setMode({ kind: "present" });
@@ -348,6 +361,49 @@ export function DesktopDrawer() {
           />
         ) : null}
       </View>
+
+      {metaInfo && openMetaLinks ? (
+        <View
+          testID="drawer-meta-links-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.xs,
+            paddingHorizontal: space.md,
+            paddingVertical: space.sm,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            backgroundColor: colors.surface0,
+          }}
+        >
+          <Icon name="Link" size={13} color={muted} />
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: fontSize.meta }}>
+            {`${metaInfo.poolName || t("metaUnassigned")} · ${
+              metaInfo.taskLabels.length > 0 ? metaInfo.taskLabels.join(", ") : t("metaNoTasks")
+            }`}
+          </Text>
+          <Pressable
+            testID="drawer-edit-links-btn"
+            accessibilityRole="button"
+            accessibilityLabel={t("metaEditLinks")}
+            onPress={openMetaLinks}
+            style={{
+              flexShrink: 0,
+              minHeight: 24,
+              paddingHorizontal: space.sm,
+              justifyContent: "center",
+              borderRadius: radius.sm,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+            }}
+          >
+            <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
+              {t("metaEditLinks")}
+            </SingleLineText>
+          </Pressable>
+        </View>
+      ) : null}
 
       {drawerTab === "comments" && canSendPending && pendingComments.length > 0 ? (
         <View

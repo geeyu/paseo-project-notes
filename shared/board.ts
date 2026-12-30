@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { dashboardUpdateSchema, itemSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema, type NoteFields, type NoteKind } from "./schema";
+import { dashboardUpdateSchema, itemSchema, noteVersionSchema, projectSchema, snapshotSchema, taskSummaryEntrySchema, writeBoardInputSchema, type NoteFields, type NoteKind } from "./schema";
 import { MEDIA_REFS_PER_REQUEST, mediaRefSchema, mediaUploadInputSchema } from "./media";
 
 export * from "./schema";
@@ -79,7 +79,13 @@ export const readTaskContextRpc = defineRpc({
       needsDevSync: z.boolean().optional(),
       activeBaseline: z.string().nullable().optional(),
       workingVersion: z.string().nullable().optional(),
+      versionCount: z.number().int().nonnegative().optional(),
+      branchCount: z.number().int().nonnegative().optional(),
+      currentVersionId: z.string().max(64).nullable().optional(),
+      primaryVersionId: z.string().max(64).nullable().optional(),
     })),
+    /** Chronological (newest-first) concise AI/session summaries attached under this task node. */
+    summaries: z.array(taskSummaryEntrySchema).optional(),
   }),
 });
 

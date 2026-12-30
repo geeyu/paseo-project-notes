@@ -1,5 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { z } from "zod";
 import { isRawInternalId } from "../../shared/display-labels";
@@ -50,7 +50,8 @@ const IGNORED_DIR_NAMES = new Set([
 // i18n-ignore: placeholder workspace/chat titles filtered out during project name inference.
 const PLACEHOLDER_WORKSPACE_NAME = /^(?:新对话|new chat|未命名(?:对话|工作区)?|untitled(?:\s+workspace)?|default)(?:\s*\d+)?$/i;
 const SCRATCH_SLUG_PATTERN = /^(?:notes|design|task|space|tmp|temp|ws|worktree)-[a-f0-9]{6,}$/i;
-const MANAGED_WORKSPACE_ID_PATTERN = /^wks_[a-z0-9]{6,}$/i;
+const MANAGED_WORKSPACE_ID_PATTERN = /^wks_[a-z0-9_-]+$/i;
+const TEMP_POOL_NAME_PATTERN = /^(?:tmp|temp|scratch|sandbox|worktree|worktrees|workspaces?)$/i;
 const PASEO_PLUGIN_INTERNAL_PATH = /[\\/]\.paseo[\\/]plugin-data(?:[\\/]|$)/i;
 const PLUGIN_INTERNAL_SUBDIR_PATH = /[\\/]plugin-data[\\/]paseo-project-notes[\\/](?:reconcile|analyze)(?:[\\/]|$)/i;
 const PLUGIN_MANAGED_FALLBACK_PATH = /[\\/]plugin-data[\\/]paseo-project-notes[\\/](?:managed-workspaces|design-workspaces)(?:[\\/]|$)/i;
@@ -161,7 +162,12 @@ export function sanitizePoolName(raw: string | null | undefined): string | null 
   const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, 60).trim();
   if (!cleaned) return null;
   if (PLACEHOLDER_WORKSPACE_NAME.test(cleaned)) return null;
-  if (isRawInternalId(cleaned) || MANAGED_WORKSPACE_ID_PATTERN.test(cleaned) || SCRATCH_SLUG_PATTERN.test(cleaned)) return null;
+  if (
+    isRawInternalId(cleaned)
+    || MANAGED_WORKSPACE_ID_PATTERN.test(cleaned)
+    || SCRATCH_SLUG_PATTERN.test(cleaned)
+    || TEMP_POOL_NAME_PATTERN.test(cleaned)
+  ) return null;
   return cleaned;
 }
 
@@ -175,7 +181,7 @@ export function cleanDirBasename(
   if (trimmed.startsWith("pn:")) return null;
   const resolved = path.resolve(trimmed);
   if (resolved === path.resolve(homedir())) return null;
-  if (TMP_ROOT_PATH.test(resolved)) return null;
+  if (TMP_ROOT_PATH.test(resolved) || isInsideDir(tmpdir(), resolved)) return null;
   if (isInternalOrManagedPath(resolved, env) || isPaseoWorktreePath(resolved, env)) return null;
   const base = path.basename(resolved).trim();
   if (!base || IGNORED_DIR_NAMES.has(base.toLowerCase()) || SCRATCH_SLUG_PATTERN.test(base) || MANAGED_WORKSPACE_ID_PATTERN.test(base)) return null;

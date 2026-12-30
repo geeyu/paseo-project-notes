@@ -5,6 +5,7 @@ import { memo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
+import { sanitizeUserFacingSummary } from "../shared/schema";
 import type { NeedsYouItem } from "../shared/space-checklist";
 import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
@@ -14,6 +15,7 @@ import { LaunchChipView, useVisibleLaunchChip, type LaunchLinks } from "./launch
 import { DesignLine } from "./design";
 import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./primitives/form-fields";
+import { cleanSummaryDisplay } from "./primitives/task-snapshot-card";
 import { StatusGlyph, StatusSegmented } from "./primitives/task-status";
 import { PAGE_PILL_TONES, pagePillState, type NotesFilters, type PagePillState } from "./store";
 
@@ -227,8 +229,10 @@ function PressableFrame({ theme, label, onPress, selected = false, selectedColor
 
 function NoteText({ theme, item, project, previewLines, parentTitle }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; previewLines: number; parentTitle?: string | null }) {
   const { colors } = theme, done = item.kind === "task" && item.status === "done" && item.deletedAt === null;
-  const autoSummary = item.kind === "task" && item.deletedAt === null && item.autoSummary?.trim() ? item.autoSummary.trim() : "";
-  const preview = done || autoSummary ? "" : excerpt(item.body);
+  const rawAuto = item.kind === "task" && item.deletedAt === null ? item.autoSummary : undefined;
+  const autoSummary = sanitizeUserFacingSummary(cleanSummaryDisplay(rawAuto)) ?? "";
+  const bodyPreview = done ? "" : excerpt(item.body);
+  const showBodyPreview = Boolean(bodyPreview) && (previewLines > 0 || Boolean(autoSummary));
   // Grows without a zero basis: inside the column that also holds the launch line, `flex: 1` collapses on native (Yoga).
   return <View aria-hidden style={[touch.ignore, { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }]}>
     {parentTitle ? <View testID={`note-parent-crumb-${item.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -241,11 +245,12 @@ function NoteText({ theme, item, project, previewLines, parentTitle }: { theme: 
       {item.kind === "task" ? <WorkTypeBadge theme={theme} type={workTypeOf(item)} /> : null}
       <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
     </View>
+    {showBodyPreview ? <Text testID={`note-body-preview-${item.id}`} numberOfLines={autoSummary ? 1 : previewLines} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{bodyPreview}</Text> : null}
     {autoSummary ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }}>
       <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
-      <Text testID={`note-auto-summary-${item.id}`} numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{autoSummary}</Text>
+      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>{t("vNext.aiSummaryBadge")}</Text>
+      <Text testID={`note-auto-summary-${item.id}`} numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{autoSummary}</Text>
     </View> : null}
-    {preview && previewLines > 0 ? <Text numberOfLines={previewLines} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
   </View>;
 }

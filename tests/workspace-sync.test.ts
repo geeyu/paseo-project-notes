@@ -169,8 +169,8 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
         operation: { type: "delete", id: deletedTask.itemId, expectedRevision: 1 },
       });
 
-      // Explicitly unarchive d2 via SQLite `design_records` (`archived: false`) even though its task is `done`!
-      await updateDesignMeta(d2.key, d2.slug, { archived: false }, env);
+      // AC-G1: Only explicit human archive (`archived: true`) archives a design; done/deleted tasks never implicitly archive it.
+      await updateDesignMeta(d2.key, d2.slug, { archived: true }, env);
 
       const launches = new LaunchService(boards, undefined, path.join(dataRoot, "launches"), { links });
       cleanupCallbacks.push(() => launches.stop());
@@ -188,20 +188,20 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
         (agentQuery.items as Array<{ slug: string; archived?: boolean }>).map(d => [d.slug, Boolean(d.archived)]),
       );
 
-      expect(uiBySlug.get("d-done-default")).toBe(true);
-      expect(agentBySlug.get("d-done-default")).toBe(true);
+      expect(uiBySlug.get("d-done-default")).toBe(false);
+      expect(agentBySlug.get("d-done-default")).toBe(false);
 
-      // Crucial parity invariant: explicit `archived: false` overrides done-task auto-archiving in BOTH UI and Agent!
-      expect(uiBySlug.get("d-done-override")).toBe(false);
-      expect(agentBySlug.get("d-done-override")).toBe(false);
+      // Crucial parity invariant: explicit `archived: true` applies identically in BOTH UI and Agent!
+      expect(uiBySlug.get("d-done-override")).toBe(true);
+      expect(agentBySlug.get("d-done-override")).toBe(true);
 
-      expect(uiBySlug.get("d-deleted-task")).toBe(true);
-      expect(agentBySlug.get("d-deleted-task")).toBe(true);
+      expect(uiBySlug.get("d-deleted-task")).toBe(false);
+      expect(agentBySlug.get("d-deleted-task")).toBe(false);
 
-      const uiActiveSlugs = uiView.designs.filter(d => !d.archived).map(d => d.slug);
+      const uiActiveSlugs = uiView.designs.filter(d => !d.archived).map(d => d.slug).sort();
       const agentActive = await admin.query({ entity: "designs", includeArchived: false, limit: 50 });
-      expect(uiActiveSlugs).toEqual(["d-done-override"]);
-      expect((agentActive.items as Array<{ slug: string }>).map(d => d.slug)).toEqual(["d-done-override"]);
+      expect(uiActiveSlugs).toEqual(["d-deleted-task", "d-done-default"]);
+      expect((agentActive.items as Array<{ slug: string }>).map(d => d.slug).sort()).toEqual(["d-deleted-task", "d-done-default"]);
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

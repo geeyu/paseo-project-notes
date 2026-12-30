@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import pLimit from "p-limit";
 import { z } from "zod";
 import {
@@ -701,6 +702,73 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
   }
 }
 
+/** Synchronously merges a patch into one design's row in SQLite `design_records` inside an active or new transaction. */
+export function updateDesignMetaInTx(
+  db: DatabaseSync,
+  key: string,
+  slug: string,
+  patch: {
+    poolId?: string | null;
+    noteId?: string | null;
+    archived?: boolean | null;
+    dismissedNeedsYouAt?: string | null;
+    workflowState?: DesignWorkflowFile["state"] | null;
+  },
+): DesignMeta {
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
+  const id = `${key}/${slug}`;
+  return withUnifiedTx(db, () => {
+    const existing = db
+      .prepare(
+        `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
+         FROM design_records WHERE id = ?`,
+      )
+      .get(id) as DesignRecordRow | undefined;
+    const poolId = encodeOptionalNullableText(patch.poolId, existing?.pool_id ?? null, 512);
+    const noteId = encodeOptionalNullableText(patch.noteId, existing?.note_id ?? null, 160);
+    const archived = patch.archived === null
+      ? null
+      : typeof patch.archived === "boolean"
+        ? (patch.archived ? 1 : 0)
+        : (existing?.archived ?? null);
+    const dismissedNeedsYouAt = patch.dismissedNeedsYouAt === null
+      ? null
+      : typeof patch.dismissedNeedsYouAt === "string" && patch.dismissedNeedsYouAt.trim()
+        ? patch.dismissedNeedsYouAt.trim()
+        : (existing?.dismissed_needs_you_at ?? null);
+    const workflowState = patch.workflowState === undefined
+      ? (existing?.workflow_state ?? null)
+      : (patch.workflowState ?? null);
+    const updatedAt = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO design_records
+         (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         design_key = excluded.design_key,
+         slug = excluded.slug,
+         pool_id = excluded.pool_id,
+         note_id = excluded.note_id,
+         archived = excluded.archived,
+         dismissed_needs_you_at = excluded.dismissed_needs_you_at,
+         workflow_state = excluded.workflow_state,
+         updated_at = excluded.updated_at`,
+    ).run(id, key, slug, poolId, noteId, archived, dismissedNeedsYouAt, workflowState, updatedAt);
+    return rowToDesignMeta({
+      id,
+      design_key: key,
+      slug,
+      pool_id: poolId,
+      note_id: noteId,
+      archived,
+      dismissed_needs_you_at: dismissedNeedsYouAt,
+      workflow_state: workflowState,
+      updated_at: updatedAt,
+    });
+  });
+}
+
 /** Merges a patch into one design's metadata in SQLite `design_records`; `null` explicitly unbinds the pool/task or clears manual archive override. */
 export async function updateDesignMeta(
   key: string,
@@ -712,57 +780,22 @@ export async function updateDesignMeta(
   assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
   const root = pluginDataRoot(env);
   const dbPath = unifiedDbPath(root, env);
-  const id = `${key}/${slug}`;
   return enqueueUnifiedDbWrite(dbPath, async () => {
     const db = openUnifiedDb(root, env);
-    return withUnifiedTx(db, () => {
-      const existing = db
-        .prepare(
-          `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
-           FROM design_records WHERE id = ?`,
-        )
-        .get(id) as DesignRecordRow | undefined;
-      const poolId = encodeOptionalNullableText(patch.poolId, existing?.pool_id ?? null, 512);
-      const noteId = encodeOptionalNullableText(patch.noteId, existing?.note_id ?? null, 160);
-      const archived = patch.archived === null
-        ? null
-        : typeof patch.archived === "boolean"
-          ? (patch.archived ? 1 : 0)
-          : (existing?.archived ?? null);
-      const dismissedNeedsYouAt = patch.dismissedNeedsYouAt === null
-        ? null
-        : typeof patch.dismissedNeedsYouAt === "string" && patch.dismissedNeedsYouAt.trim()
-          ? patch.dismissedNeedsYouAt.trim()
-          : (existing?.dismissed_needs_you_at ?? null);
-      const workflowState = existing?.workflow_state ?? null;
-      const updatedAt = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO design_records
-           (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           design_key = excluded.design_key,
-           slug = excluded.slug,
-           pool_id = excluded.pool_id,
-           note_id = excluded.note_id,
-           archived = excluded.archived,
-           dismissed_needs_you_at = excluded.dismissed_needs_you_at,
-           workflow_state = excluded.workflow_state,
-           updated_at = excluded.updated_at`,
-      ).run(id, key, slug, poolId, noteId, archived, dismissedNeedsYouAt, workflowState, updatedAt);
-      return rowToDesignMeta({
-        id,
-        design_key: key,
-        slug,
-        pool_id: poolId,
-        note_id: noteId,
-        archived,
-        dismissed_needs_you_at: dismissedNeedsYouAt,
-        workflow_state: workflowState,
-        updated_at: updatedAt,
-      });
-    });
+    return updateDesignMetaInTx(db, key, slug, patch);
   });
+}
+
+/** Deletes one design's metadata row (or all rows for `key` when `slug` is omitted) inside an existing SQLite transaction. */
+export function deleteDesignMetaInTx(db: DatabaseSync, key: string, slug?: string): boolean {
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  if (slug !== undefined) {
+    assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
+  }
+  const result = slug !== undefined
+    ? db.prepare("DELETE FROM design_records WHERE id = ?").run(`${key}/${slug}`)
+    : db.prepare("DELETE FROM design_records WHERE design_key = ?").run(key);
+  return Number(result.changes) > 0;
 }
 
 /** Deletes one design's metadata row (or all rows for `key` when `slug` is omitted) from SQLite `design_records`. */
@@ -780,12 +813,7 @@ export async function deleteDesignMeta(
   if (!existsSync(dbPath)) return false;
   return enqueueUnifiedDbWrite(dbPath, async () => {
     const db = openUnifiedDb(root, env);
-    return withUnifiedTx(db, () => {
-      const result = slug !== undefined
-        ? db.prepare("DELETE FROM design_records WHERE id = ?").run(`${key}/${slug}`)
-        : db.prepare("DELETE FROM design_records WHERE design_key = ?").run(key);
-      return Number(result.changes) > 0;
-    });
+    return withUnifiedTx(db, () => deleteDesignMetaInTx(db, key, slug));
   });
 }
 

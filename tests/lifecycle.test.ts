@@ -97,20 +97,28 @@ describe("Space lifecycle linked to tasks", () => {
     expect(countActiveTasksForSpace(entry, [{ ...boards[0]!, items: [{ ...boards[0]!.items[0]!, status: "done" }] }], "per-pool", new Set())).toBe(0);
   });
 
-  it("archives a task's page on done, keeps the Space while another task is active, and archives the Space when none remain", async () => {
+  it("never silently archives task pages or Spaces on done (AC-U4), while explicit archiveTaskSessions archives cleanly", async () => {
     await journal("launch-task-0001", {});
     const paseo = fakePaseo();
     board.items[0]!.status = "done";
     lifecycle.schedule(ITEM_A, "done", paseo);
     await lifecycle.stop();
-    expect(archivedAgents).toEqual(["agent-a"]);
+    expect(archivedAgents).toEqual([]);
     expect(archivedWorkspaces).toEqual([]);
-    expect((await readJournal("launch-task-0001")).archivedAt).toEqual(expect.any(String));
+    expect((await readJournal("launch-task-0001")).archivedAt ?? null).toBeNull();
     expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
 
     board.items[1]!.status = "done";
     lifecycle.schedule(ITEM_B, "done", paseo);
     await lifecycle.stop();
+    // Even when every task in the Space is done, active user sessions stay open!
+    expect(archivedAgents).toEqual([]);
+    expect(archivedWorkspaces).toEqual([]);
+    expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+
+    // Explicit user-initiated archive still archives the page and empty Space cleanly.
+    await lifecycle.archiveTaskSessions(ITEM_A, paseo);
+    expect(archivedAgents).toEqual(["agent-a"]);
     expect(archivedWorkspaces).toEqual(["ws-1"]);
     const file = await spaces.read();
     expect(file.entries["pool:prj"]!.state).toBe("archived");
@@ -266,7 +274,7 @@ describe("Space lifecycle linked to tasks", () => {
     });
     try {
       const paseo = fakePaseo();
-      indexedLifecycle.schedule(ITEM_A, "done", paseo);
+      indexedLifecycle.scheduleDelete(ITEM_A, paseo);
       await indexedLifecycle.stop();
 
       expect(readAllSpy).not.toHaveBeenCalled();
@@ -274,7 +282,7 @@ describe("Space lifecycle linked to tasks", () => {
       const queried = new Set(getItemsByIdsSpy.mock.calls[0]![0]);
       expect(queried).toEqual(new Set([ITEM_A, ITEM_PEER]));
       expect(queried.has(ITEM_UNRELATED)).toBe(false);
-      // Shared workspace is protected because ITEM_PEER is still active; only the page is archived.
+      // Shared workspace is protected because ITEM_PEER is still active; only the deleted task's page is archived.
       expect(archivedAgents).toEqual(["agent-idx"]);
       expect(archivedWorkspaces).toEqual([]);
     } finally {
@@ -451,7 +459,7 @@ describe("Space lifecycle linked to tasks", () => {
     expect(archivedAgents).toEqual(["agent-bot-1"]);
   });
 
-  it("defers done auto-archive while a non-bot agent is still running mid-turn, then archives cleanly on agent.turn.after", async () => {
+  it("never silently archives running or idle non-bot sessions on done or agent.turn.after (AC-U4)", async () => {
     await journal("launch-running-0001", { itemId: ITEM_A, workspaceId: "ws-1", spaceId: null, agentId: "agent-running" });
     let liveStatus: "running" | "idle" = "running";
     const runningPaseo = fakePaseo();
@@ -464,16 +472,16 @@ describe("Space lifecycle linked to tasks", () => {
     board.items[0]!.status = "done";
     lifecycle.schedule(ITEM_A, "done", runningPaseo);
     await lifecycle.stop();
-    // Must NOT kill the running turn mid-flight
     expect(archivedAgents).toEqual([]);
     expect(archivedWorkspaces).toEqual([]);
     expect((await readJournal("launch-running-0001")).archivedAt ?? null).toBeNull();
 
-    // Once the turn finishes and status becomes idle, onAgentTurnAfter archives cleanly
+    // Even after the turn finishes and status becomes idle, onAgentTurnAfter does NOT silently archive the session.
     liveStatus = "idle";
     lifecycle.onAgentTurnAfter("agent-running", runningPaseo);
     await lifecycle.stop();
-    expect(archivedAgents).toEqual(["agent-running"]);
-    expect((await readJournal("launch-running-0001")).archivedAt).toEqual(expect.any(String));
+    expect(archivedAgents).toEqual([]);
+    expect(archivedWorkspaces).toEqual([]);
+    expect((await readJournal("launch-running-0001")).archivedAt ?? null).toBeNull();
   });
 });

@@ -295,6 +295,10 @@ describe("phone detail footer", () => {
     const root = await mount({ services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
+    // Activity fold collapses LaunchHistory by default; 1-click expands it cleanly.
+    expect(root.findAll(node => node.props.testID === "launch-history")).toHaveLength(0);
+    await press(root, "会话与工程记录");
+    await advance(0);
     const history = root.find(node => node.props.testID === "launch-history");
     await press(history, "新建会话");
     await advance(0);
@@ -302,15 +306,16 @@ describe("phone detail footer", () => {
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
   });
 
-  it("removes redundant overview/design tabs, hides empty designs block, and renders inline linked designs when present", async () => {
+  it("exposes single canonical designs block (with Link Existing & New Design), removes header/history design duplication, and renders transparent AI summaries", async () => {
     host.handlers.set("project-notes.launches", async () => ({ revision: "r-1", records: [] }));
     const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");
     await advance(0);
     const detail = root.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
     expect(detail.findAll(node => node.props.testID === "detail-tabs")).toHaveLength(0);
-    expect(detail.findAll(node => node.props.testID === "detail-designs")).toHaveLength(0);
-    expect(labels(detail)).toEqual(expect.arrayContaining(["开始处理", "标记完成"]));
+    // Even with 0 linked designs, shows concise header with Link Existing & New Design actions (AC-G2 / AC-H1).
+    expect(detail.findAll(node => node.props.testID === "detail-designs")).toHaveLength(1);
+    expect(labels(detail)).toEqual(expect.arrayContaining(["关联已有设计", "新建设计", "开始处理", "标记完成"]));
     await act(async () => renderer.unmount());
 
     host.handlers.set("project-notes.design-status", async () => ({
@@ -331,6 +336,8 @@ describe("phone detail footer", () => {
           completed: ["落地接口", "完成单测", "完成真机截图"],
           verified: "vitest 全部 80 项用例通过，且桌面与 390px 手机端零溢出、对比度达标，已经过完整联调验证。",
           nextSteps: ["合并主干并发布", "观察线上错误率"],
+          branch: "feat/admin-v2",
+          headCommit: "d06e6c7890",
           authorityRefs: [
             "can-word-admin/00-总览.md",
             "spec/ir/apis/openapi.yaml",
@@ -348,35 +355,25 @@ describe("phone detail footer", () => {
     const richDetail = richRoot.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")[0]!;
     expect(richDetail.findAll(node => node.props.testID === "detail-tabs")).toHaveLength(0);
     expect(richDetail.findAll(node => node.props.testID === "detail-designs")).toHaveLength(1);
+    // Top modal header no longer duplicates the Palette icon button (AC-U2).
+    expect(labels(richDetail)).not.toContain("打开画布");
     const shown = texts(richDetail);
     expect(shown).toContain("关联设计 · 1");
     expect(shown).toContain("词啃啃管理后台设计");
     expect(shown).toContain("查看画布");
-    // Meaningless "没有正文" placeholder stays hidden when snapshot/designs exist.
     expect(shown).not.toContain("没有正文");
-    // Internal dsn-xxxxxxxx/ prefix is cleaned out of displayed autoSummary.
+    // Internal dsn-xxxxxxxx/ prefix is cleaned out of displayed AI summary, with explicit AI 摘要 badge.
     expect(shown.some(text => text.includes("dsn-dcac466a/"))).toBe(false);
     expect(shown.some(text => text.includes("已完成 词啃啃管理后台设计 审校与验收"))).toBe(true);
-    // Long engineering log AND reference docs default to collapsed (`d-docsplace = folded`), keeping first screen clean.
+    expect(richDetail.findAll(node => node.props.testID === "ai-summary-badge")).toHaveLength(1);
+    expect(shown).toContain("AI 摘要");
+    expect(shown).toContain("feat/admin-v2 @ d06e6c7");
+    // Zero L3 engineering boilerplate or authorityRefs lists rendered.
     expect(richDetail.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(0);
+    expect(richDetail.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
     expect(richDetail.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
-    expect(shown).toContain("合并主干并发布");
-    expect(shown).toContain("+1 项后续");
-    expect(shown).toContain("已完成 3 项");
-    expect(shown).toContain("已通过验收");
-    expect(shown).toContain("参考文档 2");
-    // Expanding the execution log reveals both engineering details and folded human-readable reference docs.
-    await act(async () => { richDetail.find(node => is(node, "Pressable") && node.props.testID === "snapshot-log-toggle").props.onPress(); });
-    expect(richDetail.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(1);
-    const expandedShown = texts(richDetail);
-    expect(expandedShown).toEqual(expect.arrayContaining(["完成管理后台改造", "落地接口", "观察线上错误率", "参考文档"]));
-    const refsList = richDetail.find(node => node.props.testID === "snapshot-refs-list");
-    const refTexts = texts(refsList);
-    expect(refTexts).toEqual(expect.arrayContaining(["00-总览.md", "can-word-admin/", "openapi.yaml", "spec/ir/apis/"]));
-    // Already-linked top design is deduplicated from snapshot card, and raw source code / commit fragments are stripped.
-    expect(refTexts).not.toContain("词啃啃管理后台设计");
-    expect(refTexts).not.toContain("detail.tsx");
-    expect(refTexts).not.toContain("matey-server d06e6c78");
+    expect(shown).not.toContain("完成管理后台改造");
+    expect(shown).not.toContain("00-总览.md");
   });
 
   it("keeps multi-select delete and exit reachable in the compact layout and opts the pager into nested scrolling", async () => {
@@ -502,10 +499,17 @@ describe("detail ancestor breadcrumbs and subtask tree", () => {
     await advance(0);
     expect(root.findAll(node => node.props.testID === "detail-breadcrumbs")).toHaveLength(0);
 
-    // Clicking 添加子任务 opens the editor pre-scoped under the parent task.
+    // Clicking 新建子任务 opens the inline quick-create input (<=2 clicks!), while More -> 添加子任务 still opens the full editor.
     await act(async () => {
       root.find(node => is(node, "Pressable") && node.props.testID === "detail-add-subtask-footer").props.onPress();
     });
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "subtask-inline-form")).toHaveLength(1);
+
+    await press(root, "更多");
+    await advance(0);
+    const moreModal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    await press(moreModal, "添加子任务");
     await advance(0);
     const parentBanner = root.find(node => node.props.testID === "editor-parent-banner");
     expect(texts(parentBanner)).toEqual(expect.arrayContaining(["上级任务", "认证体系升级"]));
@@ -513,7 +517,7 @@ describe("detail ancestor breadcrumbs and subtask tree", () => {
 });
 
 describe("snapshot card & launch ui refinements", () => {
-  it("cleans internal prefixes, parses grouped artifact rows, and keeps short log-only cards expanded by default", async () => {
+  it("cleans internal prefixes, renders AI summary stream with expand/history toggles, and hides pure L3-only snapshots", async () => {
     expect(cleanSummaryDisplay("  已定稿 dsn-dcac466a/can-word-admin-design  ")).toBe("已定稿 can-word-admin-design");
     expect(parseAuthorityRefRow("spec/ir/apis/openapi.yaml", undefined, "设计")).toMatchObject({
       icon: "FileCode2", title: "openapi.yaml", subtitle: "spec/ir/apis/", local: true,
@@ -525,14 +529,46 @@ describe("snapshot card & launch ui refinements", () => {
       icon: "ExternalLink", title: "arch.html", subtitle: "example.com/docs", local: false,
     });
 
+    // Pure L3-only snapshot (completed + verified without summary or code pointer) renders nothing.
     await act(async () => {
       renderer = create(createElement(TaskSnapshotCard, {
         theme,
         snapshot: { completed: ["短记录 1"], verified: "测试通过", updatedAt: now },
       }));
     });
-    expect(renderer.root.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(1);
-    expect(texts(renderer.root)).toContain("短记录 1");
+    expect(renderer.toJSON()).toBeNull();
+    await act(async () => renderer.unmount());
+
+    // Multi-entry AI summary stream: shows latest 2 by default, supports long-text expand & history toggle.
+    const longSummary = "第一行详细进展说明\n第二行关键决策与改造范围\n第三行联调验证记录\n第四行完整回归结论与后续观测点";
+    await act(async () => {
+      renderer = create(createElement(TaskSnapshotCard, {
+        theme,
+        summaries: [
+          { id: "s1", taskId, summary: "最早会话摘要", source: "agent", createdAt: "2026-10-15T06:00:00.000Z" },
+          { id: "s2", taskId, summary: "中间会话摘要", source: "agent", createdAt: "2026-10-15T07:00:00.000Z" },
+          { id: "s3", taskId, summary: longSummary, source: "agent", createdAt: "2026-10-15T08:00:00.000Z" },
+        ],
+        snapshot: { branch: "feat/summary-stream", headCommit: "1234567890", updatedAt: now },
+      }));
+    });
+    expect(renderer.root.findAll(node => node.props.testID === "ai-summary-item")).toHaveLength(2);
+    expect(renderer.root.findAll(node => node.props.testID === "ai-summary-badge")).toHaveLength(2);
+    expect(texts(renderer.root)).toContain("展开全文");
+    expect(texts(renderer.root)).toContain("展开其余 1 条历史摘要");
+    expect(texts(renderer.root)).toContain("feat/summary-stream @ 1234567");
+
+    await act(async () => {
+      renderer.root.find(node => node.props.testID === "ai-summary-expand-toggle").props.onPress();
+    });
+    expect(texts(renderer.root)).toContain("收起");
+
+    await act(async () => {
+      renderer.root.find(node => node.props.testID === "ai-summary-more-toggle").props.onPress();
+    });
+    expect(renderer.root.findAll(node => node.props.testID === "ai-summary-item")).toHaveLength(3);
+    expect(texts(renderer.root)).toContain("最早会话摘要");
+    expect(texts(renderer.root)).toContain("收起历史摘要");
   });
 
   it("suppresses ended LaunchChip on completed or design-bearing cards and caps LaunchHistory header to 2 actions", async () => {

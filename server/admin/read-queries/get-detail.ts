@@ -17,6 +17,7 @@ import {
 import { resolveEffectiveDesignArchived } from "../../projections/design-catalog-projection";
 import { spaceContextProjection } from "../../projections/space-context-projection";
 import { readDesignComments } from "../../report";
+import { readTaskSummariesForBoard } from "../../store/summaries";
 import { getDefaultWorkspaceTitleCache } from "../../workspace-titles";
 import {
   AdminError,
@@ -184,6 +185,8 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
       }
     }
     const archived = resolveEffectiveDesignArchived(entryMeta?.archived, resolvedTaskItems);
+    const spaceIds = linkIndex?.spacesByDesign.get(resolved.designId) ?? [];
+    const fallbackSpaceProject = spaceIds.map(wsId => linkIndex?.projectBySpace.get(wsId) ?? null).find(pid => Boolean(pid)) ?? null;
     const diff = wantDiff
       ? await computeDesignDiffForDir(resolved.dir, {
           activeBaseline: state.workflow.activeBaseline,
@@ -209,9 +212,9 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
       ...(diff !== undefined ? { diff } : {}),
       ...(include.has("links") ? {
         links: {
-          projectId: linkIndex?.projectByDesign.get(resolved.designId) ?? entryMeta?.poolId ?? null,
+          projectId: linkIndex?.projectByDesign.get(resolved.designId) ?? entryMeta?.poolId ?? fallbackSpaceProject,
           taskIds,
-          workspaceIds: linkIndex?.spacesByDesign.get(resolved.designId) ?? [],
+          workspaceIds: spaceIds,
         },
       } : {}),
     };
@@ -301,16 +304,20 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     };
   };
 
-  const [linkIndex, history, hierarchy] = await Promise.all([
+  const [linkIndex, history, hierarchy, summaries] = await Promise.all([
     runtime.links.snapshotIndex().catch(() => null),
     include.has("history") ? runtime.boards.readHistory(item.projectId, item.id).catch(() => null) : Promise.resolve(null),
     input.entity === "task" ? loadTaskHierarchy() : Promise.resolve(undefined),
+    input.entity === "task"
+      ? readTaskSummariesForBoard(runtime.boards, item).catch(() => [])
+      : Promise.resolve(undefined),
   ]);
 
   return {
     ...item,
     parentId: item.parentId ?? null,
     ...(hierarchy ?? {}),
+    ...(summaries !== undefined ? { summaries } : {}),
     ...(include.has("links") ? {
       links: input.entity === "task"
         ? {

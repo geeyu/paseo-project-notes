@@ -21,7 +21,6 @@ import { unarchiveAgent } from "../server/daemon-rpc";
 import { countActiveTasksForSpace } from "../server/lifecycle";
 import { SpacesService } from "../server/spaces";
 import { SpaceStore } from "../server/space-store";
-import { AutoOrganizer, type OrganizeScope } from "../server/auto-organize";
 import { BoardStore, pluginDataRoot } from "../server/store";
 import { externalLockFile, withPathLock } from "../server/path-lock";
 import { saveMediaFromPath } from "../server/media";
@@ -613,61 +612,6 @@ describe("7. lifecycle, spaces & space-store: ignore non-task items and keep loc
       workspaceId: "ws-1",
       state: "active",
     });
-  });
-});
-
-describe("8. auto-organize: stopped flag and awaited in-flight draining on stop()", () => {
-  it("awaits in-flight analyze jobs on stop(), skips post-stop writes, and ignores schedule() after stop()", async () => {
-    vi.useFakeTimers();
-    const dir = await makeTemp("pn-harden-org-");
-    const store = new BoardStore(dir);
-    stores.push(store);
-    const created = await store.write({
-      projectId: "__inbox__",
-      requestId: "org-create-1",
-      operation: {
-        type: "create",
-        fields: { kind: "task", title: "原始标题", body: "内容", status: "todo", priority: "normal", pinned: false },
-      },
-    });
-    const organizer = new AutoOrganizer(store);
-    const scope: OrganizeScope = { title: true, workType: true, priority: true, pool: true };
-
-    const analyzeStarted = deferred<void>();
-    const analyzeGate = deferred<AnalyzeResult>();
-    organizer.schedule({
-      projectId: "__inbox__",
-      itemId: created.itemId,
-      scope,
-      analyze: async () => {
-        analyzeStarted.resolve();
-        return analyzeGate.promise;
-      },
-    });
-
-    await vi.advanceTimersByTimeAsync(1_600);
-    await analyzeStarted.promise;
-
-    let stopResolved = false;
-    const stopPromise = organizer.stop().then(() => {
-      stopResolved = true;
-    });
-    await Promise.resolve();
-    expect(stopResolved).toBe(false);
-
-    analyzeGate.resolve({
-      source: "ai",
-      suggestion: { title: "不该写入的标题", workType: "bug", priority: "high", tags: [], poolId: null },
-    });
-    await stopPromise;
-    expect(stopResolved).toBe(true);
-    expect((await store.read("__inbox__")).items[0]!.title).toBe("原始标题");
-
-    // Scheduling after stop is ignored completely.
-    const postStopAnalyze = vi.fn(async (): Promise<AnalyzeResult> => ({ source: "local", suggestion: null }));
-    organizer.schedule({ projectId: "__inbox__", itemId: created.itemId, scope, analyze: postStopAnalyze });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(postStopAnalyze).not.toHaveBeenCalled();
   });
 });
 

@@ -17,6 +17,8 @@ import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
 import { useCommandRegistration, type CommandDescriptor } from "../platform/command-registry";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
+import { usePluginQueryClient } from "../queries/keys";
+import { canvasUpdateDesignMetaRpc, invalidateCanvasMetaQueries } from "./desktop-meta-rpc";
 import {
   CanvasSessionProvider,
   CanvasUiProvider,
@@ -35,6 +37,11 @@ import {
 import { DesktopCompare } from "./desktop-compare";
 import { DesktopDemo } from "./desktop-demo";
 import { DesktopDrawer } from "./desktop-drawer";
+import {
+  DesktopAddArtboardModal,
+  DesktopMetaLinksModal,
+  type DesktopMetaLinksSavedPayload,
+} from "./desktop-modals";
 import { DesktopOverview } from "./desktop-overview";
 import { DesktopPresent } from "./desktop-present";
 import { DesktopReport } from "./desktop-report";
@@ -46,6 +53,7 @@ import { describeError, type CallRpc } from "./types";
 import { useDesignController } from "./use-design-controller";
 import { resolveCanvasHostId, useDesignSession } from "./use-design-session";
 import { copyLinkToClipboard, formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
+import { useDesktopVersionActions } from "./use-desktop-versions";
 
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
 const EMPTY_COMMAND_ITEMS: CommandPaletteItem[] = [];
@@ -54,6 +62,8 @@ export interface DesktopWorkspaceProps {
   theme: PluginTheme;
   hostId?: string;
   workspaceId: string;
+  /** Explicit design library key override (defaults to `entry.key`). */
+  designKey?: string;
   entry: DesignLibraryEntryView;
   callRpc: CallRpc;
   translate: TranslateMessages;
@@ -102,6 +112,7 @@ export function DesktopWorkspace({
   theme,
   hostId,
   workspaceId,
+  designKey,
   entry,
   callRpc,
   translate,
@@ -124,8 +135,10 @@ export function DesktopWorkspace({
   canvasHandleRef,
   workspaceBridgeRef,
 }: DesktopWorkspaceProps) {
+  const effectiveDesignKey = designKey ?? entry.key;
   const resolvedHostId = resolveCanvasHostId(hostId);
   const paseo = usePaseo();
+  const queryClient = usePluginQueryClient();
   const toast = useToast();
   const t = useCallback<WorkflowTranslate>(
     (key, values) =>
@@ -150,6 +163,10 @@ export function DesktopWorkspace({
   const [roundExpanded, setRoundExpanded] = useState<Record<string, boolean>>({});
   const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [addArtboardOpen, setAddArtboardOpen] = useState(false);
+  const [metaLinksOpen, setMetaLinksOpen] = useState(false);
+  const [metaOverride, setMetaOverride] = useState<DesktopMetaLinksSavedPayload | null>(null);
+  const [archivedOverride, setArchivedOverride] = useState<boolean | null>(null);
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
   const landed = useRef<string | null>(null);
   const focusedSelectionRef = useRef<string | null>(null);
@@ -163,17 +180,24 @@ export function DesktopWorkspace({
 
   useEffect(() => {
     setCommandPaletteOpen(false);
+    setAddArtboardOpen(false);
+    setMetaLinksOpen(false);
+    setMetaOverride(null);
+    setArchivedOverride(null);
     setBaselineVersion(null);
     setBaselineMenuOpen(false);
     setMoreOpen(false);
-  }, [workspaceId, entry.slug]);
+  }, [workspaceId, entry.slug, effectiveDesignKey]);
 
   const closeMenus = useCallback(() => {
     setBaselineMenuOpen(false);
     setMoreOpen(false);
   }, []);
 
-  const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
+  const effectiveArchived = archivedOverride ?? Boolean(entry.archived);
+  const isReadOnly = archivedOverride !== null
+    ? (archivedOverride || workspaceId.startsWith("pn:snap:"))
+    : (readOnly ?? workspaceId.startsWith("pn:snap:"));
   const session = useDesignSession({
     hostId: resolvedHostId,
     workspaceId,
@@ -217,7 +241,6 @@ export function DesktopWorkspace({
     activeBaseline,
     activeBaselineRecord,
     workingVersion,
-    availableBaselines,
     groups,
     other,
     decisionSummary,
@@ -250,6 +273,28 @@ export function DesktopWorkspace({
     gateBusy,
     gateResult,
   } = controller;
+
+  const desktopVersions = useDesktopVersionActions({
+    hostId: resolvedHostId,
+    workspaceId,
+    slug: entry.slug,
+    workflow,
+    callRpc,
+    t,
+    session,
+    toast,
+    actionBusy,
+    setActionBusy,
+    setActionError,
+    setNotice,
+    refreshAfterMutation: controller.refreshAfterMutation,
+  });
+  const {
+    versionNodes,
+    currentVersionId,
+    primaryVersionId,
+    availableBaselines,
+  } = desktopVersions;
 
   const activeRevisionRound = useMemo(
     () =>
@@ -391,6 +436,14 @@ export function DesktopWorkspace({
       cancelConfirm();
       return true;
     }
+    if (addArtboardOpen) {
+      setAddArtboardOpen(false);
+      return true;
+    }
+    if (metaLinksOpen) {
+      setMetaLinksOpen(false);
+      return true;
+    }
     if (baselineMenuOpen || moreOpen) {
       closeMenus();
       return true;
@@ -400,7 +453,7 @@ export function DesktopWorkspace({
       return true;
     }
     return false;
-  }, [baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, moreOpen]);
+  }, [addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, metaLinksOpen, moreOpen]);
 
   const toggleCommandPalette = useCallback(() => {
     closeMenus();
@@ -557,7 +610,7 @@ export function DesktopWorkspace({
   }, [closeLightbox]);
 
   const openCompare = useCallback(
-    (version: string) => {
+    (version: string, rightVersionId?: string) => {
       closeLightbox();
       const returnTo: "overview" | "present" | "board" =
         mode.kind === "compare"
@@ -568,10 +621,61 @@ export function DesktopWorkspace({
       setBaselineVersion(null);
       setBaselineMenuOpen(false);
       setMoreOpen(false);
-      setMode({ kind: "compare", baselineVersion: version, returnTo });
+      setMode({
+        kind: "compare",
+        baselineVersion: version,
+        ...(rightVersionId ? { rightVersionId } : {}),
+        returnTo,
+      });
     },
     [closeLightbox, mode],
   );
+
+  const openAddArtboard = useCallback(() => {
+    closeLightbox();
+    closeMenus();
+    setAddArtboardOpen(true);
+  }, [closeLightbox, closeMenus]);
+
+  const openMetaLinks = useCallback(() => {
+    closeLightbox();
+    closeMenus();
+    setMetaLinksOpen(true);
+  }, [closeLightbox, closeMenus]);
+
+  const toggleArchiveAction = useCallback(async () => {
+    if (actionBusy || !entry.slug) return;
+    const nextArchived = !effectiveArchived;
+    setActionBusy("archive");
+    setActionError(null);
+    try {
+      await callRpc(canvasUpdateDesignMetaRpc, {
+        key: effectiveDesignKey,
+        slug: entry.slug,
+        archived: nextArchived,
+      });
+      setArchivedOverride(nextArchived);
+      await invalidateCanvasMetaQueries(queryClient, resolvedHostId);
+      toast?.show(t(nextArchived ? "archivedToast" : "unarchivedToast"), { variant: "success" });
+    } catch (failure) {
+      setActionError(t("actionFailed", { error: describeError(failure) }));
+    } finally {
+      setActionBusy(null);
+    }
+  }, [actionBusy, callRpc, effectiveArchived, effectiveDesignKey, entry.slug, queryClient, resolvedHostId, setActionBusy, setActionError, t, toast]);
+
+  const metaInfo = useMemo(() => {
+    if (metaOverride) return metaOverride;
+    const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
+    const taskIds = [...new Set(rawIds.filter(Boolean))];
+    const taskLabels = taskIds.map((id, idx) => (idx === 0 && entry.noteTitle ? entry.noteTitle : id));
+    return {
+      poolId: entry.poolId ?? null,
+      poolName: entry.poolName ?? null,
+      taskIds,
+      taskLabels,
+    };
+  }, [entry.noteId, entry.noteTitle, entry.poolId, entry.poolName, entry.taskIds, metaOverride]);
 
   const selectCatalogArtboard = useCallback(
     (artboardId: string) => {
@@ -669,6 +773,22 @@ export function DesktopWorkspace({
             },
           ]
         : []),
+      {
+        key: "edit-links",
+        label: t("metaEditLinks"),
+        icon: "Link" as const,
+        danger: false,
+        disabled: actionBusy !== null,
+        onPress: openMetaLinks,
+      },
+      {
+        key: "toggle-archive",
+        label: effectiveArchived ? t("menuUnarchive") : t("menuArchive"),
+        icon: effectiveArchived ? ("ArchiveRestore" as const) : ("Archive" as const),
+        danger: false,
+        disabled: actionBusy !== null,
+        onPress: () => void toggleArchiveAction(),
+      },
       ...(workflowMenuFlags.showStartRevision
         ? [
             {
@@ -698,11 +818,14 @@ export function DesktopWorkspace({
       actionBusy,
       controller.refreshAfterMutation,
       controller.startRevision,
+      effectiveArchived,
       exportZipAction,
       manifest,
       onRenameDesign,
       openConfirm,
+      openMetaLinks,
       t,
+      toggleArchiveAction,
       workflowMenuFlags.showConfirmDesignInMenu,
       workflowMenuFlags.showDiscardRevision,
       workflowMenuFlags.showStartRevision,
@@ -935,6 +1058,9 @@ export function DesktopWorkspace({
       activeBaselineRecord,
       workingVersion,
       availableBaselines,
+      versionNodes,
+      currentVersionId,
+      primaryVersionId,
       groups,
       other,
       openDecisions: decisionSummary.openDecisions,
@@ -980,6 +1106,10 @@ export function DesktopWorkspace({
         void controller.publish({ preferDemo: true });
       },
       refresh: () => void controller.refreshAfterMutation(),
+      saveVersion: desktopVersions.saveVersion,
+      forkVersion: desktopVersions.forkVersion,
+      switchVersion: desktopVersions.switchVersion,
+      setPrimaryVersion: desktopVersions.setPrimaryVersion,
     }),
     [
       actionBusy,
@@ -998,9 +1128,14 @@ export function DesktopWorkspace({
       controller.reopenDecision,
       controller.resolveDecision,
       controller.undoReconcile,
+      currentVersionId,
       decisionSummary.blockingDecisions,
       decisionSummary.openCount,
       decisionSummary.openDecisions,
+      desktopVersions.forkVersion,
+      desktopVersions.saveVersion,
+      desktopVersions.setPrimaryVersion,
+      desktopVersions.switchVersion,
       displayedView,
       entry.slug,
       entry.title,
@@ -1015,6 +1150,7 @@ export function DesktopWorkspace({
       other,
       pendingComments,
       primaryAction,
+      primaryVersionId,
       reports,
       resolvedComments,
       resolvedHostId,
@@ -1035,6 +1171,7 @@ export function DesktopWorkspace({
       t,
       theme,
       updateCommentForSlide,
+      versionNodes,
       view,
       workflow,
       workingVersion,
@@ -1146,6 +1283,9 @@ export function DesktopWorkspace({
         selectCatalogArtboard,
         openReport,
         openCompare,
+        openAddArtboard,
+        openMetaLinks,
+        metaInfo,
         locateComment: (commentId, artboardId) => {
           setPendingCommentFocus(commentId);
           openBoard(artboardId);
@@ -1182,16 +1322,19 @@ export function DesktopWorkspace({
       handleTopEscape,
       isReadOnly,
       leftOpen,
+      metaInfo,
       mode,
       moreItems,
       moreOpen,
       notice,
       onClose,
       onToggleFullscreen,
+      openAddArtboard,
       openBoard,
       openCompare,
       openConfirm,
       openDemo,
+      openMetaLinks,
       openOverview,
       openPresent,
       openReport,
@@ -1402,12 +1545,27 @@ export function DesktopWorkspace({
                       workspaceId={workspaceId}
                       slug={entry.slug}
                       baselineVersion={mode.baselineVersion}
+                      rightVersionId={mode.rightVersionId}
                       availableBaselines={availableBaselines}
+                      versionNodes={versionNodes}
                       workingView={view}
                       initialArtboardId={selectedArtboard}
                       callRpc={callRpc}
                       onChangeBaseline={(nextVer) =>
-                        setMode({ kind: "compare", baselineVersion: nextVer, returnTo: mode.returnTo })
+                        setMode({
+                          kind: "compare",
+                          baselineVersion: nextVer,
+                          ...(mode.rightVersionId ? { rightVersionId: mode.rightVersionId } : {}),
+                          returnTo: mode.returnTo,
+                        })
+                      }
+                      onChangeRightVersion={(nextRight) =>
+                        setMode({
+                          kind: "compare",
+                          baselineVersion: mode.baselineVersion,
+                          rightVersionId: nextRight,
+                          returnTo: mode.returnTo,
+                        })
                       }
                       onExit={() => setMode({ kind: mode.returnTo })}
                     />
@@ -1465,6 +1623,36 @@ export function DesktopWorkspace({
           </View>
 
           <DesktopConfirmCard />
+
+          <DesktopAddArtboardModal
+            theme={theme}
+            t={t}
+            open={addArtboardOpen}
+            busy={actionBusy === "add-artboard"}
+            onClose={() => setAddArtboardOpen(false)}
+            onSubmit={async (input) => {
+              const res = await desktopVersions.addArtboard(input);
+              if (res) {
+                setAddArtboardOpen(false);
+                if (res.nextView) canvasHandleRef?.current?.syncDesign?.(res.nextView);
+                openBoard(res.artboard.id);
+              }
+            }}
+          />
+
+          <DesktopMetaLinksModal
+            theme={theme}
+            t={t}
+            hostId={resolvedHostId}
+            designKey={effectiveDesignKey}
+            slug={entry.slug}
+            open={metaLinksOpen}
+            currentPoolId={metaInfo.poolId}
+            currentTaskIds={metaInfo.taskIds}
+            callRpc={callRpc}
+            onClose={() => setMetaLinksOpen(false)}
+            onSaved={(saved) => setMetaOverride(saved)}
+          />
 
           {commandPaletteOpen ? (
             <DesktopCommandPalette

@@ -15,7 +15,7 @@ import { DesignStatusService } from "../server/design-status";
 import { LinkStore } from "../server/links";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore, defaultStorageRoot, pluginDataRoot } from "../server/store";
-import { writeBoardRpc, INBOX_PROJECT_ID } from "../shared/board";
+import { writeBoardRpc, readTaskContextRpc, INBOX_PROJECT_ID } from "../shared/board";
 import { promptsReadRpc, promptsWriteRpc } from "../shared/prompts";
 import { undoTaskTransitionRpc, watchWorkspaceStateSub } from "../shared/reconcile";
 import {
@@ -555,16 +555,14 @@ describe("Notion × Paseo: 12 Admin Tools, CLI alignment & Server Lifecycle Hook
     expect(paseo.workspaceMeta.get("wks_created")?.[WORKSPACE_META_KEYS.POOL_ID]).toBe(alphaPoolId);
     expect(sub.events.some(e => e.reason === "link")).toBe(true);
 
-    // workspace.create.after for a brand-new repo (`prj_fresh` -> "Nova Billing") auto-creates a new pool and binds it!
+    // workspace.create.after for a brand-new repo (`prj_fresh`) with no existing pool leaves Space unassigned (AC-D3: never auto-creates pools!).
     await runHook("workspace.create.after", {
       workspace: { id: "wks_brand_new", projectId: "prj_fresh", cwd: "/repo/nova-billing", name: "New Chat", archivedAt: null, untrusted: false, metadata: {} },
     });
     const taxAfterAuto = await callRpc(readTaxonomyRpc, {});
-    const autoPool = taxAfterAuto.pools.find(p => p.name === "Nova Billing");
-    expect(autoPool).toBeDefined();
-    expect(autoPool!.repoIds).toContain("prj_fresh");
-    expect(await links.spaceProjectOf("wks_brand_new")).toBe(autoPool!.id);
-    expect(paseo.workspaceMeta.get("wks_brand_new")?.[WORKSPACE_META_KEYS.POOL_ID]).toBe(autoPool!.id);
+    expect(taxAfterAuto.pools.find(p => p.name === "Nova Billing")).toBeUndefined();
+    expect(await links.spaceProjectOf("wks_brand_new")).toBeNull();
+    expect(paseo.workspaceMeta.get("wks_brand_new")?.[WORKSPACE_META_KEYS.POOL_ID]).toBeUndefined();
 
     // spaceSetProjectRpc updates binding and emits link.
     await callRpc(spaceSetProjectRpc, { workspaceId: "wks_created", poolId: betaPoolId });
@@ -606,6 +604,7 @@ describe("Notion × Paseo: 12 Admin Tools, CLI alignment & Server Lifecycle Hook
           status: "doing",
           priority: "normal",
           pinned: false,
+          autoSummary: "已完成核心链路验证",
           lastActor: "reconciler",
           lastAutoTransition: {
             from: "todo",
@@ -614,8 +613,16 @@ describe("Notion × Paseo: 12 Admin Tools, CLI alignment & Server Lifecycle Hook
             reason: "Workspace code changes",
           },
         },
+        organize: { title: true, workType: true, priority: true, pool: true },
       },
     });
+    const taskCtx = await callRpc(readTaskContextRpc, { itemId: createdAutoTask.itemId });
+    expect(taskCtx.summaries).toEqual([
+      expect.objectContaining({
+        taskId: createdAutoTask.itemId,
+        summary: "已完成核心链路验证",
+      }),
+    ]);
     const undone = await callRpc(undoTaskTransitionRpc, {
       projectId: INBOX_PROJECT_ID,
       itemId: createdAutoTask.itemId,
@@ -726,11 +733,12 @@ describe("Notion × Paseo: 12 Admin Tools, CLI alignment & Server Lifecycle Hook
       expect(idleBlock).toContain("[Project Notes · Live Space Context & Self-Tracking Protocol]");
       expect(idleBlock).toContain("Space: workspaceId=wks_idle");
       expect(idleBlock).toContain("Tasks: (none yet)");
-      expect(idleBlock).toContain('1. Before starting substantive work');
-      expect(idleBlock).toContain('2. As scope evolves');
-      expect(idleBlock).toContain('3. When completing a task or subtask');
-      expect(idleBlock).toContain('4. If this Space belongs to a different project');
-      expect(idleBlock).toContain("5. Never fabricate verification results");
+      expect(idleBlock).toContain("1. Before starting substantive work");
+      expect(idleBlock).toContain("parentId=<current-task-id>");
+      expect(idleBlock).toContain("2. Only on substantive progress or completion");
+      expect(idleBlock).toContain("NEVER fill `snapshot.authorityRefs`");
+      expect(idleBlock).toContain("3. Calling design_create");
+      expect(idleBlock).toContain("4. Never fabricate verification results");
       expect(idleBlock.toLowerCase()).not.toContain("checklist");
     } finally {
       paseo.setWorkspaceMetadataHook(null);

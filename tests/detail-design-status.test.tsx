@@ -224,11 +224,12 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("omits the inline designs section when the task has no linked designs", async () => {
+  it("shows link-existing-design and new-design actions even when the task has no linked designs (AC-G2)", async () => {
     const { renderer } = await mountDetail(null);
     expect(labels(renderer)).not.toContain("概览");
-    expect(labels(renderer)).not.toContain("设计");
-    expect(renderer.root.findAll(node => node.props.testID === "detail-designs")).toHaveLength(0);
+    expect(renderer.root.findAll(node => node.props.testID === "detail-designs")).toHaveLength(1);
+    expect(textOf(renderer)).toContain("关联已有设计");
+    expect(textOf(renderer)).toContain("新建设计");
     await act(async () => renderer.unmount());
   });
 
@@ -285,7 +286,7 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("puts a 设计稿 button on every launch card that opens the design directly even when several exist", async () => {
+  it("keeps linked designs deduplicated to the single detail-designs section instead of repeating on every launch card (AC-U2)", async () => {
     const open = vi.fn();
     const links = {
       directory: { ready: () => true, get: () => undefined, list: () => [], version: () => 0, dispose() {}, subscribe: () => () => undefined },
@@ -293,28 +294,12 @@ describe("board card design pill and detail design list", () => {
       open,
     };
     const single = await mountDetail(statusBase, vi.fn(), vi.fn(), links);
-    let target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计")[0];
-    for (let i = 0; !target && i < 30; i += 1) {
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-      target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计")[0];
-    }
-    expect(target).toBeDefined();
-    await act(async () => { target!.props.onPress(); });
+    await press(single.renderer, "打开设计（项目插件重设计）");
     expect(single.onOpenDesign).toHaveBeenCalledWith("project-ui");
+    const fold = single.renderer.root.find(node => is(node, "Pressable") && node.props.testID === "detail-activity-fold-toggle");
+    await act(async () => { await fold.props.onPress(); });
+    expect(single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计")).toHaveLength(0);
     await act(async () => single.renderer.unmount());
-
-    const second = { ...statusBase, slug: "second-design", title: "第二份设计" };
-    const many = await mountDetail({ ...statusBase, designs: [statusBase, second] }, vi.fn(), vi.fn(), links);
-    let multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计 · 2 份")[0];
-    for (let i = 0; !multi && i < 30; i += 1) {
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-      multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计 · 2 份")[0];
-    }
-    expect(multi).toBeDefined();
-    await act(async () => { multi!.props.onPress(); });
-    expect(many.onOpenDesign).toHaveBeenCalledWith("project-ui");
-    expect(textOf(many.renderer)).not.toContain("本任务设计 · 2 份");
-    await act(async () => many.renderer.unmount());
   });
 
   it("recognizes inbox-stored pooled tasks for design actions and lets ideas switch project via the project pill", async () => {

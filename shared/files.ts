@@ -1,13 +1,8 @@
-import { defineRpc } from "@getpaseo/plugin";
-import { z } from "zod";
 import { hasFileHashLineSuffix, stripFileLineSuffix } from "./authority-refs";
 
 export { hasFileHashLineSuffix, stripFileLineSuffix };
 
-/**
- * A file a note points at. Notes keep the reference in the body as an ordinary Markdown link
- * (`[规格.md](</Users/me/spec.md>)`), so the text stays portable and there is exactly one place to edit.
- */
+/** A file link parsed from a Markdown note body. */
 export interface FileReference { label: string; path: string }
 
 const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^)\n]+?)\s*\)/g;
@@ -20,7 +15,6 @@ export function filePathFromLink(target: string): string | null {
   if (!value) return null;
   if (/^file:\/\//i.test(value)) {
     try { value = decodeURIComponent(value.replace(/^file:\/\/(localhost)?/i, "")); } catch { return null; }
-    // file:///Users/a -> /Users/a; file://C:/a -> C:/a
     if (!ABSOLUTE.test(value)) value = "/" + value;
   }
   return ABSOLUTE.test(value) ? value : null;
@@ -45,40 +39,7 @@ export function fileLinkMarkdown(name: string, path: string): string {
 }
 
 /** Pure basename helper without Node's `path` dependency. */
-
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.at(-1) ?? path;
 }
-
-export const fileTextSchema = z.object({
-  kind: z.literal("text"),
-  name: z.string(), path: z.string(), size: z.number().int().nonnegative(), mime: z.string(),
-  text: z.string(), truncated: z.boolean(),
-});
-export const fileImageSchema = z.object({
-  kind: z.literal("image"),
-  name: z.string(), path: z.string(), size: z.number().int().nonnegative(), mime: z.string(),
-  dataUrl: z.string(),
-});
-export const fileBinarySchema = z.object({
-  kind: z.literal("binary"),
-  name: z.string(), path: z.string(), size: z.number().int().nonnegative(), mime: z.string(),
-});
-export const filePreviewSchema = z.discriminatedUnion("kind", [fileTextSchema, fileImageSchema, fileBinarySchema]);
-export type FilePreview = z.infer<typeof filePreviewSchema>;
-
-/** Text previews stop well below the note body cap: the detail shows a read, not an editor. */
-export const FILE_TEXT_PREVIEW_BYTES = 512 * 1024;
-/** Images reach the client as data URLs; anything larger is not a note attachment. */
-export const FILE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
-
-export const readFileRpc = defineRpc({
-  name: "project-notes.file.read",
-  input: z.object({
-    path: z.string().min(1).max(4096),
-    projectId: z.string().optional(),
-    poolId: z.string().optional(),
-  }),
-  output: filePreviewSchema,
-});

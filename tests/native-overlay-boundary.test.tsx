@@ -110,13 +110,9 @@ const { KEY_SCOPE_PRIORITY } = await import("../client/platform/key-scope");
 const { OverlayModalShell } = await import("../client/design-modal-shell");
 const { ActionMenu, AdaptiveModal } = await import("../client/kit");
 const { ReparentPicker } = await import("../client/primitives/reparent-picker");
-const { FilePreviewDialog, NoteFiles } = await import("../client/files");
 const { DesignCanvasView, disposeDesignCanvasViewSlots } = await import("../client/design-canvas-view");
 const { LazyDialogLoadingFallback, lazySurfaces } = await import("../client/lazy-chunk");
 const { isLocalPathRef, openTaskAuthorityRef, stripFileLineSuffix } = await import("../client/primitives/host-bridge");
-const { readFilePreview } = await import("../server/files");
-const { registerBoardRpcs } = await import("../server/adapters/rpc-board");
-const { readFileRpc } = await import("../shared/files");
 
 const theme: PluginTheme = {
   colors: {
@@ -195,23 +191,8 @@ afterEach(async () => {
 });
 
 describe("NativeOverlayBoundary & in-tree stacking on iOS", () => {
-  it("renders stacked OverlayModalShell (MODAL + PRESENT) and nested AdaptiveModals (ActionMenu, FilePreviewDialog, ReparentPicker) with ZERO native RNModal or PaseoHostModal elements", async () => {
+  it("renders stacked OverlayModalShell (MODAL + PRESENT) and nested AdaptiveModals (ActionMenu, Confirm, ReparentPicker) with ZERO native RNModal or PaseoHostModal elements", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const mockRpc: CallRpc = (async (contract: PluginRpcContract) => {
-      if (contract.name === "project-notes.file.read") {
-        return {
-          kind: "text",
-          name: "spec.md",
-          path: "docs/spec.md",
-          size: 24,
-          mime: "text/markdown",
-          text: "# Architecture Spec\nAll good.",
-          truncated: false,
-        };
-      }
-      throw new Error(`unexpected ${contract.name}`);
-    }) as CallRpc;
-
     const tasks = [
       makeTask("task-1", "任务详情主体"),
       makeTask("task-2", "目标父任务"),
@@ -231,14 +212,15 @@ describe("NativeOverlayBoundary & in-tree stacking on iOS", () => {
               testID="detail-shell"
             >
               {createElement("Text", null, "详情内容")}
-              <FilePreviewDialog
+              <AdaptiveModal
                 theme={theme}
-                hostId="host-ios"
-                file={{ label: "spec.md", path: "docs/spec.md" }}
-                projectId="prj_a"
-                rpc={mockRpc}
-                onClose={vi.fn()}
-              />
+                title="确认弹窗"
+                open
+                onOpenChange={vi.fn()}
+                layer="CONFIRM"
+              >
+                {createElement("Text", null, "Confirm Content")}
+              </AdaptiveModal>
               <ActionMenu
                 theme={theme}
                 title="更多操作"
@@ -286,7 +268,7 @@ describe("NativeOverlayBoundary & in-tree stacking on iOS", () => {
     expect(allText).toContain("画布内容");
     expect(allText).toContain("编辑任务");
     expect(allText).toContain("目标父任务");
-    expect(allText).toContain("# Architecture Spec");
+    expect(allText).toContain("Confirm Content");
 
     // Verify z-index paint order: MODAL (50) < PRESENT (60) < POPOVER (65) < CONFIRM (70)
     const dialogs = r.root.findAll(node => node.props.role === "dialog");
@@ -294,27 +276,18 @@ describe("NativeOverlayBoundary & in-tree stacking on iOS", () => {
     const detailIdx = labels.indexOf("任务详情");
     const designIdx = labels.indexOf("设计画布");
     const menuIdx = labels.indexOf("更多操作");
-    const previewIdx = labels.indexOf("spec.md");
+    const confirmIdx = labels.indexOf("确认弹窗");
     expect(detailIdx).toBeGreaterThanOrEqual(0);
     expect(designIdx).toBeGreaterThan(detailIdx);
     expect(menuIdx).toBeGreaterThan(designIdx);
-    expect(previewIdx).toBeGreaterThan(menuIdx);
+    expect(confirmIdx).toBeGreaterThan(menuIdx);
     expect(Z_INDEX.MODAL).toBeLessThan(Z_INDEX.PRESENT);
     expect(Z_INDEX.PRESENT).toBeLessThan(Z_INDEX.POPOVER);
     expect(Z_INDEX.POPOVER).toBeLessThan(Z_INDEX.CONFIRM);
   });
 
-  it("mounts exactly ONE native RNModal for standalone OverlayModalShell on iOS and catches nested FilePreviewDialog & ActionMenu in-tree", async () => {
+  it("mounts exactly ONE native RNModal for standalone OverlayModalShell on iOS and catches nested Confirm & ActionMenu in-tree", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const mockRpc: CallRpc = (async () => ({
-      kind: "text",
-      name: "readme.md",
-      path: "README.md",
-      size: 12,
-      mime: "text/markdown",
-      text: "Hello Native",
-      truncated: false,
-    })) as CallRpc;
 
     let r!: ReactTestRenderer;
     await act(async () => {
@@ -327,13 +300,15 @@ describe("NativeOverlayBoundary & in-tree stacking on iOS", () => {
             onClose={vi.fn()}
           >
             {createElement("Text", null, "独立正文")}
-            <FilePreviewDialog
+            <AdaptiveModal
               theme={theme}
-              hostId="host-ios-standalone"
-              file={{ label: "README.md", path: "README.md" }}
-              rpc={mockRpc}
-              onClose={vi.fn()}
-            />
+              title="独立确认"
+              open
+              onOpenChange={vi.fn()}
+              layer="CONFIRM"
+            >
+              {createElement("Text", null, "Hello Native")}
+            </AdaptiveModal>
             <ActionMenu
               theme={theme}
               title="操作菜单"
@@ -395,75 +370,6 @@ describe("NativeOverlayBoundary & in-tree stacking on iOS", () => {
     expect(webR.root.findAll(node => is(node, "RNModal"))).toHaveLength(0);
     expect(webR.root.findAll(node => is(node, "PaseoHostModal"))).toHaveLength(1);
   });
-
-  it("FilePreviewDialog pins Close on loading/error, shows Retry on error, and toasts clipboard failures", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    let fail = true;
-    const onClose = vi.fn();
-    const mockRpc = vi.fn(async () => {
-      if (fail) throw new Error("文件读取失败");
-      return {
-        kind: "text",
-        name: "a.md",
-        path: "docs/a.md",
-        size: 8,
-        mime: "text/markdown",
-        text: "Recovered",
-        truncated: false,
-      };
-    });
-
-    let r!: ReactTestRenderer;
-    await act(async () => {
-      r = track(create(
-        <QueryClientProvider client={client}>
-          <NativeOverlayBoundary>
-            <FilePreviewDialog
-              theme={theme}
-              hostId="host-retry"
-              file={{ label: "a.md", path: "docs/a.md" }}
-              poolId="pool_1"
-              rpc={mockRpc as unknown as CallRpc}
-              onClose={onClose}
-            />
-          </NativeOverlayBoundary>
-        </QueryClientProvider>,
-      ));
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    // Error state shows error message + Retry + Close, and forwarded poolId in RPC input.
-    expect(mockRpc).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "project-notes.file.read" }),
-      { path: "docs/a.md", poolId: "pool_1" },
-    );
-    expect(textContent(r.root)).toContain("文件读取失败");
-    const closeBtn = r.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "关闭")[0];
-    const retryBtn = r.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "重试")[0];
-    expect(closeBtn).toBeDefined();
-    expect(retryBtn).toBeDefined();
-
-    // Clipboard failure surfaces error toast instead of swallowing rejection.
-    state.copyImpl.mockRejectedValueOnce(new Error("clipboard denied"));
-    const copyBtn = r.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "复制路径")[0]!;
-    await act(async () => {
-      await copyBtn.props.onPress();
-      await Promise.resolve();
-    });
-    expect(state.toasts.some(entry => entry.variant === "error" && entry.message.includes("clipboard denied"))).toBe(true);
-
-    // Pressing Retry refetches and displays recovered text.
-    fail = false;
-    await act(async () => {
-      await retryBtn!.props.onPress();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(textContent(r.root)).toContain("Recovered");
-  });
 });
 
 describe("openTaskAuthorityRef line suffixes & native Linking fallback", () => {
@@ -500,227 +406,6 @@ describe("openTaskAuthorityRef line suffixes & native Linking fallback", () => {
       key: "dsn-abc123",
       slug: "checkout-flow",
     }));
-  });
-});
-
-describe("readFilePreview & readFileRpc relative resolution", () => {
-  it("strips :line and #L10 safely in readFilePreview and blocks ../ traversal", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pn-overlay-files-"));
-    tempDirs.push(root);
-    const repoA = join(root, "repo-a");
-    const repoB = join(root, "repo-b");
-    await mkdir(join(repoA, "src"), { recursive: true });
-    await mkdir(repoB, { recursive: true });
-    await writeFile(join(repoA, "src", "a.ts"), "export const answer = 42;\n");
-    await writeFile(join(repoB, "secret.txt"), "TOP_SECRET");
-
-    const fromColon = await readFilePreview("src/a.ts:12:4", { baseDir: repoA });
-    expect(fromColon).toMatchObject({ kind: "text", name: "a.ts" });
-    if (fromColon.kind === "text") expect(fromColon.text).toContain("answer = 42");
-
-    const fromHash = await readFilePreview("src/a.ts#L1-L10", { baseDir: repoA });
-    expect(fromHash).toMatchObject({ kind: "text", name: "a.ts" });
-
-    await expect(
-      readFilePreview("../repo-b/secret.txt:1", { baseDir: repoA, allowedRoots: [repoA, repoB] }),
-    ).rejects.toThrow(/允许范围/);
-    await expect(
-      readFilePreview("../repo-b/secret.txt#L1", { baseDir: repoA, allowedRoots: [repoA, repoB] }),
-    ).rejects.toThrow(/允许范围/);
-  });
-
-  it("resolves __inbox__ relative refs via poolId repos and authorized allowedRoots while blocking traversal and symlink escapes", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pn-rpc-files-"));
-    tempDirs.push(root);
-    const repoA = join(root, "repo-a");
-    const repoB = join(root, "repo-b");
-    const outside = join(root, "outside");
-    await mkdir(join(repoA, "can-word-admin"), { recursive: true });
-    await mkdir(join(repoB, "docs"), { recursive: true });
-    await mkdir(outside, { recursive: true });
-    await writeFile(join(repoA, "can-word-admin", "00-总览.md"), "# 总览\n");
-    await writeFile(join(repoB, "docs", "pool-only.md"), "# Pool Repo B\n");
-    await writeFile(join(outside, "escape.md"), "NOPE");
-    await symlink(join(outside, "escape.md"), join(repoA, "sym.md"));
-
-    let fileHandler: ((input: unknown, ctx: { paseo: unknown }) => Promise<unknown>) | undefined;
-    registerBoardRpcs({
-      handle: (contract: { name: string }, fn: (input: unknown, ctx: { paseo: unknown }) => Promise<unknown>) => {
-        if (contract.name === readFileRpc.name) fileHandler = fn;
-      },
-      projects: {
-        list: async () => [
-          { projectId: "prj_a", projectDisplayName: "Repo A", projectRootPath: repoA },
-          { projectId: "prj_b", projectDisplayName: "Repo B", projectRootPath: repoB },
-        ],
-      },
-      taxonomy: {
-        read: async () => ({
-          revision: 1,
-          pools: [{ id: "pool_1", name: "Pool 1", color: "blue", order: 0, createdAt: now, repoIds: ["prj_b"] }],
-          filters: [],
-        }),
-      },
-      legacyPools: async () => [],
-      store: {
-        prepareSearchScope: async () => null,
-        readAll: async () => [],
-      },
-    } as never);
-
-    expect(fileHandler).toBeTypeOf("function");
-
-    // 1. __inbox__ + poolId resolves through pool's repoIds (repoB)
-    const viaPool = await fileHandler!(
-      readFileRpc.input.parse({ path: "docs/pool-only.md:5", projectId: "__inbox__", poolId: "pool_1" }),
-      { paseo: {} },
-    );
-    expect(viaPool).toMatchObject({ kind: "text", name: "pool-only.md" });
-
-    // 2. __inbox__ without poolId probes authorized allowedRoots (repoA)
-    const viaAllowed = await fileHandler!(
-      readFileRpc.input.parse({ path: "can-word-admin/00-总览.md:12", projectId: "__inbox__" }),
-      { paseo: {} },
-    );
-    expect(viaAllowed).toMatchObject({ kind: "text", name: "00-总览.md" });
-
-    // 3. Traversal and symlink escape remain strictly blocked!
-    await expect(
-      fileHandler!(readFileRpc.input.parse({ path: "../outside/escape.md", projectId: "__inbox__" }), { paseo: {} }),
-    ).rejects.toThrow();
-    await expect(
-      fileHandler!(readFileRpc.input.parse({ path: "sym.md", projectId: "__inbox__" }), { paseo: {} }),
-    ).rejects.toThrow();
-    await expect(
-      fileHandler!(readFileRpc.input.parse({ path: "sym.md", projectId: "prj_a" }), { paseo: {} }),
-    ).rejects.toThrow(/允许范围/);
-  });
-
-  it("resolves readFileRpc across Tier 1 (projectId) -> Tier 2 (poolId sibling repo) -> Tier 3 (allowedRoots) and allows ..notes.md / literal colon names", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pn-rpc-tiers-"));
-    tempDirs.push(root);
-    const repoA = join(root, "repo-a");
-    const repoB = join(root, "repo-b");
-    const repoC = join(root, "repo-c");
-    await mkdir(join(repoA, "docs"), { recursive: true });
-    await mkdir(join(repoB, "docs"), { recursive: true });
-    await mkdir(join(repoC, "docs"), { recursive: true });
-    await writeFile(join(repoA, "docs", "in-a.md"), "# From Repo A\n");
-    await writeFile(join(repoB, "docs", "in-b.md"), "# From Sibling Repo B\n");
-    await writeFile(join(repoC, "docs", "in-c.md"), "# From Allowed Repo C\n");
-    await writeFile(join(repoA, "..notes.md"), "# Leading Double Dot Valid File\n");
-    await writeFile(join(repoA, "report"), "STRIPPED_FALLBACK\n");
-    await writeFile(join(repoA, "report:2026"), "LITERAL COLON FILE CONTENT\n");
-
-    let fileHandler: ((input: unknown, ctx: { paseo: unknown }) => Promise<unknown>) | undefined;
-    const readAllSpy = vi.fn(async () => []);
-    registerBoardRpcs({
-      handle: (contract: { name: string }, fn: (input: unknown, ctx: { paseo: unknown }) => Promise<unknown>) => {
-        if (contract.name === readFileRpc.name) fileHandler = fn;
-      },
-      projects: {
-        list: async () => [
-          { projectId: "prj_a", projectDisplayName: "Repo A", projectRootPath: repoA },
-          { projectId: "prj_b", projectDisplayName: "Repo B", projectRootPath: repoB },
-          { projectId: "prj_c", projectDisplayName: "Repo C", projectRootPath: repoC },
-        ],
-      },
-      taxonomy: {
-        read: async () => ({
-          revision: 1,
-          pools: [{ id: "pool_ab", name: "Pool AB", color: "blue", order: 0, createdAt: now, repoIds: ["prj_a", "prj_b"] }],
-          filters: [],
-        }),
-      },
-      legacyPools: async () => [],
-      store: {
-        prepareSearchScope: async () => null,
-        readAll: readAllSpy,
-      },
-    } as never);
-
-    // Tier 1: task bound to Repo A resolves doc in Repo A
-    const tier1 = await fileHandler!(
-      readFileRpc.input.parse({ path: "docs/in-a.md", projectId: "prj_a", poolId: "pool_ab" }),
-      { paseo: {} },
-    );
-    expect(tier1).toMatchObject({ kind: "text", name: "in-a.md" });
-
-    // Tier 2: task bound to Repo A in pool_ab resolves doc living in sibling Repo B!
-    const tier2 = await fileHandler!(
-      readFileRpc.input.parse({ path: "docs/in-b.md:10", projectId: "prj_a", poolId: "pool_ab" }),
-      { paseo: {} },
-    );
-    expect(tier2).toMatchObject({ kind: "text", name: "in-b.md" });
-    if ((tier2 as { kind: string; text?: string }).kind === "text") {
-      expect((tier2 as { text: string }).text).toContain("Sibling Repo B");
-    }
-
-    // Tier 3: falls through to remaining authorized bound project root Repo C!
-    const tier3 = await fileHandler!(
-      readFileRpc.input.parse({ path: "docs/in-c.md", projectId: "prj_a", poolId: "pool_ab" }),
-      { paseo: {} },
-    );
-    expect(tier3).toMatchObject({ kind: "text", name: "in-c.md" });
-
-    // Valid leading-double-dot filename (`..notes.md`) and literal `:<digits>` filename (`report:2026`) work!
-    const doubleDot = await fileHandler!(
-      readFileRpc.input.parse({ path: "..notes.md", projectId: "prj_a" }),
-      { paseo: {} },
-    );
-    expect(doubleDot).toMatchObject({ kind: "text", name: "..notes.md" });
-    const literalColon = await fileHandler!(
-      readFileRpc.input.parse({ path: "report:2026", projectId: "prj_a" }),
-      { paseo: {} },
-    );
-    expect(literalColon).toMatchObject({ name: "report:2026", size: "LITERAL COLON FILE CONTENT\n".length });
-    expect(readAllSpy).not.toHaveBeenCalled();
-  });
-
-  it("rejects unresolved relative paths (../../etc/passwd, boards.sqlite, .env) in readFilePreview & readFileRpc without ever reading process.cwd()", async () => {
-    const cwdRoot = await mkdtemp(join(tmpdir(), "pn-cwd-guard-"));
-    tempDirs.push(cwdRoot);
-    await writeFile(join(cwdRoot, "boards.sqlite"), "SECRET_DAEMON_DB");
-    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwdRoot);
-
-    try {
-      // Direct readFilePreview with NO baseDir must never resolve against process.cwd() (even if allowedRoots includes cwdRoot!)
-      await expect(readFilePreview("../../etc/passwd", { allowedRoots: [cwdRoot] })).rejects.toThrow(/允许范围/);
-      await expect(readFilePreview("boards.sqlite", { allowedRoots: [cwdRoot] })).rejects.toThrow(/文件不存在/);
-      await expect(readFilePreview(".env", { allowedRoots: [cwdRoot] })).rejects.toThrow(/敏感/);
-
-      // readFilePreview("~") resolves to homedir() (a directory -> missing or outsideAllowedRoots), never ./~
-      await expect(readFilePreview("~", { allowedRoots: [cwdRoot] })).rejects.toThrow();
-
-      // readFileRpc with no matching project roots must never resolve against process.cwd() or scan boards!
-      let fileHandler: ((input: unknown, ctx: { paseo: unknown }) => Promise<unknown>) | undefined;
-      const readAllSpy = vi.fn(async () => []);
-      registerBoardRpcs({
-        handle: (contract: { name: string }, fn: (input: unknown, ctx: { paseo: unknown }) => Promise<unknown>) => {
-          if (contract.name === readFileRpc.name) fileHandler = fn;
-        },
-        projects: { list: async () => [] },
-        taxonomy: { read: async () => ({ revision: 1, pools: [], filters: [] }) },
-        legacyPools: async () => [],
-        store: {
-          prepareSearchScope: async () => null,
-          readAll: readAllSpy,
-        },
-      } as never);
-
-      await expect(
-        fileHandler!(readFileRpc.input.parse({ path: "../../etc/passwd" }), { paseo: {} }),
-      ).rejects.toThrow(/允许范围/);
-      await expect(
-        fileHandler!(readFileRpc.input.parse({ path: "boards.sqlite" }), { paseo: {} }),
-      ).rejects.toThrow(/文件不存在/);
-      await expect(
-        fileHandler!(readFileRpc.input.parse({ path: ".env" }), { paseo: {} }),
-      ).rejects.toThrow(/敏感/);
-      expect(readAllSpy).not.toHaveBeenCalled();
-    } finally {
-      cwdSpy.mockRestore();
-    }
   });
 });
 
@@ -993,7 +678,7 @@ describe("Cross-chunk context singletons, Android Back LIFO dismissTop, Adaptive
     expect(onCloseError).toHaveBeenCalledTimes(1);
   });
 
-  it("renders dismissible LazyDialogLoadingFallback & lazySurfaces error Close button, and notifies NoteFiles onPreviewOpenChange", async () => {
+  it("renders dismissible LazyDialogLoadingFallback & lazySurfaces error Close button", async () => {
     const onClose = vi.fn();
     const onOpenChange = vi.fn();
 
@@ -1040,41 +725,5 @@ describe("Cross-chunk context singletons, Android Back LIFO dismissTop, Adaptive
     const errClose = errR.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "关闭");
     await act(async () => { errClose.props.onPress(); });
     expect(onClose).toHaveBeenCalledTimes(1);
-
-    // NoteFiles invokes onPreviewOpenChange(true) on open and false on close / unmount
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const onPreviewOpenChange = vi.fn();
-    const mockRpc: CallRpc = (async () => ({
-      kind: "text",
-      name: "spec.md",
-      path: "/tmp/spec.md",
-      size: 4,
-      mime: "text/markdown",
-      text: "ok",
-      truncated: false,
-    })) as CallRpc;
-    let nfR!: ReactTestRenderer;
-    await act(async () => {
-      nfR = track(create(
-        <QueryClientProvider client={client}>
-          <NativeOverlayBoundary>
-            <NoteFiles
-              theme={theme}
-              body="[spec.md](/tmp/spec.md)"
-              hostId="h1"
-              rpc={mockRpc}
-              onPreviewOpenChange={onPreviewOpenChange}
-            />
-          </NativeOverlayBoundary>
-        </QueryClientProvider>,
-      ));
-    });
-    expect(onPreviewOpenChange).toHaveBeenLastCalledWith(false);
-    const openRow = nfR.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "预览 spec.md");
-    await act(async () => { openRow.props.onPress(); });
-    expect(onPreviewOpenChange).toHaveBeenLastCalledWith(true);
-    await act(async () => { nfR.unmount(); });
-    mounted.pop();
-    expect(onPreviewOpenChange).toHaveBeenLastCalledWith(false);
   });
 });

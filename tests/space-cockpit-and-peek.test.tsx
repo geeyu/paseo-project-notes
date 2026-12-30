@@ -161,7 +161,6 @@ const { DesignDialog, DesignPopover, TaskDialog } = await import("../client/desi
 const { TaskInlineEditor } = await import("../client/task-create-sheet");
 const { ProjectTreeSidebarView } = await import("../client/sidebar-view");
 const { EmbeddedNativeModalHost } = await import("../client/platform/overlay-portal");
-const { FilePreviewDialog } = await import("../client/files");
 const { ReparentPicker } = await import("../client/primitives/reparent-picker");
 const { queryKeys } = await import("../client/queries/keys");
 const { NewDesignDialog } = await import("../client/design-gallery-dialogs");
@@ -1060,21 +1059,16 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit({ openTaskDialog: vi.fn(() => false) });
     await flush();
 
-    // 1) Authority ref `design:solo-spec` (without key/) opens DesignDialog in-place instead of silent no-op (after expanding folded execution log).
+    // 1) Expanding a Space Cockpit task row shows clean body + transparent AI summary with zero nested fold drawers.
     await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
     await flush();
-    await pressByTestId(tree.root, "snapshot-log-toggle");
-    await flush();
-    const designRefBtn = tree.root.find(node => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityLabel.includes("solo-spec") && typeof node.props.onPress === "function");
-    await act(async () => { designRefBtn.props.onPress(); });
-    await flush();
-    const openedDesign = tree.root.findByType(DesignDialog);
-    expect(openedDesign.props.slug).toBe("solo-spec");
-    expect(openedDesign.props.designKey).toBeUndefined();
-    await act(async () => { openedDesign.props.onClose?.(); });
-    await flush();
+    expect(tree.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.testID === "ai-summary-badge").length).toBeGreaterThanOrEqual(1);
+    const expandedCockpitText = collectText(tree.root);
+    expect(expandedCockpitText).toContain("AI 摘要");
+    expect(expandedCockpitText).toContain("任务描述");
 
-    // 2) Open local TaskDialog -> passes wsLayout, renders WorkType + pool metadata, forwards poolId to file preview, supports image preview & in-place Edit.
+    // 2) Open local TaskDialog -> passes wsLayout, renders converged metadata, omits NoteFiles noise, supports image preview & in-place Edit.
     await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
     await flush(10);
 
@@ -1084,20 +1078,15 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     expect(collectText(meta)).toContain("需求");
     expect(collectText(meta)).toContain("核心平台");
 
-    // Previewing a file in __inbox__ task forwards poolId: "pool-core".
-    await pressByLabel(tree.root, "预览 规格.md");
-    await flush();
-    const fileReadCall = harness.rpcCalls.find(call => call.name === "project-notes.file.read");
-    expect(fileReadCall?.input).toMatchObject({ path: "/tmp/spec.md", projectId: "__inbox__", poolId: "pool-core" });
-    await pressByLabel(tree.root, "关闭");
-    await flush();
+    // Zero automatic NoteFiles file-preview links in TaskDialog (AC-U2).
+    expect(tree.root.findAll(node => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityLabel === "预览 规格.md")).toHaveLength(0);
 
     // Clicking inline image triggers onOpenImage and renders AdaptiveModal image preview.
     const imageWrapper = tree.root.find(node => node.props.accessibilityLabel === "架构预览图");
     const imageBtn = imageWrapper.find(node => typeof node.props.onPress === "function");
     await act(async () => { imageBtn.props.onPress(); });
     await flush();
-    expect(tree.root.findAll(node => node.props.title === "文件预览").length).toBeGreaterThan(0);
+    expect(tree.root.findAll(node => node.props.title === "查看大图").length).toBeGreaterThan(0);
     await pressByLabel(tree.root, "关闭");
     await flush();
 
@@ -1323,18 +1312,9 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     await act(async () => { modalHost.findByType(DesignDialog).props.onClose?.(); });
     await flush();
 
-    // 2) Cross-repo relative authorityRef opens FilePreviewDialog LIFTED inside EmbeddedNativeModalHost (NOT wsLayout.open on repo-1!).
-    await pressByTestId(tree.root, "snapshot-log-toggle");
-    await flush();
-    await pressByTestId(tree.root, "snapshot-ref-0");
-    await flush();
-    expect(harness.wsLayoutOpen).not.toHaveBeenCalled();
-    expect(modalHost.props.open).toBe(true);
-    const liftedPreview = modalHost.findByType(FilePreviewDialog);
-    expect(liftedPreview.props.projectId).toBe("repo-2");
-    expect(liftedPreview.props.file).toEqual({ label: "space-cockpit.md", path: "docs/space-cockpit.md" });
-    await act(async () => { liftedPreview.props.onClose(); });
-    await flush();
+    // 2) Expanded Space Cockpit row never renders L3 authorityRefs drawers (zero snapshot-log-toggle).
+    expect(tree.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
 
     // 3) Reparent button opens ReparentPicker LIFTED inside EmbeddedNativeModalHost.
     await pressByLabel(tree.root, "移动层级");

@@ -207,11 +207,26 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
   });
 
   describe("StateReconciler autoflow without legacy checklist pollution", () => {
-    it("keeps board clean on automatic unbound turns, syncs workspace TASK_STATS & SUMMARY_DIGEST, and appends idempotent turn-digest card", async () => {
+    it("runs 0 LLM and 0 turn-digest cards on automatic turns (AC-T4), and supports manual WorkNode creation with idempotent turn-digest", async () => {
       const { env, boards, taxonomy, links, stateBus } = await makeEnv();
       const wsMeta: Record<string, unknown> = {};
       const agentMeta: Record<string, unknown> = {};
       const appendSpy = vi.fn(async (_item: unknown) => ({ seq: 1, epoch: "e1" }));
+      const planSpy = vi.fn(async () => ({
+        shouldRegisterTask: true,
+        summaryText: "Extracted JWT verification and added unit tests",
+        taskCreate: {
+          title: "Refactor auth middleware",
+          workType: "requirement" as const,
+          priority: "normal" as const,
+          summary: "Extracted JWT verification and added unit tests",
+          snapshot: {
+            nextSteps: ["Add integration test for expired token", "Update API docs"],
+          },
+        },
+        taskUpdates: [],
+        designUpdates: [],
+      }));
 
       const fakePaseo = {
         workspaces: {
@@ -255,34 +270,30 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
           changedPaths: ["src/auth.ts", "src/token.ts", "tests/auth.test.ts"],
           repoName: "repo-a",
         }),
-        planWithLlm: async () => ({
-          shouldRegisterTask: true, // On automatic turn (non-manual), board stays clean without auto-spam cards!
-          summaryText: "Extracted JWT verification and added unit tests",
-          taskCreate: {
-            title: "Refactor auth middleware",
-            workType: "requirement" as const,
-            priority: "normal" as const,
-            summary: "Extracted JWT verification and added unit tests",
-            snapshot: {
-              nextSteps: ["Add integration test for expired token", "Update API docs"],
-            },
-          },
-          taskUpdates: [],
-          designUpdates: [],
-        }),
+        planWithLlm: planSpy,
       });
 
-      await reconciler.reconcileWorkspace({
+      // Automatic turn (default allowAutoLlm=false): 0 LLM calls, 0 board writes, 0 turn-digest cards!
+      const autoDefault = await reconciler.reconcileWorkspace({
         workspaceId: "wks_free",
         agentId: "ag_1",
         turnId: "turn-100",
         paseo: fakePaseo,
       });
-
-      // Automatic turn leaves board clean (0 spam tasks).
+      expect(autoDefault.aiStatus).toBe("skipped");
+      expect(planSpy).not.toHaveBeenCalled();
       expect((await boards.readAll()).flatMap(b => b.items)).toHaveLength(0);
+      expect(appendSpy).not.toHaveBeenCalled();
 
-      // Workspace metadata synced directly with SUMMARY_DIGEST and TASK_STATS (zero CHECKLIST_STATS writes).
+      // Even with explicit opt-in `allowAutoLlm: true`, automatic turns still NEVER spam `turn-digest` into chat!
+      await reconciler.reconcileWorkspace({
+        workspaceId: "wks_free",
+        agentId: "ag_1",
+        turnId: "turn-100",
+        paseo: fakePaseo,
+        allowAutoLlm: true,
+      });
+      expect((await boards.readAll()).flatMap(b => b.items)).toHaveLength(0);
       expect(wsMeta[WORKSPACE_META_KEYS.CHECKLIST_STATS]).toBeUndefined();
       expect(wsMeta[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({ active: 0, doing: 0, done: 0, designs: 0 });
       expect(wsMeta[WORKSPACE_META_KEYS.SUMMARY_DIGEST]).toMatchObject({
@@ -290,35 +301,13 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
         turnId: "turn-100",
         headCommit: "aa11bb22",
       });
+      expect(appendSpy).not.toHaveBeenCalled();
 
-      // Timeline digest card appended once with Paseo protocol required fields.
-      expect(appendSpy).toHaveBeenCalledTimes(1);
-      expect(appendSpy.mock.calls[0]![0]).toMatchObject({
-        type: "plugin",
-        id: "turn-digest:turn-100",
-        kind: TURN_DIGEST_TIMELINE_KIND,
-        version: 1,
-        data: {
-          turnId: "turn-100",
-          summary: "Extracted JWT verification and added unit tests",
-          headCommit: "aa11bb22",
-        },
-      });
-      expect(agentMeta[AGENT_META_KEYS.LAST_DIGEST_TURN]).toBe("turn-100");
-
-      // Re-running with the same turnId MUST NOT duplicate timeline.append.
-      await reconciler.reconcileWorkspace({
-        workspaceId: "wks_free",
-        agentId: "ag_1",
-        turnId: "turn-100",
-        paseo: fakePaseo,
-      });
-      expect(appendSpy).toHaveBeenCalledTimes(1);
-
-      // Manual trigger (`trigger: "manual"`) DOES create the real WorkNode task and updates TASK_STATS.
+      // Manual trigger (`trigger: "manual"`) DOES create the real WorkNode task and updates TASK_STATS without spamming turn-digest cards.
       const manual = await reconciler.reconcileWorkspace({
         workspaceId: "wks_free",
         agentId: "ag_1",
+        turnId: "turn-100",
         trigger: "manual",
         paseo: fakePaseo,
       });
@@ -326,6 +315,17 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
       expect(manual.changedCount).toBe(1);
       expect((await boards.read(INBOX_PROJECT_ID)).items).toHaveLength(1);
       expect(wsMeta[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({ active: 1, doing: 1, done: 0 });
+      expect(appendSpy).not.toHaveBeenCalled();
+
+      // Re-running manual with the same turnId remains clean with 0 turn-digest timeline spam.
+      await reconciler.reconcileWorkspace({
+        workspaceId: "wks_free",
+        agentId: "ag_1",
+        turnId: "turn-100",
+        trigger: "manual",
+        paseo: fakePaseo,
+      });
+      expect(appendSpy).not.toHaveBeenCalled();
     });
 
     it("does not bulk-flip unrelated todo cards, records autoSummary/lastAutoTransition on targeted flip, and supports 1-click undoTaskTransition", async () => {
@@ -397,7 +397,8 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
       const unchangedB = snapAfterTargeted.items.find(i => i.id === tB.itemId)!;
       expect(updatedA.status).toBe("doing");
       expect(updatedA.lastActor).toBe("reconciler");
-      expect(updatedA.autoSummary).toBeTruthy();
+      // AC-T1: deterministic status transitions never pollute user-facing `autoSummary` with machine boilerplate.
+      expect(updatedA.autoSummary).toBeUndefined();
       expect(updatedA.lastAutoTransition).toMatchObject({ from: "todo", to: "doing" });
       expect(updatedA.reconcileCursor).toMatchObject({ turnId: "turn-202", headCommit: "55667788" });
       expect(unchangedB.status).toBe("todo");

@@ -117,7 +117,10 @@ describe("DesignGallery", () => {
     ];
     const props = { theme, designs, poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf, onOpen: (entry: { slug: string }) => opened.push(entry.slug), onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined };
     const renderer = await render(createElement(DesignGallery, props));
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["全部 3", "待确认 1", "已确认 1", "修订中 0", "草稿 1"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["全部 3", "草稿 1", "待确认 1", "已确认 1", "已归档 1", "报告 1"]));
+    expect(labels(renderer)).not.toContain("修订中 0");
+    expect(labels(renderer)).not.toContain("施工中 0");
+    expect(labels(renderer)).not.toContain("已落地 0");
     expect(labels(renderer)).toContain("打开设计白板：首页改版");
     expect(labels(renderer)).toContain("打开设计白板：核心链路架构");
     expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
@@ -218,10 +221,12 @@ describe("DesignGallery", () => {
     await act(async () => narrow.unmount());
   });
 
-  it("surfaces actionable review signals (openDecisions, needsDevSync, commentCount) on design cards", async () => {
+  it("surfaces actionable review signals, version/branch badges, and multi-task link count on design cards, and maps legacy states into 3 core columns", async () => {
     const designs = [
-      design({ key: "note-a", slug: "s1", title: "待拍板设计", lifecycleState: "in_review", openDecisions: 3, commentCount: 4 }),
-      design({ key: "note-b", slug: "s2", title: "待同步设计", lifecycleState: "approved", activeBaseline: "v2.0", needsDevSync: true }),
+      design({ key: "note-a", slug: "s1", title: "待拍板设计", lifecycleState: "in_review", openDecisions: 3, commentCount: 4, versionCount: 3, branchCount: 2, taskIds: ["t-1", "t-2", "t-3"] }),
+      design({ key: "note-b", slug: "s2", title: "待同步设计", lifecycleState: "approved", activeBaseline: "v2.0", needsDevSync: true, versionCount: 1, branchCount: 1 }),
+      design({ key: "note-c", slug: "s3", title: "老数据落地稿", lifecycleState: "delivered" }),
+      design({ key: "note-d", slug: "s4", title: "老数据施工稿", lifecycleState: "implementing" }),
     ];
     const renderer = await render(createElement(DesignGallery, {
       theme, designs, poolFilterId: null, needle: "", searchText: "", width: 1200, layout: "board", poolNameOf,
@@ -231,6 +236,15 @@ describe("DesignGallery", () => {
     expect(tree).toContain("3 待拍板");
     expect(tree).toContain("待同步");
     expect(tree).toContain("4 条批注");
+    expect(tree).toContain("3 版 · 2 分支");
+    expect(tree).toContain("1 版");
+    expect(tree).toContain("已关联 3 个任务");
+    // Strictly 3 core columns (no delivered column); legacy implementing/delivered map into approved.
+    expect(renderer.root.findAll(node => node.props.testID === "design-column-delivered")).toHaveLength(0);
+    const colApproved = renderer.root.findAll(node => node.props.testID === "design-column-approved")[0]!;
+    const approvedText = colApproved.findAll(item => is(item, "Text")).map(item => String(item.props.children ?? "")).join(" ");
+    expect(approvedText).toContain("老数据落地稿");
+    expect(approvedText).toContain("老数据施工稿");
     await act(async () => renderer.unmount());
   });
 });
@@ -321,6 +335,16 @@ describe("DesignCardMenu", () => {
     expect(labels(renderer)).toContain("打开画布");
     await press(renderer, "调整状态");
     expect(JSON.stringify(renderer.toJSON())).toContain("不触发实施");
+    // Converged status menu exposes strictly 4 legal options: drafting, in_review, approved, archived.
+    const statusTestIds = renderer.root
+      .findAll(node => is(node, "Pressable") && typeof node.props.testID === "string" && node.props.testID.startsWith("design-status-option-"))
+      .map(node => node.props.testID);
+    expect(statusTestIds).toEqual([
+      "design-status-option-drafting",
+      "design-status-option-in_review",
+      "design-status-option-approved",
+      "design-status-option-archived",
+    ]);
     const approveOpt = renderer.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-status-option-approved")[0]!;
     await act(async () => { approveOpt.props.onPress(); });
     expect(host.calls).toEqual([{
@@ -344,6 +368,34 @@ describe("DesignCardMenu", () => {
       input: { key: "note-task-1", slug: "home", archived: true },
     }]);
     await act(async () => direct.unmount());
+  });
+
+  it("supports multi-select task linking without a 30-item truncation cap", async () => {
+    const onClose = vi.fn();
+    host.handlers.set("project-notes.design-library.update-meta", async (input: unknown) => ({ key: "note-task-1", slug: "home", ...(input as object) }));
+    const manyTasks = Array.from({ length: 35 }, (_, i) => ({
+      id: `task-${i + 1}`, projectId: "prj_web", kind: "task", title: `任务条目 ${i + 1}`, body: "", status: "doing",
+      priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null,
+      workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: `2026-12-${String(35 - i).padStart(2, "0")}`, deletedAt: null,
+    }));
+    const renderer = await render(createElement(DesignCardMenu, {
+      theme, design: design({ taskIds: ["task-1"], noteId: "task-1" }), pools: [], tasks: manyTasks as never, poolNameOf,
+      onClose, onOpenCanvas: () => undefined, onExport: () => undefined,
+    }));
+    await press(renderer, "关联任务");
+    // Item #35 is visible without being truncated at 30.
+    expect(labels(renderer)).toContain("任务条目 35");
+    await press(renderer, "任务条目 35");
+    await press(renderer, "保存");
+    const updateCall = host.calls.find(call => call.name === "project-notes.design-library.update-meta");
+    expect(updateCall?.input).toMatchObject({
+      key: "note-task-1",
+      slug: "home",
+      taskIds: ["task-1", "task-35"],
+      noteId: "task-1",
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
   });
 });
 
@@ -416,6 +468,59 @@ describe("NewDesignDialog", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(host.calls.find(call => call.name === "project-notes.design-library.start-design")!.input).toMatchObject({ profileId: "review" });
     expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
+  });
+
+  it("supports zero-AI manual blank canvas creation with multi-task links and invokes onCreatedDesign", async () => {
+    const onClose = vi.fn();
+    const onCreatedDesign = vi.fn();
+    const createdPayload = {
+      key: "dsn-123456",
+      slug: "blank-spec",
+      title: "手动架构草图",
+      directory: "/tmp/design/dsn-123456/blank-spec",
+      poolId: "prj_web",
+      taskIds: ["task-1", "task-2"],
+      versionId: "v1",
+    };
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [], agents: [] }));
+    host.handlers.set("project-notes.design-library.create-blank", async () => createdPayload);
+    const tasks = [
+      { id: "task-1", projectId: "prj_web", kind: "task", title: "核心接口重构", body: "", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "2026-12-19", deletedAt: null },
+      { id: "task-2", projectId: "prj_web", kind: "task", title: "权限矩阵梳理", body: "", status: "todo", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "2026-12-18", deletedAt: null },
+    ];
+    const renderer = await render(createElement(NewDesignDialog, {
+      theme,
+      open: true,
+      defaultPoolId: "prj_web",
+      pools: [{ id: "prj_web", name: "Web 应用", color: "blue", order: 0, createdAt: "" }] as never,
+      tasks: tasks as never,
+      onCreatedDesign,
+      onClose,
+    }));
+    // Switch to manual blank canvas mode in one click.
+    await press(renderer, "手动创建空白画板");
+    const titleInput = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "设计稿标题")[0]!;
+    const boardInput = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "初始画板名称（可选）")[0]!;
+    await act(async () => { titleInput.props.onChangeText("手动架构草图"); });
+    await act(async () => { boardInput.props.onChangeText("主流程画板"); });
+    await press(renderer, "流程图/架构图");
+    await press(renderer, "选择关联任务");
+    await press(renderer, "核心接口重构");
+    await press(renderer, "权限矩阵梳理");
+    await press(renderer, "立即创建并打开");
+
+    const blankCall = host.calls.find(call => call.name === "project-notes.design-library.create-blank");
+    expect(blankCall?.input).toEqual({
+      title: "手动架构草图",
+      archetype: "diagram",
+      poolId: "prj_web",
+      taskIds: ["task-1", "task-2"],
+      initialArtboardTitle: "主流程画板",
+    });
+    expect(host.toasts).toContain("已创建设计稿并生成 v1 版本");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCreatedDesign).toHaveBeenCalledWith(createdPayload);
     await act(async () => renderer.unmount());
   });
 });

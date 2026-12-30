@@ -12,6 +12,7 @@ export type { DesignCanvasViewProps };
  * `design-canvas-mobile-view` separately so neither chunk bundles the other platform's code.
  */
 export function DesignCanvasView(props: DesignCanvasViewProps) {
-  if (!isWeb() || props.compact) return <DesignCanvasMobileView {...props} />;
-  return <DesignCanvasDesktopView {...props} />;
+  const designKey = props.designKey ?? props.entry.key;
+  if (!isWeb() || props.compact) return <DesignCanvasMobileView {...props} designKey={designKey} />;
+  return <DesignCanvasDesktopView {...props} designKey={designKey} />;
 }

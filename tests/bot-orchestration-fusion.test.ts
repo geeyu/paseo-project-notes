@@ -326,6 +326,7 @@ describe("cross-plugin fusion (paseo-project-notes × paseo-bot)", () => {
       taxonomy,
       links,
       stateBus,
+      allowAutoLlm: true,
       // Even if semantic planner insists on transitioning to done, bot-managed worker must NOT auto-done!
       planWithLlm: async () => ({
         shouldRegisterTask: false,

@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { imageSize as probeImageSize } from "image-size";
 import { atomicWriteFile } from "./atomic-io";
-import { isSameOrInside, isSensitivePath, isSensitiveRealPath } from "./files";
+import { isSameOrInside, isSensitivePath, isSensitiveRealPath } from "./sensitive-path";
 import { paseoHome } from "./store";
 import {
   MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, parseMediaRef, type MediaExtension,

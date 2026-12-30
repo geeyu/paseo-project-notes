@@ -1,6 +1,7 @@
 import path from "node:path";
 import pLimit from "p-limit";
 import {
+  deriveVersionTree,
   effectiveDesignArchetype,
   type AttachedReportMeta,
   type DesignArchetype,
@@ -93,6 +94,10 @@ export interface DesignCatalogItem {
   needsDevSync: boolean;
   lastActor?: DesignWorkflowFile["lastActor"];
   delivery?: DesignDelivery;
+  versionCount: number;
+  branchCount: number;
+  currentVersionId: string | null;
+  primaryVersionId: string | null;
   manifest: DesignManifestData | null;
   artboards: string[];
   artboardRefs: NonNullable<DesignLibraryEntryView["artboardRefs"]>;
@@ -183,19 +188,15 @@ function latestIso(candidates: Array<string | null | undefined>): string | null 
  * Single authoritative effective `archived` derivation shared across UI (`DesignLibraryView`),
  * Agent/MCP (`AdminService`), `SpaceInboxService`, `readTaskContextRpc`, and `agent.open.before`.
  *
- * Rules:
- * 1. Explicit manual override in SQLite `design_records.archived` (`true` or `false`) ALWAYS wins.
- * 2. Otherwise, when one or more linked tasks are resolved, the design is archived iff EVERY
- *    resolved linked task is soft-deleted (`deletedAt !== null`) or completed (`kind === "task" && status === "done"`).
- * 3. Standalone/unlinked designs default to `false`.
+ * AC-G1 rule: Designs are independent first-class assets. A design is archived ONLY when a human
+ * explicitly sets `archived = true` in SQLite `design_records`. Completing or deleting linked tasks
+ * NEVER implicitly archives or hides a design.
  */
 export function resolveEffectiveDesignArchived(
   explicitArchived: boolean | undefined,
-  linkedTasks: ReadonlyArray<Pick<BoardItem, "kind" | "status" | "deletedAt">>,
+  _linkedTasks?: ReadonlyArray<Pick<BoardItem, "kind" | "status" | "deletedAt">>,
 ): boolean {
-  if (explicitArchived !== undefined) return explicitArchived;
-  if (linkedTasks.length === 0) return false;
-  return linkedTasks.every(task => task.deletedAt !== null || (task.kind === "task" && task.status === "done"));
+  return explicitArchived === true;
 }
 
 /**
@@ -268,8 +269,8 @@ export function resolveDesignOwnership(args: {
     for (const wsId of args.cwdKeyToWsIds.get(args.key) ?? []) spaceSet.add(wsId);
   }
   const workspaceIds = [...spaceSet];
-  const firstWsPool = workspaceIds.length > 0 && args.poolIdByWs
-    ? (args.poolIdByWs.get(workspaceIds[0]!) ?? null)
+  const firstWsPool = args.poolIdByWs
+    ? (workspaceIds.map(wsId => args.poolIdByWs!.get(wsId) ?? null).find(pid => Boolean(pid)) ?? null)
     : null;
 
   const poolId = resolveEffectiveDesignPoolId({
@@ -608,6 +609,7 @@ export class DesignCatalogProjection {
           const needsDevSync = workflow?.activeBaseline
             ? needsDevSyncFor(workflow, [...implAgentSet])
             : false;
+          const versionTree = deriveVersionTree(workflow);
 
           const title = manifest?.title || entry.title;
           for (const report of reports) {
@@ -660,6 +662,10 @@ export class DesignCatalogProjection {
             needsDevSync,
             ...(workflow?.lastActor ? { lastActor: workflow.lastActor } : {}),
             ...(workflow?.delivery ? { delivery: workflow.delivery } : {}),
+            versionCount: versionTree.versions.length,
+            branchCount: versionTree.branchCount,
+            currentVersionId: versionTree.currentVersionId,
+            primaryVersionId: versionTree.primaryVersionId,
             manifest,
             artboards,
             artboardRefs,

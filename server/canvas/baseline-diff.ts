@@ -6,7 +6,7 @@
  * All diagnostics and summaries are strictly English ASCII (zero CJK literals).
  */
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { diffLines } from "diff";
 import { isBinaryFileSync } from "isbinaryfile";
@@ -16,17 +16,18 @@ import {
   MANIFEST_FILE,
   manifestSchema,
   REVISIONS_DIR,
-  revisionIdSchema,
+  VERSIONS_DIR,
   type Manifest,
 } from "../../shared/canvas/design";
+import { resolveVersionSnapshotDir } from "../design-library/version-tree";
 import { checkPages } from "./check";
 import { collectDesignCheckSources, missingFilesToFindings } from "./check-sources";
-import { resolveInside } from "./paths";
 
 const BASELINES_DIR = "baselines";
 const IGNORED_TOP_LEVEL = new Set([
   BASELINES_DIR,
   REVISIONS_DIR,
+  VERSIONS_DIR,
   "comments.json",
   "workflow.json",
   "reports.json",
@@ -475,21 +476,7 @@ async function resolveSnapshotRefDir(designDir: string, ref: string): Promise<st
     const info = await stat(designDir).catch(() => null);
     return info?.isDirectory() ? path.resolve(designDir) : null;
   }
-  if (/^v\d+\.\d+$/.test(ref)) {
-    const baselinesRoot = path.join(designDir, BASELINES_DIR);
-    const candidate = path.join(baselinesRoot, ref);
-    const linfo = await lstat(candidate).catch(() => null);
-    if (!linfo || linfo.isSymbolicLink() || !linfo.isDirectory()) return null;
-    return resolveInside(baselinesRoot, baselinesRoot, ref).catch(() => null);
-  }
-  if (revisionIdSchema.safeParse(ref).success) {
-    const revisionsRoot = path.join(designDir, REVISIONS_DIR);
-    const candidate = path.join(revisionsRoot, ref);
-    const linfo = await lstat(candidate).catch(() => null);
-    if (!linfo || linfo.isSymbolicLink() || !linfo.isDirectory()) return null;
-    return resolveInside(revisionsRoot, revisionsRoot, ref).catch(() => null);
-  }
-  return null;
+  return resolveVersionSnapshotDir(designDir, ref);
 }
 
 export interface ComputeDesignDiffOptions {

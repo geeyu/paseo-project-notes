@@ -1,0 +1,334 @@
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { isMachineNoiseSummary } from "../shared/schema";
+import { pluginDataRoot } from "./store";
+import { openUnifiedDb, unifiedDbPath } from "./unified-db";
+
+export interface DoctorCheckResult {
+  id: string;
+  criterion: string;
+  title: string;
+  status: "pass" | "warn" | "fail";
+  count: number;
+  details: string[];
+}
+
+export interface DataDoctorReport {
+  checkedAt: string;
+  dataRoot: string;
+  dbPath: string;
+  dbExists: boolean;
+  passed: boolean;
+  summary: {
+    pass: number;
+    warn: number;
+    fail: number;
+  };
+  stats: {
+    activeTasks: number;
+    subtasks: number;
+    projects: number;
+    taskSummaries: number;
+    entityLinks: number;
+    diskDesigns: number;
+    designRecords: number;
+  };
+  checks: DoctorCheckResult[];
+}
+
+const GARBAGE_POOL_NAME_RE = /^wks_[a-z0-9_-]+$/i;
+const EXPECTED_CURRENT_TABLES = new Set([
+  "schema_meta",
+  "boards",
+  "tasks",
+  "tasks_fts",
+  "task_history",
+  "task_summaries",
+  "idempotency_receipts",
+  "projects",
+  "saved_filters",
+  "entity_links",
+  "workspaces",
+  "workspace_events",
+  "execution_runs",
+  "prompts",
+  "design_records",
+  "design_folders",
+  "deferred_messages",
+  "deferred_receipts",
+  "deferred_own_sends",
+  "published_exports",
+  "outbox_events",
+  "domain_events",
+]);
+
+function scanDiskDesigns(designsRoot: string): Set<string> {
+  const found = new Set<string>();
+  if (!existsSync(designsRoot)) return found;
+  for (const keyEntry of readdirSync(designsRoot, { withFileTypes: true })) {
+    if (!keyEntry.isDirectory() || keyEntry.name.startsWith(".")) continue;
+    const keyDir = path.join(designsRoot, keyEntry.name);
+    for (const slugEntry of readdirSync(keyDir, { withFileTypes: true })) {
+      if (!slugEntry.isDirectory() || slugEntry.name.startsWith(".")) continue;
+      if (existsSync(path.join(keyDir, slugEntry.name, "design.json"))) {
+        found.add(`${keyEntry.name}/${slugEntry.name}`);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Read-only SQLite + design-library invariant auditor (`notes doctor`).
+ * Verifies AC-D1~D4, AC-T1, AC-G1~G2 without mutating user data.
+ */
+export function runDataDoctor(env: Record<string, string | undefined> = process.env): DataDoctorReport {
+  const checkedAt = new Date().toISOString();
+  const dataRoot = pluginDataRoot(env);
+  const dbPath = unifiedDbPath(dataRoot, env);
+  const dbExists = existsSync(dbPath);
+  const designsRoot = path.join(dataRoot, "designs");
+  const diskDesigns = scanDiskDesigns(designsRoot);
+
+  if (!dbExists) {
+    const emptyCheck: DoctorCheckResult = {
+      id: "db-exists",
+      criterion: "AC-D1",
+      title: "SQLite database presence",
+      status: "pass",
+      count: 0,
+      details: ["Database not initialized yet (clean empty workspace)"],
+    };
+    return {
+      checkedAt,
+      dataRoot,
+      dbPath,
+      dbExists: false,
+      passed: true,
+      summary: { pass: 1, warn: 0, fail: 0 },
+      stats: {
+        activeTasks: 0,
+        subtasks: 0,
+        projects: 0,
+        taskSummaries: 0,
+        entityLinks: 0,
+        diskDesigns: diskDesigns.size,
+        designRecords: 0,
+      },
+      checks: [emptyCheck],
+    };
+  }
+
+  const db = openUnifiedDb(dataRoot, env);
+  const tables = new Set(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
+      (r) => r.name,
+    ),
+  );
+
+  const tasks = tables.has("tasks")
+    ? (db
+        .prepare("SELECT id, parent_id, title, auto_summary, status FROM tasks WHERE deleted_at IS NULL")
+        .all() as Array<{
+        id: string;
+        parent_id: string | null;
+        title: string;
+        auto_summary: string | null;
+        status: string;
+      }>)
+    : [];
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+
+  // AC-D4: task tree acyclicity and zero orphan parent pointers
+  const orphanParents: string[] = [];
+  const cycles: string[] = [];
+  for (const task of tasks) {
+    if (!task.parent_id) continue;
+    if (!taskById.has(task.parent_id)) {
+      orphanParents.push(`${task.id.slice(0, 8)} -> missing parent ${task.parent_id.slice(0, 8)}`);
+      continue;
+    }
+    const seen = new Set<string>([task.id]);
+    let cur: string | null = task.parent_id;
+    while (cur) {
+      if (seen.has(cur)) {
+        cycles.push(`${task.id.slice(0, 8)} forms cycle at ${cur.slice(0, 8)}`);
+        break;
+      }
+      seen.add(cur);
+      cur = taskById.get(cur)?.parent_id ?? null;
+    }
+  }
+
+  // AC-D3: no auto-generated wks_* garbage project pools
+  const projects = tables.has("projects")
+    ? (db.prepare("SELECT id, name FROM projects").all() as Array<{ id: string; name: string }>)
+    : [];
+  const garbagePools = projects
+    .filter((p) => GARBAGE_POOL_NAME_RE.test(p.name.trim()))
+    .map((p) => `${p.id} (${p.name})`);
+
+  // AC-T1: machine-noise summaries audit
+  const noisySummaries: string[] = [];
+  let taskSummariesCount = 0;
+  if (tables.has("task_summaries")) {
+    const summaryRows = db
+      .prepare("SELECT id, task_id, summary FROM task_summaries")
+      .all() as Array<{ id: string; task_id: string; summary: string }>;
+    taskSummariesCount = summaryRows.length;
+    for (const row of summaryRows) {
+      if (isMachineNoiseSummary(row.summary)) {
+        noisySummaries.push(`summary:${row.id} on task ${row.task_id.slice(0, 8)}`);
+      }
+    }
+  }
+  for (const task of tasks) {
+    if (task.auto_summary && task.auto_summary.trim() && isMachineNoiseSummary(task.auto_summary)) {
+      noisySummaries.push(`task:${task.id.slice(0, 8)} auto_summary="${task.auto_summary.slice(0, 48)}"`);
+    }
+  }
+
+  // AC-D2: design_records vs disk designs drift (both DB -> disk ghost records and disk -> DB orphan folders)
+  const designRecords = tables.has("design_records")
+    ? (db
+        .prepare("SELECT id, design_key, slug, archived FROM design_records")
+        .all() as Array<{ id: string; design_key: string; slug: string | null; archived: number | null }>)
+    : [];
+  const indexedDesignRefs = new Set<string>();
+  const ghostDesignRecords: string[] = [];
+  for (const rec of designRecords) {
+    if (!rec.slug) continue; // folder-level entry
+    const ref = `${rec.design_key}/${rec.slug}`;
+    indexedDesignRefs.add(ref);
+    if (!diskDesigns.has(ref)) {
+      ghostDesignRecords.push(`ghost db record: ${ref}`);
+    }
+  }
+  const orphanDiskDesigns: string[] = [];
+  for (const ref of diskDesigns) {
+    if (ref.startsWith("reports/")) continue;
+    if (!indexedDesignRefs.has(ref)) {
+      orphanDiskDesigns.push(`unindexed disk design: ${ref}`);
+    }
+  }
+  const designDrift = [...ghostDesignRecords, ...orphanDiskDesigns];
+
+  // AC-D1/G2: entity_links dangling task edges
+  const links = tables.has("entity_links")
+    ? (db
+        .prepare("SELECT id, relation, from_type, from_id, to_type, to_id FROM entity_links")
+        .all() as Array<{
+        id: string;
+        relation: string;
+        from_type: string;
+        from_id: string;
+        to_type: string;
+        to_id: string;
+      }>)
+    : [];
+  const allTaskIds = tables.has("tasks")
+    ? new Set((db.prepare("SELECT id FROM tasks").all() as Array<{ id: string }>).map((r) => r.id))
+    : new Set<string>();
+  const danglingLinks: string[] = [];
+  for (const edge of links) {
+    if (edge.to_type === "task" && !allTaskIds.has(edge.to_id)) {
+      danglingLinks.push(`${edge.relation}: ${edge.from_id} -> missing task ${edge.to_id.slice(0, 8)}`);
+    }
+    if (edge.from_type === "design" && edge.from_id.includes("/") && !diskDesigns.has(edge.from_id)) {
+      danglingLinks.push(`${edge.relation}: missing design ${edge.from_id}`);
+    }
+  }
+
+  // AC-E1: unexpected legacy tables check (ignore sqlite internal & fts5 shadow tables)
+  const zombieTables = [...tables].filter(
+    (name) => !EXPECTED_CURRENT_TABLES.has(name) && !name.startsWith("sqlite_") && !name.includes("_fts"),
+  );
+
+  const checks: DoctorCheckResult[] = [
+    {
+      id: "task-tree-integrity",
+      criterion: "AC-D4",
+      title: "Task tree acyclicity and zero orphan parents",
+      status: cycles.length > 0 || orphanParents.length > 0 ? "fail" : "pass",
+      count: cycles.length + orphanParents.length,
+      details: [...cycles, ...orphanParents].slice(0, 20),
+    },
+    {
+      id: "garbage-project-pools",
+      criterion: "AC-D3",
+      title: "Zero auto-created wks_* garbage project pools",
+      status: garbagePools.length > 0 ? "fail" : "pass",
+      count: garbagePools.length,
+      details: garbagePools.slice(0, 20),
+    },
+    {
+      id: "clean-task-summaries",
+      criterion: "AC-T1",
+      title: "Task summaries free of machine noise and guard errors",
+      status: noisySummaries.length > 0 ? "fail" : "pass",
+      count: noisySummaries.length,
+      details: noisySummaries.slice(0, 20),
+    },
+    {
+      id: "design-disk-consistency",
+      criterion: "AC-D2",
+      title: "Design metadata consistency against disk folders",
+      status: designDrift.length > 0 ? "fail" : "pass",
+      count: designDrift.length,
+      details: designDrift.slice(0, 20),
+    },
+    {
+      id: "entity-links-integrity",
+      criterion: "AC-D1",
+      title: "Entity links free of dangling references",
+      status: danglingLinks.length > 0 ? "fail" : "pass",
+      count: danglingLinks.length,
+      details: danglingLinks.slice(0, 20),
+    },
+    {
+      id: "legacy-zombie-tables",
+      criterion: "AC-E1",
+      title: "Legacy obsolete tables cleanup",
+      status: zombieTables.length > 0 ? "warn" : "pass",
+      count: zombieTables.length,
+      details: zombieTables.map((n) => `legacy table: ${n}`),
+    },
+  ];
+
+  const pass = checks.filter((c) => c.status === "pass").length;
+  const warn = checks.filter((c) => c.status === "warn").length;
+  const fail = checks.filter((c) => c.status === "fail").length;
+
+  return {
+    checkedAt,
+    dataRoot,
+    dbPath,
+    dbExists: true,
+    passed: fail === 0,
+    summary: { pass, warn, fail },
+    stats: {
+      activeTasks: tasks.length,
+      subtasks: tasks.filter((t) => Boolean(t.parent_id)).length,
+      projects: projects.length,
+      taskSummaries: taskSummariesCount,
+      entityLinks: links.length,
+      diskDesigns: diskDesigns.size,
+      designRecords: designRecords.length,
+    },
+    checks,
+  };
+}
+
+export function formatDoctorReport(report: DataDoctorReport): string {
+  const lines = [
+    `Data Doctor (${report.passed ? "PASS" : "FAIL"}): pass=${report.summary.pass} warn=${report.summary.warn} fail=${report.summary.fail}`,
+    `Stats: tasks=${report.stats.activeTasks} (subtasks=${report.stats.subtasks}), summaries=${report.stats.taskSummaries}, projects=${report.stats.projects}, designs=${report.stats.diskDesigns}, links=${report.stats.entityLinks}`,
+  ];
+  for (const check of report.checks) {
+    lines.push(`- [${check.status.toUpperCase()}] ${check.criterion} ${check.title} (issues=${check.count})`);
+    for (const detail of check.details.slice(0, 5)) {
+      lines.push(`    · ${detail}`);
+    }
+  }
+  return lines.join("\n");
+}

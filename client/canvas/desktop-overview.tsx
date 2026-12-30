@@ -1,4 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import type { DesignDecision } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
@@ -11,7 +12,7 @@ import {
   pendingChangeOf,
 } from "../../shared/canvas/view";
 import { deriveOverviewBanner } from "../../shared/canvas/workflow-presenter";
-import { fontSize, radius, space, toneColor } from "../kit";
+import { NO_WRAP_LABEL, fontSize, radius, space, toneColor } from "../kit";
 import { useOptionalCanvasSession, useOptionalCanvasUi } from "./canvas-context";
 import { DecisionCard, reportKindKey, type CanvasTranslate } from "./shared-views";
 
@@ -85,6 +86,8 @@ export function DesktopOverview(props: DesktopOverviewProps) {
   const onResolveDecision = props.onResolveDecision ?? ((id: string, opt: string | null) => session!.resolveDecision(id, opt));
   const onReopenDecision = props.onReopenDecision ?? session?.reopenDecision;
   const onUndoReconcile = props.onUndoReconcile ?? session?.undoReconcile;
+  const metaInfo = ui?.metaInfo;
+  const onOpenMetaLinks = ui?.openMetaLinks;
 
   const colors = theme.colors;
   const accentText = toneColor(theme, "accent", "text");
@@ -128,6 +131,89 @@ export function DesktopOverview(props: DesktopOverviewProps) {
 
   return (
     <View style={{ padding: 18, gap: space.md }}>
+      {metaInfo ? (
+        <View
+          testID="overview-meta-links-card"
+          style={{
+            borderRadius: radius.lg,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface1,
+            padding: space.md,
+            gap: space.xs + 2,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+              <Icon name="Link" size={14} color={accentText} />
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
+                {t("metaLinksTitle")}
+              </Text>
+            </View>
+            {onOpenMetaLinks ? (
+              <Pressable
+                testID="overview-edit-links-btn"
+                accessibilityRole="button"
+                accessibilityLabel={t("metaEditLinks")}
+                onPress={onOpenMetaLinks}
+                style={({ pressed }) => ({
+                  flexShrink: 0,
+                  minHeight: 26,
+                  paddingHorizontal: space.sm + 2,
+                  justifyContent: "center",
+                  borderRadius: radius.sm + 1,
+                  borderWidth: 1,
+                  borderColor: toneColor(theme, "accent", "line"),
+                  backgroundColor: pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
+                })}
+              >
+                <Text style={{ ...NO_WRAP_LABEL, color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                  {t("metaEditLinks")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.md }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                {t("metaProjectLabel")}
+              </Text>
+              <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
+                <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+                  {metaInfo.poolName || t("metaUnassigned")}
+                </Text>
+              </View>
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, flex: 1, minWidth: 160 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                {t("metaTasksLabel")}
+              </Text>
+              {metaInfo.taskLabels.length === 0 ? (
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("metaNoTasks")}</Text>
+              ) : (
+                metaInfo.taskLabels.map((label, idx) => (
+                  <View
+                    key={`${metaInfo.taskIds[idx] ?? idx}`}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 2,
+                      borderRadius: radius.full,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      backgroundColor: colors.surface0,
+                    }}
+                  >
+                    <Text numberOfLines={1} style={{ maxWidth: 220, color: colors.foreground, fontSize: fontSize.meta }}>
+                      {label}
+                    </Text>
+                  </View>
+                ))
+              )}
+            </View>
+          </View>
+        </View>
+      ) : null}
+
       {banner ? (
         <View style={{ borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, padding: space.md, gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>

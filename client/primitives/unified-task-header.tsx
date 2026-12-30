@@ -90,23 +90,23 @@ export interface UnifiedTaskHeaderProps {
  * Unified task header shared across Board (`NoteDetail`), Space Cockpit, ChatFooter, and Sidebar (`TaskDialog`):
  * - Ancestor breadcrumbs (with optional promote button)
  * - Task title
- * - Single compact metadata capsule row (interactive 4-state status dropdown + workType + project + repo + priority + reparent + time)
+ * - Converged metadata strip (<=4 capsules: interactive status dropdown + project + parent[when present]/workType + time)
  * - Honest AI auto-transition undo strip (when lastActor === "reconciler")
- * - Read-only trash state (no status dropdown, no priority toggle, no move/reparent triggers)
+ * - Read-only trash state (no status dropdown, no move/reparent triggers)
  */
 export function UnifiedTaskHeader({
   theme,
   item,
   ancestors,
   projectLabel,
-  repoLabel,
+  repoLabel: _repoLabel,
   parentTitle,
   compact = false,
   busy = false,
   canMove = false,
   metaTestID = "detail-meta",
   bordered = false,
-  showPriorityToggle = false,
+  showPriorityToggle: _showPriorityToggle = false,
   showTrashedBanner = false,
   statuses = ALL_TASK_STATUSES,
   extraMeta,
@@ -115,7 +115,7 @@ export function UnifiedTaskHeader({
   onChangeStatus,
   onOpenMove,
   onOpenReparent,
-  onTogglePriority,
+  onTogglePriority: _onTogglePriority,
   onUndoAutoTransition,
 }: UnifiedTaskHeaderProps): React.ReactElement {
   const { colors } = theme;
@@ -286,36 +286,6 @@ export function UnifiedTaskHeader({
             </View>
           ) : null}
 
-          {isWorkNode ? (
-            <View
-              testID="detail-worktype-pill"
-              accessibilityLabel={t("filters.chipLabel", { name: t("editor.workType"), value: workTypeLabel(workType) })}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                flexShrink: 0,
-                minHeight: metaPillHeight,
-                paddingHorizontal: 9,
-                paddingVertical: 3,
-                borderRadius: radius.full,
-                borderWidth: hairline,
-                borderColor: workTypeTone === "neutral" ? colors.border : toneColor(theme, workTypeTone, "line"),
-                backgroundColor: workTypeTone === "neutral" ? colors.surface1 : toneColor(theme, workTypeTone, "soft"),
-              }}
-            >
-              <Text
-                style={{
-                  ...NO_WRAP_LABEL,
-                  color: workTypeTone === "neutral" ? colors.foregroundMuted : toneColor(theme, workTypeTone, "text"),
-                  fontSize: fontSize.meta,
-                  fontWeight: "600",
-                }}
-              >
-                {workTypeLabel(workType)}
-              </Text>
-            </View>
-          ) : null}
-
           {canMove && !trashed && onOpenMove ? (
             <Pressable
               accessibilityRole="button"
@@ -372,129 +342,97 @@ export function UnifiedTaskHeader({
             </View>
           )}
 
-          {isWorkNode && repoLabel ? (
-            <View
-              testID="detail-repo-pill"
-              accessibilityLabel={t("filters.chipLabel", { name: t("editor.repo"), value: repoLabel })}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                flexShrink: 0,
-                maxWidth: "100%",
-                gap: 4,
-                minHeight: metaPillHeight,
-                paddingHorizontal: 9,
-                paddingVertical: 3,
-                borderRadius: radius.full,
-                borderWidth: hairline,
-                borderColor: colors.border,
-                backgroundColor: colors.surface1,
-              }}
-            >
-              <Icon name="FolderGit2" size={iconSize.sm} color={colors.foregroundMuted} />
-              <Text
-                numberOfLines={isWeb() ? undefined : 1}
-                style={{ ...clampedPillLabel(compact ? 180 : 240), color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}
-              >
-                {repoLabel}
-              </Text>
-            </View>
-          ) : null}
-
-          {showPriorityToggle && !trashed && onTogglePriority ? (
-            <Pressable
-              testID="detail-priority-pill"
-              accessibilityRole="button"
-              accessibilityLabel={t("ui.priority")}
-              accessibilityState={{ selected: item.priority === "high", disabled: busy }}
-              {...aria({ pressed: item.priority === "high" })}
-              disabled={busy}
-              hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8}
-              onPress={onTogglePriority}
-              style={state => {
-                const high = item.priority === "high";
-                const { pressed, hovered } = hoverable(state);
-                return {
+          {isWorkNode && parentTitle ? (
+            !trashed && onOpenReparent ? (
+              <Pressable
+                testID="detail-reparent-trigger"
+                accessibilityRole="button"
+                accessibilityLabel={t("reparent.action")}
+                disabled={busy}
+                hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8}
+                onPress={() => { if (!busy) onOpenReparent(); }}
+                style={state => ({
                   flexDirection: "row",
                   alignItems: "center",
                   flexShrink: 0,
                   gap: 4,
+                  maxWidth: "100%",
                   minHeight: metaPillHeight,
                   paddingHorizontal: 9,
                   paddingVertical: 3,
                   borderRadius: radius.full,
                   borderWidth: hairline,
-                  borderColor: high ? toneColor(theme, "danger", "line") : colors.border,
-                  backgroundColor: high
-                    ? toneColor(theme, "danger", "soft")
-                    : pressed || hovered
-                      ? colors.surface2
-                      : colors.surface1,
-                  opacity: busy ? 0.5 : pressed ? 0.8 : 1,
-                };
-              }}
-            >
-              <Icon
-                name="Flag"
-                size={iconSize.sm}
-                color={item.priority === "high" ? toneColor(theme, "danger", "mark") : colors.foregroundMuted}
-              />
-              <Text
-                style={{
-                  ...NO_WRAP_LABEL,
-                  color: item.priority === "high" ? toneColor(theme, "danger", "text") : colors.foregroundMuted,
-                  fontSize: fontSize.meta,
-                  fontWeight: item.priority === "high" ? "600" : "500",
-                }}
-              >
-                {t("ui.priority")}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {!trashed && isWorkNode && onOpenReparent ? (
-            <Pressable
-              testID="detail-reparent-trigger"
-              accessibilityRole="button"
-              accessibilityLabel={t("reparent.action")}
-              disabled={busy}
-              hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : 8}
-              onPress={() => { if (!busy) onOpenReparent(); }}
-              style={state => ({
-                flexDirection: "row",
-                alignItems: "center",
-                flexShrink: 0,
-                gap: 4,
-                maxWidth: "100%",
-                minHeight: metaPillHeight,
-                paddingHorizontal: 9,
-                paddingVertical: 3,
-                borderRadius: radius.full,
-                borderWidth: hairline,
-                borderColor: parentTitle ? toneColor(theme, "accent", "line") : colors.border,
-                backgroundColor: parentTitle
-                  ? toneColor(theme, "accent", "soft")
-                  : hoverable(state).pressed || hoverable(state).hovered
+                  borderColor: toneColor(theme, "accent", "line"),
+                  backgroundColor: hoverable(state).pressed || hoverable(state).hovered
                     ? colors.surface2
-                    : colors.surface1,
-                opacity: busy ? 0.5 : hoverable(state).pressed ? 0.8 : 1,
-              })}
-            >
-              <Icon name="GitBranch" size={iconSize.sm} color={parentTitle ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-              {parentTitle ? (
+                    : toneColor(theme, "accent", "soft"),
+                  opacity: busy ? 0.5 : hoverable(state).pressed ? 0.8 : 1,
+                })}
+              >
+                <Icon name="GitBranch" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
                 <Text
                   numberOfLines={isWeb() ? undefined : 1}
                   style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}
                 >
                   {parentTitle}
                 </Text>
-              ) : (
-                <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
-                  {t("reparent.topLevel")}
+                <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
+              </Pressable>
+            ) : (
+              <View
+                testID="detail-reparent-trigger"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  flexShrink: 0,
+                  gap: 4,
+                  maxWidth: "100%",
+                  minHeight: metaPillHeight,
+                  paddingHorizontal: 9,
+                  paddingVertical: 3,
+                  borderRadius: radius.full,
+                  borderWidth: hairline,
+                  borderColor: toneColor(theme, "accent", "line"),
+                  backgroundColor: toneColor(theme, "accent", "soft"),
+                }}
+              >
+                <Icon name="GitBranch" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+                <Text
+                  numberOfLines={isWeb() ? undefined : 1}
+                  style={{ ...clampedPillLabel(compact ? 190 : 240), color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}
+                >
+                  {parentTitle}
                 </Text>
-              )}
-              <Icon name="ChevronDown" size={iconSize.sm} color={colors.foregroundMuted} />
-            </Pressable>
+              </View>
+            )
+          ) : isWorkNode ? (
+            <View
+              testID="detail-worktype-pill"
+              accessibilityLabel={t("filters.chipLabel", { name: t("editor.workType"), value: workTypeLabel(workType) })}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                flexShrink: 0,
+                minHeight: metaPillHeight,
+                paddingHorizontal: 9,
+                paddingVertical: 3,
+                borderRadius: radius.full,
+                borderWidth: hairline,
+                borderColor: workTypeTone === "neutral" ? colors.border : toneColor(theme, workTypeTone, "line"),
+                backgroundColor: workTypeTone === "neutral" ? colors.surface1 : toneColor(theme, workTypeTone, "soft"),
+              }}
+            >
+              <Text
+                style={{
+                  ...NO_WRAP_LABEL,
+                  color: workTypeTone === "neutral" ? colors.foregroundMuted : toneColor(theme, workTypeTone, "text"),
+                  fontSize: fontSize.meta,
+                  fontWeight: "600",
+                }}
+              >
+                {workTypeLabel(workType)}
+              </Text>
+            </View>
           ) : null}
 
           {timeLabel ? (

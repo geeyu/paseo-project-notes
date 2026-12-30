@@ -13,6 +13,8 @@ const MAX_BACKOFF_POLL_MS = 60_000;
 const SUBSCRIPTION_CONNECT_GRACE_MS = 8000;
 const CANVAS_GC_TIME_MS = 3 * 60 * 1000;
 const VERSION_STALE_TIME_MS = 5 * 60 * 1000;
+const LEGACY_BASELINE_RE = /^v\d+\.\d+$/;
+const REVISION_SNAPSHOT_RE = /^r-[a-z0-9-]{4,30}$/;
 
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | undefined {
   try {
@@ -198,8 +200,10 @@ export interface UseDesignSessionOptions {
   slug: string | null | undefined;
   callRpc: CallRpc;
   enabled?: boolean;
-  /** Optional historical baseline version or revision snapshot id to fetch read-only. */
+  /** Optional historical baseline version (`v1.0`), revision snapshot id (`r-...`), or version tree node id (`v1`, `v2-alt`) to fetch read-only. */
   version?: string | null;
+  /** Optional explicit version tree node id or snapshot ref passed directly via `getDesign({ versionId })`. */
+  versionId?: string | null;
   /** Whether to fetch the live working design document (set false for version-only readers like DesktopCompare). */
   includeLive?: boolean;
   /** Enables lightweight background version polling for live working designs. */
@@ -253,6 +257,7 @@ export function useDesignSession({
   callRpc,
   enabled = true,
   version = null,
+  versionId = null,
   includeLive = true,
   poll = false,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -260,7 +265,8 @@ export function useDesignSession({
 }: UseDesignSessionOptions): DesignSessionResult {
   const resolvedHostId = resolveCanvasHostId(hostId);
   const activeSlug = slug?.trim() || null;
-  const activeVersion = version?.trim() || null;
+  const activeVersionId = versionId?.trim() || null;
+  const activeVersion = activeVersionId || version?.trim() || null;
   const queryClient = usePluginQueryClient();
 
   const designKey = useMemo(
@@ -365,7 +371,15 @@ export function useDesignSession({
   const versionQuery = useQuery<DesignView>(
     {
       queryKey: queryVersionKey,
-      queryFn: () => callRpc(getDesign, { workspaceId, slug: activeSlug!, baselineVersion: activeVersion! }),
+      queryFn: () => {
+        if (activeVersionId) {
+          return callRpc(getDesign, { workspaceId, slug: activeSlug!, versionId: activeVersionId });
+        }
+        if (LEGACY_BASELINE_RE.test(activeVersion!) || REVISION_SNAPSHOT_RE.test(activeVersion!)) {
+          return callRpc(getDesign, { workspaceId, slug: activeSlug!, baselineVersion: activeVersion! });
+        }
+        return callRpc(getDesign, { workspaceId, slug: activeSlug!, versionId: activeVersion! });
+      },
       enabled: versionEnabled,
       retry: false,
       staleTime: VERSION_STALE_TIME_MS,

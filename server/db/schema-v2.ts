@@ -2,13 +2,29 @@
  * Normalized SQLite WAL v2 Relational Schema (`PRAGMA user_version = 2`).
  *
  * Single physical database (`boards.sqlite`) shared across every bounded context:
- * - Work Planning: `boards`, `tasks`, `tasks_fts`, `task_history`, `projects`, `saved_filters`
+ * - Work Planning: `boards`, `tasks`, `tasks_fts`, `task_history`, `task_summaries`, `projects`, `saved_filters`
  * - Design Authoring: `design_records`, `design_folders`
  * - Execution & Space: `workspaces`, `workspace_events`, `execution_runs`
  * - Productivity & Publishing: `prompts`, `deferred_messages`, `deferred_receipts`, `deferred_own_sends`, `published_exports`
  * - Shared Spine: `schema_meta`, `idempotency_receipts`, `entity_links`, `outbox_events`, `domain_events`
  */
 export const SQLITE_SCHEMA_VERSION = 2;
+
+export const TASK_SUMMARIES_DDL = `
+CREATE TABLE IF NOT EXISTS task_summaries (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  workspace_id TEXT,
+  agent_id TEXT,
+  summary TEXT NOT NULL,
+  branch TEXT,
+  head_commit TEXT,
+  source TEXT NOT NULL DEFAULT 'agent',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_summaries_task_created ON task_summaries(task_id, created_at DESC);
+`;
 
 export const SCHEMA_V2_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -83,7 +99,7 @@ CREATE TABLE IF NOT EXISTS task_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_task_history_task_seq ON task_history(task_id, seq);
-
+${TASK_SUMMARIES_DDL}
 CREATE TABLE IF NOT EXISTS idempotency_receipts (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   scope TEXT NOT NULL,

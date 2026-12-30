@@ -400,58 +400,31 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
-  it("routes design refs, external URLs, local files (wsLayout panel vs built-in preview), unknown refs, and commit diffs", async () => {
-    // 1A: Fullscreen Board NoteDetail (no wsLayout) -> design opens canvas, https opens externalUrl, local file opens built-in preview Modal, unknown copies, commit copies short SHA.
+describe("1. TaskSnapshotCard 精简 AI 摘要流与提交哈希真实跳转（AC-U2/U3）", () => {
+  it("opens top linked design directly, removes authorityRefs bloat, and copies short commit SHA without wsLayout", async () => {
     const root = await mountBoard(false);
     await press(root, "重构体验闭环");
     await advance(0);
 
-    // Already-linked top design (`can-word-admin-design`) is deduplicated out of TaskSnapshotCard; top Design card opens it.
+    // Top linked design card opens canvas directly; zero authorityRefs or snapshot-log-toggle clutter.
     const topDesignSection = root.find(node => node.props.testID === "detail-designs");
     expect(topDesignSection).toBeDefined();
-    const openDesignBtn = topDesignSection.findAll(node => is(node, "Pressable") && typeof node.props.onPress === "function").at(-1)!;
-    await act(async () => { await openDesignBtn.props.onPress(); });
+    await press(topDesignSection, "打开设计（词啃啃管理后台设计）");
     await advance(0);
     expect(harness.canvasOpens.at(-1)).toEqual({ key: "dsn-dcac466a", slug: "can-word-admin-design" });
 
-    // d-docsplace = folded: reference docs are folded inside the execution log by default.
     expect(root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
-    expect(texts(root).join("\n")).toContain("参考文档 3");
+    expect(root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
+    expect(texts(root).join("\n")).not.toContain("openapi.yaml");
 
-    // Expand execution log to reveal reference docs and commit hash.
-    await pressTestId(root, "snapshot-log-toggle");
-    await advance(0);
-
-    // Clicking external URL opens via openExternalUrl.
-    await pressTestId(root, "snapshot-ref-0");
-    await advance(0);
-    expect(harness.externalUrls).toEqual(["https://example.com/docs/arch.html"]);
-
-    // Clicking local file without wsLayout opens built-in read-only FilePreviewDialog via readFileRpc.
-    await pressTestId(root, "snapshot-ref-1");
-    await advance(0);
-    expect(harness.calls.some(call => call.method === "project-notes.file.read" && call.input.path === "spec/ir/apis/openapi.yaml")).toBe(true);
-    expect(texts(root).join("\n")).toContain("openapi: 3.1.0");
-    const previewModal = root.find(node => is(node, "Modal") && node.props.title === "openapi.yaml");
-    expect(previewModal).toBeDefined();
-    await press(previewModal, "关闭");
-    await advance(0);
-
-    // Clicking knowledge URI falls back to copyText + toast.
-    await pressTestId(root, "snapshot-ref-2");
-    await advance(0);
-    expect(harness.copies).toContain("viking://user/prefs/owner.md");
-    expect(harness.toasts.some(entry => entry.message === "已复制")).toBe(true);
-
-    // Clicking commit hash without wsLayout copies 7-char short SHA + toast.
+    // Clicking lightweight commit hash copies 7-char short SHA + toast.
     await pressTestId(root, "snapshot-commit-pill");
     await advance(0);
     expect(harness.copies).toContain("abc1234");
     expect(harness.toasts.some(entry => entry.message.includes("abc1234"))).toBe(true);
   });
 
-  it("opens native file panel & commit diff panel when wsLayout is available in SpaceDetailView, and opens design refs directly", async () => {
+  it("opens native commit diff panel when wsLayout is available in SpaceDetailView without rendering authorityRefs", async () => {
     const onOpenDesign = vi.fn();
     const entry: SpaceInboxEntry = {
       workspaceId: "ws-1",
@@ -488,7 +461,6 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
             nextSteps: ["收口"],
             authorityRefs: [
               "dsn-dcac466a/can-word-admin-design",
-              "dsn-abcdef01/secondary-flow",
               "https://example.com/spec",
               "docs/space-cockpit-guide.md",
               "client/space-cockpit-tree.tsx",
@@ -554,34 +526,14 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
     });
     await advance(0);
 
-    // Expand task row to reveal TaskSnapshotCard, then expand folded execution log (d-docsplace=folded).
     const expandRow = r.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "重构体验闭环").at(-1)!;
     await act(async () => { expandRow.props.onPress(); });
     await advance(0);
     expect(r.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
-    await pressTestId(r.root, "snapshot-log-toggle");
-    await advance(0);
+    expect(texts(r.root)).not.toContain("space-cockpit-tree.tsx");
+    expect(texts(r.root)).not.toContain("space-cockpit-guide.md");
 
-    // Already-linked top design (`can-word-admin-design`) is deduplicated and raw `.tsx` source code is hidden.
-    const expandedSnapshotTexts = texts(r.root);
-    expect(expandedSnapshotTexts).not.toContain("space-cockpit-tree.tsx");
-
-    // Unlinked extra design ref triggers onOpenDesign directly.
-    await pressTestId(r.root, "snapshot-ref-0");
-    expect(onOpenDesign).toHaveBeenCalledWith(expect.objectContaining({ key: "dsn-abcdef01", slug: "secondary-flow" }));
-
-    // External URL triggers openExternalUrl.
-    await pressTestId(r.root, "snapshot-ref-1");
-    expect(harness.externalUrls).toContain("https://example.com/spec");
-
-    // Human-readable doc path with wsLayout opens native paseo/file panel.
-    await pressTestId(r.root, "snapshot-ref-2");
-    expect(harness.wsLayoutOpen).toHaveBeenCalledWith(
-      { panelId: "paseo/file", params: { path: "docs/space-cockpit-guide.md" } },
-      { placement: { type: "beside" } },
-    );
-
-    // Commit hash with wsLayout opens native paseo/commit-diff panel.
+    // Commit hash with wsLayout opens native paseo/commit-diff panel directly without extra fold click.
     await pressTestId(r.root, "snapshot-commit-pill");
     expect(harness.wsLayoutOpen).toHaveBeenCalledWith(
       { panelId: "paseo/commit-diff", params: { sha: "def5678901234" } },
@@ -589,29 +541,22 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
     );
   });
 
-  it("opens design, external link, and built-in RPC file preview inside TaskDialog", async () => {
+  it("opens linked design directly inside TaskDialog without rendering authorityRefs", async () => {
     const onOpenDesign = vi.fn();
-    const externalRpc = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+    const externalRpc = vi.fn(async (contract: PluginRpcContract) => {
       if (contract.name === "project-notes.task-context") {
         return {
           task: makeTask(),
           ancestors: [],
+          descendants: [],
           linkedSpaces: [],
-          linkedDesigns: [{ key: "dsn-dcac466a", slug: "can-word-admin-design", title: "词啃啃管理后台设计" }],
+          linkedDesigns: [{ key: "dsn-dcac466a", slug: "can-word-admin-design", title: "词啃啃管理后台设计", lifecycleState: "in_review", openDecisions: 0 }],
+          summaries: [],
         };
       }
-      if (contract.name === "project-notes.file.read") {
-        const req = input as { path: string };
-        return {
-          kind: "text",
-          name: "openapi.yaml",
-          path: req.path,
-          size: 32,
-          mime: "text/yaml",
-          text: "openapi: 3.1.0\npaths: {}",
-          truncated: false,
-        };
-      }
+      if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, pools: [], filters: [] };
+      if (contract.name === "project-notes.projects") return { projects: [] };
       throw new Error(`unexpected ${contract.name}`);
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -632,27 +577,12 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
     });
     await advance(0);
 
-    // Linked design renders at the top of TaskDialog (`task-dialog-designs`) and is deduplicated from TaskSnapshotCard.
     const topDesigns = r.root.find(node => node.props.testID === "task-dialog-designs");
     expect(topDesigns).toBeDefined();
     await press(topDesigns, "词啃啃管理后台设计");
     expect(onOpenDesign).toHaveBeenCalledWith(expect.objectContaining({ key: "dsn-dcac466a", slug: "can-word-admin-design" }));
-
-    // Remaining non-duplicate reference docs/links are folded inside the execution log by default (d-docsplace = folded).
     expect(r.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
-    await pressTestId(r.root, "snapshot-log-toggle");
-    await advance(0);
-
-    await pressTestId(r.root, "snapshot-ref-0");
-    expect(harness.externalUrls).toContain("https://example.com/docs/arch.html");
-
-    await pressTestId(r.root, "snapshot-ref-1");
-    await advance(0);
-    expect(externalRpc).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "project-notes.file.read" }),
-      { path: "spec/ir/apis/openapi.yaml", projectId: "prj_git" },
-    );
-    expect(texts(r.root).join("\n")).toContain("openapi: 3.1.0");
+    expect(r.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
   });
 
   it("rejects dangerous URI schemes (javascript://, data:, vbscript:) from local file routing and safely copies instead", () => {
@@ -691,7 +621,7 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
     expect(isLocalPathRef("file:///Users/demo/spec.md")).toBe(true);
   });
 
-  it("preserves target design slug and key when TaskDialog falls back to openDesignDialog without external onOpenDesign", async () => {
+  it("preserves target design slug and key when TaskDialog opens the second linked design without external onOpenDesign", async () => {
     closeDesignDialog();
     let capturedDialog: { kind: string; itemId?: string; slug?: string; designKey?: string } | null = null;
     function DialogHostProbe() {
@@ -702,17 +632,15 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
     const externalRpc = vi.fn(async (contract: PluginRpcContract) => {
       if (contract.name === "project-notes.task-context") {
         return {
-          task: makeTask({
-            snapshot: {
-              ...richSnapshot,
-              authorityRefs: ["design:dsn-dcac466a/second-target-slug"],
-            },
-          }),
+          task: makeTask(),
           ancestors: [],
+          descendants: [],
           linkedSpaces: [],
           linkedDesigns: [
-            { key: "dsn-dcac466a", slug: "first-design", title: "第一个设计" },
+            { key: "dsn-dcac466a", slug: "first-design", title: "第一个设计", lifecycleState: "drafting", openDecisions: 0 },
+            { key: "dsn-dcac466a", slug: "second-target-slug", title: "目标第二个设计", lifecycleState: "in_review", openDecisions: 0 },
           ],
+          summaries: [],
         };
       }
       if (contract.name === "project-notes.design-library.list") {
@@ -745,6 +673,8 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
           ],
         };
       }
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, pools: [], filters: [] };
+      if (contract.name === "project-notes.projects") return { projects: [] };
       throw new Error(`unexpected ${contract.name}`);
     });
 
@@ -769,10 +699,8 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
     });
     await advance(0);
 
-    // d-docsplace = folded: unlinked extra design ref lives inside the folded execution log.
-    await pressTestId(r.root, "snapshot-log-toggle");
-    await advance(0);
-    await pressTestId(r.root, "snapshot-ref-0");
+    const designsSec = r.root.find(node => node.props.testID === "task-dialog-designs");
+    await press(designsSec, "目标第二个设计");
     expect(capturedDialog).toMatchObject({
       kind: "design",
       itemId: TASK_1,
@@ -780,7 +708,6 @@ describe("1. TaskSnapshotCard 关联产物与提交哈希真实跳转", () => {
       designKey: "dsn-dcac466a",
     });
 
-    // Opening DesignPopover with the forwarded slug/designKey opens second-target-slug instead of first-design.
     harness.canvasOpens.length = 0;
     const popClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await act(async () => {
@@ -856,8 +783,8 @@ describe("2. detail-status-trigger 状态下拉胶囊 4 态完整切换", () => 
   });
 });
 
-describe("3. snapshot-log-toggle 展开与收起执行记录明细", () => {
-  it("starts collapsed when summary exists, expands to reveal full engineering log, and collapses cleanly", async () => {
+describe("3. AI 会话摘要流精简呈现与轻量代码指针（AC-U2/U3）", () => {
+  it("shows explicit AI summary badge and lightweight commit pointer while stripping legacy snapshot bloat", async () => {
     let r!: ReactTestRenderer;
     await act(async () => {
       r = track(create(createElement(TaskSnapshotCard, {
@@ -867,24 +794,14 @@ describe("3. snapshot-log-toggle 展开与收起执行记录明细", () => {
       })));
     });
 
-    // Collapsed by default because summary is present.
-    expect(r.root.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(0);
-    expect(texts(r.root)).toContain("已完成关键改造并验收");
-    expect(texts(r.root)).toContain("合并主干发布");
-
-    // Expand -> full log details become visible.
-    await pressTestId(r.root, "snapshot-log-toggle");
-    expect(r.root.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(1);
-    const expandedText = texts(r.root).join("\n");
-    expect(expandedText).toContain("完成端到端产物直达与快捷键交互升级");
-    expect(expandedText).toContain("feat/ux-polish");
-    expect(expandedText).toContain("abc1234");
-    expect(expandedText).toContain("打通关联产物直达路由");
-    expect(expandedText).toContain("补充线上遥测观察");
-
-    // Collapse again -> log body unmounts.
-    await pressTestId(r.root, "snapshot-log-toggle");
-    expect(r.root.findAll(node => node.props.testID === "snapshot-log-body")).toHaveLength(0);
+    const rendered = texts(r.root).join("\n");
+    expect(rendered).toContain("AI 会话摘要");
+    expect(rendered).toContain("已完成关键改造并验收");
+    expect(rendered).toContain("feat/ux-polish");
+    expect(rendered).toContain("abc1234");
+    expect(rendered).not.toContain("合并主干发布");
+    expect(rendered).not.toContain("完成端到端产物直达与快捷键交互升级");
+    expect(r.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
   });
 });
 

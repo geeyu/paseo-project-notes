@@ -12,6 +12,7 @@ import {
   manifestSchema,
   README_FILE,
   REVISIONS_DIR,
+  VERSIONS_DIR,
 } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { atomicWriteFile } from "../atomic-io";
@@ -151,7 +152,7 @@ export async function walk(dir: string, out: string[]): Promise<void> {
   }
   for (const entry of entries) {
     if (out.length >= MAX_VERSIONED_FILES) return;
-    if (entry.name === "baselines" || entry.name === REVISIONS_DIR) continue;
+    if (entry.name === "baselines" || entry.name === REVISIONS_DIR || entry.name === VERSIONS_DIR) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) await walk(full, out);
     else if (entry.isFile()) out.push(full);

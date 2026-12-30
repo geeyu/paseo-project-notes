@@ -28,6 +28,10 @@ import { readDesignMeta } from "../server/design-library";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
+import { appendTaskSummary, clearMachineNoiseAutoSummary, listTaskSummaries } from "../server/store/summaries";
+import { SpaceContextProjection } from "../server/projections/space-context-projection";
+import { WorkspaceTitleCache } from "../server/workspace-titles";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 
@@ -121,7 +125,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(rec.workflow.state).toBe("delivered");
     expect(rec.settledDecisionIds).toEqual(["d-auto02"]);
     expect(rec.workflow.decisions.find(d => d.id === "d-user01")?.chosenOptionId).toBe("sqlite");
-    expect(rec.workflow.decisions.find(d => d.id === "d-auto02")?.status).toBe("converged");
+    expect(rec.workflow.decisions.find(d => d.id === "d-auto02")?.status).toBe("resolved");
     expect(rec.workflow.delivery?.commit).toBe("abc1234");
 
     // One-click undo restores `in_review`, reopens d-auto02 (keeps d-user01 untouched), and sets userLockedState=true.
@@ -203,7 +207,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(skipped.aiStatus).toBe("skipped");
     expect(plannerSpy).not.toHaveBeenCalled();
 
-    // 2. Automatic turn on unbound heavy work → keeps Kanban clean (0 auto-created cards), syncs SUMMARY_DIGEST + TASK_STATS to workspace metadata.
+    // 2. Automatic turn on unbound heavy work (default allowAutoLlm=false) -> 0 LLM, 0 cards, 0 spam tasks (AC-T4).
     const wsMeta: Record<string, unknown> = {};
     const fakePaseo = {
       workspaces: {
@@ -227,7 +231,14 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       probeGit: async () => ({ branch: "feat/cards", headCommit: "9a8b7c6", changedFiles: 4, changedPaths: ["a.ts", "b.ts", "c.ts", "d.ts"], repoName: "matey-admin" }),
       planWithLlm: plannerSpy,
     });
-    const autoReport = await heavyReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo });
+    const defaultAutoReport = await heavyReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo });
+    expect(defaultAutoReport.changedCount).toBe(0);
+    expect(defaultAutoReport.aiStatus).toBe("skipped");
+    expect(plannerSpy).not.toHaveBeenCalled();
+    expect((await boards.read(INBOX_PROJECT_ID)).items).toHaveLength(0);
+
+    // 2b. Explicit opt-in `allowAutoLlm: true` still keeps Kanban clean (0 auto-created cards) while syncing SUMMARY_DIGEST + TASK_STATS.
+    const autoReport = await heavyReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo, allowAutoLlm: true });
     expect(autoReport.changedCount).toBe(0);
     expect(autoReport.aiStatus).toBe("applied");
     expect((await boards.read(INBOX_PROJECT_ID)).items).toHaveLength(0);
@@ -324,6 +335,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "feat/cards", headCommit: "fedcba9", changedFiles: 2, changedPaths: ["a.ts", "b.ts"], repoName: "matey-admin" }),
       planWithLlm: async () => ({
         shouldRegisterTask: false,
@@ -391,7 +403,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(wf1.delivery?.summary).toContain("Implement Auto Deliver");
     expect(wf1.delivery?.summary).not.toContain("reconciler.");
     const settled1 = wf1.decisions.find(d => d.id === "d-open01");
-    expect(settled1?.status).toBe("converged");
+    expect(settled1?.status).toBe("resolved");
     expect(settled1?.resolutionNote).toContain("Implement Auto Deliver");
     expect(settled1?.resolutionNote).not.toContain("reconciler.");
 
@@ -496,6 +508,13 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     lifecycle.schedule(t1.task!.id, "done", mockPaseo);
     await lifecycle.stop();
 
+    // AC-U4: completing a task never silently archives either the workspace or the active agent.
+    expect(wsArchiveSpy).not.toHaveBeenCalled();
+    expect(agentArchiveSpy).not.toHaveBeenCalled();
+
+    // Explicit delete still archives only Task 1's agent page without killing the shared workspace.
+    lifecycle.scheduleDelete(t1.task!.id, mockPaseo);
+    await lifecycle.stop();
     expect(wsArchiveSpy).not.toHaveBeenCalled();
     expect(agentArchiveSpy).toHaveBeenCalledTimes(1);
   });
@@ -677,6 +696,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "feat/guard", headCommit: "1234abc", changedFiles: 2, changedPaths: ["a.ts", "b.ts"], repoName: "repo" }),
       planWithLlm: async () => ({
         shouldRegisterTask: false,
@@ -892,6 +912,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "main", headCommit: "111111111111", changedFiles: 0, changedPaths: [], repoName: "verify-repo" }),
       planWithLlm: async () => ({
         shouldRegisterTask: false,
@@ -904,14 +925,16 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       }),
     });
 
-    await guardReconciler.reconcileWorkspace({
+    const guardFailReport = await guardReconciler.reconcileWorkspace({
       workspaceId: "wks_guard_fail",
       agentId: "ag-fail-1",
       paseo: failingTimelinePaseo,
     });
     const afterBlocked = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === codeTask.itemId)!;
     expect(afterBlocked.status).toBe("doing");
-    expect(afterBlocked.autoSummary).toMatch(/未见客观代码变更|no objective code change/i);
+    // AC-T1: guardrail block error MUST NOT pollute user-facing autoSummary; block reason stays on action diagnostics.
+    expect(afterBlocked.autoSummary).toBeUndefined();
+    expect(guardFailReport.actions.some(a => a.id === codeTask.itemId && /未见客观代码变更|no objective code change/i.test(a.reason))).toBe(true);
 
     // Hard guardrail Case 2: No explicit label, but linked code repo (`repoId`) + non-doc workType -> ALSO blocks `done`
     const repoTask = await boards.write({
@@ -939,6 +962,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "main", headCommit: "222222222222", changedFiles: 0, changedPaths: [], repoName: "verify-repo" }),
       probeDeterministicFacts: async () => ({
         hasNewCommit: false,
@@ -953,10 +977,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
         designUpdates: [],
       }),
     });
-    await repoFailReconciler.reconcileWorkspace({ workspaceId: "wks_guard_repo" });
+    const repoBlockedReport = await repoFailReconciler.reconcileWorkspace({ workspaceId: "wks_guard_repo" });
     const afterRepoBlocked = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === repoTask.itemId)!;
     expect(afterRepoBlocked.status).toBe("doing");
-    expect(afterRepoBlocked.autoSummary).toContain("tsc failed with 3 errors");
+    expect(afterRepoBlocked.autoSummary).toBeUndefined();
+    expect(repoBlockedReport.actions.some(a => a.id === repoTask.itemId && a.reason.includes("tsc failed with 3 errors"))).toBe(true);
 
     // Control Case 3: Pure research/docs task (`expectsCodeChangeLabel=false`) with no test regression IS allowed to transition to `done`
     const docTask = await boards.write({
@@ -984,6 +1009,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "main", headCommit: "333333333333", changedFiles: 0, changedPaths: [], repoName: "verify-repo" }),
       probeDeterministicFacts: async () => ({
         hasNewCommit: false,
@@ -1095,6 +1121,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       planWithLlm: async probe => {
         observedExpectsLabel = probe.deterministicFacts?.expectsCodeChangeLabel;
         return {
@@ -1104,11 +1131,12 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
         };
       },
     });
-    await verbalReconciler.reconcileWorkspace({ workspaceId: "wks_verbal", agentId: "ag-verbal", paseo: postTimelineLabelPaseo });
+    const verbalReport = await verbalReconciler.reconcileWorkspace({ workspaceId: "wks_verbal", agentId: "ag-verbal", paseo: postTimelineLabelPaseo });
     expect(observedExpectsLabel).toBe(true);
     const afterVerbal = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === verbalTask.itemId)!;
     expect(afterVerbal.status).toBe("doing");
-    expect(afterVerbal.autoSummary).toMatch(/未见客观代码变更|no objective code change/i);
+    expect(afterVerbal.autoSummary).toBeUndefined();
+    expect(verbalReport.actions.some(a => a.id === verbalTask.itemId && /未见客观代码变更|no objective code change/i.test(a.reason))).toBe(true);
 
     // 3. P0-5b: Failing test (`run_command` exitCode=1) followed by `read_file` success WITH git diff -> MUST STILL block `done`!
     const washTask = await boards.write({
@@ -1158,6 +1186,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "main", headCommit: "aaaa11112222", changedFiles: 2, changedPaths: ["retry.ts", "retry.test.ts"], repoName: "p05-repo" }),
       planWithLlm: async () => ({
         shouldRegisterTask: false,
@@ -1165,10 +1194,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
         designUpdates: [],
       }),
     });
-    await washReconciler.reconcileWorkspace({ workspaceId: "wks_wash", agentId: "ag-wash", paseo: washPaseo });
+    const washReport = await washReconciler.reconcileWorkspace({ workspaceId: "wks_wash", agentId: "ag-wash", paseo: washPaseo });
     const afterWash = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === washTask.itemId)!;
     expect(afterWash.status).toBe("doing");
-    expect(afterWash.autoSummary).toContain("FAIL: 2 tests failed");
+    expect(afterWash.autoSummary).toBeUndefined();
+    expect(washReport.actions.some(a => a.id === washTask.itemId && a.reason.includes("FAIL: 2 tests failed"))).toBe(true);
 
     // 4. P0-5c: Real first-turn commit on a branch off `main` (NO prior LAST_HEAD!) + passing test -> MUST allow `done`!
     const wtDir = path.join(dir, "p05-wt-first-turn");
@@ -1223,6 +1253,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       planWithLlm: async () => ({
         shouldRegisterTask: false,
         taskUpdates: [{ taskId: firstTurnTask.itemId, status: "done", autoSummary: "Added health endpoint" }],
@@ -1296,6 +1327,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       stateBus,
       env,
       debounceMs: 0,
+      allowAutoLlm: true,
       probeGit: async () => ({ branch: "main", headCommit: "bbbb33334444", changedFiles: 1, changedPaths: ["resolver.ts"], repoName: "p05-repo" }),
       planWithLlm: async () => ({
         shouldRegisterTask: false,
@@ -1303,10 +1335,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
         designUpdates: [],
       }),
     });
-    await projectedReconciler.reconcileWorkspace({ workspaceId: "wks_projected", agentId: "ag-projected", paseo: projectedPaseo });
+    const projectedReport = await projectedReconciler.reconcileWorkspace({ workspaceId: "wks_projected", agentId: "ag-projected", paseo: projectedPaseo });
     const afterProjected = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === projectedTask.itemId)!;
     expect(afterProjected.status).toBe("doing");
-    expect(afterProjected.autoSummary).toContain("AssertionError in resolver.test.ts");
+    expect(afterProjected.autoSummary).toBeUndefined();
+    expect(projectedReport.actions.some(a => a.id === projectedTask.itemId && a.reason.includes("AssertionError in resolver.test.ts"))).toBe(true);
   });
 
   it("strips locked 'priority' in VerificationGuard.stripLockedTaskFields, syncs single-task designs on pool update in PlanApplier, and runs composable ReconcileRule[] pipelines with TASK_TRANSITION_TABLE", async () => {
@@ -1481,5 +1514,230 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     };
     const lockedActions = await taskDeliveredCompletionRule.apply(stockCtx);
     expect(lockedActions).toEqual([]);
+  });
+
+  it("persists single-track sanitized task_summaries (AC-T1, AC-D1), exposes summaries via pm_get & task-context, and splits pivot subtasks via parentId on manual reconcile (AC-T2, AC-T4)", async () => {
+    const { env, pluginData, boards, taxonomy, links, stateBus } = await makeEnv();
+    const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+
+    // 1. Create a task via pm_task with a valid summary -> writes both tasks.auto_summary and task_summaries in one tx.
+    const created = await admin.mutateTask(
+      {
+        action: "create",
+        title: "主任务：支付重构",
+        status: "doing",
+        autoSummary: "完成支付网关契约梳理 (wks_abcdef123456)",
+        snapshot: { branch: "feat/pay", headCommit: "aaa1111" },
+        bindCurrentSpace: true,
+      },
+      { workspaceId: "wks_pivot", agentId: "ag_pivot" },
+    );
+    const parentId = created.task!.id;
+    expect(created.task!.autoSummary).toBe("完成支付网关契约梳理 ()");
+
+    // 2. Machine noise update MUST be discarded without overwriting existing tasks.auto_summary or inserting into task_summaries.
+    await admin.mutateTask(
+      {
+        action: "update",
+        id: parentId,
+        autoSummary: "当前会话已有代码改动（3 个文件），自动推进为进行中",
+      },
+      { workspaceId: "wks_pivot", agentId: "ag_pivot" },
+    );
+    expect((await boards.getItem(parentId))?.item.autoSummary).toBe("完成支付网关契约梳理 ()");
+    expect(clearMachineNoiseAutoSummary("未见客观代码变更，已拦截自动完成并保持进行中")).toBeUndefined();
+
+    // 3. Second real progress update appends a new chronological entry; identical consecutive summary is idempotently deduplicated.
+    await admin.mutateTask(
+      {
+        action: "update",
+        id: parentId,
+        autoSummary: "补齐回调验签逻辑并通过 15 个单测",
+        snapshot: { branch: "feat/pay", headCommit: "bbb2222" },
+      },
+      { workspaceId: "wks_pivot", agentId: "ag_pivot" },
+    );
+    const db = openUnifiedDb(pluginData, env);
+    expect(
+      appendTaskSummary(db, {
+        taskId: parentId,
+        summary: "补齐回调验签逻辑并通过 15 个单测",
+        workspaceId: "wks_pivot",
+        agentId: "ag_pivot",
+      }),
+    ).toBeNull();
+
+    // 4. pm_get(entity="task") and SpaceContextProjection.loadTaskContext both surface newest-first `summaries[]`.
+    const detail = (await admin.get({ entity: "task", id: parentId })) as {
+      summaries?: Array<{ summary: string; headCommit?: string | null; source: string }>;
+    };
+    expect(detail.summaries?.map(s => s.summary)).toEqual([
+      "补齐回调验签逻辑并通过 15 个单测",
+      "完成支付网关契约梳理 ()",
+    ]);
+    expect(detail.summaries?.[0]?.headCommit).toBe("bbb2222");
+
+    const ctxProjection = new SpaceContextProjection();
+    const taskCtx = await ctxProjection.loadTaskContext({
+      itemId: parentId,
+      paseo: {},
+      boards,
+      links,
+      launches: { records: async () => ({ records: [] }) },
+      taxonomy,
+      spaces: { read: async () => ({ version: 1, entries: {}, log: [] }) },
+      workspaceTitles: new WorkspaceTitleCache(pluginData),
+      env,
+    });
+    expect(taskCtx.summaries.map(s => s.summary)).toEqual([
+      "补齐回调验签逻辑并通过 15 个单测",
+      "完成支付网关契约梳理 ()",
+    ]);
+
+    // 5. Legacy fallback when task_summaries is empty: returns synthetic `legacy-<8char>` for clean text and `[]` for noise.
+    const legacyTask = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "legacy-summary-task-1",
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "Legacy Clean Task",
+          body: "",
+          status: "done",
+          priority: "normal",
+          pinned: false,
+          autoSummary: "老版本单行摘要",
+        },
+      },
+    });
+    const legacySummaries = listTaskSummaries(db, legacyTask.itemId, {
+      fallbackAutoSummary: "老版本单行摘要",
+      fallbackUpdatedAt: "2026-12-20T00:00:00.000Z",
+    });
+    expect(legacySummaries).toHaveLength(1);
+    expect(legacySummaries[0]).toMatchObject({
+      id: `legacy-${legacyTask.itemId.slice(0, 8)}`,
+      summary: "老版本单行摘要",
+    });
+    expect(
+      listTaskSummaries(db, legacyTask.itemId, {
+        fallbackAutoSummary: "当前会话已有代码改动（2 个文件），自动推进为进行中",
+      }),
+    ).toEqual([]);
+
+    // 6. Business pivot on manual reconcile (AC-T2): creates focused child subtask with `parentId` without polluting parent!
+    const appendSpy = vi.fn(async () => ({ seq: 1 }));
+    const pivotPlannerSpy = vi.fn(async () => ({
+      shouldRegisterTask: true,
+      summaryText: "拆出退款重试子任务",
+      taskCreate: {
+        title: "子议题：退款异步重试队列",
+        parentId,
+        workType: "requirement" as const,
+        priority: "normal" as const,
+        summary: "实现指数退避重试与死信告警",
+      },
+      taskUpdates: [],
+      designUpdates: [],
+    }));
+    const pivotPaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_pivot", workspaceDirectory: "/tmp/pay-repo" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: {
+        list: async () => ({ entries: [{ agent: { id: "ag_pivot", workspaceId: "wks_pivot", metadata: {} } }] }),
+        ref: () => ({
+          current: () => ({ id: "ag_pivot", metadata: {} }),
+          timeline: {
+            refetch: async () => ({
+              entries: [
+                { item: { type: "user_message", text: "顺便问下指数退避公式是什么？" } },
+                { item: { type: "assistant_message", text: "指数退避通常是 base * 2^attempt 并加上随机抖动以防止惊群效应。" } },
+              ],
+            }),
+            append: appendSpy,
+          },
+          setMetadata: async () => undefined,
+        }),
+      },
+    } as never;
+
+    const pivotReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => null,
+      planWithLlm: pivotPlannerSpy,
+    });
+
+    // AC-T4: Automatic Q&A turn runs 0 LLM, 0 DB write, 0 turn-digest cards!
+    const qaAuto = await pivotReconciler.reconcileWorkspace({
+      workspaceId: "wks_pivot",
+      agentId: "ag_pivot",
+      turnId: "turn-qa-1",
+      trigger: "agent.turn.after",
+      paseo: pivotPaseo,
+    });
+    expect(qaAuto.aiStatus).toBe("skipped");
+    expect(qaAuto.changedCount).toBe(0);
+    expect(pivotPlannerSpy).not.toHaveBeenCalled();
+    expect(appendSpy).not.toHaveBeenCalled();
+
+    // Manual trigger with LLM returning `taskCreate.parentId = parentId` creates child subtask cleanly!
+    const manualPivot = await pivotReconciler.reconcileWorkspace({
+      workspaceId: "wks_pivot",
+      agentId: "ag_pivot",
+      trigger: "manual",
+      paseo: pivotPaseo,
+    });
+    expect(manualPivot.aiStatus).toBe("applied");
+    expect(manualPivot.changedCount).toBe(1);
+    const createdSubId = manualPivot.actions[0]!.id;
+    const subTask = (await boards.getItem(createdSubId))!.item;
+    expect(subTask).toMatchObject({
+      title: "子议题：退款异步重试队列",
+      parentId,
+      status: "doing",
+      autoSummary: "实现指数退避重试与死信告警",
+    });
+    // Parent task remains completely untouched!
+    const parentAfter = (await boards.getItem(parentId))!.item;
+    expect(parentAfter.title).toBe("主任务：支付重构");
+    expect(parentAfter.autoSummary).toBe("补齐回调验签逻辑并通过 15 个单测");
+    // Subtask summary was persisted to `task_summaries` with source="reconciler".
+    expect(await boards.listSummaries(createdSubId)).toEqual([
+      expect.objectContaining({
+        taskId: createdSubId,
+        summary: "实现指数退避重试与死信告警",
+        source: "reconciler",
+      }),
+    ]);
+
+    // 7. Existing v2 SQLite database upgrade (AC-D1): opening an already-v2 DB lacking `task_summaries`
+    //    idempotently recreates the table & index without losing any existing task rows!
+    const rawDb = openUnifiedDb(pluginData, env);
+    rawDb.exec("DROP TABLE task_summaries;");
+    const taskCountBefore = (rawDb.prepare("SELECT COUNT(*) AS cnt FROM tasks").get() as { cnt: number }).cnt;
+    expect(taskCountBefore).toBeGreaterThanOrEqual(3);
+    boards.close();
+    closeUnifiedDb(pluginData, env);
+
+    const reopenedDb = openUnifiedDb(pluginData, env);
+    const tablesAfter = (
+      reopenedDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_summaries'").all() as Array<{ name: string }>
+    ).map(r => r.name);
+    const indexesAfter = (
+      reopenedDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_summaries_task_created'").all() as Array<{ name: string }>
+    ).map(r => r.name);
+    const taskCountAfter = (reopenedDb.prepare("SELECT COUNT(*) AS cnt FROM tasks").get() as { cnt: number }).cnt;
+    expect(tablesAfter).toEqual(["task_summaries"]);
+    expect(indexesAfter).toEqual(["idx_task_summaries_task_created"]);
+    expect(taskCountAfter).toBe(taskCountBefore);
+    closeUnifiedDb(pluginData, env);
   });
 });

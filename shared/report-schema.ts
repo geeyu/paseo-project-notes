@@ -336,6 +336,12 @@ export const designLibraryEntrySchema = z.object({
   needsDevSync: z.boolean().optional(),
   lastActor: stateActorSchema.optional(),
   delivery: designDeliverySchema.nullable().optional(),
+  /** Number of saved version nodes in the design's version/fork tree. */
+  versionCount: z.number().int().nonnegative().optional(),
+  /** Number of distinct branches in the design's version/fork tree. */
+  branchCount: z.number().int().nonnegative().optional(),
+  currentVersionId: z.string().max(64).nullable().optional(),
+  primaryVersionId: z.string().max(64).nullable().optional(),
 });
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
 
@@ -610,9 +616,11 @@ export function precheckReportExport(draft: {
   };
 }
 
+const DESIGN_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 export const designLibraryUpdateMetaInputSchema = z.object({
-  key: z.string().min(1).max(128),
-  slug: z.string().min(1).max(128),
+  key: z.string().min(1).max(128).regex(DESIGN_PATH_SEGMENT_RE, "Invalid design library key"),
+  slug: z.string().min(1).max(128).regex(DESIGN_PATH_SEGMENT_RE, "Invalid design slug"),
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
   taskIds: z.array(z.string().max(160)).max(50).optional(),
@@ -649,3 +657,25 @@ export const designLibraryStartDesignOutputSchema = z.object({
   workspaceId: z.string().nullable(),
   noteId: z.string().optional(),
 });
+
+/** Zero-AI manual creation of a standalone or task-linked editable design canvas with initial v1 version node. */
+export const designLibraryCreateBlankInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(4000).optional(),
+  archetype: designArchetypeSchema.default("ui"),
+  poolId: z.string().max(512).nullable().optional(),
+  taskIds: z.array(z.string().max(160)).max(50).optional(),
+  initialArtboardTitle: z.string().trim().min(1).max(120).optional(),
+});
+export type DesignLibraryCreateBlankInput = z.infer<typeof designLibraryCreateBlankInputSchema>;
+
+export const designLibraryCreateBlankOutputSchema = z.object({
+  key: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  directory: z.string(),
+  poolId: z.string().max(512).nullable(),
+  taskIds: z.array(z.string().max(160)),
+  versionId: z.string(),
+});
+export type DesignLibraryCreateBlankOutput = z.infer<typeof designLibraryCreateBlankOutputSchema>;

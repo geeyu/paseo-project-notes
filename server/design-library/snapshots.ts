@@ -7,6 +7,7 @@ import {
   designRevisionSnapshotSchema,
   REVISIONS_DIR,
   revisionIdSchema,
+  VERSIONS_DIR,
 } from "../../shared/canvas/design";
 import { t } from "../../shared/text";
 import { atomicWriteJson } from "../atomic-io";
@@ -44,7 +45,10 @@ export async function fingerprintDesignDir(
   options: { excludeTopLevel?: ReadonlySet<string> } = {},
 ): Promise<FingerprintResult> {
   const excluded = options.excludeTopLevel;
-  const files = (await workingFiles(dir)).filter(relative => !excluded?.has(relative.split("/")[0]!));
+  const files = (await workingFiles(dir)).filter(relative => {
+    const top = relative.split("/")[0]!;
+    return top !== VERSIONS_DIR && !excluded?.has(top);
+  });
   files.sort();
   const hash = createHash("sha256");
   let latest = 0;
@@ -294,17 +298,20 @@ export interface RestoreDesignSnapshotInput {
   targetDir: string;
 }
 
-const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, REVISIONS_DIR, "workflow.json", "comments.json", "reports.json", "reports"]);
+const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, REVISIONS_DIR, VERSIONS_DIR, "workflow.json", "comments.json", "reports.json", "reports"]);
 
 /**
  * Replaces a live design folder's working files with `<baselines/<version>/`, keeping the live
  * `baselines/`, `revisions/` (including `.revision.json`), `workflow.json`, `comments.json`, `reports.json` and `reports/` untouched.
  */
-export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, options: { root?: string } = {}): Promise<{ files: string[] }> {
+export async function restoreDesignSnapshot(
+  input: RestoreDesignSnapshotInput,
+  options: { root?: string; env?: Record<string, string | undefined> } = {},
+): Promise<{ files: string[] }> {
   const key = assertSafeSegment(input.key, t("serverDesign.segmentLibraryKey"));
   const slug = assertSafeSegment(input.slug, t("serverDesign.segmentDesignSlug"));
   const version = assertSafeSegment(input.version, t("serverDesign.segmentBaselineVersion"));
-  const root = path.resolve(options.root ?? designLibraryRoot());
+  const root = path.resolve(options.root ?? designLibraryRoot(options.env));
   if (!/^v\d+\.\d+$/.test(version)) {
     throw new Error(t("serverDesign.invalidSegment", { label: t("serverDesign.segmentBaselineVersion"), value: input.version }));
   }
@@ -333,7 +340,7 @@ export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, o
         if (!(await exists(current))) continue;
         const into = path.join(staging, preserved);
         await mkdir(path.dirname(into), { recursive: true });
-        await copyFileOrTree(current, into, { includeDotfiles: true });
+        await copyFileOrTree(current, into, { includeDotfiles: true, includeInternalDirs: true });
       }
       await owned();
       const backup = `${targetDir}.old-${randomUUID().slice(0, 8)}`;

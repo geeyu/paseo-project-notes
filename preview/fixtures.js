@@ -2449,9 +2449,39 @@ export async function call(method, input) {
         .filter(s => s.tasks?.some(t => t.itemId === found.id) || s.pages?.some(p => p.itemId === found.id))
         .map(s => ({ workspaceId: s.entry.workspaceId, title: s.entry.title, agentId: s.pages?.[0]?.agentId ?? null }));
       const linkedDesigns = previewDesigns
-        .filter(d => !d.archived && d.noteId === found.id)
-        .map(d => ({ key: d.key, slug: d.slug, title: d.title, lifecycleState: d.lifecycleState, openDecisions: d.openDecisions ?? 0 }));
-      return { task: found, ancestors, descendants, linkedSpaces, linkedDesigns };
+        .filter(d => !d.archived && (d.noteId === found.id || (Array.isArray(d.taskIds) && d.taskIds.includes(found.id))))
+        .map(d => ({
+          key: d.key,
+          slug: d.slug,
+          title: d.title,
+          lifecycleState: d.lifecycleState,
+          openDecisions: d.openDecisions ?? 0,
+          versionCount: d.versionCount ?? 2,
+          branchCount: d.branchCount ?? 1,
+        }));
+      const summaries = found.autoSummary
+        ? [
+            {
+              id: `sum-${found.id.slice(0, 8)}-1`,
+              taskId: found.id,
+              summary: found.autoSummary,
+              branch: found.snapshot?.branch ?? null,
+              headCommit: found.snapshot?.headCommit ?? null,
+              source: "agent",
+              createdAt: found.updatedAt,
+            },
+            {
+              id: `sum-${found.id.slice(0, 8)}-2`,
+              taskId: found.id,
+              summary: pick("Initial scoping completed and linked design blueprint verified.", "已完成前期结构梳理并确认核心设计蓝图。"),
+              branch: found.snapshot?.branch ?? null,
+              headCommit: null,
+              source: "agent",
+              createdAt: found.createdAt,
+            },
+          ]
+        : [];
+      return { task: found, ancestors, descendants, linkedSpaces, linkedDesigns, summaries };
     }
 
     case "project-notes.space-panel":
@@ -2815,6 +2845,11 @@ export async function call(method, input) {
         target.noteId = input.noteId ?? undefined;
         target.noteTitle = input.noteId ? [...boards.values()].flatMap(b => b.items).find(item => item.id === input.noteId)?.title ?? target.noteTitle : undefined;
       }
+      if (Array.isArray(input.taskIds)) {
+        target.taskIds = [...input.taskIds];
+        target.noteId = input.taskIds[0] ?? undefined;
+        target.noteTitle = target.noteId ? [...boards.values()].flatMap(b => b.items).find(item => item.id === target.noteId)?.title ?? target.noteTitle : undefined;
+      }
       if (input.lifecycleState !== undefined) {
         const wf = getWorkflowFor(target);
         const prev = wf.state;
@@ -2838,6 +2873,48 @@ export async function call(method, input) {
       target.updatedAt = new Date(NOW).toISOString();
       emitWorkspaceState("*", "design");
       return { key: target.key, slug: target.slug, title: target.title, poolId: target.poolId ?? null, noteId: target.noteId ?? null, lifecycleState: target.lifecycleState, archived: Boolean(target.archived), updatedAt: target.updatedAt };
+    }
+
+    case "project-notes.design-library.create-blank": {
+      const slug = `manual-${previewDesigns.length + 1}`;
+      const key = `dsn-prev${String(previewDesigns.length + 1).padStart(4, "0")}`;
+      const taskIds = Array.isArray(input.taskIds) ? [...input.taskIds] : [];
+      const created = {
+        key,
+        slug,
+        title: input.title,
+        description: input.description ?? "",
+        archetype: input.archetype ?? "ui",
+        commit: "",
+        createdAt: new Date(NOW).toISOString(),
+        updatedAt: new Date(NOW).toISOString(),
+        archived: false,
+        live: true,
+        ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
+        ...(taskIds.length ? { taskIds } : {}),
+        ...(input.poolId ? { poolId: input.poolId, poolName: taxonomy.pools.find(pool => pool.id === input.poolId)?.name } : { poolId: null }),
+        lifecycleState: "drafting",
+        workingVersion: "v1.0",
+        versionCount: 1,
+        branchCount: 1,
+        currentVersionId: "v1",
+        primaryVersionId: "v1",
+        stageTitles: [pick("01 Screens", "01 页面设计")],
+        artboardCount: 1,
+        artboards: [input.initialArtboardTitle ?? pick("Main Canvas", "主画板")],
+        artboardRefs: [{ id: "main", title: input.initialArtboardTitle ?? pick("Main Canvas", "主画板"), file: "default.html", width: 1280 }],
+      };
+      previewDesigns.unshift(created);
+      emitWorkspaceState("*", "design");
+      return {
+        key,
+        slug,
+        title: created.title,
+        directory: `~/.paseo/plugin-data/paseo-project-notes/designs/${key}/${slug}`,
+        poolId: created.poolId ?? null,
+        taskIds,
+        versionId: "v1",
+      };
     }
 
     case "project-notes.design-library.start-design": {
@@ -2899,24 +2976,36 @@ export async function call(method, input) {
         : "~/.paseo/plugin-data/paseo-project-notes/designs/note-preview-2";
       const stages = manifest.stages ?? [{ id: "screens", title: pick("01 Screens", "01 页面设计"), kind: "screens", order: 0 }];
 
-      if (input.baselineVersion) {
-        const revisionMatch = revisions.find(rev => rev.id === input.baselineVersion);
-        const baselineIdx = workflow.baselines.findIndex(b => b.version === input.baselineVersion);
+      const requestedVersionRef = input.versionId ?? input.baselineVersion ?? null;
+      if (!workflow.versions || workflow.versions.length === 0) {
+        workflow.versions = [
+          { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaa1111aaaa", approved: true, note: pick("Initial baseline", "初始初版"), createdAt: days(2), createdBy: "user" },
+          { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbb2222bbbb", approved: false, note: pick("Refined layout", "精简信息层级"), createdAt: hours(5), createdBy: "user" },
+          { id: "alt-compact", label: pick("Compact fork", "紧凑分叉方案"), parentId: "v2", branch: "alt-compact", snapshotRef: "versions/alt-compact", fingerprint: "cccc3333cccc", approved: false, note: pick("Explore compact layout", "探索紧凑双栏布局"), createdAt: hours(1), createdBy: "user" },
+        ];
+        workflow.currentVersionId = "alt-compact";
+        workflow.primaryVersionId = "v2";
+      }
+
+      if (requestedVersionRef) {
+        const revisionMatch = revisions.find(rev => rev.id === requestedVersionRef);
+        const baselineIdx = workflow.baselines.findIndex(b => b.version === requestedVersionRef);
         const baselineMatch = baselineIdx >= 0 ? workflow.baselines[baselineIdx] : null;
-        if (!revisionMatch && !baselineMatch) {
-          throw new Error(pick(`Baseline or revision not found: ${input.baselineVersion}`, `找不到历史基线或修订快照：${input.baselineVersion}`));
+        const versionMatch = workflow.versions.find(v => v.id === requestedVersionRef || v.snapshotRef === requestedVersionRef) ?? null;
+        if (!revisionMatch && !baselineMatch && !versionMatch) {
+          throw new Error(pick(`Baseline or revision not found: ${requestedVersionRef}`, `找不到历史基线或版本快照：${requestedVersionRef}`));
         }
-        const versionTag = revisionMatch ? `preview-rev-${revisionMatch.id}` : `preview-baseline-${baselineMatch.version}`;
+        const versionTag = revisionMatch ? `preview-rev-${revisionMatch.id}` : baselineMatch ? `preview-baseline-${baselineMatch.version}` : `preview-ver-${versionMatch.id}`;
         const historicalArtboards = manifest.artboards.map(artboard => {
           const baseHtml = previewArtboardHtml[artboard.file] ?? previewArtboardHtml["default.html"];
           return {
             ...artboard,
             kind: "html",
-            html: buildHistoricalArtboardHtml(baseHtml, artboard, input.baselineVersion),
+            html: buildHistoricalArtboardHtml(baseHtml, artboard, requestedVersionRef),
             image: null,
             error: null,
             version: versionTag,
-            source: `preview-source-${input.baselineVersion}`,
+            source: `preview-source-${requestedVersionRef}`,
           };
         });
         const snapshotWorkflow = baselineMatch
@@ -3026,6 +3115,83 @@ export async function call(method, input) {
       wf.updatedAt = new Date().toISOString();
       if (target) target.lifecycleState = "in_review";
       return { workflow: structuredClone(wf) };
+    }
+
+    case "project-notes.canvas.save_version": {
+      const { target } = resolveTargetDesign(input);
+      const wf = getWorkflowFor(target);
+      wf.versions = wf.versions ?? [];
+      const nextId = `v${wf.versions.length + 1}`;
+      const node = {
+        id: nextId,
+        label: input.label || nextId,
+        parentId: wf.currentVersionId ?? wf.versions[wf.versions.length - 1]?.id ?? null,
+        branch: input.branch || "main",
+        snapshotRef: `versions/${nextId}`,
+        fingerprint: `prev${String(wf.versions.length + 1).padStart(8, "0")}`,
+        approved: Boolean(input.approved),
+        ...(input.note ? { note: input.note } : {}),
+        createdAt: new Date().toISOString(),
+        createdBy: "user",
+      };
+      wf.versions.push(node);
+      wf.currentVersionId = nextId;
+      if (target) target.versionCount = wf.versions.length;
+      return { versionNode: structuredClone(node), workflow: structuredClone(wf) };
+    }
+
+    case "project-notes.canvas.fork_version": {
+      const { target } = resolveTargetDesign(input);
+      const wf = getWorkflowFor(target);
+      wf.versions = wf.versions ?? [];
+      const clean = (input.branch || "fork").toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "fork";
+      const nextId = `${clean}-${wf.versions.length + 1}`;
+      const node = {
+        id: nextId,
+        label: input.label || input.branch || nextId,
+        parentId: input.fromVersionId ?? wf.currentVersionId ?? null,
+        branch: input.branch || clean,
+        snapshotRef: `versions/${nextId}`,
+        fingerprint: `fork${String(wf.versions.length + 1).padStart(8, "0")}`,
+        approved: false,
+        ...(input.note ? { note: input.note } : {}),
+        createdAt: new Date().toISOString(),
+        createdBy: "user",
+      };
+      wf.versions.push(node);
+      wf.currentVersionId = nextId;
+      if (target) {
+        target.versionCount = wf.versions.length;
+        target.branchCount = new Set(wf.versions.map(v => v.branch)).size;
+      }
+      return { versionNode: structuredClone(node), workflow: structuredClone(wf) };
+    }
+
+    case "project-notes.canvas.switch_version": {
+      const { target } = resolveTargetDesign(input);
+      const wf = getWorkflowFor(target);
+      const activeVersion = (wf.versions ?? []).find(v => v.id === input.versionId) ?? (wf.versions ?? [])[0];
+      wf.currentVersionId = activeVersion?.id ?? input.versionId;
+      return { activeVersion: structuredClone(activeVersion), autoSavedVersion: null, workflow: structuredClone(wf) };
+    }
+
+    case "project-notes.canvas.set_primary_version": {
+      const { target } = resolveTargetDesign(input);
+      const wf = getWorkflowFor(target);
+      wf.primaryVersionId = input.versionId;
+      return { primaryVersionId: input.versionId, workflow: structuredClone(wf) };
+    }
+
+    case "project-notes.canvas.add_manual_artboard": {
+      const { target } = resolveTargetDesign(input);
+      const id = `board-${Date.now().toString(36).slice(-4)}`;
+      const artboard = { id, title: input.title, file: "default.html", layout: input.layout ?? "flow", width: 1280 };
+      if (target) {
+        target.artboards = [...(target.artboards ?? []), input.title];
+        target.artboardRefs = [...(target.artboardRefs ?? []), artboard];
+        target.artboardCount = target.artboardRefs.length;
+      }
+      return { artboard, version: `preview-${id}` };
     }
 
     case "project-notes.canvas.approve_design": {

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import {
   adminDesignCheckInputSchema,
   adminDesignCreateInputSchema,
@@ -17,6 +18,7 @@ import {
   CANVAS_FILE,
   compareReportBodySchema,
   designDecisionSchema,
+  designVersionIdSchema,
   effectiveDesignArchetype,
   manifestSchema,
   MANIFEST_FILE,
@@ -29,7 +31,9 @@ import {
   type Manifest,
 } from "../../shared/canvas/design";
 import { inferDesignIntent } from "../../shared/canvas/intent";
+import { effectiveItemPoolId } from "../../shared/display-labels";
 import { designRef } from "../../shared/links";
+import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { t } from "../../shared/text";
 import { checkPages, summarizeFindingsByCategory, type Finding, type FindingCategory } from "../canvas/check";
 import { collectDesignCheckSources, missingFilesToFindings } from "../canvas/check-sources";
@@ -43,11 +47,21 @@ import {
   type DesignCheckFixSummaryItem,
 } from "../canvas/guide";
 import * as canvasStore from "../canvas/store";
-import { renameLibraryDesign, updateDesignMeta } from "../design-library";
+import {
+  forkVersionNode,
+  renameLibraryDesign,
+  saveVersionNode,
+  setPrimaryVersionNode,
+  switchVersionNode,
+  updateDesignMeta,
+  updateDesignMetaInTx,
+} from "../design-library";
 import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
 import { generateDesignKey } from "../links";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "../report";
 import { DesignWorkflowService } from "../services/design-workflow-service";
+import { pluginDataRoot } from "../store";
+import { enqueueUnifiedDbWrite, openUnifiedDb, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import {
   AdminError,
   assertWritableActor,
@@ -138,22 +152,112 @@ function looksLikeImage(head: Buffer): boolean {
   return false;
 }
 
+/** Extended `design_mutate` input schema adding version-tree ops on top of `adminDesignMutateInputSchema`. */
+export const designMutateVersionOpsSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("save_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    label: z.string().trim().min(1).max(80).optional(),
+    note: z.string().max(1000).optional(),
+    branch: z.string().trim().min(1).max(64).optional(),
+  }),
+  z.object({
+    op: z.literal("fork_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    fromVersionId: designVersionIdSchema.optional(),
+    branch: z.string().trim().min(1).max(64),
+    label: z.string().trim().min(1).max(80).optional(),
+    note: z.string().max(1000).optional(),
+  }),
+  z.object({
+    op: z.literal("switch_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    versionId: designVersionIdSchema,
+  }),
+  z.object({
+    op: z.literal("set_primary_version"),
+    designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
+    versionId: designVersionIdSchema,
+  }),
+]);
+
+export const designMutateInputSchema = z.discriminatedUnion("op", [
+  ...adminDesignMutateInputSchema.options,
+  ...designMutateVersionOpsSchema.options,
+]);
+export type ExtendedAdminDesignMutateInput = z.input<typeof designMutateInputSchema>;
+
 // ---- 8. design_create --------------------------------------------------------------
 
 export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreateInput, ctx: AdminContext = {}) {
   assertWritableActor(ctx, "designs");
   const input = adminDesignCreateInputSchema.parse(raw);
 
+  const workspaceId = input.workspaceId ?? ctx.workspaceId ?? null;
+  const linkIndex = workspaceId ? await runtime.links.snapshotIndex().catch(() => null) : null;
+
   // Resolve and validate all taskIds (including 8+ hex char prefixes) before creating design files on disk.
-  const resolvedTaskIds: string[] = [];
-  for (const rawTaskId of input.taskIds ?? []) {
-    const resolvedTask = await resolveTaskId(runtime.boards, rawTaskId, { includeDeleted: false });
-    if (resolvedTask.item.kind !== "task") {
-      throw new AdminError("NOT_FOUND", `Task not found: ${rawTaskId}`);
+  // When `taskIds` is omitted (`undefined`) in a Space with bound active tasks, auto-link active tasks
+  // (non-done, non-deleted; prioritizing `doing` tasks). Explicit `taskIds: []` remains standalone.
+  let taskIds: string[];
+  if (input.taskIds !== undefined) {
+    const resolvedTaskIds: string[] = [];
+    for (const rawTaskId of input.taskIds) {
+      const resolvedTask = await resolveTaskId(runtime.boards, rawTaskId, { includeDeleted: false });
+      if (resolvedTask.item.kind !== "task") {
+        throw new AdminError("NOT_FOUND", `Task not found: ${rawTaskId}`);
+      }
+      resolvedTaskIds.push(resolvedTask.item.id);
     }
-    resolvedTaskIds.push(resolvedTask.item.id);
+    taskIds = [...new Set(resolvedTaskIds)];
+  } else if (workspaceId) {
+    const spaceTaskIds = linkIndex?.tasksBySpace.get(workspaceId) ?? [];
+    const activeTasks: Array<{ id: string; status: string; updatedAt: string }> = [];
+    if (spaceTaskIds.length > 0) {
+      if (typeof runtime.boards.getItemsByIds === "function") {
+        const hitMap = await runtime.boards.getItemsByIds(spaceTaskIds, { includeDeleted: false }).catch(() => new Map());
+        for (const tid of spaceTaskIds) {
+          const hit = hitMap.get(tid);
+          if (hit && hit.item.deletedAt === null && hit.item.kind === "task" && hit.item.status !== "done") {
+            activeTasks.push({ id: hit.item.id, status: hit.item.status, updatedAt: hit.item.updatedAt });
+          }
+        }
+      } else {
+        for (const tid of spaceTaskIds) {
+          const hit = await runtime.boards.getItem(tid).catch(() => null);
+          if (hit && hit.item.deletedAt === null && hit.item.kind === "task" && hit.item.status !== "done") {
+            activeTasks.push({ id: hit.item.id, status: hit.item.status, updatedAt: hit.item.updatedAt });
+          }
+        }
+      }
+    }
+    activeTasks.sort((a, b) => {
+      const aDoing = a.status === "doing" ? 1 : 0;
+      const bDoing = b.status === "doing" ? 1 : 0;
+      if (aDoing !== bDoing) return bDoing - aDoing;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+    const doingTasks = activeTasks.filter(item => item.status === "doing");
+    taskIds = (doingTasks.length > 0 ? doingTasks : activeTasks).map(item => item.id);
+  } else {
+    taskIds = [];
   }
-  const taskIds = [...new Set(resolvedTaskIds)];
+
+  let projectId: string | null;
+  if (input.projectId === "unassigned" || input.projectId === null) {
+    projectId = null;
+  } else if (input.projectId !== undefined) {
+    const trimmed = input.projectId.trim();
+    projectId = trimmed && trimmed !== INBOX_PROJECT_ID ? trimmed : null;
+  } else {
+    const spaceProject = workspaceId ? (linkIndex?.projectBySpace.get(workspaceId) ?? null) : null;
+    projectId = spaceProject && spaceProject !== INBOX_PROJECT_ID ? spaceProject : null;
+    if (!projectId && taskIds.length > 0) {
+      const primaryTaskHit = await runtime.boards.getItem(taskIds[0]!).catch(() => null);
+      const taskPool = primaryTaskHit ? effectiveItemPoolId(primaryTaskHit.item) : null;
+      if (taskPool) projectId = taskPool;
+    }
+  }
 
   const inferredIntent = inferDesignIntent(`${input.title} ${input.description ?? ""}`);
   const archetype: DesignArchetype = input.archetype ?? (input.kind === "one-pager" ? (inferredIntent.archetype === "diagram" ? "diagram" : "spec") : inferredIntent.archetype);
@@ -199,22 +303,60 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
   }
 
   const ref = designRef(key, input.slug);
-  const workspaceId = input.workspaceId ?? ctx.workspaceId ?? null;
-  const projectId = input.projectId === "unassigned" ? null : (input.projectId ?? null);
 
-  if (projectId) {
-    await runtime.links.setDesignProject(ref, projectId);
+  const supportsInTxLinks =
+    typeof runtime.links.linkInTx === "function"
+    && typeof runtime.links.setDesignTasksInTx === "function";
+
+  if (supportsInTxLinks) {
+    const dataRoot = runtime.links.file ? path.dirname(runtime.links.file) : pluginDataRoot(runtime.env);
+    const dbPath = unifiedDbPath(dataRoot, runtime.env);
+    await enqueueUnifiedDbWrite(dbPath, async () => {
+      const db = openUnifiedDb(dataRoot, runtime.env);
+      withUnifiedTx(db, () => {
+        if (projectId) {
+          runtime.links.linkInTx(
+            { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: projectId },
+            db,
+          );
+        }
+        if (taskIds.length > 0) {
+          runtime.links.setDesignTasksInTx(ref, taskIds, "primary", db);
+        }
+        if (input.bindCurrentSpace && workspaceId) {
+          runtime.links.linkInTx(
+            {
+              relation: "design_space",
+              fromType: "design",
+              fromId: ref,
+              toType: "space",
+              toId: workspaceId,
+              ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+            },
+            db,
+          );
+        }
+        updateDesignMetaInTx(db, key, input.slug, {
+          ...(projectId ? { poolId: projectId } : {}),
+          ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
+        });
+      });
+    });
+  } else {
+    if (projectId) {
+      await runtime.links.setDesignProject(ref, projectId);
+    }
+    if (taskIds.length) {
+      await runtime.links.setDesignTasks(ref, taskIds, "primary");
+    }
+    if (input.bindCurrentSpace && workspaceId) {
+      await runtime.links.bindDesignToSpace(ref, workspaceId, ctx.agentId ?? undefined);
+    }
+    await updateDesignMeta(key, input.slug, {
+      ...(projectId ? { poolId: projectId } : {}),
+      ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
+    }, runtime.env).catch(() => undefined);
   }
-  if (taskIds.length) {
-    await runtime.links.setDesignTasks(ref, taskIds, "primary");
-  }
-  if (input.bindCurrentSpace && workspaceId) {
-    await runtime.links.bindDesignToSpace(ref, workspaceId, ctx.agentId ?? undefined);
-  }
-  await updateDesignMeta(key, input.slug, {
-    ...(projectId ? { poolId: projectId } : {}),
-    ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
-  }, runtime.env).catch(() => undefined);
   await notifyDesignChanged(runtime, ref, ctx, [workspaceId]);
 
   return {
@@ -242,12 +384,63 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
 
 // ---- 9. design_mutate --------------------------------------------------------------
 
-export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutateInput, ctx: AdminContext = {}) {
+export async function mutateDesign(
+  runtime: AdminRuntime,
+  raw: AdminDesignMutateInput | ExtendedAdminDesignMutateInput,
+  ctx: AdminContext = {},
+) {
   assertWritableActor(ctx, "designs");
-  const input = adminDesignMutateInputSchema.parse(raw);
+  const input = designMutateInputSchema.parse(raw);
   const resolved = await resolveDesign(runtime, input.designId, ctx);
   const nowMs = runtime.now();
   const nowIso = new Date(nowMs).toISOString();
+
+  if (input.op === "save_version") {
+    const res = await saveVersionNode(resolved.dir, {
+      ...(input.label ? { label: input.label } : {}),
+      ...(input.note ? { note: input.note } : {}),
+      ...(input.branch ? { branch: input.branch } : {}),
+      approved: false, // Agents cannot self-approve designs (`agent_cannot_approve_design`).
+      createdBy: "agent",
+      nowIso,
+      env: runtime.env,
+    });
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
+    return { designId: resolved.designId, versionNode: res.versionNode, workflow: res.workflow };
+  }
+
+  if (input.op === "fork_version") {
+    const res = await forkVersionNode(resolved.dir, {
+      ...(input.fromVersionId ? { fromVersionId: input.fromVersionId } : {}),
+      branch: input.branch,
+      ...(input.label ? { label: input.label } : {}),
+      ...(input.note ? { note: input.note } : {}),
+      createdBy: "agent",
+      nowIso,
+      env: runtime.env,
+    });
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
+    return { designId: resolved.designId, ...res };
+  }
+
+  if (input.op === "switch_version") {
+    const res = await switchVersionNode(resolved.dir, input.versionId, {
+      createdBy: "agent",
+      nowIso,
+      env: runtime.env,
+    });
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
+    return { designId: resolved.designId, ...res };
+  }
+
+  if (input.op === "set_primary_version") {
+    const res = await setPrimaryVersionNode(resolved.dir, input.versionId, {
+      nowIso,
+      env: runtime.env,
+    });
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
+    return { designId: resolved.designId, ...res };
+  }
 
   if (input.op === "rename") {
     const renamed = await renameLibraryDesign(resolved.key, resolved.slug, input.title, runtime.env);

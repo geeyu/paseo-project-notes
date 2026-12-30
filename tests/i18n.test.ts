@@ -83,7 +83,6 @@ describe("message catalogs", () => {
       "index.client.tsx",
       "client/chat-footer.tsx",
       "client/design-popover.tsx",
-      "client/files.tsx",
       "client/kit.tsx",
       "client/design-modal-shell.tsx",
       "client/design-canvas-view.tsx",

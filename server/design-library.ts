@@ -95,7 +95,7 @@ export {
 export {
   designFoldersFile, designMetaFile, isImplementationLaunch, isImplementationStage, needsDevSyncFor,
   readDesignFolderManifest, readDesignFolders, readDesignMeta, readDesignState, resolveDesignFolder,
-  setLibraryDesignState, updateDesignFolder, updateDesignKeyMeta, updateDesignMeta,
+  setLibraryDesignState, updateDesignFolder, updateDesignKeyMeta, updateDesignMeta, updateDesignMetaInTx,
   type DesignArtboardMeta, type DesignFolderMeta, type DesignMeta, type DesignStateSnapshot, type LaunchRecordLike,
 } from "./design-library/meta";
 
@@ -105,6 +105,13 @@ export {
 } from "./design-library/snapshots";
 
 export {
-  cleanDesignTrash, createLibraryDesign, listDesignTrash, renameLibraryDesign, trashLibraryDesign,
-  type CleanDesignResult, type TrashedDesignEntry,
+  cleanDesignTrash, createBlankDesignInLibrary, createLibraryDesign, listDesignTrash, renameLibraryDesign, trashLibraryDesign,
+  type CleanDesignResult, type CreateBlankDesignOptions, type TrashedDesignEntry,
 } from "./design-library/mutations";
+
+export {
+  fingerprintDesignWorkingTree, forkVersionNode, nextVersionId, resolveVersionSnapshotDir,
+  saveVersionNode, setPrimaryVersionNode, switchVersionNode, VERSION_CONTENT_IGNORE,
+  type ForkVersionNodeOptions, type ForkVersionNodeResult, type SaveVersionNodeOptions,
+  type SaveVersionNodeResult, type SwitchVersionNodeOptions, type SwitchVersionNodeResult,
+} from "./design-library/version-tree";

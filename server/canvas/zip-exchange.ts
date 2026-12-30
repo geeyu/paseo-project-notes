@@ -11,6 +11,7 @@ import {
   REVISIONS_DIR,
   slugSchema,
   TRASH_DIR,
+  VERSIONS_DIR,
   WORKFLOW_FILE,
 } from "../../shared/canvas/design";
 import { externalLockFile, withPathLock } from "../path-lock";
@@ -105,7 +106,7 @@ function safeSegments(name: string): string[] | null {
 const RESERVED = new Set([TRASH_DIR, CANVAS_FILE, README_FILE]);
 
 /** Internal governance files/directories inside a design folder that zip imports must never overwrite. */
-const FORBIDDEN_OWN_ENTRIES = new Set([WORKFLOW_FILE, COMMENTS_FILE, "baselines", REVISIONS_DIR]);
+const FORBIDDEN_OWN_ENTRIES = new Set([WORKFLOW_FILE, COMMENTS_FILE, "baselines", REVISIONS_DIR, VERSIONS_DIR]);
 
 async function createDirTrackingNew(dir: string, stopAt: string, createdDirs: string[]): Promise<void> {
   const missing: string[] = [];

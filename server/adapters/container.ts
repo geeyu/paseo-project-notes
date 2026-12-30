@@ -15,7 +15,6 @@ import type { AdminServiceDeps } from "../admin-service";
 import { createAdminTools } from "../admin-tools";
 import { createAgentWatcher } from "../agent-wake";
 import { resolveAnalysisAgent } from "../analyze";
-import { AutoOrganizer } from "../auto-organize";
 import { createDesignTools } from "../canvas/tools";
 import { closeAllWatchers } from "../canvas/watcher";
 import { ComposerLibrary } from "../composer";
@@ -140,7 +139,6 @@ export interface PluginContainer {
   readonly composer: ComposerLibrary;
   readonly deferred: DeferredSend;
   readonly quick: QuickPrompts;
-  readonly organizer: AutoOrganizer;
   readonly activeAgents: ActiveAgentDirectory;
   readonly wake: ReturnType<typeof createAgentWatcher>;
   readonly stopHooks: Array<() => void>;
@@ -568,7 +566,6 @@ export function createPluginContainer(
     return profiles.length ? profiles.map(agent => agent.id) : undefined;
   };
 
-  const organizer = new AutoOrganizer(store, { stateBus, links, launches, designs });
   const wake = createAgentWatcher(launches, deferred);
   const stopHooks = wake.attach(server);
   const { watchAgents } = wake;
@@ -636,7 +633,6 @@ export function createPluginContainer(
 
     await reconciler.stop();
     await lifecycle.stop();
-    await organizer.stop();
     await launches.stop();
     await deferred.stop();
     await outbox.stop();
@@ -688,7 +684,6 @@ export function createPluginContainer(
     composer,
     deferred,
     quick,
-    organizer,
     activeAgents,
     wake,
     stopHooks,

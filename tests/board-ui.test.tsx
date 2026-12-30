@@ -500,6 +500,7 @@ describe("NotesSurface actions", () => {
     const root = await mount();
     await press(root, "上线检查");
     expect(host.calls.filter(call => call.method === "project-notes.history")).toHaveLength(0);
+    await press(root, "会话与工程记录");
     await press(root, "修改快照 · 最近 1 版"); await advance(0);
     expect(texts(root)).toContain("快照读取失败"); fail = false;
     await press(root, "重试"); await advance(0);
@@ -555,7 +556,7 @@ describe("NotesSurface actions", () => {
       host.handlers.set("project-notes.history", async () => ({ versions: [version], missing: false, missingCount: 0, itemRevision: 8 }));
       return { board: serverBoard, itemId, replayed: false };
     });
-    const root = await mount(); await press(root, "上线检查"); await press(root, "修改快照 · 最近 2 版"); await advance(0);
+    const root = await mount(); await press(root, "上线检查"); await press(root, "会话与工程记录"); await press(root, "修改快照 · 最近 2 版"); await advance(0);
     expect(texts(root).some(text => text.includes("有 1 个修改快照缺失"))).toBe(true);
     await press(root, "放弃缺失的快照并继续"); expect(writes()).toHaveLength(0);
     await press(root, "取消放弃"); expect(writes()).toHaveLength(0);
@@ -640,7 +641,7 @@ describe("NotesSurface actions", () => {
     expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移动到项目", "移入回收站"]));
     expect(menuLabels).not.toContain("置顶");
     expect(menuLabels).not.toContain("标为重点");
-    expect(host.calls.slice(before).map(call => call.method).filter(method => !["project-notes.design-status", "project-notes.launch-options", "project-notes.workflows.read"].includes(method))).toEqual([]);
+    expect(host.calls.slice(before).map(call => call.method).filter(method => !["project-notes.design-status", "project-notes.launch-options", "project-notes.workflows.read", "project-notes.task-context"].includes(method))).toEqual([]);
     await act(async () => { modal.props.onOpenChange(false); });
     await press(root, "关闭");
 

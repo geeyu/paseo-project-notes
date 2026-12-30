@@ -122,6 +122,8 @@ const { partitionSubtasksActiveFirst } = await import("../client/primitives/task
 const { TaskSnapshotCard } = await import("../client/primitives/task-snapshot-card");
 const { TaskDialog, closeDesignDialog } = await import("../client/design-popover");
 const { NoteDetail } = await import("../client/detail");
+const { NoteCard } = await import("../client/ui");
+const { WorkTreeView } = await import("../client/tree-view");
 
 const theme = {
   colors: Object.fromEntries(
@@ -309,7 +311,7 @@ describe("2. TaskSnapshotCard (d-docsplace = folded) & dcProps", () => {
     expect(dcProps("unified-task-sheet")).toEqual({});
   });
 
-  it("folds reference docs & extra designs into snapshot-log-body by default with count summary in toggle", async () => {
+  it("renders clean AI summary stream with explicit source badges, lightweight commit chip, and zero L3 engineering noise", async () => {
     const item = makeItem({
       autoSummary: "已完成核心统一重构与状态矩阵覆盖",
       snapshot: {
@@ -331,6 +333,7 @@ describe("2. TaskSnapshotCard (d-docsplace = folded) & dcProps", () => {
       },
     });
 
+    const onOpenCommit = vi.fn();
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = track(
@@ -340,42 +343,34 @@ describe("2. TaskSnapshotCard (d-docsplace = folded) & dcProps", () => {
             snapshot: item.snapshot,
             autoSummary: item.autoSummary,
             linkedDesigns: [{ key: "dsn-4c15d44c", slug: "task-ux-concept-unification" }],
+            onOpenCommit,
           }),
         ),
       );
     });
     const root = renderer.root;
 
-    // Collapsed by default: headline + primary next step + risk visible; refs & commit hidden inside log drawer.
-    const collapsedText = texts(root).join("\n");
-    expect(collapsedText).toContain("已完成核心统一重构与状态矩阵覆盖");
-    expect(collapsedText).toContain("执行最终 chunk 构建与全量验收");
-    expect(collapsedText).toContain("检查 dialogs-chunk 体积预算");
-    expect(collapsedText).toContain("参考文档 2");
-    expect(collapsedText).toContain("关联设计 1");
+    const shown = texts(root).join("\n");
+    expect(shown).toContain("AI 会话摘要");
+    expect(shown).toContain("AI 摘要");
+    expect(shown).toContain("已完成核心统一重构与状态矩阵覆盖");
+    expect(shown).toContain("feat/unify @ abc1234");
+    // Zero L3 noise: no goal, completed[], verified, nextSteps, pitfalls, authorityRefs, or nested trace drawer.
+    expect(shown).not.toContain("执行最终 chunk 构建与全量验收");
+    expect(shown).not.toContain("检查 dialogs-chunk 体积预算");
+    expect(shown).not.toContain("task-unification.md");
+    expect(shown).not.toContain("tasks.yaml");
+    expect(shown).not.toContain("secondary-spec");
+    expect(shown).not.toContain("detail.tsx");
+    expect(root.findAll(n => n.props.testID === "snapshot-log-toggle")).toHaveLength(0);
     expect(root.findAll(n => n.props.testID === "snapshot-log-body")).toHaveLength(0);
     expect(root.findAll(n => n.props.testID === "snapshot-refs-list")).toHaveLength(0);
 
-    // Check data-dc-id hooks on web.
+    // Check data-dc-id hooks & commit pointer click on web.
     expect(root.findAll(n => n.props.dataSet?.dcId === "section-summary")).toHaveLength(1);
-    expect(root.findAll(n => n.props.dataSet?.dcId === "section-trace")).toHaveLength(1);
-    expect(root.findAll(n => n.props.dataSet?.dcId === "toggle-exec-log")).toHaveLength(1);
-
-    // Expand execution log drawer.
-    await pressTestId(root, "snapshot-log-toggle");
-    expect(root.findAll(n => n.props.testID === "snapshot-log-body")).toHaveLength(1);
-    expect(root.findAll(n => n.props.testID === "snapshot-refs-list")).toHaveLength(1);
-    expect(root.findAll(n => n.props.dataSet?.dcId === "exec-log-drawer")).toHaveLength(1);
     expect(root.findAll(n => n.props.dataSet?.dcId === "commit-chip")).toHaveLength(1);
-    expect(root.findAll(n => n.props.dataSet?.dcId === "ref-doc-list")).toHaveLength(1);
-
-    const expandedText = texts(root).join("\n");
-    expect(expandedText).toContain("task-unification.md");
-    expect(expandedText).toContain("tasks.yaml");
-    expect(expandedText).toContain("secondary-spec");
-    // Top linked design is deduplicated and raw source code `.tsx` is stripped.
-    expect(expandedText).not.toContain("task-ux-concept-unification");
-    expect(expandedText).not.toContain("detail.tsx");
+    await pressTestId(root, "snapshot-commit-pill");
+    expect(onOpenCommit).toHaveBeenCalledWith("abc1234567890");
   });
 });
 
@@ -605,10 +600,109 @@ describe("3. TaskDialog 统一浮窗（16+ 子任务 / 富设计稿 / 统一编�
     await pressLabel(designCard, "词啃啃管理后台设计");
     expect(onOpenDesign).toHaveBeenCalledWith(expect.objectContaining({ key: "dsn-dcac466a", slug: "can-word-admin-design" }));
 
-    // Snapshot card must deduplicate the top design and only show 1 folded reference doc (`docs/spec.md`).
+    // Snapshot card shows clean AI summary with explicit source badge and zero L3 authorityRefs noise.
     const allText = texts(r.root).join("\n");
-    expect(allText).toContain("参考文档 1");
-    expect(allText).not.toContain("关联设计 1");
+    expect(allText).toContain("AI 会话摘要");
+    expect(allText).toContain("AI 摘要");
+    expect(allText).toContain("已完成信息架构初稿");
+    expect(allText).not.toContain("参考文档");
+    expect(allText).not.toContain("docs/spec.md");
+  });
+
+  it("supports M:N DesignLinkPickerModal in TaskDialog while preserving existing other taskIds on linked designs (AC-G2)", async () => {
+    const OTHER_TASK_ID = "99999999-9999-4999-8999-999999999999";
+    const metaUpdates: Array<any> = [];
+    const rpc = vi.fn(async (contract: PluginRpcContract, input: any) => {
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: makeItem({ title: "双向设计关联验证任务" }),
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [],
+          linkedDesigns: [
+            { key: "dsn-a", slug: "design-a", title: "已有设计 A", lifecycleState: "drafting", openDecisions: 0 },
+          ],
+          summaries: [],
+        };
+      }
+      if (contract.name === "project-notes.design-library.list") {
+        return {
+          designs: [
+            {
+              key: "dsn-a",
+              slug: "design-a",
+              title: "已有设计 A",
+              kind: "design",
+              commit: "111",
+              createdAt: NOW,
+              updatedAt: NOW,
+              archived: false,
+              artboards: [],
+              artboardRefs: [],
+              taskIds: [OTHER_TASK_ID, PARENT_ID],
+            },
+            {
+              key: "dsn-b",
+              slug: "design-b",
+              title: "跨任务共享设计 B",
+              kind: "design",
+              commit: "222",
+              createdAt: NOW,
+              updatedAt: NOW,
+              archived: false,
+              artboards: [],
+              artboardRefs: [],
+              taskIds: [OTHER_TASK_ID],
+            },
+          ],
+        };
+      }
+      if (contract.name === "project-notes.design-library.update-meta") {
+        metaUpdates.push(input);
+        return { key: input.key, slug: input.slug, taskIds: input.taskIds };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let r!: ReactTestRenderer;
+    await act(async () => {
+      r = track(
+        create(
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(TaskDialog, {
+              theme,
+              host: { id: "srv-1", label: "Paseo" },
+              layout: { compact: false, platform: "web" },
+              itemId: PARENT_ID,
+              rpc: rpc as unknown as CallRpc,
+            }),
+          ),
+        ),
+      );
+    });
+    await flush();
+
+    // Open DesignLinkPickerModal via "关联已有设计".
+    await pressTestId(r.root, "task-dialog-link-design-btn");
+    await flush();
+    expect(r.root.findAll(n => n.props.testID === "design-link-picker-modal")).toHaveLength(1);
+
+    // Check design B (preserving OTHER_TASK_ID) and uncheck design A (preserving OTHER_TASK_ID).
+    await pressTestId(r.root, "design-link-option-dsn-a/design-a");
+    await pressTestId(r.root, "design-link-option-dsn-b/design-b");
+    await pressTestId(r.root, "design-link-picker-save");
+    await flush();
+
+    expect(metaUpdates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: "dsn-a", slug: "design-a", taskIds: [OTHER_TASK_ID] }),
+        expect.objectContaining({ key: "dsn-b", slug: "design-b", taskIds: [OTHER_TASK_ID, PARENT_ID] }),
+      ]),
+    );
+    expect(env.toasts.some(entry => entry.message === "已更新关联设计稿")).toBe(true);
   });
 
   it("uses UnifiedTaskInlineEditor (EditorForm) natively, preserves draft on save error, and saves cleanly on retry", async () => {
@@ -719,7 +813,7 @@ describe("3. TaskDialog 统一浮窗（16+ 子任务 / 富设计稿 / 统一编�
     await pressLabel(loadingR.root, "关闭");
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // B. Pure blank task (title only, no designs/summary/subtasks/body): shows task-empty-guide, NEVER "没有正文".
+    // B. Pure blank task (title only, no designs/summary/subtasks/body): shows concise empty-body CTA ("填写任务描述"), NEVER "没有正文".
     const blankTask = makeItem({ title: "纯标题新建任务", body: "", autoSummary: undefined, snapshot: null });
     const blankRpc = vi.fn(async (contract: PluginRpcContract) => {
       if (contract.name === "project-notes.task-context") {
@@ -747,7 +841,8 @@ describe("3. TaskDialog 统一浮窗（16+ 子任务 / 富设计稿 / 统一编�
       );
     });
     await flush();
-    expect(blankR.root.findAll(n => n.props.testID === "task-empty-guide")).toHaveLength(1);
+    expect(blankR.root.findAll(n => n.props.testID === "task-dialog-empty-body-btn")).toHaveLength(1);
+    expect(texts(blankR.root).join("\n")).toContain("填写任务描述");
     expect(texts(blankR.root).join("\n")).not.toContain("没有正文");
 
     // C. AI auto-transition undo strip calls undoTaskTransitionRpc.
@@ -793,9 +888,9 @@ describe("3. TaskDialog 统一浮窗（16+ 子任务 / 富设计稿 / 统一编�
       );
     });
     await flush();
-    // Has autoSummary, empty body -> still must NOT render "没有正文" or blank guide.
+    // Empty body never renders "没有正文"; offers clean 填写任务描述 action.
     expect(texts(undoR.root).join("\n")).not.toContain("没有正文");
-    expect(undoR.root.findAll(n => n.props.testID === "task-empty-guide")).toHaveLength(0);
+    expect(undoR.root.findAll(n => n.props.testID === "task-dialog-empty-body-btn")).toHaveLength(1);
 
     await pressTestId(undoR.root, `note-undo-auto-${PARENT_ID}`);
     await flush();
@@ -848,15 +943,15 @@ describe("3. TaskDialog 统一浮窗（16+ 子任务 / 富设计稿 / 统一编�
   });
 });
 
-describe("4. NoteDetail 统一视觉顺序校验", () => {
-  it("renders Header -> Designs -> Snapshot -> Subtasks -> Body in exact canonical order", async () => {
+describe("4. NoteDetail 与 TaskDialog 100% 同构 5 块顺序校验 (AC-U1~U4)", () => {
+  it("renders Header -> Body -> Subtasks -> Designs -> AI Summary in exact canonical 5-block order", async () => {
     const parent = makeItem({
       title: "看板主任务",
-      body: "这是需求正文，应排在子任务下方",
+      body: "这是需求正文，应置顶在第 2 块",
       autoSummary: "核心进展摘要文本",
-      snapshot: { completed: ["步骤1"], nextSteps: ["步骤2"], updatedAt: NOW },
+      snapshot: { branch: "feat/vnext", headCommit: "abc1234", updatedAt: NOW },
     });
-    const child = makeSubtask(1, { title: "子任务条目", status: "doing", completedAt: null });
+    const child = makeSubtask(1, { title: "子任务条目", status: "doing", autoSummary: "子任务进行中摘要", completedAt: null });
     const workflowConfig = {
       version: 1 as const,
       space: { mode: "per-pool" as const, isolation: "local" as const, concurrent: 1, title: "{{pool.name}}" },
@@ -936,20 +1031,22 @@ describe("4. NoteDetail 统一视觉顺序校验", () => {
       .map(n => n.props.dataSet.dcId as string);
 
     const idxHeader = dcIdsInRenderOrder.indexOf("task-header-block");
+    const idxBody = dcIdsInRenderOrder.indexOf("section-body");
+    const idxSubtasks = dcIdsInRenderOrder.indexOf("section-subtasks");
     const idxDesigns = dcIdsInRenderOrder.indexOf("section-designs");
     const idxSummary = dcIdsInRenderOrder.indexOf("section-summary");
-    const idxSubtasks = dcIdsInRenderOrder.indexOf("section-subtasks");
-    const idxBody = dcIdsInRenderOrder.indexOf("section-body");
 
     expect(idxHeader).toBeGreaterThanOrEqual(0);
-    expect(idxDesigns).toBeGreaterThan(idxHeader);
+    expect(idxBody).toBeGreaterThan(idxHeader);
+    expect(idxSubtasks).toBeGreaterThan(idxBody);
+    expect(idxDesigns).toBeGreaterThan(idxSubtasks);
     expect(idxSummary).toBeGreaterThan(idxDesigns);
-    expect(idxSubtasks).toBeGreaterThan(idxSummary);
-    expect(idxBody).toBeGreaterThan(idxSubtasks);
+    // Active subtask displays its 1-line summary right under its title.
+    expect(texts(r.root)).toContain("子任务进行中摘要");
   });
 
-  it("audit regressions: collapses reference docs even without autoSummary, preserves edit draft on background revision bump, and invalidates ancestor context", async () => {
-    // 1. P1 #2: Space Cockpit rows omit autoSummary; reference docs must STILL stay folded by default.
+  it("audit regressions: strips L3 authorityRefs, preserves edit draft on background revision bump, and invalidates ancestor context", async () => {
+    // 1. Snapshot containing only L3 fields & authorityRefs renders nothing.
     let snapR!: ReactTestRenderer;
     await act(async () => {
       snapR = track(
@@ -968,10 +1065,9 @@ describe("4. NoteDetail 统一视觉顺序校验", () => {
         ),
       );
     });
-    expect(snapR.root.findAll(n => n.props.testID === "snapshot-refs-list")).toHaveLength(0);
-    expect(snapR.root.findAll(n => n.props.testID === "snapshot-log-body")).toHaveLength(0);
+    expect(snapR.toJSON()).toBeNull();
 
-    // 2. P0 #1 + P1 #3 + P1 #6: Host TaskDialog edits preserve draft across revision bump & invalidate parent context on save.
+    // 2. Host TaskDialog edits preserve draft across revision bump & invalidate parent context on save.
     const parentId = "44444444-0000-4000-8000-000000000001";
     const childId = "44444444-0000-4000-8000-000000000002";
     const parent = makeItem({ id: parentId, title: "父任务", status: "doing" });
@@ -1046,8 +1142,10 @@ describe("4. NoteDetail 统一视觉顺序校验", () => {
       );
     });
     await flush(8);
-    // P1 #6(b): view mode resolves repo pill name even when caller didn't pass `repos`.
-    expect(texts(r.root)).toContain("xiaopai-lecture");
+    // Converged header shows parent capsule (no redundant detail-repo-pill).
+    expect(r.root.findAll(n => n.props.testID === "detail-repo-pill")).toHaveLength(0);
+    expect(r.root.findAll(n => n.props.testID === "detail-reparent-trigger")).toHaveLength(1);
+    expect(texts(r.root)).toContain("父任务");
 
     // Enter edit mode via host RPC path: media.read succeeds without throwing Unsupported RPC.
     await pressTestId(r.root, "task-dialog-edit");
@@ -1096,5 +1194,126 @@ describe("4. NoteDetail 统一视觉顺序校验", () => {
       return Array.isArray(arg?.queryKey) && arg.queryKey.includes(parentId);
     });
     expect(invalidatedParent).toBe(true);
+  });
+
+  it("AC-U1 & AC-T3: TaskDialog mirrors 5-block order + folded activity, and NoteCard/WorkTreeView preserve handwritten body alongside AI summary", async () => {
+    const richTask = makeItem({
+      title: "正文与摘要并存任务",
+      body: "人工手写的核心验收口径，绝不能被 AI 摘要遮蔽",
+      autoSummary: "AI 已同步最新会话进展",
+      snapshot: { branch: "feat/ac-t3", headCommit: "9876543210", updatedAt: NOW },
+    });
+    const rpc = vi.fn(async (contract: PluginRpcContract) => {
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: richTask,
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [
+            { workspaceId: "wks_live1", title: "重构主窗口", agentId: "ag_1", agentStatus: "running", archived: false },
+          ],
+          linkedDesigns: [
+            { key: "dsn-1", slug: "sheet-v2", title: "任务详情重构稿", lifecycleState: "drafting", openDecisions: 0 },
+          ],
+          summaries: [
+            { id: "sum-1", taskId: PARENT_ID, summary: "会话完成信息分层净化", source: "agent", createdAt: NOW },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+
+    const openAgent = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let dialogR!: ReactTestRenderer;
+    await act(async () => {
+      dialogR = track(
+        create(
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(TaskDialog, {
+              theme,
+              host: { id: "srv-1", label: "Paseo" },
+              layout: { compact: false, platform: "web" },
+              itemId: PARENT_ID,
+              openAgent,
+              rpc: rpc as unknown as CallRpc,
+            }),
+          ),
+        ),
+      );
+    });
+    await flush();
+
+    // TaskDialog matches NoteDetail's exact 5-block canonical order: Header -> Body -> Subtasks -> Designs -> AI Summary.
+    const dcIds = dialogR.root
+      .findAll(n => typeof n.props.dataSet?.dcId === "string")
+      .map(n => n.props.dataSet.dcId as string);
+    expect(dcIds.indexOf("section-body")).toBeGreaterThan(dcIds.indexOf("task-header-block"));
+    expect(dcIds.indexOf("section-subtasks")).toBeGreaterThan(dcIds.indexOf("section-body"));
+    expect(dcIds.indexOf("section-designs")).toBeGreaterThan(dcIds.indexOf("section-subtasks"));
+    expect(dcIds.indexOf("section-summary")).toBeGreaterThan(dcIds.indexOf("section-designs"));
+
+    // Activity fold is collapsed by default, surfaces 1-click active session jump, and expands cleanly.
+    expect(dialogR.root.findAll(n => n.props.testID === "task-dialog-activity-fold")).toHaveLength(1);
+    expect(dialogR.root.findAll(n => n.props.testID === "task-dialog-activity-fold-body")).toHaveLength(0);
+    await pressTestId(dialogR.root, "task-dialog-activity-fold-toggle");
+    expect(dialogR.root.findAll(n => n.props.testID === "task-dialog-activity-fold-body")).toHaveLength(1);
+    expect(texts(dialogR.root)).toContain("重构主窗口");
+
+    // NoteCard preserves handwritten body preview alongside explicitly badged AI summary (AC-T3).
+    const noopActions = {
+      open: vi.fn(), start: vi.fn(), edit: vi.fn(), copy: vi.fn(),
+      remove: vi.fn(), restore: vi.fn(), status: vi.fn(), update: vi.fn(),
+    };
+    let cardR!: ReactTestRenderer;
+    await act(async () => {
+      cardR = track(create(createElement(NoteCard, {
+        theme,
+        item: richTask,
+        project: { id: PROJECT_ID, name: "小派项目", path: "" },
+        busy: false,
+        actions: noopActions,
+      })));
+    });
+    const cardText = texts(cardR.root).join("\n");
+    expect(cardR.root.findAll(n => n.props.testID === `note-body-preview-${PARENT_ID}`)).toHaveLength(1);
+    expect(cardText).toContain("人工手写的核心验收口径，绝不能被 AI 摘要遮蔽");
+    expect(cardText).toContain("AI 摘要");
+    expect(cardText).toContain("AI 已同步最新会话进展");
+
+    // WorkTreeView also preserves handwritten body preview alongside AI summary and suppresses machine noise.
+    const noisyTask = makeItem({
+      id: CHILD_DOING_ID,
+      title: "噪声过滤校验任务",
+      body: "手写描述必须保留可见",
+      autoSummary: "当前会话已有代码改动，已自动推进为进行中",
+    });
+    let treeR!: ReactTestRenderer;
+    await act(async () => {
+      treeR = track(create(createElement(WorkTreeView, {
+        theme,
+        hostId: "srv-1",
+        items: [richTask, noisyTask],
+        pools: [],
+        poolOf: () => PROJECT_ID,
+        poolLabel: () => "小派项目",
+        allowGroupByPool: false,
+        compact: false,
+        actions: noopActions,
+        onOpenCreate: vi.fn(),
+        onCreateSubtask: vi.fn(),
+        onPromote: vi.fn(),
+        onDemote: vi.fn(),
+      })));
+    });
+    const treeText = texts(treeR.root).join("\n");
+    expect(treeR.root.findAll(n => n.props.testID === `tree-body-preview-${PARENT_ID}`)).toHaveLength(1);
+    expect(treeText).toContain("人工手写的核心验收口径，绝不能被 AI 摘要遮蔽");
+    expect(treeText).toContain("AI 已同步最新会话进展");
+    expect(treeText).toContain("手写描述必须保留可见");
+    // Machine noise summary is suppressed on the tree row.
+    expect(treeR.root.findAll(n => n.props.testID === `tree-summary-${CHILD_DOING_ID}`)).toHaveLength(0);
   });
 });

@@ -2,7 +2,7 @@ import type { BigIntStats } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
-import { REVISIONS_DIR } from "../../shared/canvas/design";
+import { REVISIONS_DIR, VERSIONS_DIR } from "../../shared/canvas/design";
 import { t } from "../../shared/text";
 import { statKey } from "../atomic-io";
 import { withPathLock } from "../path-lock";
@@ -180,6 +180,8 @@ export interface CopyDesignOptions {
   exclude?: readonly string[];
   /** Include dotfiles (e.g. `.revision.json`); `.git`, `.DS_Store`, and symlinks are still skipped. */
   includeDotfiles?: boolean;
+  /** Include top-level `baselines/`, `revisions/`, `versions/` directories (used when preserving snapshot trees during restore). */
+  includeInternalDirs?: boolean;
 }
 
 export interface CopyDesignResult {
@@ -200,6 +202,7 @@ export async function copyDesignTree(sourceDir: string, targetDir: string, optio
   const maxTotalBytes = options.maxTotalBytes ?? Number.POSITIVE_INFINITY;
   const exclude = new Set(options.exclude ?? []);
   const includeDotfiles = options.includeDotfiles === true;
+  const includeInternalDirs = options.includeInternalDirs === true;
   await mkdir(target, { recursive: true });
   const walk = async (currentSource: string, currentTarget: string, prefix: string): Promise<void> => {
     const entries = await readdir(currentSource, { withFileTypes: true });
@@ -207,7 +210,11 @@ export async function copyDesignTree(sourceDir: string, targetDir: string, optio
     for (const entry of entries) {
       if (ALWAYS_SKIP_DOT_ENTRIES.has(entry.name)) continue;
       if (!includeDotfiles && entry.name.startsWith(".")) continue;
-      if (prefix === "" && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR || exclude.has(entry.name))) continue;
+      if (
+        prefix === ""
+        && (exclude.has(entry.name)
+          || (!includeInternalDirs && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR || entry.name === VERSIONS_DIR)))
+      ) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const from = path.join(currentSource, entry.name);
       const to = path.join(currentTarget, entry.name);
@@ -245,7 +252,7 @@ export async function workingFiles(dir: string, prefix = "", out: string[] = [])
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
-    if (prefix === "" && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR)) continue;
+    if (prefix === "" && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR || entry.name === VERSIONS_DIR)) continue;
     if (entry.isSymbolicLink()) continue;
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     const full = path.join(dir, entry.name);

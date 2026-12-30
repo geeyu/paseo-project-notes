@@ -2,7 +2,6 @@ import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/serv
 import {
   adminDesignCheckInputSchema,
   adminDesignCreateInputSchema,
-  adminDesignMutateInputSchema,
   adminDesignShareInputSchema,
   adminDesignTransitionInputSchema,
   pmGetInputSchema,
@@ -15,6 +14,7 @@ import {
 } from "../shared/admin-contract";
 import { sanitizeDisplayTitle } from "../shared/display-labels";
 import type { BoardProject } from "../shared/schema";
+import { designMutateInputSchema } from "./admin/design-ops";
 import { ADMIN_TOOL_DESCRIPTIONS, AdminService, type AdminContext, type AdminServiceDeps } from "./admin-service";
 export { ADMIN_TOOL_DESCRIPTIONS };
 import { agentLabels, designKeyFromLabels } from "./canvas/repo";
@@ -348,15 +348,23 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: adminDesignCreateInputSchema,
     async execute(input, { agent, paseo }) {
       try {
+        const ctx = ctxOf(agent, paseo);
+        const service = serviceFor(paseo, ctx);
         let taskIds = input.taskIds;
         if (taskIds === undefined) {
           const labels = await agentLabels(paseo, agent.workspaceId, agent.id).catch(() => ({}));
           const key = designKeyFromLabels(labels);
           const inferredNote = key?.startsWith("note-") ? key.slice("note-".length) : null;
-          if (inferredNote) taskIds = [inferredNote];
+          if (inferredNote) {
+            const hit = await service.boards.getItem(inferredNote).catch(() => null);
+            if (hit && hit.item.deletedAt === null && hit.item.kind === "task" && hit.item.status !== "done") {
+              taskIds = [inferredNote];
+            }
+          }
         }
-        const ctx = ctxOf(agent, paseo);
-        const data = await serviceFor(paseo, ctx).createDesign({ ...input, ...(taskIds !== undefined ? { taskIds } : {}) }, ctx);
+        // When `taskIds` remains `undefined`, `service.createDesign` auto-links active tasks in `workspaceId`
+        // (preferring `doing` tasks) and inherits `space_project` when `projectId` is omitted.
+        const data = await service.createDesign({ ...input, ...(taskIds !== undefined ? { taskIds } : {}) }, ctx);
         const files = data.manifest.artboards.map(ab => `- ${data.directory}/${ab.file} (${ab.title}, ${ab.width}px)`);
         return ok(
           [
@@ -375,9 +383,9 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
 
   const designMutate = defineAgentTool({
     name: "design_mutate",
-    title: "Mutate design decisions, comments, reports, tweaks, or references",
+    title: "Mutate design decisions, comments, reports, tweaks, references, or version tree",
     description: ADMIN_TOOL_DESCRIPTIONS.design_mutate,
-    input: adminDesignMutateInputSchema,
+    input: designMutateInputSchema,
     async execute(input, { agent, paseo }) {
       try {
         const ctx = ctxOf(agent, paseo);

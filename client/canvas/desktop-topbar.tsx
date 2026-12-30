@@ -28,6 +28,7 @@ export function DesktopTopbar() {
     statusLabel,
     statusTone,
     workflow,
+    versionNodes,
     manifest,
     displayedView,
     openComments,
@@ -239,28 +240,33 @@ export function DesktopTopbar() {
                       {t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
                     </Text>
                   </Pressable>
-                  {[...workflow.baselines].reverse().map((baseline) => (
+                  {(workflow.versions?.length && versionNodes
+                    ? [...versionNodes].reverse().map((node) => ({
+                        id: node.id,
+                        version: node.label,
+                        text: node.branch && node.branch !== "main" ? `${node.label} (${node.branch})` : node.label,
+                      }))
+                    : [...workflow.baselines].reverse().map((b) => ({
+                        id: b.version,
+                        version: b.version,
+                        text: t("desktopBaselineOption", { version: b.version }),
+                      }))
+                  ).map((item) => (
                     <View
-                      key={baseline.version}
+                      key={item.id}
                       style={{
                         flexDirection: "row",
                         alignItems: "center",
                         gap: space.xs,
                         borderRadius: radius.sm,
-                        backgroundColor: baselineVersion === baseline.version ? colors.surface2 : "transparent",
+                        backgroundColor: baselineVersion === item.id ? colors.surface2 : "transparent",
                       }}
                     >
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={t("desktopBaselineOption", { version: baseline.version })}
-                        onPress={() => onSelectBaseline(baseline.version)}
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          paddingHorizontal: 10,
-                          minHeight: 32,
-                          justifyContent: "center",
-                        }}
+                        accessibilityLabel={t("desktopBaselineOption", { version: item.version })}
+                        onPress={() => onSelectBaseline(item.id)}
+                        style={{ flex: 1, minWidth: 0, paddingHorizontal: 10, minHeight: 32, justifyContent: "center" }}
                       >
                         <Text
                           numberOfLines={1}
@@ -269,16 +275,16 @@ export function DesktopTopbar() {
                             minWidth: 0,
                             color: colors.foreground,
                             fontSize: fontSize.small,
-                            fontWeight: baselineVersion === baseline.version ? "600" : "400",
+                            fontWeight: baselineVersion === item.id ? "600" : "400",
                           }}
                         >
-                          {t("desktopBaselineOption", { version: baseline.version })}
+                          {item.text}
                         </Text>
                       </Pressable>
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={t("compareSelectBaseline", { version: baseline.version })}
-                        onPress={() => openCompare(baseline.version)}
+                        accessibilityLabel={t("compareSelectBaseline", { version: item.version })}
+                        onPress={() => openCompare(item.id)}
                         style={({ pressed }) => ({
                           flexShrink: 0,
                           minHeight: 24,
@@ -292,7 +298,7 @@ export function DesktopTopbar() {
                         })}
                       >
                         <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                          {t("compareSelectBaseline", { version: baseline.version })}
+                          {t("compareSelectBaseline", { version: item.version })}
                         </SingleLineText>
                       </Pressable>
                     </View>

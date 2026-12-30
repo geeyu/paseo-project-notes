@@ -8,6 +8,7 @@ import type {
   DesignBaseline,
   DesignDecision,
   DesignRevisionSnapshot,
+  DesignVersionNode,
   DesignWorkflowFile,
   Stage,
 } from "../../shared/canvas/design";
@@ -42,6 +43,9 @@ export interface CanvasSessionContextValue {
   activeBaselineRecord: DesignBaseline | null;
   workingVersion: string;
   availableBaselines: readonly string[];
+  versionNodes?: readonly DesignVersionNode[];
+  currentVersionId?: string | null;
+  primaryVersionId?: string | null;
   groups: readonly StageGroup[];
   other: readonly ArtboardView[];
   openDecisions: readonly DesignDecision[];
@@ -81,6 +85,10 @@ export interface CanvasSessionContextValue {
   publish?(): void;
   publishDemoLink?(): void;
   refresh?(): void;
+  saveVersion?(note?: string): Promise<boolean>;
+  forkVersion?(fromVersionId: string, branch: string): Promise<boolean>;
+  switchVersion?(versionId: string): Promise<boolean>;
+  setPrimaryVersion?(versionId: string): Promise<boolean>;
 }
 
 export type DesktopWorkspaceMode =
@@ -88,7 +96,7 @@ export type DesktopWorkspaceMode =
   | { kind: "present" }
   | { kind: "board" }
   | { kind: "demo" }
-  | { kind: "compare"; baselineVersion: string; returnTo: "overview" | "present" | "board" }
+  | { kind: "compare"; baselineVersion: string; rightVersionId?: string; returnTo: "overview" | "present" | "board" }
   | { kind: "report"; id: string };
 
 export type DesktopDrawerTab = "comments" | "decisions" | "gate" | "baselines" | "tweaks";
@@ -97,10 +105,17 @@ export type DesktopCommentFilter = "pending" | "resolved" | "current" | "all";
 export interface DesktopMoreItem {
   key: string;
   label: string;
-  icon: "RefreshCw" | "Download" | "Pencil" | "GitBranch" | "RotateCcw" | "CheckCircle2" | "Search" | "ShieldCheck";
+  icon: "RefreshCw" | "Download" | "Pencil" | "GitBranch" | "RotateCcw" | "CheckCircle2" | "Search" | "ShieldCheck" | "Link" | "Archive" | "ArchiveRestore";
   danger: boolean;
   disabled: boolean;
   onPress(): void;
+}
+
+export interface DesktopMetaInfo {
+  poolId: string | null;
+  poolName: string | null;
+  taskIds: readonly string[];
+  taskLabels: readonly string[];
 }
 
 export interface DesktopCanvasUiSlice {
@@ -159,7 +174,10 @@ export interface DesktopCanvasUiSlice {
   openDemo(artboardId?: string | null): void;
   selectCatalogArtboard(artboardId: string): void;
   openReport(reportId: string): void;
-  openCompare(version: string): void;
+  openCompare(version: string, rightVersionId?: string): void;
+  openAddArtboard?(): void;
+  openMetaLinks?(): void;
+  metaInfo?: DesktopMetaInfo;
   locateComment(commentId: string, artboardId: string): void;
   onSummaryCopied(): void;
   /** Direct frame Escape handler (no DOM sniffing / fake KeyboardEvent dispatch). */

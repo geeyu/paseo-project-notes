@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import type { BoardItem, TaskStatus } from "../shared/board";
 import type { DesignStatus } from "../shared/launch";
 import { workTypeOf } from "../shared/organize";
+import { sanitizeUserFacingSummary } from "../shared/schema";
 import type { SpacePanelSpace } from "../shared/spaces";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -14,9 +15,10 @@ import { Button, Chip, EmptyState, IconButton, NO_WRAP_LABEL, Spacer, control, f
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { webHoverProps } from "./platform/capabilities";
 import { ReparentPicker } from "./primitives/reparent-picker";
+import { cleanSummaryDisplay } from "./primitives/task-snapshot-card";
 import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
 import { notePagePill } from "./space-page-helpers";
-import { AutoFlowUndoPill, GroupHeader, MARK_HUES, PagePill, RollupPill, ScopeMark, WorkTypeBadge, itemKey, touch, type NoteActions } from "./ui";
+import { AutoFlowUndoPill, GroupHeader, MARK_HUES, PagePill, RollupPill, ScopeMark, WorkTypeBadge, excerpt, itemKey, touch, type NoteActions } from "./ui";
 import { useWorkbenchActions, useWorkbenchSelector } from "./workbench-state";
 
 export interface WorkTreeViewProps {
@@ -154,7 +156,8 @@ const TreeRowItem = memo(function TreeRowItem({
   const hasChildren = node.children.length > 0;
   const stepPx = compact ? 10 : 16;
   const visualDepth = Math.min(node.depth, compact ? 4 : 8);
-  const autoSummary = item.autoSummary?.trim() ?? "";
+  const autoSummary = item.deletedAt === null ? (sanitizeUserFacingSummary(cleanSummaryDisplay(item.autoSummary)) ?? "") : "";
+  const bodyPreview = done ? "" : excerpt(item.body);
   const canPromote = node.depth > 0 || Boolean(item.parentId);
   const showDesktopQuick = !compact && !selectable && (hovered || selected);
   const showAutoUndo = item.deletedAt === null && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
@@ -329,9 +332,22 @@ const TreeRowItem = memo(function TreeRowItem({
             {node.rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={node.rollup} showPercent compact={compact} /> : null}
           </View>
 
+          {bodyPreview ? (
+            <Text
+              testID={`tree-body-preview-${item.id}`}
+              numberOfLines={1}
+              style={[touch.ignore, { flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }]}
+            >
+              {bodyPreview}
+            </Text>
+          ) : null}
+
           {autoSummary ? (
             <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 }]}>
               <Icon name="Sparkles" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+              <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>
+                {t("vNext.aiSummaryBadge")}
+              </Text>
               <Text
                 testID={`tree-summary-${item.id}`}
                 numberOfLines={1}

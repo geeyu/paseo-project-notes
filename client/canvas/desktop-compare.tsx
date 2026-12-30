@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { effectiveDesignArchetype } from "../../shared/canvas/design";
+import { effectiveDesignArchetype, type DesignVersionNode } from "../../shared/canvas/design";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import {
   fromRuntimeSchema,
@@ -11,13 +11,15 @@ import {
   RUNTIME_REV,
   type RuntimeCommand,
 } from "../../shared/canvas/runtime-protocol";
-import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { hasWebDocument, hasWebWindow, requestWebAnimationFrame, subscribeWebWindowEvent } from "../platform/capabilities";
 import { buildSrcdoc } from "./runtime";
 import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError, type CallRpc } from "./types";
 import { useDesignSession } from "./use-design-session";
 import type { WorkflowTranslate } from "./use-design-workflow";
+
+export const COMPARE_WORKING_ID = "__working__";
 
 export interface DesktopCompareProps {
   theme: PluginTheme;
@@ -26,11 +28,16 @@ export interface DesktopCompareProps {
   workspaceId: string;
   slug: string;
   baselineVersion: string;
+  /** Optional right-side version id (`"__working__"` for current working draft, or any version node id). */
+  rightVersionId?: string;
   availableBaselines: readonly string[];
+  /** Optional full version tree nodes for rich left/right selectors. */
+  versionNodes?: readonly DesignVersionNode[];
   workingView: DesignView;
   initialArtboardId?: string | null;
   callRpc: CallRpc;
   onChangeBaseline(version: string): void;
+  onChangeRightVersion?(versionId: string): void;
   onExit(): void;
 }
 
@@ -210,8 +217,8 @@ function CompareArtboardPane({
 }
 
 /**
- * Version Compare workbench view: compares any historical baseline snapshot (`getDesign(baselineVersion)`)
- * against the current working draft in synchronized Side-by-Side or adjustable-opacity Overlay mode.
+ * Version Compare workbench view: compares any two version nodes (or any snapshot against
+ * the current working draft) in synchronized Side-by-Side or adjustable-opacity Overlay mode.
  */
 export function DesktopCompare({
   theme,
@@ -220,11 +227,14 @@ export function DesktopCompare({
   workspaceId,
   slug,
   baselineVersion,
+  rightVersionId,
   availableBaselines,
+  versionNodes,
   workingView,
   initialArtboardId,
   callRpc,
   onChangeBaseline,
+  onChangeRightVersion,
   onExit,
 }: DesktopCompareProps) {
   const { colors } = theme;
@@ -233,11 +243,65 @@ export function DesktopCompare({
   const accentSoft = toneColor(theme, "accent", "soft");
   const accentLine = toneColor(theme, "accent", "line");
   const danger = colors.statusDanger ?? accentText;
+  const dropdownShadow = elevationStyle("md", theme);
 
   const [compareMode, setCompareMode] = useState<"side" | "overlay">("side");
   const [overlayPct, setOverlayPct] = useState(50);
   const [overlayBaseH, setOverlayBaseH] = useState(0);
   const [overlayWorkH, setOverlayWorkH] = useState(0);
+  const [internalRightId, setInternalRightId] = useState<string>(rightVersionId ?? COMPARE_WORKING_ID);
+  const [openPicker, setOpenPicker] = useState<"left" | "right" | null>(null);
+
+  useEffect(() => {
+    if (rightVersionId !== undefined) setInternalRightId(rightVersionId);
+  }, [rightVersionId]);
+
+  const activeRightId = rightVersionId ?? internalRightId;
+  const rightIsWorking = activeRightId === COMPARE_WORKING_ID;
+
+  const selectRightVersion = (nextId: string) => {
+    setInternalRightId(nextId);
+    onChangeRightVersion?.(nextId);
+    setOpenPicker(null);
+  };
+
+  const leftOptions = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    const seen = new Set<string>();
+    if (versionNodes && versionNodes.length > 0) {
+      for (const node of [...versionNodes].reverse()) {
+        if (seen.has(node.id)) continue;
+        seen.add(node.id);
+        const label = node.branch && node.branch !== "main" ? `${node.label} (${node.branch})` : node.label;
+        out.push({ id: node.id, label });
+      }
+    }
+    for (const ver of availableBaselines) {
+      if (seen.has(ver)) continue;
+      seen.add(ver);
+      out.push({ id: ver, label: ver });
+    }
+    if (baselineVersion && !seen.has(baselineVersion)) {
+      out.unshift({ id: baselineVersion, label: baselineVersion });
+    }
+    return out;
+  }, [availableBaselines, baselineVersion, versionNodes]);
+
+  const rightOptions = useMemo(
+    () => [{ id: COMPARE_WORKING_ID, label: t("versionWorkingDraft") }, ...leftOptions],
+    [leftOptions, t],
+  );
+
+  const leftLabel = useMemo(() => {
+    const matched = leftOptions.find((opt) => opt.id === baselineVersion);
+    return matched ? matched.label : baselineVersion;
+  }, [baselineVersion, leftOptions]);
+
+  const rightLabel = useMemo(() => {
+    if (rightIsWorking) return t("versionWorkingDraft");
+    const matched = leftOptions.find((opt) => opt.id === activeRightId);
+    return matched ? matched.label : activeRightId;
+  }, [activeRightId, leftOptions, rightIsWorking, t]);
 
   const baselineSession = useDesignSession({
     hostId,
@@ -250,15 +314,41 @@ export function DesktopCompare({
     poll: false,
   });
 
+  const rightSession = useDesignSession({
+    hostId,
+    workspaceId,
+    slug,
+    callRpc,
+    enabled: Boolean(slug && !rightIsWorking && activeRightId),
+    version: rightIsWorking ? null : activeRightId,
+    includeLive: false,
+    poll: false,
+  });
+
   const baselineView = baselineSession.versionView;
+  const rightView = rightIsWorking ? workingView : rightSession.versionView;
   const workingVersion = workingView.workflow?.workingVersion ?? "v1.0";
-  const hideProtoNavWorking = effectiveDesignArchetype(workingView.manifest) !== "ui";
+  const leftPaneTitle = leftOptions.some((o) => o.id === baselineVersion) && versionNodes?.length
+    ? leftLabel
+    : t("compareBaselineLabel", { version: baselineVersion });
+  const rightPaneTitle = rightIsWorking
+    ? `${t("versionWorkingDraft")} (${workingVersion})`
+    : rightLabel;
+
+  const hideProtoNavWorking = effectiveDesignArchetype(rightView?.manifest ?? workingView.manifest) !== "ui";
   const hideProtoNavBaseline = effectiveDesignArchetype(baselineView?.manifest ?? workingView.manifest) !== "ui";
 
-  // Build union list of artboards across working + baseline so added/removed screens remain inspectable.
+  const isLoadingCompare = baselineSession.isVersionPending || (!rightIsWorking && rightSession.isVersionPending);
+  const compareError = baselineSession.isVersionError
+    ? baselineSession.versionError
+    : !rightIsWorking && rightSession.isVersionError
+      ? rightSession.versionError
+      : null;
+
+  // Build union list of artboards across right + left versions so added/removed screens remain inspectable.
   const artboardEntries = useMemo(() => {
     const map = new Map<string, { id: string; title: string; working: ArtboardView | null; baseline: ArtboardView | null }>();
-    for (const board of workingView.artboards) {
+    for (const board of rightView?.artboards ?? workingView.artboards) {
       map.set(board.id, { id: board.id, title: board.title, working: board, baseline: null });
     }
     for (const board of baselineView?.artboards ?? []) {
@@ -267,7 +357,7 @@ export function DesktopCompare({
       else map.set(board.id, { id: board.id, title: board.title, working: null, baseline: board });
     }
     return [...map.values()];
-  }, [baselineView?.artboards, workingView.artboards]);
+  }, [baselineView?.artboards, rightView?.artboards, workingView.artboards]);
 
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     if (initialArtboardId && workingView.artboards.some((b) => b.id === initialArtboardId)) return initialArtboardId;
@@ -307,9 +397,21 @@ export function DesktopCompare({
   ) || 1280;
 
   return (
-    <View testID="desktop-compare-stage" style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
+    <View testID="desktop-compare-stage" style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: colors.surface0 }}>
+      {openPicker ? (
+        <Pressable
+          testID="compare-picker-backdrop"
+          accessibilityRole="button"
+          accessibilityLabel={t("close")}
+          onPress={() => setOpenPicker(null)}
+          style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 35 }}
+        />
+      ) : null}
       <View
         style={{
+          position: "relative" as never,
+          zIndex: 40,
+          overflow: "visible" as never,
           flexDirection: "row",
           alignItems: "center",
           flexWrap: "wrap",
@@ -326,42 +428,108 @@ export function DesktopCompare({
           <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "700" }}>{t("compareTitle")}</Text>
         </View>
 
-        {availableBaselines.length > 1 ? (
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
-            {availableBaselines.map((ver) => {
-              const on = ver === baselineVersion;
-              return (
-                <Pressable
-                  key={ver}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("compareBaselineLabel", { version: ver })}
-                  accessibilityState={{ selected: on }}
-                  onPress={() => onChangeBaseline(ver)}
-                  style={{
-                    flexShrink: 0,
-                    minHeight: 26,
-                    paddingHorizontal: space.sm,
-                    justifyContent: "center",
-                    borderRadius: radius.sm,
-                    borderWidth: 1,
-                    borderColor: on ? accentLine : colors.border,
-                    backgroundColor: on ? accentSoft : colors.surface0,
-                  }}
-                >
-                  <SingleLineText style={{ color: on ? accentText : muted, fontSize: fontSize.meta, fontWeight: on ? "600" : "500" }}>
-                    {ver}
-                  </SingleLineText>
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : (
-          <View style={{ flexShrink: 0, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.sm, backgroundColor: colors.surface2 }}>
-            <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
-              {`${t("compareBaselineLabel", { version: baselineVersion })} → ${t("compareWorkingLabel", { version: workingVersion })}`}
-            </SingleLineText>
-          </View>
-        )}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, zIndex: 45 }}>
+          {(
+            [
+              {
+                side: "left" as const,
+                prefix: t("versionCompareLeft"),
+                value: baselineVersion,
+                label: leftLabel,
+                labelColor: colors.foreground,
+                options: leftOptions,
+                onPick: (id: string) => { onChangeBaseline(id); setOpenPicker(null); },
+              },
+              {
+                side: "right" as const,
+                prefix: t("versionCompareRight"),
+                value: activeRightId,
+                label: rightLabel,
+                labelColor: accentText,
+                options: rightOptions,
+                onPick: selectRightVersion,
+              },
+            ]
+          ).map((picker, idx) => {
+            const isOpen = openPicker === picker.side;
+            return (
+              <View key={picker.side} style={{ flexDirection: "row", alignItems: "center", gap: 6, zIndex: isOpen ? 50 : 1 }}>
+                {idx === 1 ? <SingleLineText style={{ color: muted, fontSize: fontSize.meta }}>{t("compareVs")}</SingleLineText> : null}
+                <View style={{ position: "relative" as never, zIndex: isOpen ? 50 : 1 }}>
+                  <Pressable
+                    testID={`compare-${picker.side}-picker`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${picker.prefix}: ${picker.label}`}
+                    onPress={() => setOpenPicker((prev) => (prev === picker.side ? null : picker.side))}
+                    style={{
+                      flexShrink: 0,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      minHeight: 28,
+                      paddingHorizontal: space.sm,
+                      borderRadius: radius.sm,
+                      borderWidth: 1,
+                      borderColor: isOpen ? accentLine : colors.border,
+                      backgroundColor: colors.surface0,
+                    }}
+                  >
+                    <SingleLineText style={{ color: muted, fontSize: fontSize.meta }}>{picker.prefix}</SingleLineText>
+                    <SingleLineText style={{ color: picker.labelColor, fontSize: fontSize.meta, fontWeight: "600" }}>{picker.label}</SingleLineText>
+                    <Icon name="ChevronDown" size={12} color={muted} />
+                  </Pressable>
+                  {isOpen ? (
+                    <View
+                      testID={`compare-${picker.side}-menu`}
+                      style={[
+                        {
+                          position: "absolute" as never,
+                          top: 32,
+                          left: 0,
+                          minWidth: 180,
+                          maxHeight: 260,
+                          padding: 5,
+                          gap: 2,
+                          borderRadius: radius.md,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface1,
+                          zIndex: 55,
+                        },
+                        dropdownShadow,
+                      ]}
+                    >
+                      {picker.options.map((opt) => {
+                        const selected = opt.id === picker.value;
+                        return (
+                          <Pressable
+                            key={opt.id}
+                            testID={`compare-${picker.side}-option-${opt.id}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${picker.prefix}: ${opt.label}`}
+                            accessibilityState={{ selected }}
+                            onPress={() => picker.onPick(opt.id)}
+                            style={{
+                              minHeight: 28,
+                              paddingHorizontal: space.sm,
+                              justifyContent: "center",
+                              borderRadius: radius.sm,
+                              backgroundColor: selected ? accentSoft : "transparent",
+                            }}
+                          >
+                            <SingleLineText style={{ color: selected ? accentText : colors.foreground, fontSize: fontSize.meta, fontWeight: selected ? "600" : "400" }}>
+                              {opt.label}
+                            </SingleLineText>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+        </View>
 
         <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
 
@@ -533,19 +701,22 @@ export function DesktopCompare({
         </Pressable>
       </View>
 
-      {baselineSession.isVersionPending ? (
+      {isLoadingCompare ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl }}>
           <Text style={{ color: muted, fontSize: fontSize.small }}>{t("loading")}</Text>
         </View>
-      ) : baselineSession.isVersionError ? (
+      ) : compareError ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: space.xl, gap: 10 }}>
           <Text style={{ color: danger, fontSize: fontSize.small }}>
-            {t("desktopBaselineLoadFailed", { error: describeError(baselineSession.versionError) })}
+            {t("desktopBaselineLoadFailed", { error: describeError(compareError) })}
           </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("retry")}
-            onPress={() => void baselineSession.refetchVersion()}
+            onPress={() => {
+              if (baselineSession.isVersionError) void baselineSession.refetchVersion();
+              if (!rightIsWorking && rightSession.isVersionError) void rightSession.refetchVersion();
+            }}
             style={{
               flexShrink: 0,
               minHeight: 30,
@@ -580,7 +751,7 @@ export function DesktopCompare({
               }}
             >
               <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                {t("compareBaselineLabel", { version: baselineVersion })}
+                {leftPaneTitle}
               </Text>
             </View>
             {hasWebDocument() ? (
@@ -611,7 +782,7 @@ export function DesktopCompare({
               }}
             >
               <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                {t("compareWorkingLabel", { version: workingVersion })}
+                {rightPaneTitle}
               </Text>
             </View>
             {hasWebDocument() ? (
@@ -633,11 +804,11 @@ export function DesktopCompare({
         <View style={{ flex: 1, minHeight: 0, padding: 14, ...WEB_SCROLL_Y }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, marginBottom: 10 }}>
             <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
-              {`${t("compareBaselineLabel", { version: baselineVersion })} (${100 - overlayPct}%)`}
+              {`${leftPaneTitle} (${100 - overlayPct}%)`}
             </Text>
             <Text style={{ color: muted, fontSize: fontSize.meta }}>{t("compareVs")}</Text>
             <Text style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-              {`${t("compareWorkingLabel", { version: workingVersion })} (${overlayPct}%)`}
+              {`${rightPaneTitle} (${overlayPct}%)`}
             </Text>
           </View>
           <View

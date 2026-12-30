@@ -6,7 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { projectsRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { sanitizeDesignLabel } from "../shared/display-labels";
-import type { FileReference } from "../shared/files";
 import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
 import { designLibraryListRpc } from "../shared/report-rpc";
@@ -18,7 +17,6 @@ import type { NotesServices } from "./board-controller";
 import { repoOptionsOf } from "./board-selectors";
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog } from "./design-popover";
-import { FilePreviewDialog } from "./files";
 import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, errorMessage, fontSize, hairline, iconSize, space } from "./kit";
 import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
@@ -106,7 +104,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   const [localTaskDialog, setLocalTaskDialog] = useState<{ itemId: string; initialEdit?: boolean } | null>(null);
   const [localDesignDialog, setLocalDesignDialog] = useState<{ designKey?: string; slug: string; itemId?: string; workspaceId?: string } | null>(null);
   const [reparentTask, setReparentTask] = useState<SpaceInboxTask | null>(null);
-  const [filePreview, setFilePreview] = useState<{ file: FileReference; projectId: string | null; poolId: string | null } | null>(null);
   const [sheet, setSheet] = useState<{ open: boolean; mode: "create" | "subtask" | "spinoff"; workspaceId: string | null; draft?: TaskCreateDraft }>({ open: false, mode: "create", workspaceId });
 
   const mountedRef = useRef(true);
@@ -116,7 +113,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     setLocalTaskDialog(null);
     setLocalDesignDialog(null);
     setReparentTask(null);
-    setFilePreview(null);
   }, [workspaceId]);
 
   const projectsKey = useMemo(() => queryKeys.projects(hostId), [hostId]);
@@ -396,14 +392,12 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
         onEditTask={openTaskEdit}
         onOpenDesign={openDesignTarget}
         onRequestReparent={setReparentTask}
-        onRequestFilePreview={(file, projectId, poolId) => setFilePreview({ file, projectId, poolId })}
       />
 
       <EmbeddedNativeModalHost
-        open={Boolean(localTaskDialog || localDesignDialog || sheet.open || reparentTask || filePreview)}
+        open={Boolean(localTaskDialog || localDesignDialog || sheet.open || reparentTask)}
         onRequestClose={() => {
-          if (filePreview) setFilePreview(null);
-          else if (reparentTask) setReparentTask(null);
+          if (reparentTask) setReparentTask(null);
           else if (localDesignDialog) setLocalDesignDialog(null);
           else if (localTaskDialog) setLocalTaskDialog(null);
           else if (sheet.open) setSheet(prev => ({ ...prev, open: false }));
@@ -473,17 +467,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
               await handleReparentTask(reparentTask, nextParentId);
               if (mountedRef.current) setReparentTask(null);
             }}
-          />
-        ) : null}
-
-        {filePreview ? (
-          <FilePreviewDialog
-            theme={theme}
-            hostId={hostId}
-            file={filePreview.file}
-            projectId={filePreview.projectId}
-            poolId={filePreview.poolId && filePreview.poolId !== filePreview.projectId ? filePreview.poolId : undefined}
-            onClose={() => setFilePreview(null)}
           />
         ) : null}
 

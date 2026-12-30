@@ -7,6 +7,7 @@ import {
 } from "../../shared/admin-contract";
 import type { DesignLifecycleState } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
+import { t } from "../../shared/text";
 import {
   AdminError,
   assertWritableActor,
@@ -20,18 +21,23 @@ import {
 import * as canvasStore from "../canvas/store";
 import {
   cleanDesign as cleanDesignFiles,
+  designLibraryRoot,
+  fingerprintDesignWorkingTree,
   renameLibraryDesign,
+  saveVersionNode,
   setLibraryDesignState,
   updateDesignMeta,
+  updateDesignMetaInTx,
   type CleanDesignResult,
 } from "../design-library";
-import { deleteDesignMeta } from "../design-library/meta";
+import { deleteDesignMeta, deleteDesignMetaInTx } from "../design-library/meta";
+import { assertSafeSegment } from "../design-library/paths";
 import type { LinkStore } from "../links";
 import type { TransactionalOutbox } from "../outbox";
 import { reportRoot } from "../report";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot } from "../store";
-import { openUnifiedDb, registerAfterCommit, withUnifiedTx } from "../unified-db";
+import { enqueueUnifiedDbWrite, openUnifiedDb, registerAfterCommit, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import { OUTBOX_KIND_WORKSPACE_SYNC_STATS } from "../workspace-sync";
 
 export interface DesignWorkflowServiceDeps {
@@ -143,58 +149,151 @@ export class DesignWorkflowService {
   }) {
     const env = this.env();
     const { key, slug, poolId, noteId, taskIds, title, lifecycleState, archived, paseo } = input;
+    assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+    assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title, env) : null;
-    const state = lifecycleState !== undefined ? await setLibraryDesignState(key, slug, lifecycleState, env) : null;
+
+    let state: { state: DesignLifecycleState; updatedAt: string } | null = null;
+    if (lifecycleState !== undefined) {
+      if (lifecycleState === "approved") {
+        // AC-G4: Selecting `approved` from the status menu never throws VALIDATION_ERROR.
+        // If no baseline exists or working edits are unlocked, save & lock an approved version snapshot first.
+        const designDir = path.join(designLibraryRoot(env), key, slug);
+        const currentWorkflow = await canvasStore.readWorkflowFromDir(designDir);
+        const activeVersion = currentWorkflow.currentVersionId
+          ? currentWorkflow.versions?.find(v => v.id === currentWorkflow.currentVersionId)
+          : undefined;
+        const activeBaselineObj = currentWorkflow.activeBaseline
+          ? currentWorkflow.baselines.find(b => b.version === currentWorkflow.activeBaseline)
+          : undefined;
+        const liveFp = await fingerprintDesignWorkingTree(designDir);
+        const expectedLockedFp = activeVersion?.approved
+          ? activeVersion.fingerprint
+          : activeBaselineObj?.commit;
+        const alreadyApprovedAndClean =
+          currentWorkflow.state === "approved"
+          && Boolean(currentWorkflow.activeBaseline)
+          && Boolean(expectedLockedFp && expectedLockedFp === liveFp);
+        if (alreadyApprovedAndClean) {
+          state = { state: "approved", updatedAt: currentWorkflow.updatedAt };
+        } else {
+          const saved = await saveVersionNode(designDir, {
+            approved: true,
+            createdBy: "user",
+            note: "Approved via design status menu",
+            env,
+            designKey: key,
+            slug,
+            upsertDbState: true,
+          });
+          state = { state: saved.workflow.state, updatedAt: saved.workflow.updatedAt };
+        }
+      } else {
+        state = await setLibraryDesignState(key, slug, lifecycleState, env);
+      }
+    }
+
     const ref = designRef(key, slug);
-    if (taskIds !== undefined) await this.deps.links.setDesignTasks(ref, taskIds, "primary");
-    else if (noteId !== undefined) await this.deps.links.setDesignTasks(ref, noteId ? [noteId] : [], "primary");
+    const effectiveTaskIds = taskIds !== undefined
+      ? taskIds
+      : noteId !== undefined
+        ? (noteId ? [noteId] : [])
+        : undefined;
     const effectiveNoteId = taskIds !== undefined ? (taskIds[0] ?? null) : noteId;
-    const meta = await updateDesignMeta(
-      key,
-      slug,
-      {
-        ...(poolId !== undefined ? { poolId } : {}),
-        ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
-        ...(archived !== undefined ? { archived } : {}),
-      },
-      env,
-    );
 
     const enqueuedInTx = new Set<string>();
     const txSpaces = new Set<string>();
     let emittedInTx = false;
-    if (poolId !== undefined) {
-      const inTx = (db: DatabaseSync) => {
-        const cleanSpaces = this.collectDesignSpacesInTx(db, ref);
-        for (const wsId of cleanSpaces) txSpaces.add(wsId);
-        if (paseo && this.deps.outbox && cleanSpaces.length > 0) {
-          for (const wsId of cleanSpaces) {
-            this.deps.onHostObserved?.(paseo, wsId);
-            this.deps.outbox.enqueue(
-              OUTBOX_KIND_WORKSPACE_SYNC_STATS,
-              { workspaceId: wsId },
-              { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
-            );
-            enqueuedInTx.add(wsId);
+    let meta: Awaited<ReturnType<typeof updateDesignMeta>>;
+
+    const supportsInTxLinks =
+      typeof this.deps.links.setDesignTasksInTx === "function"
+      && typeof this.deps.links.linkInTx === "function"
+      && typeof this.deps.links.unlinkInTx === "function";
+
+    if (supportsInTxLinks) {
+      // AC-D2: Commit entity_links (`design_project` + M:N `design_task`), SQLite `design_records`,
+      // Transactional Outbox stats sync, and post-commit stateBus signal inside a SINGLE SQLite transaction.
+      const dataRoot = this.deps.rootDir ?? (this.deps.links.file ? path.dirname(this.deps.links.file) : pluginDataRoot(env));
+      const dbPath = unifiedDbPath(dataRoot, env);
+      meta = await enqueueUnifiedDbWrite(dbPath, async () => {
+        const db = this.deps.db ?? openUnifiedDb(dataRoot, env);
+        return withUnifiedTx(db, () => {
+          const preSpaces = this.collectDesignSpacesInTx(db, ref);
+          for (const wsId of preSpaces) txSpaces.add(wsId);
+
+          if (effectiveTaskIds !== undefined) {
+            this.deps.links.setDesignTasksInTx(ref, effectiveTaskIds, "primary", db);
           }
-        }
-        if (this.deps.stateBus) {
-          registerAfterCommit(db, () => {
-            emittedInTx = true;
-            this.deps.stateBus!.emit([...cleanSpaces, "*"], "design");
+          if (poolId !== undefined) {
+            if (poolId) {
+              this.deps.links.linkInTx(
+                { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: poolId },
+                db,
+              );
+            } else {
+              this.deps.links.unlinkInTx(
+                { relation: "design_project", fromType: "design", fromId: ref },
+                db,
+              );
+            }
+          }
+
+          const updatedMeta = updateDesignMetaInTx(db, key, slug, {
+            ...(poolId !== undefined ? { poolId } : {}),
+            ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
+            ...(archived !== undefined ? { archived } : {}),
+            ...(state ? { workflowState: state.state } : {}),
           });
+
+          const postSpaces = this.collectDesignSpacesInTx(db, ref);
+          for (const wsId of postSpaces) txSpaces.add(wsId);
+          const cleanSpaces = [...txSpaces];
+          if (paseo && this.deps.outbox && cleanSpaces.length > 0) {
+            for (const wsId of cleanSpaces) {
+              this.deps.onHostObserved?.(paseo, wsId);
+              this.deps.outbox.enqueue(
+                OUTBOX_KIND_WORKSPACE_SYNC_STATS,
+                { workspaceId: wsId },
+                { dedupeKey: `${OUTBOX_KIND_WORKSPACE_SYNC_STATS}:${wsId}`, db },
+              );
+              enqueuedInTx.add(wsId);
+            }
+          }
+          if (this.deps.stateBus) {
+            registerAfterCommit(db, () => {
+              emittedInTx = true;
+              this.deps.stateBus!.emit([...cleanSpaces, "*"], "design");
+            });
+          }
+          return updatedMeta;
+        });
+      });
+    } else {
+      // Fallback for synthetic/mock LinkStore instances in isolated unit tests.
+      if (effectiveTaskIds !== undefined) {
+        await this.deps.links.setDesignTasks(ref, effectiveTaskIds, "primary");
+      }
+      meta = await updateDesignMeta(
+        key,
+        slug,
+        {
+          ...(poolId !== undefined ? { poolId } : {}),
+          ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
+          ...(archived !== undefined ? { archived } : {}),
+        },
+        env,
+      );
+      if (poolId !== undefined) {
+        if (poolId) {
+          await this.deps.links.link(
+            { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: poolId },
+          );
+        } else {
+          await this.deps.links.unlink(
+            { relation: "design_project", fromType: "design", fromId: ref },
+          );
         }
-      };
-      if (poolId) {
-        await this.deps.links.link(
-          { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: poolId },
-          { inTx },
-        );
-      } else {
-        await this.deps.links.unlink(
-          { relation: "design_project", fromType: "design", fromId: ref },
-          { inTx },
-        );
       }
     }
 
@@ -275,8 +374,33 @@ export class DesignWorkflowService {
       }
     };
 
-    // Remove SQLite `design_records` rows and `LinkStore` edges for cleaned designs.
-    if (slug) {
+    // Remove SQLite `design_records` rows and `LinkStore` edges for cleaned designs inside a single transaction when available.
+    const supportsInTxUnlink = typeof this.deps.links.unlinkInTx === "function";
+    if (supportsInTxUnlink) {
+      const dataRoot = this.deps.rootDir ?? (this.deps.links.file ? path.dirname(this.deps.links.file) : pluginDataRoot(env));
+      const dbPath = unifiedDbPath(dataRoot, env);
+      await enqueueUnifiedDbWrite(dbPath, async () => {
+        const db = this.deps.db ?? openUnifiedDb(dataRoot, env);
+        withUnifiedTx(db, () => {
+          if (slug) {
+            const ref = designRef(key, slug);
+            deleteDesignMetaInTx(db, key, slug);
+            this.deps.links.unlinkInTx({ toType: "design", toId: ref }, db);
+            this.deps.links.unlinkInTx({ fromType: "design", fromId: ref }, db);
+          } else {
+            deleteDesignMetaInTx(db, key, undefined);
+            const removedRefs = result.removed.filter(p => p.includes("/") && !p.includes("/.trash/"));
+            for (const removedPath of removedRefs) {
+              const parsed = parseDesignRef(removedPath);
+              if (parsed) deleteDesignMetaInTx(db, parsed.key, parsed.slug);
+              this.deps.links.unlinkInTx({ toType: "design", toId: removedPath }, db);
+              this.deps.links.unlinkInTx({ fromType: "design", fromId: removedPath }, db);
+            }
+          }
+          enqueueCleanInTx(db);
+        });
+      }).catch(() => undefined);
+    } else if (slug) {
       const ref = designRef(key, slug);
       await deleteDesignMeta(key, slug, env).catch(() => undefined);
       await this.deps.links.unlink({ toType: "design", toId: ref }).catch(() => undefined);

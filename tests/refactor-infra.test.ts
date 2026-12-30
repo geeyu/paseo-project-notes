@@ -28,7 +28,6 @@ import { BoardStore } from "../server/store";
 import { ProjectDirectory } from "../server/dashboard";
 import { closeUnifiedDb } from "../server/unified-db";
 import { agentPhase } from "../client/launch-status";
-import { readFilePreview } from "../server/files";
 import contribute from "../index.server";
 
 const dirs: string[] = [];
@@ -240,21 +239,6 @@ describe("OSS library replacements", () => {
     });
   });
 
-  describe("mime lookup (server/files.ts)", () => {
-    it("maps code extensions (.ts) to text, images (.png/.ico) to image, and unknown extensions to binary fallback", async () => {
-      const dir = await makeTemp("paseo-mime-");
-      const tsFile = join(dir, "sample.ts");
-      const binFile = join(dir, "blob.unknownext");
-      await writeFile(tsFile, "export const answer = 42;\n", "utf8");
-      await writeFile(binFile, Buffer.from([0, 1, 2, 3, 4]));
-
-      const tsPreview = await readFilePreview(tsFile, { allowedRoots: [dir] });
-      expect(tsPreview).toMatchObject({ kind: "text", mime: "text/typescript" });
-      const binPreview = await readFilePreview(binFile, { allowedRoots: [dir] });
-      expect(binPreview).toMatchObject({ kind: "binary", mime: "application/octet-stream" });
-    });
-  });
-
   describe("deduplicated modules (shared/send-plan.ts & client/chunk-runtime.ts)", () => {
     it("keeps shared/send-plan.ts as the sole canonical sendPlan module (re-export shims removed)", () => {
       expect(typeof sharedSendPlan).toBe("function");
@@ -453,7 +437,7 @@ describe("concrete bug fixes (BUG 1 – BUG 4)", () => {
       createdAt: "2026-12-22T00:00:00.000Z",
     });
     const lifecycle = new TaskLifecycle(launches, async () => ({ archiveOnDone: true, restoreOnReopen: true }));
-    lifecycle.schedule(itemUuid, "done", blockedPaseo as never);
+    lifecycle.scheduleDelete(itemUuid, blockedPaseo as never);
     await lifecycle.stop();
     const record = (await launches.records()).records.find(entry => entry.launchId === "launch-dirty-01");
     expect(record).toBeDefined();

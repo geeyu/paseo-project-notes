@@ -112,6 +112,7 @@ export {
 
 export {
   ConflictError,
+  addManualArtboard,
   moveElement,
   editText,
   moveArtboard,
@@ -120,6 +121,7 @@ export {
   setTweaks,
   unusedVariables,
   renameDesign,
+  type AddManualArtboardInput,
 } from "./page-ops";
 
 // ---- Attached reports --------------------------------------------------------------------

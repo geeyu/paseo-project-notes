@@ -20,7 +20,6 @@ import type { WorkspaceStateBus } from "./state-bus";
 import { pluginDataRoot, type BoardStore } from "./store";
 import { openUnifiedDb, registerAfterCommit, withUnifiedTx } from "./unified-db";
 import {
-  isAgentMidTurn,
   isBotManagedWorkerIdentity,
   paseoHostGateway,
   type HostAgentSnapshot,
@@ -70,7 +69,7 @@ export function isExternallyManagedLaunch(
 
 type Paseo = PluginHandlerContext["paseo"];
 type LifecyclePaseo = Paseo | PaseoWorkspaceSyncHost;
-const defaults: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true };
+const defaults: LifecycleSettings = { archiveOnDone: false, restoreOnReopen: true };
 
 export interface TaskLifecycleDeps {
   spaces?: SpacesService;
@@ -116,16 +115,15 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
 }
 
 /**
- * Finishing a task puts its pages away and recomputes the Space it belongs to: a shared Space is archived only when no
- * active task remains in it. Reopening a task (or restoring it from the recycle bin) restores the Space first and then
- * its pages. Legacy per-task workspaces keep their archive/restore semantics.
- *
- * Runs after the board write and never blocks it: the card changes at once, and the launch records gain `archivedAt`
- * when the daemon confirms. Failures are logged and leave the record unarchived, so the next status change retries.
+ * Coordinates task lifecycle hooks with Paseo Spaces:
+ * - Completing a task (`done`) notifies downstream design delivery convergence and task-stats sync,
+ *   while NEVER silently archiving active Paseo Agents or Workspaces (AC-U4).
+ * - Explicit deletion (`scheduleDelete`) or explicit session archiving (`archiveTaskSessions`) archives
+ *   task pages and recomputes shared Spaces with fail-closed Git cleanliness checks.
+ * - Reopening or restoring a task restores previously archived Spaces and pages.
  */
 export class TaskLifecycle {
   private queues = new Map<string, PQueue>();
-  /** Bounded cache of non-bot tasks whose `done` auto-archive was deferred because their agent was mid-turn. */
   private deferredDoneByAgent = new LRUCache<string, Set<string>>({ max: 512 });
   constructor(
     private readonly launches: LaunchService,
@@ -143,30 +141,16 @@ export class TaskLifecycle {
     this.enqueue(itemId, action, paseo as Paseo);
   }
 
-  /** Re-runs any `done` auto-archive deferred while this agent was still mid-turn. */
-  onAgentTurnAfter(agentId: string, paseo: LifecyclePaseo): void {
-    const items = this.deferredDoneByAgent.get(agentId);
-    if (!items || items.size === 0) return;
-    this.deferredDoneByAgent.delete(agentId);
-    for (const itemId of items) {
-      this.enqueue(itemId, "done", paseo as Paseo);
-    }
+  /** No-op compatibility hook called after interactive agent turns complete. */
+  onAgentTurnAfter(agentId: string, _paseo: LifecyclePaseo): void {
+    this.clearDeferredForAgent(agentId);
   }
 
-  /** Drops any stale deferred `done` auto-archive entries when an agent closes, fails, or is archived. */
+  /** Drops any deferred tracking state when an agent closes, fails, or is archived. */
   clearDeferredForAgent(agentId: string): void {
     const id = typeof agentId === "string" ? agentId.trim() : "";
     if (!id) return;
     this.deferredDoneByAgent.delete(id);
-  }
-
-  private deferDoneForAgent(agentId: string, itemId: string): void {
-    let items = this.deferredDoneByAgent.get(agentId);
-    if (!items) {
-      items = new Set();
-      this.deferredDoneByAgent.set(agentId, items);
-    }
-    items.add(itemId);
   }
 
   private clearDeferredItem(itemId: string): void {
@@ -180,6 +164,12 @@ export class TaskLifecycle {
   scheduleDelete(itemId: string, paseo: LifecyclePaseo): void {
     this.clearDeferredItem(itemId);
     this.enqueue(itemId, "delete", paseo as Paseo);
+  }
+
+  /** Explicit user-initiated session archive for a task (never invoked automatically on `done`). */
+  async archiveTaskSessions(itemId: string, paseo: LifecyclePaseo): Promise<void> {
+    this.clearDeferredItem(itemId);
+    await this.settle(itemId, "delete", paseo as Paseo);
   }
 
   /** Restoring from the recycle bin brings its Space and pages back, unless the task itself is still done. */
@@ -278,13 +268,23 @@ export class TaskLifecycle {
 
   private async settle(itemId: string, action: TaskLifecycleAction, paseo: Paseo): Promise<void> {
     const settings = await this.settings().catch(() => defaults);
-    const archiving = action === "done" || action === "delete";
-    const restoring = action === "reopen" || action === "restore";
     if (action === "done") {
-      // Always notify downstream state reconciler on task completion even when auto-archive is disabled.
+      // Always notify downstream state reconciler on task completion.
       await this.deps.onTaskDone?.(itemId).catch(() => undefined);
+      // AC-U4: Never silently archive an active Paseo Agent or Workspace when a task becomes `done`.
+      // Only update workspace task-stats projections so UI status counters stay fresh.
+      const records = await this.launches.records({ itemId }).then(result => result.records).catch(() => []);
+      const touchedSpaces = new Set<string>();
+      for (const record of records) {
+        if (record.workspaceId) touchedSpaces.add(record.workspaceId);
+      }
+      for (const wsId of touchedSpaces) {
+        this.notifyWorkspaceMutation(paseo, wsId, "done");
+      }
+      return;
     }
-    if (action === "done" && !settings.archiveOnDone) return;
+    const archiving = action === "delete";
+    const restoring = action === "reopen" || action === "restore";
     if (action === "reopen" && !settings.restoreOnReopen) return;
     if (!archiving && !restoring) return;
     const [config, allRecords, linkIndex, entries] = await Promise.all([
@@ -337,18 +337,6 @@ export class TaskLifecycle {
       if (!isLifecycleManagedLaunch(record)) continue;
       if (archiving) {
         if (record.archivedAt) continue;
-        if (action === "done") {
-          const liveAgent = await inspectLiveAgentForLifecycle(record.agentId, paseo);
-          if (isExternallyManagedLaunch(record, liveAgent)) {
-            if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
-            continue;
-          }
-          if (isAgentMidTurn(liveAgent) && record.agentId) {
-            this.deferDoneForAgent(record.agentId, itemId);
-            if (record.workspaceId) preserveWorkspaces.add(record.workspaceId);
-            continue;
-          }
-        }
         // Never archive a workspace while another active task is still running inside it.
         if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
           await this.archivePage(record, paseo);
@@ -381,7 +369,7 @@ export class TaskLifecycle {
     for (const wsId of mutatedWorkspaces) {
       this.notifyWorkspaceMutation(paseo, wsId, action);
     }
-    if (archiving && (action === "done" || action === "delete") && config?.space.mode !== "per-task") {
+    if (archiving && action === "delete" && config?.space.mode !== "per-task") {
       // Recompute the Space only after the task's pages are archived; skip Spaces with deferred or externally managed runs.
       const filteredEntries = preserveWorkspaces.size > 0
         ? taskEntries.filter(entry => !preserveWorkspaces.has(entry.workspaceId))

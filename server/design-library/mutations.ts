@@ -1,12 +1,42 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { manifestSchema } from "../../shared/canvas/design";
+import {
+  CANVAS_FILE,
+  defaultWorkflow,
+  MANIFEST_FILE,
+  manifestSchema,
+  README_FILE,
+  slugSchema,
+  WORKFLOW_FILE,
+  type DesignArchetype,
+  type DesignKind,
+} from "../../shared/canvas/design";
+import { escapeHtml } from "../../shared/html-utils";
 import { currentLanguage } from "../../shared/i18n";
+import { designRef } from "../../shared/links";
+import {
+  designLibraryCreateBlankInputSchema,
+  type DesignLibraryCreateBlankInput,
+  type DesignLibraryCreateBlankOutput,
+} from "../../shared/report-schema";
+import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { t } from "../../shared/text";
 import { atomicWriteJson } from "../atomic-io";
+import { designGuide, starterArtboardHtml } from "../canvas/guide";
+import { generateDesignKey, LinkStore } from "../links";
 import { externalLockFile, withPathLock } from "../path-lock";
+import type { WorkspaceStateBus } from "../state-bus";
+import { pluginDataRoot } from "../store";
+import {
+  enqueueUnifiedDbWrite,
+  openUnifiedDb,
+  registerAfterCommit,
+  unifiedDbPath,
+  withUnifiedTx,
+} from "../unified-db";
+import { updateDesignMetaInTx } from "./meta";
 import {
   assertSafeSegment,
   clearJsonCache,
@@ -19,6 +49,7 @@ import {
   withLibraryLock,
   type DesignLibraryFunctionsOptions,
 } from "./paths";
+import { saveVersionNode } from "./version-tree";
 
 export interface CleanDesignResult {
   removed: string[];
@@ -199,4 +230,172 @@ async function createLibraryDesignUnlocked(folderKey: string, title: string, env
     throw error;
   }
   return { key, slug, title: clean };
+}
+
+function safeSlugFromTitle(title: string): string {
+  const ascii = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const stem = ascii || "design";
+  const candidate = `${stem}-${randomBytes(2).toString("hex")}`;
+  return slugSchema.safeParse(candidate).success ? candidate : `design-${randomBytes(3).toString("hex")}`;
+}
+
+function blankArtboardHtml(options: {
+  title: string;
+  artboardTitle: string;
+  archetype: DesignArchetype;
+  description?: string;
+}): string {
+  let html = starterArtboardHtml({
+    title: options.title,
+    artboardTitle: options.artboardTitle,
+    archetype: options.archetype,
+  });
+  if (options.description?.trim()) {
+    const safeDesc = escapeHtml(options.description.trim());
+    html = html.replace(
+      /<p>请替换为[^<]*<\/p>/,
+      `<p data-dc-id="board-description">${safeDesc}</p>`,
+    );
+  }
+  return html;
+}
+
+export interface CreateBlankDesignOptions {
+  env?: Record<string, string | undefined>;
+  root?: string;
+  links?: LinkStore;
+  stateBus?: WorkspaceStateBus;
+  nowIso?: string;
+}
+
+/**
+ * Zero-AI manual creation of a decoupled design (`dsn-<8hex>/<slug>`) with an initial editable HTML
+ * artboard, an immutable `v1` version tree root snapshot under `versions/v1/`, and single-transaction
+ * SQLite persistence for `entity_links` (`design_project`, `design_task`) and `design_records`.
+ */
+export async function createBlankDesignInLibrary(
+  rawInput: DesignLibraryCreateBlankInput,
+  options: CreateBlankDesignOptions = {},
+): Promise<DesignLibraryCreateBlankOutput> {
+  const env = options.env ?? process.env;
+  const parsed = designLibraryCreateBlankInputSchema.parse(rawInput);
+  const root = path.resolve(options.root ?? designLibraryRoot(env));
+  const nowIso = options.nowIso ?? new Date().toISOString();
+
+  const key = generateDesignKey();
+  const slug = safeSlugFromTitle(parsed.title);
+  const keyDir = path.join(root, key);
+  const dir = path.join(keyDir, slug);
+
+  const archetype: DesignArchetype = parsed.archetype ?? "ui";
+  const kind: DesignKind = archetype === "ui" ? "prototype" : "one-pager";
+  const artboardTitle = parsed.initialArtboardTitle?.trim() || parsed.title;
+  const artboardLayout = archetype === "diagram" ? "diagram" : "flow";
+  const artboardWidth = archetype === "diagram" ? 1200 : 1440;
+
+  const manifest = manifestSchema.parse({
+    version: 1,
+    title: parsed.title,
+    kind,
+    archetype,
+    ...(parsed.description?.trim() ? { description: parsed.description.trim() } : {}),
+    artboards: [
+      {
+        id: "board-1",
+        title: artboardTitle,
+        file: "board-1.html",
+        width: artboardWidth,
+        layout: artboardLayout,
+        x: 0,
+        y: 0,
+      },
+    ],
+  });
+
+  const html = blankArtboardHtml({
+    title: parsed.title,
+    artboardTitle,
+    archetype,
+    ...(parsed.description ? { description: parsed.description } : {}),
+  });
+
+  await withLibraryLock(root, async () => {
+    await mkdir(keyDir, { recursive: true });
+    await writeFile(
+      path.join(keyDir, CANVAS_FILE),
+      `${JSON.stringify({ version: 1, designKey: key }, null, 2)}\n`,
+      "utf8",
+    );
+    await mkdir(dir, { recursive: true });
+    try {
+      await writeFile(path.join(dir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+      await writeFile(path.join(dir, "board-1.html"), html, "utf8");
+      await writeFile(path.join(dir, README_FILE), designGuide(archetype), "utf8");
+      await atomicWriteJson(path.join(dir, WORKFLOW_FILE), defaultWorkflow(nowIso));
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+  });
+
+  const savedVersion = await saveVersionNode(dir, {
+    id: "v1",
+    label: "v1",
+    branch: "main",
+    parentId: null,
+    note: "Initial version",
+    createdBy: "user",
+    nowIso,
+    env,
+  });
+
+  const normalizedPoolId = parsed.poolId && parsed.poolId.trim() && parsed.poolId.trim() !== INBOX_PROJECT_ID
+    ? parsed.poolId.trim()
+    : null;
+  const cleanTaskIds = [...new Set((parsed.taskIds ?? []).map(id => id.trim()).filter(Boolean))];
+  const ref = designRef(key, slug);
+  const linkStore = options.links ?? new LinkStore({ env });
+  const dataRoot = options.links ? path.dirname(options.links.file) : pluginDataRoot(env);
+  const dbPath = unifiedDbPath(dataRoot, env);
+
+  await enqueueUnifiedDbWrite(dbPath, async () => {
+    const db = openUnifiedDb(dataRoot, env);
+    withUnifiedTx(db, () => {
+      if (normalizedPoolId) {
+        linkStore.linkInTx(
+          { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: normalizedPoolId },
+          db,
+        );
+      }
+      if (cleanTaskIds.length > 0) {
+        linkStore.setDesignTasksInTx(ref, cleanTaskIds, "primary", db);
+      }
+      updateDesignMetaInTx(db, key, slug, {
+        poolId: normalizedPoolId,
+        noteId: cleanTaskIds[0] ?? null,
+        archived: false,
+        workflowState: "drafting",
+      });
+      if (options.stateBus) {
+        registerAfterCommit(db, () => {
+          options.stateBus!.emit("*", "design");
+        });
+      }
+    });
+  });
+
+  return {
+    key,
+    slug,
+    title: parsed.title,
+    directory: dir,
+    poolId: normalizedPoolId,
+    taskIds: cleanTaskIds,
+    versionId: savedVersion.versionNode.id,
+  };
 }

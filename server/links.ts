@@ -619,98 +619,109 @@ export class LinkStore {
     });
   }
 
+  /** Synchronously replaces a design's linked task list inside an active or new SQLite transaction. */
+  setDesignTasksInTx(
+    designId: string,
+    taskIds: readonly string[],
+    role: LinkRole = "primary",
+    db?: DatabaseSync,
+  ): LinkEdge[] {
+    const clean = [...new Set(taskIds.map(id => id.trim()).filter(Boolean))];
+    const targetDb = this.resolveDb(db);
+    return withUnifiedTx(targetDb, () => {
+      const nowIso = new Date().toISOString();
+      const existingRows = targetDb
+        .prepare(
+          `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
+           FROM entity_links
+           WHERE relation = 'design_task' AND from_id = ?
+           ORDER BY rowid ASC`,
+        )
+        .all(designId) as unknown as EntityLinkRow[];
+      const existingByTask = new Map<string, LinkEdge>();
+      const cleanSet = new Set(clean);
+      let changed = false;
+
+      for (const row of existingRows) {
+        const edge = rowToEdge(row);
+        existingByTask.set(edge.toId, edge);
+        if (!cleanSet.has(edge.toId)) {
+          targetDb.prepare("DELETE FROM entity_links WHERE id = ?").run(edge.id);
+          changed = true;
+        }
+      }
+
+      const toInsert: LinkEdge[] = [];
+      const nextEdges: LinkEdge[] = [];
+      for (const taskId of clean) {
+        const existing = existingByTask.get(taskId);
+        if (existing) {
+          nextEdges.push(existing);
+        } else {
+          const edge = linkEdgeSchema.parse({
+            id: linkEdgeId("design_task", designId, taskId),
+            relation: "design_task",
+            fromType: "design",
+            fromId: designId,
+            toType: "task",
+            toId: taskId,
+            role,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          toInsert.push(edge);
+          nextEdges.push(edge);
+          changed = true;
+        }
+      }
+
+      if (toInsert.length > 0) {
+        if (countEdgesInDb(targetDb) + toInsert.length > MAX_LINK_EDGES) {
+          throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
+        }
+        const insertStmt = targetDb.prepare(
+          `INSERT INTO entity_links
+             (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const edge of toInsert) {
+          insertStmt.run(
+            edge.id,
+            edge.relation,
+            edge.fromType,
+            edge.fromId,
+            edge.toType,
+            edge.toId,
+            edge.role ?? null,
+            edge.agentId ?? null,
+            edge.createdAt,
+            edge.updatedAt,
+          );
+        }
+      }
+
+      if (changed) {
+        bumpMetaRevision(targetDb, LINKS_REVISION_KEY, nowIso);
+        recordDomainEvent(targetDb, {
+          eventType: "link.design_tasks_set",
+          aggregateType: "link",
+          aggregateId: designId,
+          actor: "system",
+          payload: { designId, taskIds: clean, role },
+          createdAt: nowIso,
+        });
+        this.scheduleCacheInvalidation(targetDb);
+      }
+
+      return nextEdges;
+    });
+  }
+
   /** Replaces a design's linked task list atomically. */
   async setDesignTasks(designId: string, taskIds: readonly string[], role: LinkRole = "primary"): Promise<LinkEdge[]> {
-    const clean = [...new Set(taskIds.map(id => id.trim()).filter(Boolean))];
     return this.enqueueWrite(() => {
       const db = openUnifiedDb(this.rootDir, this.env);
-      return withUnifiedTx(db, () => {
-        const nowIso = new Date().toISOString();
-        const existingRows = db
-          .prepare(
-            `SELECT id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at
-             FROM entity_links
-             WHERE relation = 'design_task' AND from_id = ?
-             ORDER BY rowid ASC`,
-          )
-          .all(designId) as unknown as EntityLinkRow[];
-        const existingByTask = new Map<string, LinkEdge>();
-        const cleanSet = new Set(clean);
-        let changed = false;
-
-        for (const row of existingRows) {
-          const edge = rowToEdge(row);
-          existingByTask.set(edge.toId, edge);
-          if (!cleanSet.has(edge.toId)) {
-            db.prepare("DELETE FROM entity_links WHERE id = ?").run(edge.id);
-            changed = true;
-          }
-        }
-
-        const toInsert: LinkEdge[] = [];
-        const nextEdges: LinkEdge[] = [];
-        for (const taskId of clean) {
-          const existing = existingByTask.get(taskId);
-          if (existing) {
-            nextEdges.push(existing);
-          } else {
-            const edge = linkEdgeSchema.parse({
-              id: linkEdgeId("design_task", designId, taskId),
-              relation: "design_task",
-              fromType: "design",
-              fromId: designId,
-              toType: "task",
-              toId: taskId,
-              role,
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            });
-            toInsert.push(edge);
-            nextEdges.push(edge);
-            changed = true;
-          }
-        }
-
-        if (toInsert.length > 0) {
-          if (countEdgesInDb(db) + toInsert.length > MAX_LINK_EDGES) {
-            throw new Error(`Link graph exceeds maximum edge limit (${MAX_LINK_EDGES})`);
-          }
-          const insertStmt = db.prepare(
-            `INSERT INTO entity_links
-               (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          );
-          for (const edge of toInsert) {
-            insertStmt.run(
-              edge.id,
-              edge.relation,
-              edge.fromType,
-              edge.fromId,
-              edge.toType,
-              edge.toId,
-              edge.role ?? null,
-              edge.agentId ?? null,
-              edge.createdAt,
-              edge.updatedAt,
-            );
-          }
-        }
-
-        if (changed) {
-          bumpMetaRevision(db, LINKS_REVISION_KEY, nowIso);
-          recordDomainEvent(db, {
-            eventType: "link.design_tasks_set",
-            aggregateType: "link",
-            aggregateId: designId,
-            actor: "system",
-            payload: { designId, taskIds: clean, role },
-            createdAt: nowIso,
-          });
-          this.scheduleCacheInvalidation(db);
-        }
-
-        return nextEdges;
-      });
+      return this.setDesignTasksInTx(designId, taskIds, role, db);
     });
   }
 

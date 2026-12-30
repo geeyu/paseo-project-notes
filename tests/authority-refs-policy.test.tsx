@@ -183,10 +183,9 @@ describe("authorityRefs product boundary (designs vs reference docs vs rejected 
     expect(sanitizeAuthorityRefs(["docs/a.md", "docs/a.md", "src/a.ts"]).dropped).toEqual(["src/a.ts"]);
   });
 
-  it("TaskSnapshotCard hides legacy code/commit refs, suppresses duplicate top designs, and separates extra designs vs reference docs", async () => {
-    // Snapshot containing ONLY rejected code files reports hasTaskSnapshotContent=false.
-    expect(hasTaskSnapshotContent({ authorityRefs: ["client/kit.tsx", "server/files.ts"] }, "")).toBe(false);
-    // Snapshot containing ONLY a duplicate of an already-linked design reports hasTaskSnapshotContent=false.
+  it("TaskSnapshotCard drops L3 authorityRefs & engineering boilerplate and renders transparent AI summaries + lightweight code pointer", async () => {
+    // Snapshot containing ONLY authorityRefs / L3 fields reports hasTaskSnapshotContent=false.
+    expect(hasTaskSnapshotContent({ authorityRefs: ["client/kit.tsx", "server/files.ts", "docs/spec.md"], goal: "仅内部字段", completed: ["步骤1"] }, "")).toBe(false);
     expect(
       hasTaskSnapshotContent(
         { authorityRefs: ["design:dsn-dcac466a/can-word-admin-design"] },
@@ -194,6 +193,8 @@ describe("authorityRefs product boundary (designs vs reference docs vs rejected 
         [{ key: "dsn-dcac466a", slug: "can-word-admin-design" }],
       ),
     ).toBe(false);
+    // Snapshot with a lightweight branch/commit pointer reports true.
+    expect(hasTaskSnapshotContent({ branch: "feat/clean", headCommit: "abcdef123456" }, "")).toBe(true);
 
     let r!: ReturnType<typeof create>;
     await act(async () => {
@@ -208,6 +209,11 @@ describe("authorityRefs product boundary (designs vs reference docs vs rejected 
           },
           snapshot: {
             updatedAt: "2026-12-30T01:00:00.000Z",
+            goal: "不应渲染的目标流水账",
+            completed: ["不应渲染的完成列表"],
+            verified: "不应渲染的验证输出",
+            branch: "feat/clean-detail",
+            headCommit: "d06e6c7890abcdef",
             authorityRefs: [
               "design:dsn-dcac466a/can-word-admin-design",
               "design:dsn-other123/extra-diagram",
@@ -222,30 +228,24 @@ describe("authorityRefs product boundary (designs vs reference docs vs rejected 
       );
     });
 
-    const collapsedTexts = texts(r.root);
-    // By confirmed decision d-docsplace=folded, reference docs & extra designs stay folded inside execution log on first screen.
-    expect(collapsedTexts).not.toContain("词啃啃管理后台设计");
-    expect(collapsedTexts).not.toContain("overlay-portal.tsx");
-    expect(collapsedTexts).not.toContain("matey-server d06e6c78");
-    expect(collapsedTexts).not.toContain("00-总览.md");
-    expect(collapsedTexts).not.toContain("resource_admin.yaml");
-    expect(collapsedTexts.join(" ")).toContain("参考文档 2");
-
-    // Expand the execution log drawer to inspect filtered reference docs & unlinked extra designs.
-    const toggleBtn = r.root.findByProps({ testID: "snapshot-log-toggle" });
-    await act(async () => {
-      toggleBtn.props.onPress();
-    });
-
     const shown = texts(r.root);
-    // Duplicate top design and rejected code/commit entries never appear even when expanded.
+    // Zero L3 noise: no authorityRefs list, no snapshot-log-toggle, no goal/completed/verified clutter.
+    expect(r.root.findAll(n => n.props.testID === "snapshot-log-toggle")).toHaveLength(0);
+    expect(r.root.findAll(n => n.props.testID === "snapshot-refs-list")).toHaveLength(0);
     expect(shown).not.toContain("词啃啃管理后台设计");
+    expect(shown).not.toContain("跨任务架构参考图");
     expect(shown).not.toContain("overlay-portal.tsx");
-    expect(shown).not.toContain("matey-server d06e6c78");
-    // Unlinked extra design renders under 关联设计; docs render under 参考文档.
-    expect(shown).toContain("跨任务架构参考图");
-    expect(shown).toContain("00-总览.md");
-    expect(shown).toContain("resource_admin.yaml");
+    expect(shown).not.toContain("00-总览.md");
+    expect(shown).not.toContain("resource_admin.yaml");
+    expect(shown).not.toContain("不应渲染的目标流水账");
+    expect(shown).not.toContain("不应渲染的完成列表");
+    expect(shown).not.toContain("不应渲染的验证输出");
+    // Transparent AI summary source badge + summary text + lightweight code pointer chip.
+    expect(r.root.findAll(n => n.props.testID === "ai-summary-badge")).toHaveLength(1);
+    expect(r.root.findAll(n => n.props.testID === "ai-summary-item")).toHaveLength(1);
+    expect(shown).toContain("AI 摘要");
+    expect(shown).toContain("已完成管理后台设计与文档归档");
+    expect(shown).toContain("feat/clean-detail @ d06e6c7");
 
     await act(async () => {
       r.unmount();

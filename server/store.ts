@@ -12,6 +12,7 @@ import {
   type BoardItem,
   type BoardSnapshot,
   type NoteVersion,
+  type TaskSummaryEntry,
   type WriteBoardInput,
 } from "../shared/schema";
 import { t } from "../shared/text";
@@ -45,6 +46,7 @@ import {
   type TaskRow,
 } from "./store/schema";
 import { querySearchItems, querySearchScope } from "./store/search";
+import { listTaskSummaries, type ListTaskSummariesOptions } from "./store/summaries";
 import {
   UNIFIED_BUSY_TIMEOUT_MS,
   acquireUnifiedDb,
@@ -330,6 +332,13 @@ export class BoardStore {
         itemRevision: taskRow.revision,
       };
     }, db);
+  }
+
+  /** Lists chronological (newest-first) user-facing summaries for one task from `task_summaries`. */
+  async listSummaries(taskId: string, options: ListTaskSummariesOptions = {}): Promise<TaskSummaryEntry[]> {
+    const db = await this.openDb(false, SINGLE);
+    if (!db) return listTaskSummaries(null, taskId, options);
+    return this.runBusyRetry(() => listTaskSummaries(db, taskId, options), db);
   }
 
   /** Directly looks up one task across all boards via `tasks(id)` PRIMARY KEY using WAL snapshot isolation. */

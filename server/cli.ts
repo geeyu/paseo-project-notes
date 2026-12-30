@@ -1,30 +1,23 @@
-/**
- * 项目命令行入口：让 Agent / 脚本不经过界面就能读写项目。
- *
- * 通过 esbuild 打包为 bin/notes.mjs（npm run build）。与插件子进程共用同一套 BoardStore
- * 与数据文件，写入受跨进程锁保护；前台打开的界面约每 5 秒（空闲一分钟后每 15 秒）按内容版本号检查，
- * 只取回变化的看板，会自动看到新记录。
- *
- * 读取的输入都有上限：--body-file 只读普通文件，先按 stat 的大小拒绝过大的文件再读；stdin 读到上限即停。
- * 不限制路径：命令行由 Agent 在自己的 shell 里运行，它本来就能读这些文件，路径白名单挡不住任何东西。
- */
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { realpathSync } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import { open, realpath, stat, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Command, CommanderError } from "commander";
 import { z } from "zod";
+import { joinList } from "../shared/i18n";
+import { addDays, localDay, normalizeTags } from "../shared/organize";
 import {
-  BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, dueSchema, getInboxDescription, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, fieldsSchema, kindSchema, statusSchema,
+  BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, dueSchema, fieldsSchema, getInboxDescription,
+  INBOX_PROJECT_ID, kindSchema, OVERVIEW_LIMIT_BYTES, statusSchema,
   type BoardItem, type BoardProject, type LockableTaskField, type NoteFields, type WriteBoardInput,
 } from "../shared/schema";
-import { addDays, localDay, normalizeTags } from "../shared/organize";
-import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "./store";
-import { closeUnifiedDb } from "./unified-db";
+import { t } from "../shared/text";
+import { ADMIN_COMMANDS, adminSubcommandUsage, adminUsage, registerAdminCommands, runAdminCli, type CliSubcommandSpec } from "./cli-admin";
+import { CliError, type BoardWorkspace, type CliDeps, type ParsedArgs, type ReportCliDeps } from "./cli-admin/formatters";
+import { loadLocaleFromDisk } from "./i18n-server";
 import { LinkStore } from "./links";
 import { StateReconciler } from "./reconciler";
 import { listExportRecords, publishReport, reportRoot, stopExport } from "./report";
@@ -33,344 +26,163 @@ import {
   writeReportServerState, type ReportHubServerHandle, type ReportServerState,
 } from "./report-server";
 import { TaskService } from "./services/task-service";
+import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "./store";
 import { TaxonomyStore } from "./taxonomy";
-import { t } from "../shared/text";
-import { joinList } from "../shared/i18n";
-import { loadLocaleFromDisk } from "./i18n-server";
-import {
-  ADMIN_COMMANDS, adminSubcommandUsage, adminUsage, registerAdminCommands, runAdminCli,
-  type CliSubcommandSpec,
-} from "./cli-admin";
-import {
-  CliError,
-  type BoardWorkspace,
-  type CliDeps,
-  type ParsedArgs,
-  type ReportCliDeps,
-} from "./cli-admin/formatters";
+import { closeUnifiedDb } from "./unified-db";
 
 export { CliError };
 export type { BoardWorkspace, CliDeps, ParsedArgs, ReportCliDeps };
 class CwdProjectUnmatchedError extends CliError { constructor(message: string) { super(message); } }
 
 const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.inbox"), path: "" });
-/** UTF-8 takes at most 3 bytes per UTF-16 unit, so a larger body file or stdin can never pass the body limit. */
 const MAX_BODY_BYTES = BODY_MAX_LENGTH * 3;
-/** The same bound as the `paseo project ls` output that projects.json stands in for. */
 const MAX_PROJECTS_BYTES = 8 * 1024 * 1024;
-const GLOBAL_FLAG_OPTIONS = ["json", "help"] as const;
+const ITEM_VALUE_OPTIONS = ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"] as const;
+const UPDATE_FLAG_OPTIONS = ["high", "normal", "pinned", "no-pinned", "no-due", "force"] as const;
 
 const LEGACY_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
-  { name: "help" },
-  { name: "projects" },
-  {
-    name: "list",
-    values: ["project", "kind", "status", "limit"],
-    flags: ["all", "trash"],
-  },
-  {
-    name: "add",
-    values: ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"],
-    flags: ["high", "pinned"],
-  },
-  {
-    name: "show",
-    values: ["project"],
-    flags: ["history"],
-  },
-  {
-    name: "update",
-    values: ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"],
-    flags: ["high", "normal", "pinned", "no-pinned", "no-due", "force"],
-  },
-  {
-    name: "done",
-    values: ["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "due", "tags"],
-    flags: ["high", "normal", "pinned", "no-pinned", "no-due", "force"],
-  },
-  {
-    name: "delete",
-    values: ["project", "request-id"],
-  },
-  {
-    name: "restore",
-    values: ["project", "request-id"],
-  },
+  { name: "help" }, { name: "projects" },
+  { name: "list", values: ["project", "kind", "status", "limit"], flags: ["all", "trash"] },
+  { name: "add", values: ITEM_VALUE_OPTIONS, flags: ["high", "pinned"] },
+  { name: "show", values: ["project"], flags: ["history"] },
+  { name: "update", values: ITEM_VALUE_OPTIONS, flags: UPDATE_FLAG_OPTIONS },
+  { name: "done", values: ITEM_VALUE_OPTIONS, flags: UPDATE_FLAG_OPTIONS },
+  { name: "delete", values: ["project", "request-id"] },
+  { name: "restore", values: ["project", "request-id"] },
   {
     name: "report",
     subcommands: [
       { name: "help" },
-      {
-        name: "publish",
-        values: ["dir", "slug", "key", "title", "host", "port", "root"],
-        flags: ["local"],
-      },
-      {
-        name: "list",
-        values: ["root"],
-      },
-      {
-        name: "stop",
-        values: ["id", "root"],
-      },
-      {
-        name: "serve",
-        values: ["dir", "host", "port", "share-id", "root", "ready-file"],
-        flags: ["local", "all-interfaces"],
-      },
+      { name: "publish", values: ["dir", "slug", "key", "title", "host", "port", "root"], flags: ["local"] },
+      { name: "list", values: ["root"] },
+      { name: "stop", values: ["id", "root"] },
+      { name: "serve", values: ["dir", "host", "port", "share-id", "root", "ready-file"], flags: ["local", "all-interfaces"] },
     ],
   },
 ];
 
-interface CommandMeta {
-  valueOptions: Set<string>;
-  multiOptions: Set<string>;
-  flagOptions: Set<string>;
-}
-
+type CommandGroup = "legacy" | "report" | "admin";
+interface CommandMeta { valueOptions: Set<string>; flagOptions: Set<string> }
 const commandMetaMap = new WeakMap<Command, CommandMeta>();
 
-function registerScopedOptions(cmd: Command, spec: Pick<CliSubcommandSpec, "values" | "multiValues" | "flags">): CommandMeta {
-  const valueOptions = new Set<string>();
-  const multiOptions = new Set<string>();
-  const flagOptions = new Set<string>();
-
-  const registered = new Set<string>();
-  for (const name of GLOBAL_FLAG_OPTIONS) {
-    if (registered.has(name)) continue;
-    registered.add(name);
-    flagOptions.add(name);
-    cmd.option(`--${name}`);
-  }
-  for (const name of spec.values ?? []) {
-    if (registered.has(name)) continue;
-    registered.add(name);
-    valueOptions.add(name);
-    cmd.option(`--${name} <value>`);
-  }
-  for (const name of spec.multiValues ?? []) {
-    if (registered.has(name)) continue;
-    registered.add(name);
-    valueOptions.add(name);
-    multiOptions.add(name);
-    cmd.option(`--${name} <value>`, "", (val: string, prev: string[]) => [...prev, val], [] as string[]);
-  }
-  for (const name of spec.flags ?? []) {
-    if (registered.has(name)) continue;
-    registered.add(name);
-    flagOptions.add(name);
-    cmd.option(`--${name}`);
-  }
-
-  const meta: CommandMeta = { valueOptions, multiOptions, flagOptions };
-  commandMetaMap.set(cmd, meta);
-  return meta;
+function registerScopedOptions(cmd: Command, spec: Pick<CliSubcommandSpec, "values" | "multiValues" | "flags">): void {
+  const valueOptions = new Set<string>(), flagOptions = new Set<string>(), seen = new Set<string>();
+  const add = (name: string, kind: "flag" | "value" | "multi") => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    if (kind === "flag") { flagOptions.add(name); cmd.option(`--${name}`); }
+    else if (kind === "value") { valueOptions.add(name); cmd.option(`--${name} <value>`); }
+    else { valueOptions.add(name); cmd.option(`--${name} <value>`, "", (val: string, prev: string[]) => [...prev, val], [] as string[]); }
+  };
+  for (const n of ["json", "help"]) add(n, "flag");
+  for (const n of spec.values ?? []) add(n, "value");
+  for (const n of spec.multiValues ?? []) add(n, "multi");
+  for (const n of spec.flags ?? []) add(n, "flag");
+  commandMetaMap.set(cmd, { valueOptions, flagOptions });
 }
 
-function collectOptionSets(cmd: Command): { valueOptions: Set<string>; flagOptions: Set<string> } {
-  const valueOptions = new Set<string>();
-  const flagOptions = new Set<string>();
-  let cur: Command | null = cmd;
-  while (cur) {
+function collectOptionSets(cmd: Command): CommandMeta {
+  const valueOptions = new Set<string>(), flagOptions = new Set<string>();
+  for (let cur: Command | null = cmd; cur; cur = cur.parent) {
     const meta = commandMetaMap.get(cur);
-    if (meta) {
-      for (const v of meta.valueOptions) valueOptions.add(v);
-      for (const f of meta.flagOptions) flagOptions.add(f);
-    }
-    cur = cur.parent;
+    if (!meta) continue;
+    meta.valueOptions.forEach(v => valueOptions.add(v));
+    meta.flagOptions.forEach(f => flagOptions.add(f));
   }
   return { valueOptions, flagOptions };
 }
 
 function extractParsedArgs(matchedCmd: Command, topCommand: string, subPrefix: readonly string[]): ParsedArgs {
-  const values = new Map<string, string>();
-  const multiValues = new Map<string, string[]>();
-  const flags = new Set<string>();
-
+  const values = new Map<string, string>(), multiValues = new Map<string, string[]>(), flags = new Set<string>();
   const chain: Command[] = [];
-  let cur: Command | null = matchedCmd;
-  while (cur) {
-    chain.unshift(cur);
-    cur = cur.parent;
-  }
-
+  for (let cur: Command | null = matchedCmd; cur; cur = cur.parent) chain.unshift(cur);
   for (const node of chain) {
-    const seenAttrs = new Set<string>();
+    const seen = new Set<string>();
     for (const opt of node.options) {
       const attr = opt.attributeName();
-      if (seenAttrs.has(attr)) continue;
-      if (node.getOptionValueSource(attr) !== "cli") continue;
-      seenAttrs.add(attr);
-
+      if (seen.has(attr) || node.getOptionValueSource(attr) !== "cli") continue;
+      seen.add(attr);
       const rawLong = (opt.long ?? "").replace(/^--/, "");
-      const positiveName = opt.negate ? rawLong.replace(/^no-/, "") : rawLong;
+      const key = opt.negate ? rawLong.replace(/^no-/, "") : rawLong;
       const val = node.getOptionValue(attr);
       if (Array.isArray(val)) {
-        const list = val.map(v => String(v));
-        multiValues.set(positiveName, list);
-        if (list.length > 0) values.set(positiveName, list[list.length - 1]!);
-      } else if (typeof val === "string") {
-        values.set(positiveName, val);
-        multiValues.set(positiveName, [val]);
-      } else if (val === true) {
-        flags.add(positiveName);
-      } else if (val === false) {
-        flags.add(`no-${positiveName}`);
-      }
+        const list = val.map(String);
+        multiValues.set(key, list);
+        if (list.length > 0) values.set(key, list[list.length - 1]!);
+      } else if (typeof val === "string") { values.set(key, val); multiValues.set(key, [val]); }
+      else if (typeof val === "boolean") flags.add(val ? key : `no-${key}`);
     }
   }
-
   const rawArgs = [...subPrefix, ...matchedCmd.args];
-  if (topCommand === "") {
-    const [command = "help", ...rest] = rawArgs;
-    return { command, positionals: rest, values, multiValues, flags };
-  }
+  if (topCommand === "") { const [command = "help", ...positionals] = rawArgs; return { command, positionals, values, multiValues, flags }; }
   return { command: topCommand, positionals: rawArgs, values, multiValues, flags };
 }
 
-function attachCommandTree(
-  parent: Command,
-  spec: CliSubcommandSpec,
-  handler: (args: ParsedArgs) => Promise<void> | void,
-  topCommandName?: string,
-  subPrefix: readonly string[] = [],
-): void {
-  const cmd = parent
-    .command(spec.name)
-    .aliases([...(spec.aliases ?? [])])
-    .helpOption(false)
-    .exitOverride()
-    .configureOutput({ writeOut: () => {}, writeErr: () => {} })
-    .allowExcessArguments(true);
+const configureCmd = (cmd: Command) =>
+  cmd.helpOption(false).exitOverride().configureOutput({ writeOut: () => {}, writeErr: () => {} }).allowExcessArguments(true);
 
-  const effectiveTop = topCommandName ?? spec.name;
-  const defaultSub = spec.defaultSubcommand
-    ? spec.subcommands?.find(sub => sub.name === spec.defaultSubcommand)
-    : undefined;
-
+function attachCommandTree(parent: Command, spec: CliSubcommandSpec, handler: (args: ParsedArgs) => Promise<void> | void, topName?: string, subPrefix: readonly string[] = []): void {
+  const cmd = configureCmd(parent.command(spec.name).aliases([...(spec.aliases ?? [])]));
+  const top = topName ?? spec.name;
+  const def = spec.defaultSubcommand ? spec.subcommands?.find(sub => sub.name === spec.defaultSubcommand) : undefined;
   registerScopedOptions(cmd, {
-    values: [...(spec.values ?? []), ...(defaultSub?.values ?? [])],
-    multiValues: [...(spec.multiValues ?? []), ...(defaultSub?.multiValues ?? [])],
-    flags: [...(spec.flags ?? []), ...(defaultSub?.flags ?? [])],
+    values: [...(spec.values ?? []), ...(def?.values ?? [])],
+    multiValues: [...(spec.multiValues ?? []), ...(def?.multiValues ?? [])],
+    flags: [...(spec.flags ?? []), ...(def?.flags ?? [])],
   });
-
-  cmd.action(async () => {
-    const parsed = extractParsedArgs(cmd, effectiveTop, subPrefix);
-    await handler(parsed);
-  });
-
-  if (spec.subcommands) {
-    for (const sub of spec.subcommands) {
-      attachCommandTree(cmd, sub, handler, effectiveTop, [...subPrefix, sub.name]);
-    }
-  }
+  cmd.action(async () => { await handler(extractParsedArgs(cmd, top, subPrefix)); });
+  for (const sub of spec.subcommands ?? []) attachCommandTree(cmd, sub, handler, top, [...subPrefix, sub.name]);
 }
 
-function buildCliProgram(
-  onLegacyOrUnknown: (args: ParsedArgs) => Promise<void> | void,
-  onReport: (args: ParsedArgs) => Promise<void> | void,
-  onAdmin: (args: ParsedArgs) => Promise<void> | void,
-): Command {
-  const program = new Command("notes")
-    .helpOption(false)
-    .exitOverride()
-    .configureOutput({ writeOut: () => {}, writeErr: () => {} })
-    .allowExcessArguments(true);
-
+function buildCliProgram(onDispatch: (group: CommandGroup, args: ParsedArgs) => Promise<void> | void): Command {
+  const program = configureCmd(new Command("notes"));
   registerScopedOptions(program, {});
-
-  program.action(async () => {
-    const parsed = extractParsedArgs(program, "", []);
-    await onLegacyOrUnknown(parsed);
-  });
-
-  for (const spec of LEGACY_COMMAND_SPECS) {
-    attachCommandTree(program, spec, spec.name === "report" ? onReport : onLegacyOrUnknown);
-  }
-  registerAdminCommands(program, (parent, spec, handler) => attachCommandTree(parent, spec, handler), onAdmin);
+  program.action(async () => { await onDispatch("legacy", extractParsedArgs(program, "", [])); });
+  for (const spec of LEGACY_COMMAND_SPECS) attachCommandTree(program, spec, args => onDispatch(spec.name === "report" ? "report" : "legacy", args));
+  registerAdminCommands(program, (p, s, h) => attachCommandTree(p, s, h), args => onDispatch("admin", args));
   return program;
 }
 
-function findSubcommand(parent: Command, token: string): Command | undefined {
-  return parent.commands.find(sub => sub.name() === token || sub.aliases().includes(token));
-}
-
-/** Resolves the deepest Commander subcommand that `argv` will dispatch to (skipping options & their values). */
-function resolveTargetCommand(program: Command, argv: readonly string[]): Command {
-  let current = program;
-  let i = 0;
-  while (i < argv.length) {
+function prepareScopedParse(program: Command, argv: readonly string[]): Command {
+  let target = program;
+  for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
     if (token === "--") break;
     if (token.startsWith("-")) {
-      if (token.startsWith("--") && !token.includes("=")) {
-        const key = token.slice(2);
-        const { valueOptions } = collectOptionSets(current);
-        if (valueOptions.has(key)) i += 1;
-      }
-      i += 1;
+      if (token.startsWith("--") && !token.includes("=") && collectOptionSets(target).valueOptions.has(token.slice(2))) i += 1;
       continue;
     }
-    const nextCmd = findSubcommand(current, token);
+    const nextCmd = target.commands.find(sub => sub.name() === token || sub.aliases().includes(token));
     if (!nextCmd) break;
-    current = nextCmd;
-    i += 1;
-    if (current.commands.length === 0) break;
+    target = nextCmd;
+    if (target.commands.length === 0) break;
   }
-  return current;
-}
-
-/** Rejects `--title --json` (missing value before another known option) and `--json=1` (inline value on a flag). */
-function validateScopedArgv(targetCmd: Command, argv: readonly string[]): void {
-  const { valueOptions, flagOptions } = collectOptionSets(targetCmd);
+  const { valueOptions, flagOptions } = collectOptionSets(target);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
     if (token === "--") break;
     if (!token.startsWith("--")) continue;
     const eq = token.indexOf("=");
-    if (eq !== -1) {
-      const key = token.slice(2, eq);
-      if (flagOptions.has(key)) {
-        throw new CliError(t("cli.flagNoValue", { key }));
-      }
-      continue;
-    }
+    if (eq !== -1) { const key = token.slice(2, eq); if (flagOptions.has(key)) throw new CliError(t("cli.flagNoValue", { key })); continue; }
     const key = token.slice(2);
     if (valueOptions.has(key)) {
-      const next = argv[i + 1];
-      if (next === undefined) {
-        throw new CliError(t("cli.optionNeedsValue", { key }));
-      }
-      if (next.startsWith("--")) {
-        const candidate = next.slice(2).split("=")[0] ?? "";
-        if (candidate && (valueOptions.has(candidate) || flagOptions.has(candidate))) {
-          throw new CliError(t("cli.optionNeedsValue", { key }));
-        }
-      }
+      const next = argv[i + 1], nextKey = next?.startsWith("--") ? (next.slice(2).split("=")[0] ?? "") : "";
+      if (next === undefined || (nextKey && (valueOptions.has(nextKey) || flagOptions.has(nextKey)))) throw new CliError(t("cli.optionNeedsValue", { key }));
       i += 1;
     }
   }
+  return target;
 }
 
 function translateCommanderError(error: unknown, targetCmd: Command): never {
   if (error instanceof CliError) throw error;
   if (error instanceof CommanderError) {
-    const msg = error.message ?? "";
-    const { flagOptions } = collectOptionSets(targetCmd);
-    if (error.code === "commander.optionMissingArgument") {
-      const m = /'--([^'\s=]+)/.exec(msg) ?? /'-([^'\s=]+)/.exec(msg);
-      throw new CliError(t("cli.optionNeedsValue", { key: m?.[1] ?? "" }));
-    }
+    const msg = error.message ?? "", { flagOptions } = collectOptionSets(targetCmd);
+    if (error.code === "commander.optionMissingArgument") throw new CliError(t("cli.optionNeedsValue", { key: /'--?([^'\s=]+)/.exec(msg)?.[1] ?? "" }));
     if (error.code === "commander.unknownOption") {
-      const m = /'--([^'\s]+)/.exec(msg) ?? /'-([^'\s]+)/.exec(msg);
-      const raw = m?.[1] ?? "";
-      const eq = raw.indexOf("=");
-      if (eq !== -1) {
-        const baseKey = raw.slice(0, eq);
-        if (flagOptions.has(baseKey)) throw new CliError(t("cli.flagNoValue", { key: baseKey }));
-        throw new CliError(t("cli.unknownOption", { key: baseKey }));
-      }
-      throw new CliError(t("cli.unknownOption", { key: raw }));
+      const raw = /'--?([^'\s]+)/.exec(msg)?.[1] ?? "", [baseKey = ""] = raw.split("=");
+      if (raw.includes("=") && flagOptions.has(baseKey)) throw new CliError(t("cli.flagNoValue", { key: baseKey }));
+      throw new CliError(t("cli.unknownOption", { key: baseKey }));
     }
     throw new CliError(msg);
   }
@@ -379,34 +191,25 @@ function translateCommanderError(error: unknown, targetCmd: Command): never {
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   let captured: ParsedArgs | null = null;
-  const capture = (args: ParsedArgs) => {
-    captured = args;
-  };
-  const program = buildCliProgram(capture, capture, capture);
-  const targetCmd = resolveTargetCommand(program, argv);
-  validateScopedArgv(targetCmd, argv);
-  try {
-    program.parse([...argv], { from: "user" });
-  } catch (error) {
-    translateCommanderError(error, targetCmd);
-  }
+  const program = buildCliProgram((_g, args) => { captured = args; });
+  const targetCmd = prepareScopedParse(program, argv);
+  try { program.parse([...argv], { from: "user" }); } catch (error) { translateCommanderError(error, targetCmd); }
   return captured ?? { command: "help", positionals: [], values: new Map(), multiValues: new Map(), flags: new Set() };
 }
 
-/** 项目引用：inbox / prj_… / 绝对路径 / 名称（精确或唯一子串）。省略时按当前目录归属。 */
+const pathContains = (root: string, target: string) => target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+/** Resolves project reference (`inbox`, id, path, or name) or infers from cwd/workspace ownership. */
 export function resolveProject(ref: string | undefined, projects: readonly BoardProject[], cwd: string, workspaces: readonly BoardWorkspace[] = []): BoardProject {
   const byPath = (target: string): BoardProject | null => {
     const resolved = path.resolve(target);
-    const contains = (root: string) => resolved === root || resolved.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
-    // Workspace ownership wins even when an external worktree sits below a different project's root.
-    const matches = workspaces.filter(workspace => contains(path.resolve(workspace.cwd)))
-      .sort((a, b) => path.resolve(b.cwd).length - path.resolve(a.cwd).length);
+    const matches = workspaces.filter(ws => pathContains(path.resolve(ws.cwd), resolved)).sort((a, b) => path.resolve(b.cwd).length - path.resolve(a.cwd).length);
     const closest = matches[0];
     if (closest) {
-      const equallyClose = matches.filter(workspace => path.resolve(workspace.cwd).length === path.resolve(closest.cwd).length);
-      if (new Set(equallyClose.map(workspace => workspace.projectId)).size > 1) throw new CliError(t("cli.ambiguousWorkspace", { target }));
+      const equallyClose = matches.filter(ws => path.resolve(ws.cwd).length === path.resolve(closest.cwd).length);
+      if (new Set(equallyClose.map(ws => ws.projectId)).size > 1) throw new CliError(t("cli.ambiguousWorkspace", { target }));
       if (closest.projectId === null) return null;
-      const project = projects.find(project => project.id === closest.projectId);
+      const project = projects.find(p => p.id === closest.projectId);
       if (!project) throw new CliError(t("cli.workspaceProjectMissing", { target }));
       return project;
     }
@@ -414,7 +217,7 @@ export function resolveProject(ref: string | undefined, projects: readonly Board
     for (const project of projects) {
       if (!project.path) continue;
       const root = path.resolve(project.path);
-      if (contains(root)) if (!best || root.length > path.resolve(best.path).length) best = project;
+      if (pathContains(root, resolved) && (!best || root.length > path.resolve(best.path).length)) best = project;
     }
     return best;
   };
@@ -426,7 +229,8 @@ export function resolveProject(ref: string | undefined, projects: readonly Board
   const wanted = ref.trim();
   // i18n-ignore: the original Chinese CLI alias remains accepted as input for existing scripts.
   if (wanted === "inbox" || wanted === "未分类" || wanted === "随手记" || wanted === INBOX_PROJECT_ID) return inbox();
-  const byId = projects.find(p => p.id === wanted); if (byId) return byId;
+  const byId = projects.find(p => p.id === wanted);
+  if (byId) return byId;
   if (path.isAbsolute(wanted)) { const found = byPath(wanted); if (found) return found; throw new CliError(t("cli.pathNoProject", { wanted })); }
   const lower = wanted.toLowerCase();
   const exact = projects.filter(p => p.name.toLowerCase() === lower);
@@ -442,40 +246,26 @@ async function resolveCliProject(ref: string | undefined, projects: readonly Boa
   if (ref?.trim() && !path.isAbsolute(ref.trim())) return resolveProject(ref, projects, cwd);
   const workspaces = await deps.loadWorkspaces?.() ?? [];
   const paths = new Map<string, Promise<string>>();
-  const canonical = (value: string) => {
-    if (!paths.has(value)) paths.set(value, realpath(value).catch(() => path.resolve(value)));
-    return paths.get(value)!;
-  };
+  const canonical = (value: string) => paths.get(value) ?? (paths.set(value, realpath(value).catch(() => path.resolve(value))), paths.get(value)!);
   const [target, canonicalProjects, canonicalWorkspaces] = await Promise.all([
     canonical(ref?.trim() || cwd),
-    Promise.all(projects.map(async project => ({ ...project, path: project.path ? await canonical(project.path) : "" }))),
-    Promise.all(workspaces.map(async workspace => ({ ...workspace, cwd: await canonical(workspace.cwd) }))),
+    Promise.all(projects.map(async p => ({ ...p, path: p.path ? await canonical(p.path) : "" }))),
+    Promise.all(workspaces.map(async ws => ({ ...ws, cwd: await canonical(ws.cwd) }))),
   ]);
   const project = resolveProject(undefined, canonicalProjects, target, canonicalWorkspaces);
-  return projects.find(candidate => candidate.id === project.id)!;
+  return projects.find(c => c.id === project.id)!;
 }
 
 export const usage = () => `${t("cli.usage").trimEnd()}\n\n${adminUsage()}\n`;
 
-/**
- * Human-readable output escapes control characters that come from notes, project names or paths: ESC sequences could
- * clear the screen, rewrite earlier lines or set the clipboard (OSC 52), CR and backspace overwrite what was printed.
- * Newlines and tabs stay, and CRLF line ends read as newlines. `--json` output is unchanged.
- */
 export function terminalSafe(text: string): string {
-  return text.replace(/\r\n/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  return text.replace(/\r\n/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ch => `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
-/** Times print in UTC and say so: the CLI runs in agent shells whose time zone says nothing about the reader's. */
-function formatTime(value: string): string {
-  const time = Date.parse(value);
-  return Number.isFinite(time) ? t("cli.utcTime", { time: new Date(time).toISOString().slice(0, 16).replace("T", " ") }) : value;
-}
-
+const formatTime = (value: string) => { const time = Date.parse(value); return Number.isFinite(time) ? t("cli.utcTime", { time: new Date(time).toISOString().slice(0, 16).replace("T", " ") }) : value; };
 const kindLabel = (kind: NoteFields["kind"]) => ({ task: t("cli.kindTask"), prompt: t("cli.kindPrompt"), idea: t("cli.kindIdea") })[kind];
 const statusLabel = (status: NoteFields["status"]) => ({ inbox: t("serverStore.inbox"), todo: t("cli.statusTodo"), doing: t("cli.statusDoing"), done: t("cli.statusDone") })[status];
 
-/** `--due today|tomorrow|+N|YYYY-MM-DD`; an empty value clears the deadline, omitting the flag leaves it alone. */
 function parseDue(raw: string | undefined): string | null | undefined {
   if (raw === undefined) return undefined;
   const value = raw.trim().toLowerCase();
@@ -483,32 +273,28 @@ function parseDue(raw: string | undefined): string | null | undefined {
   if (value === "today") return localDay();
   if (value === "tomorrow") return addDays(localDay(), 1);
   const offset = /^\+(\d{1,3})$/.exec(value);
-  if (offset) return addDays(localDay(), Number(offset[1]));
-  return dueSchema.parse(raw.trim());
+  return offset ? addDays(localDay(), Number(offset[1])) : dueSchema.parse(raw.trim());
 }
 
 function formatItem(item: BoardItem, projectName: string): string {
   const marks = `${item.pinned ? "📌" : " "}${item.priority === "high" ? "!" : " "}`;
   const status = item.kind === "task" ? statusLabel(item.status).padEnd(5) : "     ";
-  const trash = item.deletedAt ? t("cli.trash") : "";
-  return t("cli.item", { kind: kindLabel(item.kind).padEnd(6), status, marks, id: item.id, title: item.title, project: projectName, trash, revision: item.revision, time: formatTime(item.updatedAt) });
+  return t("cli.item", { kind: kindLabel(item.kind).padEnd(6), status, marks, id: item.id, title: item.title, project: projectName, trash: item.deletedAt ? t("cli.trash") : "", revision: item.revision, time: formatTime(item.updatedAt) });
 }
 
-function sortItems(items: BoardItem[]): BoardItem[] {
-  return [...items].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
-}
+const sortItems = (items: BoardItem[]) => [...items].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
 
-/** Reads a stream as UTF-8 text and stops as soon as it passes `maxBytes`. */
 export async function readLimited(chunks: AsyncIterable<Buffer | string>, maxBytes: number, label: string): Promise<string> {
-  const buffers: Buffer[] = []; let total = 0;
+  const buffers: Buffer[] = [];
+  let total = 0;
   for await (const chunk of chunks) {
     const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-    total += buffer.length;
-    if (total > maxBytes) throw new CliError(t("cli.streamTooLarge", { label, maxBytes }));
+    if ((total += buffer.length) > maxBytes) throw new CliError(t("cli.streamTooLarge", { label, maxBytes }));
     buffers.push(buffer);
   }
   return Buffer.concat(buffers).toString("utf8");
 }
+
 async function* fileChunks(handle: FileHandle): AsyncGenerator<Buffer> {
   for (;;) {
     const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -517,10 +303,7 @@ async function* fileChunks(handle: FileHandle): AsyncGenerator<Buffer> {
     yield buffer.subarray(0, bytesRead);
   }
 }
-/**
- * Reads a regular file of at most `maxBytes`. Directories, devices and FIFOs are refused from `stat`, before anything
- * opens them (opening a FIFO would block, /dev/zero never ends), and a file that grows meanwhile stops at the limit.
- */
+
 async function readFileLimited(file: string, maxBytes: number, label: string, hint = ""): Promise<string> {
   const info = await stat(file);
   if (!info.isFile()) throw new CliError(t("cli.notRegularFile", { label, file, hint }));
@@ -537,38 +320,39 @@ async function readBody(args: ParsedArgs, deps: CliDeps): Promise<string | undef
   if (args.values.has("body")) return args.values.get("body")!;
   const file = args.values.get("body-file");
   if (file === undefined) return undefined;
-  if (file === "-" || file === "/dev/stdin") return deps.readStdin(MAX_BODY_BYTES);
-  return readFileLimited(path.resolve(deps.cwd, file), MAX_BODY_BYTES, t("cli.bodyFile"), t("cli.stdinHint"));
+  return file === "-" || file === "/dev/stdin"
+    ? deps.readStdin(MAX_BODY_BYTES)
+    : readFileLimited(path.resolve(deps.cwd, file), MAX_BODY_BYTES, t("cli.bodyFile"), t("cli.stdinHint"));
 }
 
 const megabytes = (bytes: number) => t("cli.megabytes", { count: Math.round(bytes / (1024 * 1024)) });
-/** Readable boards plus, by project, the ones left out of the overview for their size (a single board still reads with --project). */
+
 async function readEveryBoard(deps: CliDeps, projects: readonly BoardProject[]) {
   const { entries, unavailable } = await deps.store.readEntries();
-  const byFile = new Map(projects.map(project => [deps.store.boardFile(project.id), project.id]));
+  const byFile = new Map(projects.map(p => [deps.store.boardFile(p.id), p.id]));
   return {
-    boards: entries.map(entry => entry.snapshot),
-    unavailable: unavailable.map(board => ({ projectId: board.projectId ?? byFile.get(board.file) ?? null, bytes: board.bytes, reason: board.reason })),
+    boards: entries.map(e => e.snapshot),
+    unavailable: unavailable.map(b => ({ projectId: b.projectId ?? byFile.get(b.file) ?? null, bytes: b.bytes, reason: b.reason })),
   };
 }
 type Unavailable = Awaited<ReturnType<typeof readEveryBoard>>["unavailable"];
+
 function describeUnavailable(unavailable: Unavailable, nameOf: (projectId: string) => string): string {
-  const each = unavailable.map(board => {
-    const who = board.projectId ? t("cli.projectQuoted", { name: nameOf(board.projectId) }) : t("cli.removedProject");
-    return board.reason === "file" ? t("cli.unavailableFile", { project: who, size: megabytes(board.bytes), limit: megabytes(BOARD_FILE_LIMIT_BYTES) })
-      : t("cli.unavailableTotal", { project: who, size: megabytes(board.bytes), limit: megabytes(OVERVIEW_LIMIT_BYTES) });
+  const each = unavailable.map(b => {
+    const project = b.projectId ? t("cli.projectQuoted", { name: nameOf(b.projectId) }) : t("cli.removedProject");
+    const limit = megabytes(b.reason === "file" ? BOARD_FILE_LIMIT_BYTES : OVERVIEW_LIMIT_BYTES);
+    return t(b.reason === "file" ? "cli.unavailableFile" : "cli.unavailableTotal", { project, size: megabytes(b.bytes), limit });
   });
   return t("cli.unavailableBoards", { count: unavailable.length, projects: joinList(each) });
 }
 
-async function projectsWithInbox(deps: CliDeps): Promise<BoardProject[]> { return [inbox(), ...(await deps.loadProjects())]; }
-
+const projectsWithInbox = async (deps: CliDeps): Promise<BoardProject[]> => [inbox(), ...(await deps.loadProjects())];
 const PREFIX_ID_RE = /^[0-9a-f]{8}[0-9a-f-]{0,28}$/i;
 
 async function locateItem(id: string, args: ParsedArgs, deps: CliDeps, projects: BoardProject[]): Promise<{ item: BoardItem; project: BoardProject }> {
   const isUuid = z.string().uuid().safeParse(id).success;
   if (!isUuid && !PREFIX_ID_RE.test(id)) throw new CliError(t("cli.invalidNoteId", { id }));
-  const nameOf = (projectId: string) => projects.find(p => p.id === projectId) ?? { id: projectId, name: t("serverStore.historicalProject", { id: projectId.slice(-8) }), path: "" };
+  const projectOf = (pid: string) => projects.find(p => p.id === pid) ?? { id: pid, name: t("serverStore.historicalProject", { id: pid.slice(-8) }), path: "" };
   if (args.values.has("project")) {
     const project = await resolveCliProject(args.values.get("project"), projects.filter(p => p.id !== INBOX_PROJECT_ID), deps);
     const matches = (await deps.store.read(project.id)).items.filter(x => (isUuid ? x.id === id : x.id.toLowerCase().startsWith(id.toLowerCase())));
@@ -578,78 +362,41 @@ async function locateItem(id: string, args: ParsedArgs, deps: CliDeps, projects:
   }
   if (!isUuid) {
     const matches = await deps.store.findItemsByPrefix(id, { includeDeleted: true, limit: 5 }).catch(() => []);
-    if (matches.length === 1) {
-      const hit = matches[0]!;
-      return { item: hit.item, project: nameOf(hit.projectId) };
-    }
-    if (matches.length > 1) {
-      throw new CliError(`Ambiguous task id prefix "${id}": ${matches.map(m => m.item.id).join(", ")}`);
-    }
+    if (matches.length === 1) return { item: matches[0]!.item, project: projectOf(matches[0]!.projectId) };
+    if (matches.length > 1) throw new CliError(`Ambiguous task id prefix "${id}": ${matches.map(m => m.item.id).join(", ")}`);
     throw new CliError(t("cli.noteNotFound", { id, hint: "" }));
   }
   if (typeof deps.store.getItem === "function") {
     const hit = await deps.store.getItem(id).catch(() => null);
-    if (hit) return { item: hit.item, project: nameOf(hit.projectId) };
+    if (hit) return { item: hit.item, project: projectOf(hit.projectId) };
   }
   const { boards, unavailable } = await readEveryBoard(deps, projects);
-  for (const board of boards) {
-    const item = board.items.find(x => x.id === id);
-    if (item) return { item, project: nameOf(board.projectId) };
-  }
-  throw new CliError(t("cli.noteNotFound", { id, hint: unavailable.length ? t("cli.noteInUnavailable", { details: describeUnavailable(unavailable, projectId => nameOf(projectId).name) }) : "" }));
+  for (const board of boards) { const item = board.items.find(x => x.id === id); if (item) return { item, project: projectOf(board.projectId) }; }
+  const hint = unavailable.length ? t("cli.noteInUnavailable", { details: describeUnavailable(unavailable, pid => projectOf(pid).name) }) : "";
+  throw new CliError(t("cli.noteNotFound", { id, hint }));
 }
 
-function describeZodError(error: z.ZodError): string {
-  return error.issues.map(issue => t("cli.validationIssue", { field: issue.path.join(".") || t("cli.input"), message: issue.message })).join(t("cli.errorSeparator"));
-}
+const describeZodError = (error: z.ZodError) =>
+  error.issues.map(i => t("cli.validationIssue", { field: i.path.join(".") || t("cli.input"), message: i.message })).join(t("cli.errorSeparator"));
 
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
   let exitCode = 0;
-  const makeEmit = (args: ParsedArgs) => {
+  const program = buildCliProgram(async (group, args) => {
+    if (args.command === "help" || args.flags.has("help")) {
+      const topic = args.command === "help" ? args.positionals[0] : args.command;
+      deps.stdout(topic === "report" ? `${t("cli.reportUsage")}\n` : topic && ADMIN_COMMANDS.has(topic) ? `${adminSubcommandUsage(topic)}\n` : usage());
+      exitCode = 0;
+      return;
+    }
     const json = args.flags.has("json");
-    return (human: string, data: unknown) =>
+    const emit = (human: string, data: unknown) =>
       deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
-  };
-
-  const handleHelpIfRequested = (args: ParsedArgs): boolean => {
-    if (args.command === "help") {
-      const topic = args.positionals[0];
-      if (topic === "report") { deps.stdout(reportUsage() + "\n"); return true; }
-      if (topic && ADMIN_COMMANDS.has(topic)) { deps.stdout(adminSubcommandUsage(topic) + "\n"); return true; }
-      deps.stdout(usage());
-      return true;
-    }
-    if (args.flags.has("help")) {
-      if (args.command === "report") { deps.stdout(reportUsage() + "\n"); return true; }
-      if (ADMIN_COMMANDS.has(args.command)) { deps.stdout(adminSubcommandUsage(args.command) + "\n"); return true; }
-      deps.stdout(usage());
-      return true;
-    }
-    return false;
-  };
-
-  const program = buildCliProgram(
-    async (args) => {
-      if (handleHelpIfRequested(args)) { exitCode = 0; return; }
-      exitCode = await runLegacyCommand(args, deps, makeEmit(args));
-    },
-    async (args) => {
-      if (handleHelpIfRequested(args)) { exitCode = 0; return; }
-      exitCode = await runReportCli(args, deps, makeEmit(args));
-    },
-    async (args) => {
-      if (handleHelpIfRequested(args)) { exitCode = 0; return; }
-      exitCode = await runAdminCli(args, deps, { emit: makeEmit(args), readBody });
-    },
-  );
-
-  const targetCmd = resolveTargetCommand(program, argv);
-  validateScopedArgv(targetCmd, argv);
-  try {
-    await program.parseAsync([...argv], { from: "user" });
-  } catch (error) {
-    translateCommanderError(error, targetCmd);
-  }
+    exitCode = group === "report" ? await runReportCli(args, deps, emit)
+      : group === "admin" ? await runAdminCli(args, deps, { emit, readBody })
+        : await runLegacyCommand(args, deps, emit);
+  });
+  const targetCmd = prepareScopedParse(program, argv);
+  try { await program.parseAsync([...argv], { from: "user" }); } catch (error) { translateCommanderError(error, targetCmd); }
   return exitCode;
 }
 
@@ -657,26 +404,15 @@ function createCliTaskService(deps: CliDeps): TaskService {
   const links = new LinkStore({ env: deps.env });
   let cliReconciler: StateReconciler | null = null;
   return new TaskService({
-    boards: deps.store,
-    links,
-    env: deps.env,
+    boards: deps.store, links, env: deps.env,
     onTaskDone: async itemId => {
-      cliReconciler ??= new StateReconciler({
-        boards: deps.store,
-        taxonomy: new TaxonomyStore(pluginDataRoot(deps.env)),
-        links,
-        env: deps.env,
-      });
+      cliReconciler ??= new StateReconciler({ boards: deps.store, taxonomy: new TaxonomyStore(pluginDataRoot(deps.env)), links, env: deps.env });
       await cliReconciler.onTaskCompleted(itemId).catch(() => undefined);
     },
   });
 }
 
-async function runLegacyCommand(
-  args: ParsedArgs,
-  deps: CliDeps,
-  emit: (human: string, data: unknown) => void,
-): Promise<number> {
+async function runLegacyCommand(args: ParsedArgs, deps: CliDeps, emit: (human: string, data: unknown) => void): Promise<number> {
   if (args.command === "projects") {
     const projects = await projectsWithInbox(deps);
     emit(projects.map(p => `${p.id}\t${p.name}\t${p.path || t("cli.inboxPath", { description: getInboxDescription() })}`).join("\n"), { projects });
@@ -685,110 +421,98 @@ async function runLegacyCommand(
 
   if (args.command === "list") {
     const projects = await projectsWithInbox(deps);
-    const nameOf = (projectId: string) => projects.find(p => p.id === projectId)?.name ?? t("serverStore.historicalProject", { id: projectId.slice(-8) });
+    const nameOf = (pid: string) => projects.find(p => p.id === pid)?.name ?? t("serverStore.historicalProject", { id: pid.slice(-8) });
     const { boards, unavailable } = args.values.has("project")
       ? { boards: [await deps.store.read((await resolveCliProject(args.values.get("project"), projects.filter(p => p.id !== INBOX_PROJECT_ID), deps)).id)], unavailable: [] as Unavailable }
       : await readEveryBoard(deps, projects);
     const kind = args.values.has("kind") ? kindSchema.parse(args.values.get("kind")) : undefined;
     const status = args.values.has("status") ? statusSchema.parse(args.values.get("status")) : undefined;
-    const trash = args.flags.has("trash"); const all = args.flags.has("all");
-    let items = sortItems(boards.flatMap(b => b.items)).filter(item => trash ? item.deletedAt !== null : item.deletedAt === null)
-      .filter(item => !kind || item.kind === kind).filter(item => !status || item.status === status)
-      .filter(item => all || trash || status || item.kind !== "task" || item.status !== "done");
+    const trash = args.flags.has("trash"), all = args.flags.has("all");
+    let items = sortItems(boards.flatMap(b => b.items)).filter(
+      item => (trash ? item.deletedAt !== null : item.deletedAt === null)
+        && (!kind || item.kind === kind) && (!status || item.status === status)
+        && (all || trash || status || item.kind !== "task" || item.status !== "done"),
+    );
     const limit = args.values.has("limit") ? z.coerce.number().int().positive().parse(args.values.get("limit")) : undefined;
-    const total = items.length; if (limit) items = items.slice(0, limit);
+    const total = items.length;
+    if (limit) items = items.slice(0, limit);
     const lines = items.map(item => formatItem(item, nameOf(item.projectId)));
     if (limit && total > items.length) lines.push(t("cli.limited", { total, count: items.length }));
     if (!lines.length) lines.push(t("cli.empty"));
     if (unavailable.length) lines.push(describeUnavailable(unavailable, nameOf));
     emit(lines.join("\n"), {
       total, items: items.map(item => ({ ...item, projectName: nameOf(item.projectId) })),
-      ...(unavailable.length ? { unavailable: unavailable.map(board => ({ ...board, projectName: board.projectId ? nameOf(board.projectId) : null })) } : {}),
+      ...(unavailable.length ? { unavailable: unavailable.map(b => ({ ...b, projectName: b.projectId ? nameOf(b.projectId) : null })) } : {}),
     });
     return 0;
   }
 
   if (args.command === "add") {
-    const projects = await deps.loadProjects();
-    const effectiveCwd = deps.env.PASEO_AGENT_CWD ?? deps.cwd;
-    const explicitProjectRef = args.values.get("project");
-    let project: BoardProject;
-    let inheritedPoolId: string | null = null;
-    if (explicitProjectRef?.trim()) {
-      project = await resolveCliProject(explicitProjectRef, projects, deps, effectiveCwd);
+    const projects = await deps.loadProjects(), effectiveCwd = deps.env.PASEO_AGENT_CWD ?? deps.cwd;
+    const explicitRef = args.values.get("project");
+    let project: BoardProject, inheritedPoolId: string | null = null;
+    if (explicitRef?.trim()) {
+      project = await resolveCliProject(explicitRef, projects, deps, effectiveCwd);
     } else {
-      try {
-        project = await resolveCliProject(undefined, projects, deps, effectiveCwd);
-      } catch (error) {
+      try { project = await resolveCliProject(undefined, projects, deps, effectiveCwd); }
+      catch (error) {
         if (!(error instanceof CwdProjectUnmatchedError)) throw error;
         project = inbox();
         let wsId = deps.env.PASEO_WORKSPACE_ID?.trim() || null;
         if (!wsId && deps.loadWorkspaces) {
-          const workspaces = await deps.loadWorkspaces().catch(() => []);
-          const resolvedCwd = await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd));
-          const matched = workspaces
-            .filter(ws => {
-              if (!ws.workspaceId) return false;
-              const wsRoot = path.resolve(ws.cwd);
-              return resolvedCwd === wsRoot || resolvedCwd.startsWith(wsRoot.endsWith(path.sep) ? wsRoot : wsRoot + path.sep);
-            })
-            .sort((a, b) => path.resolve(b.cwd).length - path.resolve(a.cwd).length)[0];
-          wsId = matched?.workspaceId ?? null;
+          const [workspaces, resolvedCwd] = await Promise.all([deps.loadWorkspaces().catch(() => []), realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))]);
+          wsId = workspaces.filter(ws => ws.workspaceId && pathContains(path.resolve(ws.cwd), resolvedCwd))
+            .sort((a, b) => path.resolve(b.cwd).length - path.resolve(a.cwd).length)[0]?.workspaceId ?? null;
         }
-        if (wsId) {
-          inheritedPoolId = await new LinkStore({ env: deps.env }).spaceProjectOf(wsId).catch(() => null);
-        }
+        if (wsId) inheritedPoolId = await new LinkStore({ env: deps.env }).spaceProjectOf(wsId).catch(() => null);
       }
     }
     if (!args.values.has("title")) throw new CliError(t("cli.titleRequired"));
     const fields: NoteFields = fieldsSchema.parse({
-      kind: args.values.get("kind") ?? "task",
-      title: args.values.get("title"),
-      body: (await readBody(args, deps)) ?? "",
-      status: args.values.get("status") ?? "todo",
-      priority: args.flags.has("high") ? "high" : args.values.get("priority") ?? "normal",
-      pinned: args.flags.has("pinned"),
-      due: parseDue(args.values.get("due")) ?? null,
+      kind: args.values.get("kind") ?? "task", title: args.values.get("title"), body: (await readBody(args, deps)) ?? "",
+      status: args.values.get("status") ?? "todo", priority: args.flags.has("high") ? "high" : args.values.get("priority") ?? "normal",
+      pinned: args.flags.has("pinned"), due: parseDue(args.values.get("due")) ?? null,
       tags: normalizeTags((args.values.get("tags") ?? "").split(",")),
       ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}),
       lastActor: deps.env.PASEO_AGENT_ID ? "agent" : "user",
     });
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
-    const taskService = createCliTaskService(deps);
-    const result = await taskService.writeBoard({
-      projectId: project.id,
-      requestId,
-      operation: { type: "create", fields },
-    });
-    emit(t(result.replayed ? "cli.createdReplay" : "cli.created", { kind: kindLabel(fields.kind), title: fields.title, project: project.name, id: result.itemId }),
-      { itemId: result.itemId, replayed: result.replayed, projectId: project.id, projectName: project.name, ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}), requestId });
+    const result = await createCliTaskService(deps).writeBoard({ projectId: project.id, requestId, operation: { type: "create", fields } });
+    emit(
+      t(result.replayed ? "cli.createdReplay" : "cli.created", { kind: kindLabel(fields.kind), title: fields.title, project: project.name, id: result.itemId }),
+      { itemId: result.itemId, replayed: result.replayed, projectId: project.id, projectName: project.name, ...(inheritedPoolId ? { poolId: inheritedPoolId } : {}), requestId },
+    );
     return 0;
   }
 
   if (["show", "update", "done", "delete", "restore"].includes(args.command)) {
-    const id = args.positionals[0]; if (!id) throw new CliError(t("cli.idRequired", { command: args.command }));
-    const projects = await projectsWithInbox(deps);
-    const { item, project } = await locateItem(id, args, deps, projects);
+    const id = args.positionals[0];
+    if (!id) throw new CliError(t("cli.idRequired", { command: args.command }));
+    const { item, project } = await locateItem(id, args, deps, await projectsWithInbox(deps));
     if (args.command === "show") {
       const loaded = args.flags.has("history") ? await deps.store.readHistory(item.projectId, item.id) : undefined;
-      const history = loaded?.versions;
+      const historyText = loaded?.versions ? t("cli.snapshots", { snapshots: loaded.versions.map(v => t("cli.snapshot", { revision: v.revision, title: v.title, body: v.body })).join("\n\n") }) : "";
       const warning = loaded?.missing ? t("cli.missingSnapshots", { count: loaded.missingCount }) : "";
-      emit(`${formatItem(item, project.name)}\n${item.body ? "\n" + item.body : t("cli.noBody")}${history ? t("cli.snapshots", { snapshots: history.map(version => t("cli.snapshot", { revision: version.revision, title: version.title, body: version.body })).join("\n\n") }) : ""}${warning}`, { ...item, projectName: project.name, ...(loaded ? { history: loaded.versions, historyMissing: loaded.missing, historyMissingCount: loaded.missingCount } : {}) });
+      emit(
+        `${formatItem(item, project.name)}\n${item.body ? "\n" + item.body : t("cli.noBody")}${historyText}${warning}`,
+        { ...item, projectName: project.name, ...(loaded ? { history: loaded.versions, historyMissing: loaded.missing, historyMissingCount: loaded.missingCount } : {}) },
+      );
       return 0;
     }
+
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
-    const targetId = item.id;
     let operation: WriteBoardInput["operation"];
-    if (args.command === "delete") operation = { type: "delete", id: targetId, expectedRevision: item.revision };
-    else if (args.command === "restore") operation = { type: "restore", id: targetId, expectedRevision: item.revision };
-    else {
+    if (args.command === "delete" || args.command === "restore") {
+      operation = { type: args.command, id: item.id, expectedRevision: item.revision };
+    } else {
       const partial: Partial<NoteFields> = {};
       if (args.command === "done") partial.status = "done";
       if (args.values.has("title")) partial.title = args.values.get("title");
       const body = await readBody(args, deps); if (body !== undefined) partial.body = body;
       if (args.values.has("kind")) partial.kind = kindSchema.parse(args.values.get("kind"));
       if (args.values.has("status")) partial.status = statusSchema.parse(args.values.get("status"));
-      if (args.flags.has("high")) partial.priority = "high"; else if (args.flags.has("normal")) partial.priority = "normal";
+      if (args.flags.has("high")) partial.priority = "high";
+      else if (args.flags.has("normal")) partial.priority = "normal";
       else if (args.values.has("priority")) partial.priority = z.enum(["normal", "high"]).parse(args.values.get("priority"));
       if (args.flags.has("pinned")) partial.pinned = true; else if (args.flags.has("no-pinned")) partial.pinned = false;
       if (args.flags.has("no-due")) partial.due = null;
@@ -797,29 +521,20 @@ async function runLegacyCommand(
       if (Object.keys(partial).length === 0) throw new CliError(t("cli.updateFieldRequired"));
       if (deps.env.PASEO_AGENT_ID && !args.flags.has("force") && item.kind === "task" && item.lockedFields?.length) {
         const locked = new Set<LockableTaskField>(item.lockedFields);
-        if (partial.title !== undefined && partial.title !== item.title && locked.has("title")) {
-          throw new CliError("FORBIDDEN_AGENT_ACTION: Task field 'title' was explicitly locked by the user; pass --force only on explicit user instruction");
-        }
-        if (partial.status !== undefined && partial.status !== item.status && locked.has("status")) {
-          throw new CliError("FORBIDDEN_AGENT_ACTION: Task field 'status' was explicitly locked by the user; pass --force only on explicit user instruction");
-        }
-        if (partial.priority !== undefined && partial.priority !== item.priority && locked.has("priority")) {
-          throw new CliError("FORBIDDEN_AGENT_ACTION: Task field 'priority' was explicitly locked by the user; pass --force only on explicit user instruction");
+        for (const field of ["title", "status", "priority"] as const) {
+          if (partial[field] !== undefined && partial[field] !== item[field] && locked.has(field)) {
+            throw new CliError(`FORBIDDEN_AGENT_ACTION: Task field '${field}' was explicitly locked by the user; pass --force only on explicit user instruction`);
+          }
         }
       }
       partial.lastActor = deps.env.PASEO_AGENT_ID ? "agent" : "user";
-      operation = { type: "update", id: targetId, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
+      operation = { type: "update", id: item.id, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
     }
-    const taskService = createCliTaskService(deps);
-    const result = await taskService.writeBoard(
+    const result = await createCliTaskService(deps).writeBoard(
       { projectId: item.projectId, requestId, operation },
-      {
-        clearAutoTransitionOnStatus: args.command === "done" || args.command === "update",
-        force: args.flags.has("force"),
-        previousItem: item,
-      },
+      { clearAutoTransitionOnStatus: args.command === "done" || args.command === "update", force: args.flags.has("force"), previousItem: item },
     );
-    const updated = result.item ?? result.board.items.find(x => x.id === targetId)!;
+    const updated = result.item ?? result.board.items.find(x => x.id === item.id)!;
     emit(t(result.replayed ? "cli.updatedReplay" : "cli.updated", { item: formatItem(updated, project.name) }), { ...updated, projectName: project.name, replayed: result.replayed, requestId });
     return 0;
   }
@@ -827,67 +542,44 @@ async function runLegacyCommand(
   throw new CliError(t("cli.unknownCommand", { command: args.command, usage: usage() }));
 }
 
-const reportUsage = () => t("cli.reportUsage");
-
 async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: string, data: unknown) => void): Promise<number> {
-  const injected = deps.report;
-  const rootArg = args.values.get("root");
+  const injected = deps.report, rootArg = args.values.get("root");
   const root = injected?.root ?? (rootArg ? path.resolve(deps.cwd, rootArg) : reportRoot(deps.env));
   const action = args.positionals[0];
-  if (!action || action === "help") { deps.stdout(reportUsage() + "\n"); return 0; }
+  if (!action || action === "help") { deps.stdout(t("cli.reportUsage") + "\n"); return 0; }
   if (action === "publish") {
     const dir = args.values.get("dir");
     if (!dir) throw new CliError(t("cli.reportPublishDirRequired"));
-    const designDir = path.resolve(deps.cwd, dir);
-    const slug = args.values.get("slug") ?? path.basename(designDir);
-    const key = args.values.get("key");
-    const port = parseReportPort(args.values.get("port"));
+    const designDir = path.resolve(deps.cwd, dir), port = parseReportPort(args.values.get("port"));
     const published = await publishReport({
-      root,
-      request: {
-        scope: "design",
-        designDir,
-        slug,
-        ...(key ? { key } : {}),
-        ...(args.values.get("title") ? { title: args.values.get("title")! } : {}),
-      },
-      env: deps.env,
-      ...(args.values.has("host") ? { host: args.values.get("host")! } : {}),
-      ...(args.flags.has("local") ? { local: true } : {}),
-      ...(port !== undefined ? { port } : {}),
-      ...(injected?.ensureHub ? { ensureHub: injected.ensureHub } : {}),
+      root, env: deps.env,
+      request: { scope: "design", designDir, slug: args.values.get("slug") ?? path.basename(designDir), ...(args.values.get("key") ? { key: args.values.get("key")! } : {}), ...(args.values.get("title") ? { title: args.values.get("title")! } : {}) },
+      ...(args.values.has("host") ? { host: args.values.get("host")! } : {}), ...(args.flags.has("local") ? { local: true } : {}),
+      ...(port !== undefined ? { port } : {}), ...(injected?.ensureHub ? { ensureHub: injected.ensureHub } : {}),
     });
     emit(`${published.title}\n${published.url}`, published);
     return 0;
   }
   if (action === "list") {
     const records = await listExportRecords({ root });
-    const lines = records.length
-      ? records.map(record => `${record.id}\t${record.status}\t${record.scope}\t${record.snapshotAt}\t${record.title}\t${record.url ?? ""}`)
-      : [t("cli.reportListEmpty")];
-    emit(lines.join("\n"), { exports: records });
+    emit((records.length ? records.map(r => `${r.id}\t${r.status}\t${r.scope}\t${r.snapshotAt}\t${r.title}\t${r.url ?? ""}`) : [t("cli.reportListEmpty")]).join("\n"), { exports: records });
     return 0;
   }
   if (action === "stop") {
     const id = args.positionals[1] ?? args.values.get("id");
     if (!id) throw new CliError(t("cli.reportStopIdRequired"));
-    const result = await stopExport(id, { root, ...(injected?.stopHub ? { stopHub: injected.stopHub } : {}) });
-    emit(t("cli.reportStopped", { id }), result);
+    emit(t("cli.reportStopped", { id }), await stopExport(id, { root, ...(injected?.stopHub ? { stopHub: injected.stopHub } : {}) }));
     return 0;
   }
   if (action === "serve") {
-    const host = selectReportHost({ host: args.values.get("host"), local: args.flags.has("local") });
-    const port = parseReportPort(args.values.get("port"));
-    const readyFile = args.values.get("ready-file");
-    const dir = args.values.get("dir");
-    const singleDir = dir ? path.resolve(deps.cwd, dir) : null;
+    const host = selectReportHost({ host: args.values.get("host"), local: args.flags.has("local") }), port = parseReportPort(args.values.get("port"));
+    const readyFile = args.values.get("ready-file"), singleDir = args.values.get("dir") ? path.resolve(deps.cwd, args.values.get("dir")!) : null;
     const allowAllInterfaces = args.flags.has("all-interfaces") && !args.flags.has("local");
-    let hub: ReportHubServerHandle;
-    let url: string;
+    let hub: ReportHubServerHandle, url: string;
     if (singleDir) {
-      const handle = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id")! } : {}) });
-      hub = { baseUrl: `http://${handle.host}:${handle.port}`, host: handle.host, bindHost: handle.bindHost, port: handle.port, root, close: handle.close };
-      url = handle.url;
+      const h = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id")! } : {}) });
+      hub = { baseUrl: `http://${h.host}:${h.port}`, host: h.host, bindHost: h.bindHost, port: h.port, root, close: h.close };
+      url = h.url;
     } else {
       hub = await createReportHubServer({ root, host, ...(port !== undefined ? { port } : {}), ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}) });
       url = hub.baseUrl;
@@ -896,13 +588,8 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
     await writeReportServerState(root, state);
     if (readyFile) await writeFile(readyFile, JSON.stringify({ host: hub.host, port: hub.port, url }), "utf8");
     emit(t("cli.reportServerStarted", { url }), { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid });
-    // 进程随 HTTP 服务保持存活；停止信号先关闭服务再清理状态文件。
     await new Promise<void>(resolve => {
-      const done = () => {
-        void hub.close().finally(() => {
-          void clearReportServerState(root, process.pid).finally(() => { resolve(); process.exit(0); });
-        });
-      };
+      const done = () => void hub.close().finally(() => void clearReportServerState(root, process.pid).finally(() => { resolve(); process.exit(0); }));
       process.once("SIGINT", done);
       process.once("SIGTERM", done);
     });
@@ -913,24 +600,22 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
 
 function parseReportPort(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  if (!/^\d{1,5}$/.test(raw)) throw new CliError(t("serverReport.invalidPort", { port: raw }));
-  const value = Number(raw);
-  if (value > 65535) throw new CliError(t("serverReport.invalidPort", { port: raw }));
+  const value = /^\d{1,5}$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isFinite(value) || value > 65535) throw new CliError(t("serverReport.invalidPort", { port: raw }));
   return value;
 }
 
-/** 真实项目列表：优先 paseo CLI，失败时读 daemon 的 projects.json。 */
 export async function loadPaseoProjects(env: Record<string, string | undefined>): Promise<BoardProject[]> {
   const errors: string[] = [];
   try {
     const { stdout } = await promisify(execFile)("paseo", ["project", "ls", "--json"], { env: env as NodeJS.ProcessEnv, timeout: 15_000, maxBuffer: MAX_PROJECTS_BYTES });
-    const rows = z.array(z.object({ projectId: z.string(), name: z.string(), path: z.string() })).parse(JSON.parse(stdout));
-    return rows.map(row => ({ id: row.projectId, name: row.name, path: row.path }));
+    return z.array(z.object({ projectId: z.string(), name: z.string(), path: z.string() })).parse(JSON.parse(stdout))
+      .map(r => ({ id: r.projectId, name: r.name, path: r.path }));
   } catch (e) { errors.push(`paseo project ls: ${(e as Error).message}`); }
   try {
     const raw = await readFileLimited(path.join(paseoHome(env), "projects", "projects.json"), MAX_PROJECTS_BYTES, "projects.json ");
     const rows = z.array(z.object({ projectId: z.string(), rootPath: z.string(), displayName: z.string(), customName: z.string().nullable().optional(), archivedAt: z.string().nullable().optional() })).parse(JSON.parse(raw));
-    return rows.filter(row => !row.archivedAt).map(row => ({ id: row.projectId, name: row.customName ?? row.displayName, path: row.rootPath }));
+    return rows.filter(r => !r.archivedAt).map(r => ({ id: r.projectId, name: r.customName ?? r.displayName, path: r.rootPath }));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     errors.push(`projects.json: ${(e as Error).message}`);
@@ -938,14 +623,10 @@ export async function loadPaseoProjects(env: Record<string, string | undefined>)
   throw new CliError(t("cli.projectsReadFailed", { errors: errors.join(t("cli.errorSeparator")) }));
 }
 
-
-/** 0.11 workspace-registry: JSON 数组，cwd → projectId；CLI 的 workspace ls 行只有项目显示名。 */
 export async function loadPaseoWorkspaces(env: Record<string, string | undefined>): Promise<BoardWorkspace[]> {
   try {
     const raw = await readFileLimited(path.join(paseoHome(env), "projects", "workspaces.json"), MAX_PROJECTS_BYTES, "workspaces.json ");
-    const rows = z.array(z.object({
-      workspaceId: z.string(), projectId: z.string().nullable(), cwd: z.string().refine(path.isAbsolute), archivedAt: z.string().nullable(),
-    })).parse(JSON.parse(raw));
+    const rows = z.array(z.object({ workspaceId: z.string(), projectId: z.string().nullable(), cwd: z.string().refine(path.isAbsolute), archivedAt: z.string().nullable() })).parse(JSON.parse(raw));
     return rows.flatMap(({ workspaceId, projectId, cwd, archivedAt }) => (!archivedAt ? [{ workspaceId, projectId, cwd }] : []));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -953,39 +634,25 @@ export async function loadPaseoWorkspaces(env: Record<string, string | undefined
   }
 }
 
-/** The standalone CLI follows the plugin's saved setting, then its most recent device or shell language. */
-export async function loadCliLanguage(env: Record<string, string | undefined>): Promise<string> {
-  return loadLocaleFromDisk({ env });
-}
+export const loadCliLanguage = (env: Record<string, string | undefined>): Promise<string> => loadLocaleFromDisk({ env });
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
-  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
-    if (error.code === "EPIPE") process.exit(0);
-  });
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => { if (error.code === "EPIPE") process.exit(0); });
   await loadCliLanguage(process.env);
   const deps: CliDeps = {
-    store: new BoardStore(defaultStorageRoot()),
-    loadProjects: () => loadPaseoProjects(process.env),
-    loadWorkspaces: () => loadPaseoWorkspaces(process.env),
-    stdout: text => process.stdout.write(text),
-    readStdin: maxBytes => readLimited(process.stdin, maxBytes, t("cli.stdin")),
-    cwd: process.cwd(),
-    env: process.env,
+    store: new BoardStore(defaultStorageRoot()), loadProjects: () => loadPaseoProjects(process.env),
+    loadWorkspaces: () => loadPaseoWorkspaces(process.env), stdout: text => process.stdout.write(text),
+    readStdin: maxBytes => readLimited(process.stdin, maxBytes, t("cli.stdin")), cwd: process.cwd(), env: process.env,
   };
-  // Error messages quote project names, paths and arguments: escaped like the rest of the human-readable output.
   const fail = (message: string, code: number) => { process.stderr.write(terminalSafe(message) + "\n"); process.exitCode = code; };
   try { process.exitCode = await runCli(argv, deps); }
   catch (error) {
     if (error instanceof CliError) fail(error.message, error.exitCode);
     else if (error instanceof z.ZodError) fail(t("cli.invalidArguments", { error: describeZodError(error) }), 2);
     else fail((error as Error).message ?? String(error), 1);
-  } finally {
-    deps.store.close();
-    closeUnifiedDb();
-  }
+  } finally { deps.store.close(); closeUnifiedDb(); }
 }
 
-// Compare real paths: on macOS the temp folder is reached through /var, while the module URL carries /private/var.
 const invokedDirectly = (() => {
   try {
     if (!process.argv[1]) return false;

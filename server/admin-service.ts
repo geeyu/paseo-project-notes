@@ -18,7 +18,14 @@ import {
 import type { LinkEdge } from "../shared/links";
 import type { BoardProject } from "../shared/schema";
 import { mutateIdeaPrompt, mutateLink, mutateProject, mutateTask } from "./admin/board-ops";
-import { checkDesign, createDesign, mutateDesign, shareDesign, transitionDesign } from "./admin/design-ops";
+import {
+  checkDesign,
+  createDesign,
+  mutateDesign,
+  shareDesign,
+  transitionDesign,
+  type ExtendedAdminDesignMutateInput,
+} from "./admin/design-ops";
 import {
   migrateHistoricalData,
   type MigrateHistoricalOptions,
@@ -67,7 +74,7 @@ export const ADMIN_TOOL_DESCRIPTIONS = {
   design_create:
     "Create a standalone or linked design (`archetype`: `diagram` for single SVG/flowchart/ER, `spec` for architecture/DB/API, `ui` for interactive screens; optional `theme` preset, spatial `connections`/`storyOrder`, and `taskIds` accepting full UUIDs or 8+ hex char prefixes) in an independent `dsn-<id>` folder inside the plugin library. Returns an archetype-tailored `authoringGuide` and writes `README.md` + valid starter artboards — read `authoringGuide` instead of guessing canvas conventions. Does NOT require a task or repository; automatically binds to the current Space (`bindCurrentSpace=true`) so it appears immediately in the chat footer. NEVER create a `design/` folder inside a business repository.",
   design_mutate:
-    "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `converge_decision` (settles open decisions with evidence without overwriting human resolutions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), or `rename`.",
+    "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `converge_decision` (settles open decisions with evidence without overwriting human resolutions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), `rename`, or manage immutable version trees (`save_version`, `fork_version`, `switch_version`, `set_primary_version`).",
   design_check:
     "Run deterministic HTML5/CSS/SVG/a11y checks over a design's artboards and local stylesheets (offline self-containment, duplicate page chrome in diagram/spec, SVG geometry/overflow/crossing/overlap, unlabeled button controls, data-dc-id anchors, 390px phone reflow, APCA/WCAG/OKLCH token contrast, reduced-motion, font size >= 12px) and return actionable `fixSummary` and `nextStep` guidance. Supports optional `categories` and `artboardId` filters. Fix all errors before submitting for review.",
   design_transition:
@@ -223,7 +230,7 @@ export class AdminService {
     return createDesign(this.runtime, raw, ctx);
   }
 
-  mutateDesign(raw: AdminDesignMutateInput, ctx: AdminContext = {}) {
+  mutateDesign(raw: AdminDesignMutateInput | ExtendedAdminDesignMutateInput, ctx: AdminContext = {}) {
     return mutateDesign(this.runtime, raw, ctx);
   }
 

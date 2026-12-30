@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import mime from "mime";
 import pLimit from "p-limit";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -21,7 +23,7 @@ import { WORKSPACE_META_KEYS } from "../../shared/space-checklist-schema";
 import type { SpaceEntry } from "../../shared/spaces";
 import { t } from "../../shared/text";
 import { withTimeout, type ProjectDirectory } from "../dashboard";
-import { fileMeta, isSensitivePath } from "../files";
+import { isSensitivePath } from "../sensitive-path";
 import { agentPresets, loadLaunchOptions } from "../launch-presets";
 import type { LinkStore } from "../links";
 import { paseoHostGateway } from "../paseo-host-gateway";
@@ -38,6 +40,14 @@ import {
 
 type Paseo = PluginHandlerContext["paseo"];
 const execFileAsync = promisify(execFile);
+
+async function fileMeta(rawPath: string): Promise<{ path: string; name: string; size: number; mime: string } | null> {
+  const expanded = rawPath === "~" ? homedir() : rawPath.startsWith("~/") ? path.join(homedir(), rawPath.slice(2)) : rawPath;
+  const resolved = path.resolve(expanded);
+  const info = await stat(resolved).catch(() => null);
+  if (!info?.isFile()) return null;
+  return { path: resolved, name: path.basename(resolved), size: info.size, mime: mime.getType(resolved) ?? "application/octet-stream" };
+}
 
 export interface ItemLedgerResult {
   revision: string;

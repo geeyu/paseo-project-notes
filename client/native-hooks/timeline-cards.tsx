@@ -1,24 +1,20 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import type * as paseoUi from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { createElement, useEffect, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../../shared/display-labels";
-import { undoReconcileDesignRpc, undoTaskTransitionRpc } from "../../shared/reconcile";
+import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import {
   spaceResolveProjectActionRpc,
   type ProjectActionTimelineData,
-  type TurnDigestTimelineData,
 } from "../../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
-import { showComposerNotice } from "../composer-notice";
 import { useI18n } from "../i18n-client";
 import {
   Badge,
   Banner,
   Button,
-  NO_WRAP_LABEL,
   control,
   errorMessage,
   fontSize,
@@ -29,11 +25,7 @@ import {
   space,
   toneColor,
 } from "../kit";
-import { getTaskMutationService } from "../mutations/task-mutation-service";
-import { openDesignCanvas, openTaskPeek, resolveHostId } from "../primitives/host-bridge";
-import { statusLabel } from "../primitives/task-status";
-import { usePluginQueryClient } from "../queries/keys";
-import { designLifecycleLabel, safeUiExport, type ExtendedHookServices } from "./cockpit-bridge";
+import { safeUiExport, type ExtendedHookServices } from "./cockpit-bridge";
 
 function PoolChoiceRow({
   colors,
@@ -79,189 +71,8 @@ function PoolChoiceRow({
   );
 }
 
-/**
- * Builds the `turn-digest` and `project-action` timeline card components bound to the active
- * plugin client and resident services.
- */
-export function createTimelineCards(client: PluginClientContext, services: ExtendedHookServices) {
-  function TurnDigestCard({ theme, layout, host, agentId, item }: PluginTimelineItemProps<TurnDigestTimelineData>) {
-    useI18n();
-    const { colors } = theme;
-    const hostId = resolveHostId(host);
-    const queryClient = usePluginQueryClient();
-    const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
-    const HostIcon = safeUiExport("Icon") as ComponentType<paseoUi.IconProps> | undefined;
-    const data = item.data;
-    const [undoneMap, setUndoneMap] = useState<Record<string, boolean>>({});
-    const [busyKey, setBusyKey] = useState<string | null>(null);
-    const [undoError, setUndoError] = useState<string | null>(null);
-    const mountedRef = useRef(true);
-    useEffect(() => {
-      mountedRef.current = true;
-      return () => { mountedRef.current = false; };
-    }, []);
-
-    const runUndo = async (key: string, work: () => Promise<unknown>) => {
-      if (busyKey) return;
-      setBusyKey(key);
-      setUndoError(null);
-      try {
-        await work();
-        if (!mountedRef.current) return;
-        setUndoneMap(prev => ({ ...prev, [key]: true }));
-        showComposerNotice(client.paseo, t("boot.digestUndone"));
-      } catch (err) {
-        if (!mountedRef.current) return;
-        const msg = errorMessage(err, t("board.operationFailed"));
-        setUndoError(msg);
-        showComposerNotice(client.paseo, msg);
-      } finally {
-        if (mountedRef.current) setBusyKey(null);
-      }
-    };
-
-    const handleOpenGlobalWorkbench = () => {
-      client.openScreen({ screenId: "notes", params: { view: "spaces" } });
-    };
-    const handleOpenTask = (itemId: string, projectId: string) => {
-      openTaskPeek({ services, openScreen: client.openScreen }, itemId, { agentId, projectId });
-    };
-    const handleOpenDesign = (workspaceId: string, slug: string) => {
-      openDesignCanvas(
-        { services, openScreen: client.openScreen },
-        slug,
-        { workspaceId, agentId, slug },
-      );
-    };
-
-    const commitChip = data.headCommit ? (
-      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
-        {data.headCommit.slice(0, 7)}
-      </Text>
-    ) : null;
-    const openHubBtn = (
-      <Button theme={theme as PluginTheme} size="sm" variant="ghost" compact={layout.compact} label={t("boot.digestOpenHub")} onPress={handleOpenGlobalWorkbench} />
-    );
-
-    // Collapse transition-less turn digests into a sleek 1-line summary bar.
-    const hasTransitions = data.taskTransitions.length > 0 || data.designTransitions.length > 0;
-    if (!hasTransitions) {
-      return (
-        <View
-          testID="turn-digest-compact"
-          style={{
-            flexDirection: "row", alignItems: "center", gap: space.xs + 2,
-            paddingHorizontal: space.sm + 2, paddingVertical: space.xs + 2,
-            borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1,
-          }}
-        >
-          {typeof HostIcon === "function" ? createElement(HostIcon, { name: "Sparkles", size: iconSize.md, color: colors.foregroundMuted }) : null}
-          <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>
-            {data.summary}
-          </Text>
-          {commitChip}
-          {openHubBtn}
-        </View>
-      );
-    }
-
-    const rowBox = {
-      flexDirection: "row" as const,
-      alignItems: "center" as const,
-      gap: space.sm,
-      paddingHorizontal: space.sm,
-      paddingVertical: space.xs + 2,
-      borderRadius: radius.sm,
-      backgroundColor: colors.surface0,
-      borderWidth: hairline,
-      borderColor: colors.border,
-    };
-
-    return (
-      <View style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-          {typeof HostIcon === "function" ? createElement(HostIcon, { name: "Sparkles", size: iconSize.md, color: colors.foregroundMuted }) : null}
-          <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-            {t("boot.digestTitle")}
-          </Text>
-          {commitChip}
-          {openHubBtn}
-        </View>
-
-        <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, lineHeight: 20 }}>
-          {data.summary}
-        </Text>
-
-        {undoError ? <Banner theme={theme as PluginTheme} tone="danger" message={undoError} onDismiss={() => setUndoError(null)} /> : null}
-
-        {data.taskTransitions.map(tr => {
-          const key = `task:${tr.projectId}:${tr.itemId}`;
-          const undone = Boolean(undoneMap[key]);
-          return (
-            <View key={key} style={rowBox}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={tr.title}
-                onPress={() => handleOpenTask(tr.itemId, tr.projectId)}
-                hitSlop={6}
-                style={({ pressed }) => ({ flex: 1, minWidth: 0, opacity: pressed ? 0.7 : 1 })}
-              >
-                <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
-                  {`${tr.title} · ${statusLabel(tr.from)} → ${statusLabel(tr.to)}`}
-                </Text>
-              </Pressable>
-              {undone ? (
-                <Badge theme={theme as PluginTheme} tone="neutral" label={t("boot.digestUndone")} />
-              ) : tr.undoable ? (
-                <Button
-                  theme={theme as PluginTheme} size="sm" variant="secondary" tone="warning" compact={layout.compact}
-                  disabled={busyKey !== null} busy={busyKey === key} label={t("boot.digestUndo")}
-                  onPress={() => void runUndo(key, () => mutationService.undoAutoTransition({
-                    queryClient,
-                    hostId,
-                    projectId: tr.projectId,
-                    itemId: tr.itemId,
-                    execute: input => client.rpc(undoTaskTransitionRpc, input),
-                  }))}
-                />
-              ) : null}
-            </View>
-          );
-        })}
-
-        {data.designTransitions.map(tr => {
-          const key = `design:${tr.workspaceId}:${tr.slug}`;
-          const undone = Boolean(undoneMap[key]);
-          const designTitle = sanitizeDesignLabel({ title: tr.title, slug: tr.slug }, t("boot.designLabel"));
-          return (
-            <View key={key} style={rowBox}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={designTitle}
-                onPress={() => handleOpenDesign(tr.workspaceId, tr.slug)}
-                hitSlop={6}
-                style={({ pressed }) => ({ flex: 1, minWidth: 0, opacity: pressed ? 0.7 : 1 })}
-              >
-                <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
-                  {`${designTitle} · ${designLifecycleLabel(tr.from)} → ${designLifecycleLabel(tr.to)}`}
-                </Text>
-              </Pressable>
-              {undone ? (
-                <Badge theme={theme as PluginTheme} tone="neutral" label={t("boot.digestUndone")} />
-              ) : tr.undoable ? (
-                <Button
-                  theme={theme as PluginTheme} size="sm" variant="secondary" tone="warning" compact={layout.compact}
-                  disabled={busyKey !== null} busy={busyKey === key} label={t("boot.digestUndo")}
-                  onPress={() => void runUndo(key, () => client.rpc(undoReconcileDesignRpc, { workspaceId: tr.workspaceId, slug: tr.slug, reopenDecisions: true }))}
-                />
-              ) : null}
-            </View>
-          );
-        })}
-      </View>
-    );
-  }
-
+/** Builds the interactive `project-action` timeline card bound to the active plugin client. */
+export function createTimelineCards(client: PluginClientContext, _services: ExtendedHookServices) {
   function ProjectActionCard({ theme, layout, item }: PluginTimelineItemProps<ProjectActionTimelineData>) {
     useI18n();
     const { colors } = theme;
@@ -418,5 +229,5 @@ export function createTimelineCards(client: PluginClientContext, services: Exten
     );
   }
 
-  return { TurnDigestCard, ProjectActionCard };
+  return { ProjectActionCard };
 }

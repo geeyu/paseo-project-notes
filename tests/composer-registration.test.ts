@@ -372,7 +372,6 @@ describe("composer contributions", () => {
     const stop = contribute(extendedClient as unknown as PluginClientContext);
     await Promise.resolve();
     expect(timelineRenderers).toEqual([
-      { kind: "turn-digest", version: 1 },
       { kind: "project-action", version: 1 },
     ]);
     for (const renderer of timelineRenderers) expect(renderer.kind).toMatch(KEBAB_RE);

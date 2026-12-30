@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
-import { SCHEMA_V2_SQL, SQLITE_SCHEMA_VERSION } from "./db/schema-v2";
+import { SCHEMA_V2_SQL, SQLITE_SCHEMA_VERSION, TASK_SUMMARIES_DDL } from "./db/schema-v2";
 import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, pluginDataRoot } from "./store/schema";
 
 /** Single unified SQLite WAL v2 database shared across every store (`boards.sqlite`). */
@@ -173,6 +173,9 @@ export function initSchemaV2(entry: UnifiedDbEntry): void {
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     ).run(String(SQLITE_SCHEMA_VERSION), nowIso);
     db.exec(`PRAGMA user_version = ${SQLITE_SCHEMA_VERSION};`);
+  } else {
+    // Idempotently ensure additive v2 tables (e.g. `task_summaries`) exist on already-initialized databases.
+    db.exec(TASK_SUMMARIES_DDL);
   }
   entry.schemaReady = true;
 }

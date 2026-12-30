@@ -307,11 +307,12 @@ export class LaunchService {
 
   /** Starts an independent design (no note): supports both repo-backed worktrees and repo-less drawing mode. */
   async startStandaloneDesign(
-    input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; focus?: DesignIntentFocus; theme?: UiTokenTheme; repoMode?: "auto" | "none" },
+    input: { launchId: string; brief: string; poolId?: string; noteId?: string; profileId?: string; archetype?: DesignArchetype; focus?: DesignIntentFocus; theme?: UiTokenTheme; repoMode?: "auto" | "none" },
     paseo: Paseo,
   ): Promise<{ agentId: string; workspaceId: string }> {
     const { launchId, brief, profileId, archetype, focus, theme } = input;
     const poolId = input.poolId && input.poolId !== INBOX_PROJECT_ID ? input.poolId : undefined;
+    const noteId = input.noteId?.trim() || undefined;
     const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
     const repoMode = input.repoMode ?? (!poolId && intent.suggestedRepoMode === "none" ? "none" : "auto");
     const listed = await this.projects.list(paseo).catch(() => []);
@@ -377,6 +378,25 @@ export class LaunchService {
       await this.links.setSpaceProject(workspace.id, poolId).catch(() => undefined);
       await workspace.setMetadata({ [WORKSPACE_META_KEYS.POOL_ID]: poolId }).catch(() => undefined);
     }
+    if (noteId) {
+      await this.links.link({
+        relation: "space_task",
+        fromType: "space",
+        fromId: workspace.id,
+        toType: "task",
+        toId: noteId,
+      }).catch(() => undefined);
+    }
+    const ownershipHints: string[] = [];
+    if (poolId) {
+      ownershipHints.push(`- Project (poolId / projectId): \`${poolId}\` (pass \`projectId: "${poolId}"\` to \`design_create\`)`);
+    }
+    if (noteId) {
+      ownershipHints.push(`- Linked task (noteId / taskId): \`${noteId}\` (pass \`taskIds: ["${noteId}"]\` to \`design_create\`)`);
+    }
+    const ownershipSection = ownershipHints.length > 0
+      ? `\n\n## Ownership (must pass to design_create)\n${ownershipHints.join("\n")}`
+      : "";
     const workflowConfig = await this.workflowConfig().catch(() => null);
     const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";
     const agent = await workspace.agents.create({
@@ -389,8 +409,8 @@ export class LaunchService {
       },
       title,
       autoArchive: false,
-      labels: { [ENABLED_LABEL]: "true" },
-      prompt: `${buildDesignLaunchPrompt(brief, intent, theme)}${skillGuidance}`,
+      labels: { [ENABLED_LABEL]: "true", ...(noteId ? { [ITEM_LABEL]: noteId } : {}) },
+      prompt: `${buildDesignLaunchPrompt(brief, intent, theme)}${ownershipSection}${skillGuidance}`,
     });
     return { agentId: agent.id, workspaceId: workspace.id };
   }

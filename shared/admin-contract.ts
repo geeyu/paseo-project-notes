@@ -455,7 +455,7 @@ export const adminDesignMutateInputSchema = z.discriminatedUnion("op", [
     op: z.literal("converge_decision"),
     designId: z.string().min(1).max(260),
     decisionId: z.string().min(1).max(64),
-    status: z.enum(["resolved", "converged", "dropped"]).default("converged"),
+    status: z.enum(["resolved", "converged", "dropped"]).default("resolved"),
     chosenOptionId: slugSchema.nullable().optional(),
     resolutionNote: z.string().min(1).max(2000),
     evidence: stateEvidenceSchema.optional(),

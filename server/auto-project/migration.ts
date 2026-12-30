@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { t } from "../../shared/i18n";
 import { parseDesignRef } from "../../shared/links";
 import type { BoardItem } from "../../shared/schema";
 import { NO_REPO_ID, type Pool } from "../../shared/taxonomy-schema";
-import { updateDesignMeta } from "../design-library";
+import { updateDesignMeta, updateDesignMetaInTx } from "../design-library";
 import type { LinkSnapshotIndex, LinkStore } from "../links";
 import type { WorkspaceStateBus } from "../state-bus";
-import type { BoardStore } from "../store";
+import { pluginDataRoot, type BoardStore } from "../store";
 import { applyTaxonomyOperation, type TaxonomyStore } from "../taxonomy";
+import { enqueueUnifiedDbWrite, openUnifiedDb, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import {
   findPoolByName,
   pickDistinctColor,
@@ -81,6 +83,37 @@ export async function createOrFindPool(
   throw new Error(t("tree.revision"));
 }
 
+async function updateDesignProjectAtomically(
+  links: LinkStore,
+  designId: string,
+  key: string,
+  slug: string,
+  targetPoolId: string | null,
+  env?: Record<string, string | undefined>,
+): Promise<void> {
+  if (typeof links.linkInTx === "function" && typeof links.unlinkInTx === "function") {
+    const dataRoot = links.file ? path.dirname(links.file) : pluginDataRoot(env);
+    const dbPath = unifiedDbPath(dataRoot, env);
+    await enqueueUnifiedDbWrite(dbPath, async () => {
+      const db = openUnifiedDb(dataRoot, env);
+      withUnifiedTx(db, () => {
+        updateDesignMetaInTx(db, key, slug, { poolId: targetPoolId });
+        if (targetPoolId) {
+          links.linkInTx(
+            { relation: "design_project", fromType: "design", fromId: designId, toType: "project", toId: targetPoolId },
+            db,
+          );
+        } else {
+          links.unlinkInTx({ relation: "design_project", fromType: "design", fromId: designId }, db);
+        }
+      });
+    });
+    return;
+  }
+  await updateDesignMeta(key, slug, { poolId: targetPoolId }, env);
+  await links.setDesignProject(designId, targetPoolId);
+}
+
 export async function syncSingleTaskDesignsPool(
   links: LinkStore,
   linkIndex: LinkSnapshotIndex | null,
@@ -95,8 +128,7 @@ export async function syncSingleTaskDesignsPool(
     if (peerTasks.some(peer => peer.taskId !== taskId)) continue;
     const parsed = parseDesignRef(link.designId);
     if (!parsed) continue;
-    await updateDesignMeta(parsed.key, parsed.slug, { poolId: targetPoolId }, env).catch(() => undefined);
-    await links.setDesignProject(link.designId, targetPoolId).catch(() => undefined);
+    await updateDesignProjectAtomically(links, link.designId, parsed.key, parsed.slug, targetPoolId, env).catch(() => undefined);
   }
 }
 
@@ -223,8 +255,7 @@ export async function migrateSpaceEntitiesToPool(
       if (allowedSources && currentDesignPool === targetPoolId) continue;
       const parsed = parseDesignRef(designId);
       if (!parsed) continue;
-      await updateDesignMeta(parsed.key, parsed.slug, { poolId: targetPoolId }, deps.env).catch(() => undefined);
-      await deps.links.setDesignProject(designId, targetPoolId).catch(() => undefined);
+      await updateDesignProjectAtomically(deps.links, designId, parsed.key, parsed.slug, targetPoolId, deps.env).catch(() => undefined);
       migratedDesigns += 1;
     }
   }

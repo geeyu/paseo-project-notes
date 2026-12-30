@@ -335,9 +335,39 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
     return { root, boards, taxonomy, links, stateBus, wsMeta, appendedCards, paseo };
   }
 
-  it("deduplicates concurrent Space-open ensureSpaceProject calls into exactly one pool", async () => {
+  it("never silently creates pools when unmatched (AC-D3), rejects wks_* IDs, and deduplicates concurrent Space-open bindings to an existing pool", async () => {
     const { boards, taxonomy, links, stateBus, wsMeta, paseo } = await makeAutoProjectFixture();
     const deps = { taxonomy, links, boards, stateBus };
+
+    // 1. With no existing matching pool, automatic calls keep Space unassigned (`poolId: null`) and create 0 pools.
+    const unmatched = await ensureSpaceProject(deps, {
+      workspaceId: "wks_race",
+      repoId: "prj_payments",
+      cwd: "/srv/repos/acme-payments",
+      workspaceName: "New Chat",
+      confidence: "high",
+      emitCard: false,
+      paseo,
+    });
+    expect(unmatched).toMatchObject({ status: "skipped", poolId: null, createdPool: false });
+    expect((await taxonomy.read()).pools).toHaveLength(0);
+
+    // Raw wks_* workspace IDs (even short ones or explicitly supplied as `name`) must NEVER become project pools.
+    for (const badName of ["wks_1a", "wks_abc123", "wks_836f92fb74b33341", "tmp"]) {
+      const blocked = await ensureSpaceProject(deps, {
+        workspaceId: "wks_bad",
+        name: badName,
+        emitCard: false,
+        paseo,
+      });
+      expect(blocked).toMatchObject({ status: "skipped", poolId: null, createdPool: false });
+    }
+    expect((await taxonomy.read()).pools).toHaveLength(0);
+
+    // 2. Once a real pool exists for `prj_payments`, concurrent Space-open calls bind cleanly without duplicating pools.
+    const seeded = await taxonomy.write(0, v => applyTaxonomyOperation(v, { type: "pool.create", name: "acme-payments", color: "blue" }));
+    const seededId = seeded.pools[0]!.id;
+    await taxonomy.write(seeded.revision, v => applyTaxonomyOperation(v, { type: "pool.update", id: seededId, repoIds: ["prj_payments"] }));
 
     const results = await Promise.all(
       Array.from({ length: 5 }, () =>
@@ -358,12 +388,12 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
     expect(tax.pools[0]).toMatchObject({ name: "acme-payments", repoIds: ["prj_payments"] });
     const poolId = tax.pools[0]!.id;
     expect(results.every(r => r.poolId === poolId)).toBe(true);
-    expect(results.filter(r => r.createdPool)).toHaveLength(1);
+    expect(results.every(r => !r.createdPool)).toBe(true);
     expect(await links.spaceProjectOf("wks_race")).toBe(poolId);
     expect(wsMeta.get("wks_race")?.[WORKSPACE_META_KEYS.POOL_ID]).toBe(poolId);
   });
 
-  it("resolves real Git main repository name from .git worktree file and skips tmp/placeholder workspaces", async () => {
+  it("matches existing pool via .git worktree main repository name without silently creating new pools for unmatched/tmp workspaces", async () => {
     const { root, boards, taxonomy, links, stateBus, paseo } = await makeAutoProjectFixture();
     const deps = { taxonomy, links, boards, stateBus };
 
@@ -377,6 +407,18 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
       "utf8",
     );
 
+    // Without an existing pool named `real-checkout-repo`, stays unassigned (AC-D3: zero silent pool creation).
+    const beforePool = await ensureSpaceProject(deps, {
+      workspaceId: "wks_wt",
+      cwd: fakeWorktreeCwd,
+      workspaceName: "新对话",
+      emitCard: false,
+      paseo,
+    });
+    expect(beforePool).toMatchObject({ status: "skipped", poolId: null, createdPool: false });
+
+    // Once the user creates the project pool, `.git` worktree resolution matches and binds to it automatically.
+    await taxonomy.write(0, v => applyTaxonomyOperation(v, { type: "pool.create", name: "real-checkout-repo", color: "green" }));
     const res = await ensureSpaceProject(deps, {
       workspaceId: "wks_wt",
       cwd: fakeWorktreeCwd,
@@ -385,9 +427,9 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
       paseo,
     });
     expect(res).toMatchObject({
-      status: "created_and_bound",
+      status: "bound",
       poolName: "real-checkout-repo",
-      createdPool: true,
+      createdPool: false,
     });
 
     // Temp scratch directory with placeholder name must be skipped cleanly (never creates junk pools).
@@ -808,8 +850,24 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
     });
     expect(byGitRepo).toMatchObject({ matchedPool: repoPool, source: "git_repo_mapping" });
 
-    // (d) Heuristic fallback derives a clean pool name from cwd when nothing else matches
-    const byHeuristic = await resolvePoolTargetChain(chain, {
+    // (d) Heuristic fallback matches an existing pool by cwdName, and returns null (never synthesizing new pools) when unmatched
+    const byHeuristicHit = await resolvePoolTargetChain(chain, {
+      deps,
+      workspaceId: "wks_no_tasks",
+      pools: tax3.pools,
+      explicitPoolId: null,
+      explicitName: null,
+      hasExplicitTarget: false,
+      wsCtx: emptyWsCtx,
+      resolvedRepoId: null,
+      repoNameFromPaseo: null,
+      gitRootName: null,
+      cwdName: "Repo Pool",
+      resolvedWorkspaceName: null,
+    });
+    expect(byHeuristicHit).toMatchObject({ matchedPool: repoPool, source: "heuristic_pool_match" });
+
+    const byHeuristicMiss = await resolvePoolTargetChain(chain, {
       deps,
       workspaceId: "wks_no_tasks",
       pools: tax3.pools,
@@ -823,7 +881,7 @@ describe("3. auto-project.ts: concurrent pool dedup, Git worktree main repo reco
       cwdName: "brand-new-service",
       resolvedWorkspaceName: null,
     });
-    expect(byHeuristic).toMatchObject({ matchedPool: null, derivedName: "brand-new-service", source: "heuristic_name_derivation" });
+    expect(byHeuristicMiss).toBeNull();
   });
 });
 

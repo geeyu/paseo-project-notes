@@ -106,6 +106,13 @@ export async function buildDesignLibraryView(
     ? await deps.listActiveAgentIds([...candidateAgentIds]).catch(() => null)
     : null;
 
+  const poolIdByWs = new Map<string, string | null>();
+  if (linkIndex) {
+    for (const [wsId, pid] of linkIndex.projectBySpace.entries()) {
+      poolIdByWs.set(wsId, pid);
+    }
+  }
+
   const catalog = await designCatalogProjection.query({
     root,
     boards,
@@ -115,6 +122,7 @@ export async function buildDesignLibraryView(
     launchRecords,
     activeAgentIds,
     agentIdForWorkspace: extraAgentForWorkspace,
+    poolIdByWs,
     includeReports: filter !== "designs",
     includeComments,
     includeManifest: true,
@@ -185,6 +193,10 @@ export async function buildDesignLibraryView(
       needsDevSync: item.needsDevSync,
       ...(item.lastActor ? { lastActor: item.lastActor } : {}),
       ...(item.delivery !== undefined ? { delivery: item.delivery } : {}),
+      versionCount: item.versionCount,
+      branchCount: item.branchCount,
+      currentVersionId: item.currentVersionId,
+      primaryVersionId: item.primaryVersionId,
       ...(includeComments ? (item.comments.length ? { comments: item.comments } : {}) : { comments: [] }),
       commentCount: item.comments.length,
       openCommentCount: item.openComments,

@@ -3,42 +3,45 @@ import { currentLanguage } from "../shared/i18n";
 import { useRpc, type PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { cloneElement, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactElement } from "react";
-import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { KeyboardAvoidingView, Pressable, Text, View } from "react-native";
-import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { effectiveItemPoolId, sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
-import { basename, type FileReference } from "../shared/files";
+import { cloneElement, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
+import { effectiveItemPoolId, sanitizeDisplayTitle } from "../shared/display-labels";
+import { designLibraryCreateBlankRpc, designLibraryListRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { ancestorChain, collectDescendantIds } from "../shared/tree";
-import { AdaptiveModal, Banner, Button, Chip, aria, clampedPillLabel, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
-import { isIos, isWeb } from "./platform/capabilities";
-import { useInsideNativeOverlayBoundary } from "./platform/overlay-portal";
+import { Banner, Button, Chip, IconButton, aria, clampedPillLabel, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
+import { isWeb } from "./platform/capabilities";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
+import type { CallRpc } from "./canvas/types";
 import { type NoteActions } from "./ui";
-import { openTaskAuthorityRef, openTaskCommitDiff, type ResolvedDesignAuthorityRef } from "./primitives/host-bridge";
+import { getTaskMutationService, nextMutationRequestId } from "./mutations/task-mutation-service";
+import { createRpcDispatcher, openTaskCommitDiff, type ResolvedDesignAuthorityRef } from "./primitives/host-bridge";
+import { DesignLinkPickerModal, unlinkDesignFromTask } from "./primitives/design-link-picker";
 import { ReparentPicker } from "./primitives/reparent-picker";
+import {
+  TaskActivityFoldFrame, TaskBodySection, TaskImagePreviewModal, TaskLinkedDesignsSection,
+  TaskMovePoolModal, TaskNewDesignModal, buildDesignTitleMap, createSubtaskFields,
+} from "./primitives/task-detail-shared";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
 import { TaskSubtasksSection } from "./primitives/task-subtasks-section";
 import { UnifiedTaskHeader } from "./primitives/unified-task-header";
-import { queryKeys, usePluginQueryClient } from "./queries/keys";
+import { invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { NO_REPO_ID, cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
+import { cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
 import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import type { SpacePage } from "../shared/spaces";
-import { MediaPicture, NoteBody, type MediaImage } from "./media";
-import { FilePreviewDialog, NoteFiles } from "./files";
+import { type MediaImage } from "./media";
 import { launchEntries, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { pagePhase, pageRole } from "./space-page-helpers";
 
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 
-const AvoidView = KeyboardAvoidingView ?? View;
-const NoteFilesWithPreview = NoteFiles as ComponentType<
-  ComponentProps<typeof NoteFiles> & { onPreviewOpenChange?: (open: boolean) => void }
->;
 const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
+const ACTIVE_LAUNCH_PHASES = new Set(["running", "starting", "launching"]);
+const QUERY_OPTS = { retry: false, staleTime: 30_000, refetchOnWindowFocus: false } as const;
 
 /** A note's launches from the shared directory and records; the detail and the phone footer read the same phase. */
 export function detailLaunchInfo(launches: LaunchLinks | undefined, itemId: string): { entries: LaunchEntry[]; primary: LaunchEntry | null; phase: LaunchPhase | null; launchId: string | null; agentId: string | null } {
@@ -50,60 +53,35 @@ export function detailLaunchInfo(launches: LaunchLinks | undefined, itemId: stri
 export type DetailActionId = "restore" | "copy" | "choose" | "start" | "edit" | "session" | "designMain" | "wake" | "reopen" | "delete" | "queued" | "cancelQueued";
 
 export interface DetailActionSpec {
-  id: DetailActionId;
-  label: string;
-  icon: string;
-  variant: "primary" | "secondary";
-  tone?: "info" | "danger";
-  disabled: boolean;
-  busy: boolean;
+  id: DetailActionId; label: string; icon: string; variant: "primary" | "secondary";
+  tone?: "info" | "danger"; disabled: boolean; busy: boolean;
 }
 
 export interface DetailActionInput {
-  item: BoardItem;
-  phase: LaunchPhase | null;
-  launchId?: string | null;
-  pages?: readonly SpacePage[];
-  design?: DesignStatus | null;
-  startDesign?: boolean;
-  busy?: boolean;
-  cancelling?: boolean;
-  hasSession?: boolean;
-  hasChooseAgent?: boolean;
-  hasDesignAction?: boolean;
-  blocked?: boolean;
+  item: BoardItem; phase: LaunchPhase | null; launchId?: string | null; pages?: readonly SpacePage[];
+  design?: DesignStatus | null; startDesign?: boolean; busy?: boolean; cancelling?: boolean;
+  hasSession?: boolean; hasChooseAgent?: boolean; hasDesignAction?: boolean; blocked?: boolean;
 }
 
 export interface DetailActionResolution {
-  isQueued: boolean;
-  isRunning: boolean;
-  waiting: boolean;
-  failed: boolean;
-  needImplement: boolean;
-  designNeedsAttention: boolean;
-  designOpens: boolean;
-  queuedLaunchId: string | null;
-  queuedPosition: number | undefined;
-  actions: DetailActionSpec[];
+  isQueued: boolean; isRunning: boolean; waiting: boolean; failed: boolean; needImplement: boolean;
+  designNeedsAttention: boolean; designOpens: boolean; queuedLaunchId: string | null;
+  queuedPosition: number | undefined; actions: DetailActionSpec[];
 }
 
-/**
- * One state machine for a note's primary actions: the desktop inline row and the phone's sticky footer both read it,
- * so running always opens the session, queued cancels its queue entry and done reopens.
- */
+/** One state machine for a note's primary actions shared by desktop inline row and phone sticky footer. */
 export function resolveDetailActions(input: DetailActionInput): DetailActionResolution {
   const { item, phase, launchId = null, pages = [], design = null, startDesign = false, busy = false, cancelling = false,
     hasSession = false, hasChooseAgent = false, hasDesignAction = false, blocked = false } = input;
   const trashed = item.deletedAt !== null;
-  const queuedPages = pages.filter(page => pagePhase(page) === "queued").sort((a, b) => a.at.localeCompare(b.at));
-  const queuedPage = queuedPages.find(page => page.launchId === launchId) ?? queuedPages[0];
+  const queuedPages = pages.filter(p => pagePhase(p) === "queued").sort((a, b) => a.at.localeCompare(b.at));
+  const queuedPage = queuedPages.find(p => p.launchId === launchId) ?? queuedPages[0];
   const queuedPosition = queuedPage ? queuedPages.indexOf(queuedPage) + 1 : undefined;
   const queuedLaunchId = queuedPage?.launchId ?? (phase === "queued" ? launchId : null);
-  const isQueued = phase === "queued" || (queuedPages.length > 0 && phase !== "running" && phase !== "starting" && phase !== "launching");
-  const isRunning = phase === "running" || phase === "starting" || phase === "launching" || pages.some(page => pagePhase(page) === "running");
-  const designDone = pages.some(page => pageRole(page) === "design" && ["idle", "archived", "ended"].includes(pagePhase(page)));
-  const hasImplementPage = pages.some(page => pageRole(page) === "implement");
-  const needImplement = designDone && !hasImplementPage && pages.some(page => pageRole(page) === "design");
+  const isQueued = phase === "queued" || (queuedPages.length > 0 && (!phase || !ACTIVE_LAUNCH_PHASES.has(phase)));
+  const isRunning = (phase !== null && ACTIVE_LAUNCH_PHASES.has(phase)) || pages.some(p => pagePhase(p) === "running");
+  const hasImplementPage = pages.some(p => pageRole(p) === "implement");
+  const needImplement = !hasImplementPage && pages.some(p => pageRole(p) === "design" && ["idle", "archived", "ended"].includes(pagePhase(p)));
   const waiting = phase === "needs" || phase === "unread";
   const failed = phase !== null && FAILED_PHASES.has(phase);
   const designApproved = design?.lifecycleState === "approved" || design?.lifecycleState === "implementing";
@@ -111,12 +89,12 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   const designOpens = designApproved && !design?.needsDevSync && !hasImplementPage;
   const legacyImplement = needImplement && !design?.lifecycleState;
   const blockedStart = busy || blocked;
-  const startLabel = item.kind === "task" && (item.poolId ?? item.projectId) !== INBOX_PROJECT_ID
+  const isPooledTask = item.kind === "task" && (item.poolId ?? item.projectId) !== INBOX_PROJECT_ID;
+  const startLabel = isPooledTask
     ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.start"))
     : (legacyImplement ? t("detailUi.implementDesign") : t("detail.start"));
   const designMainLabel = design?.lifecycleState === "in_review" ? t("detailUi.reviewDesign")
-    : design?.lifecycleState === "revising" ? t("detailUi.viewRevision")
-      : t("detailUi.syncDev");
+    : design?.lifecycleState === "revising" ? t("detailUi.viewRevision") : t("detailUi.syncDev");
   const spec = (id: DetailActionId, label: string, icon: string, variant: DetailActionSpec["variant"], extra: Partial<DetailActionSpec> = {}): DetailActionSpec =>
     ({ id, label, icon, variant, disabled: false, busy: false, ...extra });
   const copy = spec("copy", t("detail.copy"), "Copy", item.kind === "prompt" && !trashed ? "primary" : "secondary");
@@ -127,25 +105,22 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   const designMain = hasDesignAction ? spec("designMain", designMainLabel, "Palette", "primary") : null;
   const wake = spec("wake", t("detailUi.wake"), "RotateCcw", session ? "secondary" : "primary", { disabled: blockedStart, busy });
   const reopen = spec("reopen", t("detailUi.reopen"), "RotateCcw", "primary", { busy });
-  const remove = spec("delete", t("detail.delete"), "Trash2", "secondary", { tone: "danger", disabled: busy });
   const queued = spec("queued", queuedPosition ? t("detailUi.queuedPosition", { position: queuedPosition }) : t("detailUi.queued"), "Clock", "primary", { disabled: true });
   const cancelQueued = queuedLaunchId ? spec("cancelQueued", t("detailUi.cancelQueued"), "X", "secondary", { busy: cancelling, disabled: busy }) : null;
-  let actions: (DetailActionSpec | null)[];
-  if (trashed) actions = [spec("restore", t("detail.restore"), "RotateCcw", "primary", { busy }), copy];
-  else if (item.kind !== "task") actions = [copy, choose, start, edit];
-  else if (item.status === "done") actions = [reopen, session, copy, edit];
-  else if (isQueued) actions = [queued, cancelQueued, edit];
-  else if (designNeedsAttention && designMain) actions = [designMain, session, edit, copy];
-  else if (designOpens) actions = [start, session, edit, copy];
-  else if (isRunning) actions = [session ?? wake, edit, copy];
-  else if (needImplement) actions = [start, session, edit, copy];
-  else if (waiting) actions = [session ?? wake, edit, copy];
-  else if (failed) actions = [wake, session, edit, copy];
-  else if (phase) actions = [session ?? wake, copy, edit];
-  else actions = [start, choose, edit, copy];
+
+  const rawActions: (DetailActionSpec | null)[] = trashed ? [spec("restore", t("detail.restore"), "RotateCcw", "primary", { busy }), copy]
+    : item.kind !== "task" ? [copy, choose, start, edit]
+    : item.status === "done" ? [reopen, session, copy, edit]
+    : isQueued ? [queued, cancelQueued, edit]
+    : designNeedsAttention && designMain ? [designMain, session, edit, copy]
+    : designOpens || needImplement ? [start, session, edit, copy]
+    : isRunning || waiting ? [session ?? wake, edit, copy]
+    : failed ? [wake, session, edit, copy]
+    : phase ? [session ?? wake, copy, edit]
+    : [start, choose, edit, copy];
   return {
     isQueued, isRunning, waiting, failed, needImplement, designNeedsAttention, designOpens, queuedLaunchId, queuedPosition,
-    actions: actions.filter((action): action is DetailActionSpec => action !== null),
+    actions: rawActions.filter((a): a is DetailActionSpec => a !== null),
   };
 }
 
@@ -155,175 +130,141 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", compact = fa
   onUpdate(patch: Partial<Pick<BoardItem, "pinned" | "priority">>): void;
 }) {
   const { colors } = theme;
-  const edge = compact
-    ? (size === "sm" ? control.compactSm : control.compactMd)
-    : (size === "sm" ? control.sm : control.md);
-  const button = (key: "pin" | "priority", on: boolean, label: string, icon: string, tone: "warning" | "danger", onPress: () => void) =>
+  const edge = compact ? (size === "sm" ? control.compactSm : control.compactMd) : (size === "sm" ? control.sm : control.md);
+  const renderMark = (key: "pin" | "priority", on: boolean, label: string, icon: string, tone: "warning" | "danger", onPress: () => void) => (
     <Pressable key={key} testID={`detail-${key}`} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on, disabled: busy }}
       disabled={busy} onPress={onPress} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
       style={state => {
         const { pressed, hovered } = hoverable(state);
         return {
-          width: edge,
-          height: edge,
-          flexShrink: 0,
-          alignItems: "center",
-          justifyContent: "center",
-          borderRadius: radius.md,
-          borderWidth: hairline,
-          borderColor: on ? toneColor(theme, tone, "line") : "transparent",
+          width: edge, height: edge, flexShrink: 0, alignItems: "center", justifyContent: "center",
+          borderRadius: radius.md, borderWidth: hairline, borderColor: on ? toneColor(theme, tone, "line") : "transparent",
           backgroundColor: on ? toneColor(theme, tone, "soft") : pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
           opacity: busy ? 0.5 : pressed ? 0.8 : 1,
         };
       }}>
       <Icon name={icon} size={size === "sm" ? iconSize.md : iconSize.lg} color={on ? toneColor(theme, tone, "mark") : colors.foregroundMuted} />
-    </Pressable>;
-  return <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xxs }}>
-    {button("pin", item.pinned, item.pinned ? t("detail.unpin") : t("detail.pin"), "Pin", "warning", () => onUpdate({ pinned: !item.pinned }))}
-    {button("priority", item.priority === "high", item.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"),
-      "Flag", "danger", () => onUpdate({ priority: item.priority === "high" ? "normal" : "high" }))}
-  </View>;
+    </Pressable>
+  );
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xxs }}>
+      {renderMark("pin", item.pinned, item.pinned ? t("detail.unpin") : t("detail.pin"), "Pin", "warning", () => onUpdate({ pinned: !item.pinned }))}
+      {renderMark("priority", item.priority === "high", item.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"),
+        "Flag", "danger", () => onUpdate({ priority: item.priority === "high" ? "normal" : "high" }))}
+    </View>
+  );
 }
 
-/**
- * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
- * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
- */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onRequestNewDesign, onOpenAuthorityDesign, onOpenDesignArtboard, onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, repoName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems, onOpenItem, onCreateSubtask, onReparent, onPromote, onDemote, onNestedOverlayChange }: {
+/** Unified 5-block task detail sheet (`L1 -> L2` progressive hierarchy), 100% isomorphic with TaskDialog. */
+export function NoteDetail({
+  theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design,
+  onOpenDesign, onRequestNewDesign, onOpenAuthorityDesign: _onOpenAuthorityDesign, onOpenDesignArtboard: _onOpenDesignArtboard,
+  onOpenDesignReport, onOpenCommit, wsLayout = null, poolName, repoName: _repoName, pools, onFiling, hideStart = false,
+  hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage: _onManage,
+  onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems,
+  onOpenItem, onCreateSubtask, onQuickCreateSubtask, onReparent, onPromote, onDemote, onNestedOverlayChange,
+}: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
-  /** Opens the full NewDesignDialog when provided by the host workbench; falls back to the built-in lightweight modal otherwise. */
-  onRequestNewDesign?: () => void;
-  /** Opens a design referenced in snapshot `authorityRefs` (including designs outside this task's direct status record). */
-  onOpenAuthorityDesign?: (target: ResolvedDesignAuthorityRef) => void;
-  /** Opens this task's design directly on one artboard (stage artboard deep link). */
-  onOpenDesignArtboard?: (artboardId: string, slug?: string | null) => void;
-  /** Opens this task's design directly on one attached report. */
-  onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
-  /** Optional custom commit diff handler; defaults to `openTaskCommitDiff`. */
-  onOpenCommit?: (sha: string) => void;
-  /** Optional Paseo workspace layout for opening native file/commit panels beside the current pane. */
-  wsLayout?: PluginWorkspaceLayout | null;
-  /** Where the task is filed, and the tree to move it in. */
+  onRequestNewDesign?: () => void; onOpenAuthorityDesign?: (target: ResolvedDesignAuthorityRef) => void;
+  onOpenDesignArtboard?: (artboardId: string, slug?: string | null) => void; onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
+  onOpenCommit?: (sha: string) => void; wsLayout?: PluginWorkspaceLayout | null;
   poolName?: string; repoName?: string | null; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string | null) => void;
-  /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
-  hideStart?: boolean; hideEdit?: boolean;
-  /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
-  onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
-  /** Starts the note with the picked Paseo Agent 配置 (null/undefined = Paseo default). */
-  onStart?: (profileId?: string) => void;
-  /** Keeps the parent informed of the inline Agent pick while the phone footer owns the start button. */
-  onProfileChange?: (profileId: string | null) => void;
-  /** Opens a page's conversation; defaults to the launch link's own navigation. */
-  onOpenSession?: (agentId: string) => void;
-  /** Opens 项目管理 from a blocked start (missing role / skills). */
-  onManage?: () => void;
-  /** Direct promotion actions for an inbox/idea item. */
-  onPromoteToTask?: () => void;
-  onPromoteToDesign?: () => void;
-  /** The Space this task belongs to and the pages the Space panel knows of it. */
+  hideStart?: boolean; hideEdit?: boolean; onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
+  onStart?: (profileId?: string) => void; onProfileChange?: (profileId: string | null) => void;
+  onOpenSession?: (agentId: string) => void; onManage?: () => void; onPromoteToTask?: () => void; onPromoteToDesign?: () => void;
   spaceInfo?: { workspaceId: string } | null; spacePages?: readonly SpacePage[]; onOpenSpace?: (workspaceId?: string) => void;
-  /** Phone detail renders outside the board modal and keeps its own pinned primary bar; desktop renders inline. */
-  primaryFooter?: boolean;
-  /** Full item list for Notion-style breadcrumbs, ReparentPicker, and nested sub-item tree rendering. */
-  allItems?: readonly BoardItem[];
-  /** Opens another item (e.g. an ancestor breadcrumb or a nested subtask) in place. */
-  onOpenItem?: (target: BoardItem) => void;
-  /** Creates a child subtask directly under the given parent task. */
-  onCreateSubtask?: (parent: BoardItem) => void;
-  /** Moves an item under any valid parent or back to top level (`null`). */
+  primaryFooter?: boolean; allItems?: readonly BoardItem[]; onOpenItem?: (target: BoardItem) => void;
+  onCreateSubtask?: (parent: BoardItem) => void; onQuickCreateSubtask?: (parent: BoardItem, title: string) => Promise<void>;
   onReparent?: (target: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
-  /** Promotes an item one level up in the hierarchy. */
-  onPromote?: (target: BoardItem) => void;
-  /** Demotes an item under its preceding sibling. */
-  onDemote?: (target: BoardItem, orderedSiblingIds?: readonly string[]) => void;
-  /** Notifies an outer modal host when a nested dialog/picker inside NoteDetail opens or closes. */
+  onPromote?: (target: BoardItem) => void; onDemote?: (target: BoardItem, orderedSiblingIds?: readonly string[]) => void;
   onNestedOverlayChange?: (open: boolean) => void;
 }) {
-  const { colors } = theme, trashed = item.deletedAt !== null, grow = compact;
-  const insideBoundary = useInsideNativeOverlayBoundary();
+  const { colors } = theme, trashed = item.deletedAt !== null;
+  const [activityOpen, setActivityOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
-  const [filePreview, setFilePreview] = useState<FileReference | null>(null);
-  const [noteFilesPreviewOpen, setNoteFilesPreviewOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [reparentOpen, setReparentOpen] = useState(false);
+  const [linkDesignOpen, setLinkDesignOpen] = useState(false);
+  const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [newDesignOpen, setNewDesignOpen] = useState(false);
-  const [newDesignBrief, setNewDesignBrief] = useState("");
-  const [designSending, setDesignSending] = useState(false);
-  const [designError, setDesignError] = useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+
   useEffect(() => { setRepairRevision(null); setActionError(null); }, [item.id, item.revision]);
   useEffect(() => {
-    setSelectedProfileId(null);
-    setAgentMenuOpen(false);
-    setMoveOpen(false);
-    setReparentOpen(false);
-    setImagePreview(null);
-    setFilePreview(null);
-    setNoteFilesPreviewOpen(false);
-    setNewDesignOpen(false);
-    setNewDesignBrief("");
-    setDesignError(null);
-    onProfileChange?.(null);
+    setSelectedProfileId(null); setAgentMenuOpen(false); setActivityOpen(false); setHistoryOpen(false);
+    setMoveOpen(false); setReparentOpen(false); setLinkDesignOpen(false); setUnlinkingKey(null);
+    setImagePreview(null); setNewDesignOpen(false); onProfileChange?.(null);
   }, [item.id]);
+
   const onNestedOverlayChangeRef = useRef(onNestedOverlayChange);
   onNestedOverlayChangeRef.current = onNestedOverlayChange;
-  const nestedOverlayOpen = moveOpen || imagePreview !== null || filePreview !== null || newDesignOpen || reparentOpen || noteFilesPreviewOpen;
-  useEffect(() => {
-    onNestedOverlayChangeRef.current?.(nestedOverlayOpen);
-  }, [nestedOverlayOpen]);
-  useEffect(() => () => {
-    onNestedOverlayChangeRef.current?.(false);
-  }, []);
-  const loadHistory = useRpc(readHistoryRpc), loadTaskContext = useRpc(readTaskContextRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = usePluginQueryClient();
-  const needsContextHydration = item.bodyTruncated === true || (item.hasBody !== undefined && item.snapshot === undefined && item.kind === "task");
+  const nestedOverlayOpen = moveOpen || imagePreview !== null || newDesignOpen || reparentOpen || linkDesignOpen;
+  useEffect(() => { onNestedOverlayChangeRef.current?.(nestedOverlayOpen); }, [nestedOverlayOpen]);
+  useEffect(() => () => { onNestedOverlayChangeRef.current?.(false); }, []);
+
+  const loadHistory = useRpc(readHistoryRpc);
+  const loadTaskContext = useRpc(readTaskContextRpc);
+  const writeBoard = useRpc(writeBoardRpc);
+  const listDesignLibrary = useRpc(designLibraryListRpc);
+  const updateDesignMeta = useRpc(designLibraryUpdateMetaRpc);
+  const createBlankDesign = useRpc(designLibraryCreateBlankRpc);
+  const cancelQueuedRpcCall = useRpc(cancelQueuedRpc);
+  const orchestrateDesign = useRpc(orchestrateRpc);
+  const loadLaunchOptions = useRpc(launchOptionsRpc);
+  const readWorkflows = useRpc(workflowsReadRpc);
+  const toast = useToast();
+  const queryClient = usePluginQueryClient();
+  const mutationService = useMemo(() => getTaskMutationService(hostId, queryClient), [hostId, queryClient]);
+  const designCallRpc = useMemo<CallRpc>(
+    () => createRpcDispatcher<CallRpc>([[designLibraryListRpc, listDesignLibrary], [designLibraryUpdateMetaRpc, updateDesignMeta], [designLibraryCreateBlankRpc, createBlankDesign]]),
+    [createBlankDesign, listDesignLibrary, updateDesignMeta],
+  );
+
   const taskContextQuery = useQuery({
     queryKey: queryKeys.taskContext(hostId, item.id),
-    queryFn: async () => {
-      try {
-        return await loadTaskContext({ itemId: item.id, projectId: item.projectId });
-      } catch {
-        return null;
-      }
-    },
-    enabled: needsContextHydration,
-    retry: false,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
+    queryFn: () => loadTaskContext({ itemId: item.id, projectId: item.projectId }).catch(() => null),
+    enabled: item.kind === "task" || item.bodyTruncated === true,
+    ...QUERY_OPTS,
   });
   const hydratedTask = taskContextQuery.data?.task;
+  const contextSummaries = taskContextQuery.data?.summaries;
   const displayItem = useMemo<BoardItem>(() => {
     if (!hydratedTask || hydratedTask.id !== item.id || hydratedTask.revision < item.revision) return item;
     return {
-      ...item,
-      body: hydratedTask.body,
-      bodyTruncated: false,
+      ...item, body: hydratedTask.body, bodyTruncated: false,
       ...(hydratedTask.snapshot !== undefined ? { snapshot: hydratedTask.snapshot } : {}),
+      ...(hydratedTask.autoSummary !== undefined ? { autoSummary: hydratedTask.autoSummary } : {}),
     };
   }, [item, hydratedTask]);
-  const toast = useToast();
-  const readWorkflows = useRpc(workflowsReadRpc);
-  const workflows = useQuery({ queryKey: queryKeys.workflows(hostId, currentLanguage()),
-    queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
-    retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
+
+  const workflows = useQuery({
+    queryKey: queryKeys.workflows(hostId, currentLanguage()),
+    queryFn: () => readWorkflows({}),
+    enabled: item.kind === "task" && !trashed,
+    ...QUERY_OPTS,
+  });
   const startDesign = workflows.data ? defaultWorkflowStartsDesign(workflows.data.config) : false;
   const activeWorkflowId = workflows.data?.config.workflows.default;
-  const blockers = activeWorkflowId
-    ? issuesForWorkflow(workflows.data!.issues, activeWorkflowId).filter(issue => issueLevel(issue) === "error")
-    : [];
-  const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
-    queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }), enabled: historyOpen,
-    retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
+  const blockers = activeWorkflowId ? issuesForWorkflow(workflows.data!.issues, activeWorkflowId).filter(issue => issueLevel(issue) === "error") : [];
+  const history = useQuery({
+    queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
+    queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }),
+    enabled: activityOpen && historyOpen,
+    ...QUERY_OPTS,
+  });
   const versions = history.data?.versions ?? [];
-  const preview = versions.find(version => version.revision === previewRevision);
+  const preview = versions.find(v => v.revision === previewRevision);
   const designs = designStatusList(design);
+  const linkedDesignRefs = useMemo(() => designs.filter(e => Boolean(e.key && e.slug)).map(e => `${e.key}/${e.slug}`), [designs]);
+  const designTitles = useMemo(() => buildDesignTitleMap(designs), [designs]);
   const canCreateDesign = item.kind === "task" && !trashed;
   const isWorkNode = item.kind === "task" || item.kind === "idea";
   const isInboxNode = !trashed && isWorkNode && (item.status === "inbox" || item.kind === "idea");
@@ -333,15 +274,16 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const subtaskDescendants = useMemo(() => {
     if (!allItems || !isWorkNode) return [];
     const descIds = collectDescendantIds(activeAll, item.id);
-    if (descIds.size === 0) return [];
-    return activeAll.filter(entry => descIds.has(entry.id));
+    return descIds.size === 0 ? [] : activeAll.filter(entry => descIds.has(entry.id));
   }, [allItems, activeAll, item.id, isWorkNode]);
+
   const openSiblingOrChild = onOpenItem ?? actions.open;
   const triggerCreateSubtask = onCreateSubtask ?? actions.createSubtask;
   const triggerReparent = onReparent ?? actions.reparent;
   const triggerPromote = onPromote ?? actions.promote;
   const triggerDemote = onDemote ?? actions.demote;
-  const currentParent = useMemo(() => (item.parentId && allItems ? allItems.find(entry => entry.id === item.parentId) ?? null : null), [item.parentId, allItems]);
+  const currentParent = useMemo(() => (item.parentId && allItems ? allItems.find(e => e.id === item.parentId) ?? null : null), [item.parentId, allItems]);
+
   const moveFromInboxToTodo = () => {
     if (busy) return;
     if (onPromoteToTask) { onPromoteToTask(); return; }
@@ -350,123 +292,102 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     else actions.status(item, "todo");
   };
 
-  const projectLabel = sanitizeDisplayTitle(poolName) ?? sanitizeDisplayTitle(project?.name) ?? t("board.unnamedProject");
-  const boundRepoId = item.repoId === NO_REPO_ID
-    ? null
-    : item.repoId && item.repoId !== INBOX_PROJECT_ID
-      ? item.repoId
-      : item.projectId !== INBOX_PROJECT_ID
-        ? item.projectId
-        : null;
-  const resolvedRepoLabel = boundRepoId
-    ? (sanitizeDisplayTitle(repoName) ?? (project?.id === boundRepoId ? sanitizeDisplayTitle(project.name) : null) ?? sanitizeDisplayTitle(boundRepoId))
-    : null;
-  const designTitles = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const entry of designs) {
-      const label = sanitizeDesignLabel({ title: entry.title, slug: entry.slug, key: entry.key }, "");
-      if (!label) continue;
-      if (entry.key && entry.slug) map.set(`${entry.key}/${entry.slug}`, label);
-      if (entry.slug && !map.has(entry.slug)) map.set(entry.slug, label);
+  const handleQuickCreateSubtask = async (title: string) => {
+    if (trashed) return;
+    if (onQuickCreateSubtask) { await onQuickCreateSubtask(item, title); return; }
+    await mutationService.writeBoard({
+      queryClient, hostId, projectId: item.projectId, queueKey: item.projectId,
+      requestId: nextMutationRequestId("detail-add-subtask"), compactResponse: true,
+      execute: input => writeBoard(input),
+      operation: { type: "create", fields: createSubtaskFields(item, title) },
+      invalidate: { itemId: item.id, includeDashboard: true },
+    });
+    void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDashboard: true });
+    toast?.show?.(t("cockpit.taskCreated"), { variant: "success" });
+  };
+
+  const handleUnlinkDesign = async (entry: DesignStatus) => {
+    if (trashed || !entry.key || !entry.slug || unlinkingKey) return;
+    const ref = `${entry.key}/${entry.slug}`;
+    setUnlinkingKey(ref); setActionError(null);
+    try {
+      await unlinkDesignFromTask({ callRpc: designCallRpc, queryClient, hostId, taskId: item.id, design: { key: entry.key, slug: entry.slug } });
+      toast?.show?.(t("vNext.linkDesignSaved"), { variant: "success" });
+    } catch (failure) {
+      setActionError(errorMessage(failure, t("board.operationFailed")));
+    } finally {
+      setUnlinkingKey(null);
     }
-    return map;
-  }, [designs]);
-  const authorityDesigns = useMemo(
-    () => designs.map(entry => ({ key: entry.key ?? null, slug: entry.slug ?? null, title: entry.title ?? null })),
-    [designs],
-  );
+  };
+
+  const projectLabel = sanitizeDisplayTitle(poolName) ?? sanitizeDisplayTitle(project?.name) ?? t("board.unnamedProject");
   const itemPoolId = effectiveItemPoolId(item);
-  const canMove = !trashed && (item.kind === "task" || item.kind === "idea") && Boolean(onFiling) && ((pools?.length ?? 0) > 0 || itemPoolId !== null);
-  const pages = spacePages ?? [];
+  const canMove = !trashed && isWorkNode && Boolean(onFiling) && ((pools?.length ?? 0) > 0 || itemPoolId !== null);
   const launch = detailLaunchInfo(launches, item.id);
-  const primary = launch.primary, phase = launch.phase;
-  const openSessionId = launch.agentId;
-  const openSession = openSessionId ? () => { const open = onOpenSession ?? launches?.open; if (open) open(openSessionId); } : undefined;
+  const openSession = launch.agentId ? () => { (onOpenSession ?? launches?.open)?.(launch.agentId!); } : undefined;
   const resolution = resolveDetailActions({
-    item, phase: phase === "ended" ? null : phase, launchId: launch.launchId, pages, design, startDesign, busy, cancelling,
-    hasSession: openSession !== undefined, hasChooseAgent: !trashed && onStart !== undefined, hasDesignAction: onOpenDesign !== undefined,
-    blocked: blockers.length > 0,
+    item, phase: launch.phase === "ended" ? null : launch.phase, launchId: launch.launchId, pages: spacePages ?? [],
+    design, startDesign, busy, cancelling, hasSession: openSession !== undefined,
+    hasChooseAgent: !trashed && onStart !== undefined, hasDesignAction: onOpenDesign !== undefined, blocked: blockers.length > 0,
   });
-  const { waiting, failed } = resolution;
-  const queuedLaunchId = resolution.queuedLaunchId;
-  const showAgentPicker = resolution.actions.some(action => action.id === "start" || action.id === "wake") && onStart !== undefined;
+  const showAgentPicker = resolution.actions.some(a => a.id === "start" || a.id === "wake") && onStart !== undefined;
   const agentOptions = useQuery({
     queryKey: queryKeys.launchOptions(hostId, currentLanguage(), "detail"),
     queryFn: () => loadLaunchOptions({}),
     enabled: showAgentPicker, retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
   });
   const agents = agentOptions.data?.agents ?? [];
-  const selectedAgent = agents.find(agent => agent.id === selectedProfileId);
-  const selectedAgentLabel = selectedAgent ? agentDisplayName(selectedAgent) : t("detailUi.defaultAgent");
-  const selectAgent = (id: string | null) => { setSelectedProfileId(id); setAgentMenuOpen(false); onProfileChange?.(id); };
-  const agentPickerError = agentOptions.isError ? errorMessage(agentOptions.error, t("launchUi.requestFailed")) : null;
-  const agentTrigger = <Pressable key="agent" testID="detail-agent-trigger" accessibilityRole="button" accessibilityLabel={t("detail.chooseAgent")}
-    accessibilityState={{ expanded: agentMenuOpen }} {...aria({ expanded: agentMenuOpen })} disabled={busy}
-    hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
-    onPress={() => { if (!busy) setAgentMenuOpen(value => !value); }}
-    style={state => {
-      const { pressed, hovered } = hoverable(state);
-      return primaryFooter ? {
-        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, flexShrink: 0,
-        minHeight: control.compactSm, paddingHorizontal: 10, borderRadius: radius.full,
-        borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border,
-        backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
-        opacity: busy ? 0.5 : 1,
-      } : {
-        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, flexShrink: 0,
-        minHeight: control.md, paddingHorizontal: space.md, borderRadius: radius.md,
-        borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border,
-        backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
-        opacity: busy ? 0.5 : 1,
-      };
-    }}>
-    {primaryFooter ? null : <Icon name="Bot" size={iconSize.lg} color={colors.foreground} />}
-    <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(primaryFooter ? 160 : 180), color: colors.foreground, fontSize: primaryFooter ? fontSize.meta : fontSize.body, fontWeight: "500" }}>{selectedAgentLabel}</Text>
-    <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={primaryFooter ? iconSize.sm : iconSize.md} color={colors.foregroundMuted} />
-  </Pressable>;
-  const agentPicker = <AgentPickerList theme={theme} agents={agents} selectedId={selectedProfileId} onSelect={selectAgent}
-    loading={agentOptions.isPending} error={agentPickerError} onRetry={() => void agentOptions.refetch()} maxHeight={320} disabled={busy} elevated testID="detail-agent-list" />;
+  const selectedAgent = agents.find(a => a.id === selectedProfileId);
+  const agentTrigger = (
+    <Pressable key="agent" testID="detail-agent-trigger" accessibilityRole="button" accessibilityLabel={t("detail.chooseAgent")}
+      accessibilityState={{ expanded: agentMenuOpen }} {...aria({ expanded: agentMenuOpen })} disabled={busy}
+      hitSlop={compact ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
+      onPress={() => { if (!busy) setAgentMenuOpen(v => !v); }}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          flexDirection: "row", alignItems: "center", justifyContent: "center", flexShrink: 0, borderWidth: hairline,
+          gap: primaryFooter ? 5 : space.xs + 2, minHeight: primaryFooter ? control.compactSm : control.md,
+          paddingHorizontal: primaryFooter ? 10 : space.md, borderRadius: primaryFooter ? radius.full : radius.md,
+          borderColor: agentMenuOpen ? colors.accent : colors.border,
+          backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+          opacity: busy ? 0.5 : 1,
+        };
+      }}>
+      {primaryFooter ? null : <Icon name="Bot" size={iconSize.lg} color={colors.foreground} />}
+      <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(primaryFooter ? 160 : 180), color: colors.foreground, fontSize: primaryFooter ? fontSize.meta : fontSize.body, fontWeight: "500" }}>
+        {selectedAgent ? agentDisplayName(selectedAgent) : t("detailUi.defaultAgent")}
+      </Text>
+      <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={primaryFooter ? iconSize.sm : iconSize.md} color={colors.foregroundMuted} />
+    </Pressable>
+  );
+  const agentPicker = (
+    <AgentPickerList theme={theme} agents={agents} selectedId={selectedProfileId}
+      onSelect={id => { setSelectedProfileId(id); setAgentMenuOpen(false); onProfileChange?.(id); }}
+      loading={agentOptions.isPending} error={agentOptions.isError ? errorMessage(agentOptions.error, t("launchUi.requestFailed")) : null}
+      onRetry={() => void agentOptions.refetch()} maxHeight={320} disabled={busy} elevated testID="detail-agent-list" />
+  );
 
-  const closeNewDesign = () => {
-    if (designSending) return;
-    setNewDesignOpen(false);
-    setNewDesignBrief("");
-    setDesignError(null);
-  };
-  const submitNewDesign = async () => {
-    const brief = newDesignBrief.trim();
-    if (!brief || designSending) return;
-    setDesignSending(true);
-    setDesignError(null);
-    try {
-      // Always go through orchestrate/DeferredSend so the launch carries the design-canvas tool and never interrupts a turn.
-      const workflow = designWorkflowId(workflows.data?.config);
-      const receipt = await orchestrateDesign({
-        launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId,
-        ...(item.repoId ? { repoId: item.repoId } : {}),
-        ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
-        ...(workflow ? { workflow } : {}), brief,
-      });
-      if (receipt.error) throw new Error(receipt.error);
-      setNewDesignOpen(false);
-      setNewDesignBrief("");
-      toast.show(t("detail.newDesignStarted"), { variant: "success" });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] });
-      if (receipt.agentId) (onOpenSession ?? launches?.open)?.(receipt.agentId);
-    } catch (failure) {
-      setDesignError(errorMessage(failure, t("board.operationFailed")));
-    } finally {
-      setDesignSending(false);
-    }
+  const submitNewDesignAi = async (brief: string) => {
+    const workflow = designWorkflowId(workflows.data?.config);
+    const receipt = await orchestrateDesign({
+      launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+      sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId,
+      ...(item.repoId ? { repoId: item.repoId } : {}), ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
+      ...(workflow ? { workflow } : {}), brief,
+    });
+    if (receipt.error) throw new Error(receipt.error);
+    toast.show(t("detail.newDesignStarted"), { variant: "success" });
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] });
+    if (receipt.agentId) (onOpenSession ?? launches?.open)?.(receipt.agentId);
   };
 
   const cancelQueued = async () => {
-    if (!queuedLaunchId || cancelling) return;
+    if (!resolution.queuedLaunchId || cancelling) return;
     setCancelling(true); setActionError(null);
     try {
-      await cancelQueuedRpcCall({ launchId: queuedLaunchId });
+      await cancelQueuedRpcCall({ launchId: resolution.queuedLaunchId });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
         queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", item.id] }),
@@ -477,356 +398,234 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   };
 
   const actionPress: Partial<Record<DetailActionId, () => void>> = {
-    restore: () => actions.restore(item),
-    copy: () => actions.copy(displayItem),
-    start: () => actions.start(item),
-    edit: () => actions.edit(displayItem),
-    session: openSession,
-    designMain: onOpenDesign ? () => onOpenDesign() : undefined,
-    wake: () => onStart ? onStart(selectedProfileId ?? undefined) : actions.start(item),
-    reopen: () => actions.status(item, "todo"),
-    delete: () => actions.remove(item),
-    queued: () => undefined,
-    cancelQueued: () => void cancelQueued(),
+    restore: () => actions.restore(item), copy: () => actions.copy(displayItem), start: () => actions.start(item),
+    edit: () => actions.edit(displayItem), session: openSession, designMain: onOpenDesign ? () => onOpenDesign() : undefined,
+    wake: () => onStart ? onStart(selectedProfileId ?? undefined) : actions.start(item), reopen: () => actions.status(item, "todo"),
+    delete: () => actions.remove(item), queued: () => undefined, cancelQueued: () => void cancelQueued(),
   };
   const hiddenActions: Partial<Record<DetailActionId, true>> = {
     ...(hideStart ? { start: true, choose: true, wake: true, queued: true, cancelQueued: true, reopen: true } : {}),
     ...(hideEdit ? { edit: true } : {}),
   };
-  const rowActions = resolution.actions.filter(action => !hiddenActions[action.id] && !(item.kind === "task" && action.id === "copy"));
-  const rowHasChoose = rowActions.some(action => action.id === "choose");
+  const rowActions = resolution.actions.filter(a => !hiddenActions[a.id] && !(item.kind === "task" && a.id === "copy"));
+  const rowHasChoose = rowActions.some(a => a.id === "choose");
   const rowEntries: { key: string; node: ReactElement; custom?: boolean }[] = [];
   for (const action of rowActions) {
-    if (action.id === "choose") {
-      if (showAgentPicker) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
-      continue;
-    }
-    rowEntries.push({ key: action.id, node: <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} compact={compact} grow={grow} busy={action.busy} disabled={action.disabled}
-      onPress={(action.id === "start" || action.id === "wake") && onStart ? () => onStart(selectedProfileId ?? undefined) : actionPress[action.id] ?? (() => undefined)} /> });
+    if (action.id === "choose") { if (showAgentPicker) rowEntries.push({ key: "agent", node: agentTrigger, custom: true }); continue; }
+    rowEntries.push({
+      key: action.id,
+      node: <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} compact={compact} grow={compact} busy={action.busy} disabled={action.disabled}
+        onPress={(action.id === "start" || action.id === "wake") && onStart ? () => onStart(selectedProfileId ?? undefined) : actionPress[action.id] ?? (() => undefined)} />,
+    });
     if ((action.id === "start" || action.id === "wake") && showAgentPicker && !rowHasChoose) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
   }
-  // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
-  const inlineActions = !(compact && hideStart && hideEdit && !trashed);
-  const hasBody = Boolean(displayItem.body?.trim());
-  const visibleTopDesigns = canCreateDesign ? authorityDesigns : undefined;
-  const hasSnapshotContent = hasTaskSnapshotContent(displayItem.snapshot, displayItem.autoSummary, visibleTopDesigns);
-  const hasSubtasks = subtaskDescendants.length > 0;
-  const hasRichContent = hasSnapshotContent || designs.length > 0 || hasSubtasks;
-  const isPureBlankTask = !hasBody && !hasRichContent && !trashed;
-  const showSubtasksSection = isWorkNode && (trashed ? hasSubtasks : (allItems !== undefined || Boolean(triggerCreateSubtask)));
 
-  return <View {...dcProps("unified-task-sheet")} style={{ gap: space.lg }}>
-    <View style={{ gap: space.sm }}>
-      <UnifiedTaskHeader
-        theme={theme}
-        item={item}
-        ancestors={ancestors}
-        projectLabel={projectLabel}
-        repoLabel={resolvedRepoLabel}
-        parentTitle={currentParent?.title ?? null}
-        compact={compact}
-        busy={busy}
-        canMove={canMove}
-        metaTestID="detail-meta"
-        showTrashedBanner={trashed}
-        onSelectAncestor={ancestorId => {
-          const target = allItems?.find(entry => entry.id === ancestorId);
-          if (target) openSiblingOrChild(target);
-        }}
-        onPromoteSelf={!trashed && triggerPromote && item.parentId ? () => triggerPromote(item) : undefined}
-        onChangeStatus={isWorkNode && !trashed ? status => {
-          if (item.kind === "idea" && status !== "inbox") {
-            actions.update(item, { kind: "task", status, workType: item.workType ?? "requirement" });
-            return;
-          }
-          if (status !== item.status) actions.status(item, status);
-        } : undefined}
-        onOpenMove={canMove ? () => setMoveOpen(true) : undefined}
-        onOpenReparent={!trashed && isWorkNode && allItems !== undefined && triggerReparent ? () => setReparentOpen(true) : undefined}
-        onUndoAutoTransition={actions.undoAutoTransition ? () => actions.undoAutoTransition?.(item) : undefined}
-        extraMeta={!trashed && quick && item.kind === "prompt"
-          ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} compact={compact} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} />
-          : undefined}
-      />
-      {isInboxNode ? <View testID="detail-inbox-shortcut" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-        <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
-        <Text style={{ flex: 1, minWidth: 140, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("detail.inboxBannerHint")}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={moveFromInboxToTodo} />
-          {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
-        </View>
-      </View> : null}
-      {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
-        <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected />
-        <Text style={{ flex: 1, minWidth: 120, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
-      </View> : null}
-      {!trashed && failed && primary?.error ? <Banner theme={theme} tone="danger" message={primary.error} /> : null}
-      {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
-        action={onManage ? { label: t("board.managePools"), onPress: onManage } : undefined} /> : null}
-      {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-      {inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
-        <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", flexWrap: "wrap", gap: space.sm, minHeight: control.md }}>
-          {rowEntries.map((entry, index) => entry.custom ? entry.node
-            : cloneElement(entry.node as ReactElement<{ grow?: boolean; variant?: string }>, index === 0 ? { grow: true } : { grow: false, variant: "secondary" }))}
-        </View>
-        {showAgentPicker && agentMenuOpen ? agentPicker : null}
-      </View> : null}
-    </View>
-    {canCreateDesign && designs.length > 0 ? <View testID="detail-designs" {...dcProps("section-designs")} style={{ gap: space.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
-        <Icon name="Palette" size={iconSize.md} color={colors.foregroundMuted} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
-        <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" compact={compact} variant="ghost" onPress={() => {
-          if (onRequestNewDesign) {
-            onRequestNewDesign();
-            return;
-          }
-          setDesignError(null);
-          setNewDesignOpen(true);
-        }} />
-      </View>
-      {designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
-        onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)}
-    </View> : null}
-    {hasSnapshotContent ? <View testID="detail-snapshot">
-      <TaskSnapshotCard
-        snapshot={displayItem.snapshot ?? null}
-        autoSummary={displayItem.autoSummary}
-        designTitles={designTitles}
-        linkedDesigns={visibleTopDesigns}
-        theme={theme}
-        compact={compact}
-        onOpenRef={ref => {
-          openTaskAuthorityRef(ref, {
-            designs: authorityDesigns,
-            onOpenDesign: onOpenAuthorityDesign
-              ? target => onOpenAuthorityDesign(target)
-              : onOpenDesign
-                ? target => onOpenDesign(target.slug)
-                : undefined,
-            wsLayout,
-            onPreviewFile: filePath => setFilePreview({ label: basename(filePath), path: filePath }),
-            toast,
-            copiedMessage: t("board.copied"),
-          });
-        }}
-        onOpenCommit={sha => {
-          if (onOpenCommit) {
-            onOpenCommit(sha);
-            return;
-          }
-          openTaskCommitDiff(sha, {
-            wsLayout,
-            toast,
-            copiedMessage: short => `${t("board.copied")} ${short}`,
-          });
-        }}
-      />
-    </View> : null}
-    {showSubtasksSection ? (
-      <TaskSubtasksSection
-        theme={theme}
-        parentId={item.id}
-        descendants={subtaskDescendants}
-        compact={compact}
-        busy={busy}
-        readOnly={trashed}
-        hideWhenEmpty={isPureBlankTask}
-        onSelectSubtask={openSiblingOrChild}
-        onToggleStatus={!trashed ? (child, nextStatus) => actions.status(child, nextStatus) : undefined}
-        onCreateSubtask={!trashed && triggerCreateSubtask ? () => triggerCreateSubtask(item) : undefined}
-        onPromote={!trashed ? triggerPromote : undefined}
-        onDemote={!trashed ? triggerDemote : undefined}
-      />
-    ) : null}
-    {hasBody ? (
-      <View {...dcProps("section-body")} style={{ gap: space.sm }}>
-        <NoteBody theme={theme} body={displayItem.body} hostId={hostId} onOpenImage={setImagePreview} />
-        <NoteFilesWithPreview theme={theme} body={displayItem.body} hostId={hostId} projectId={item.repoId ?? item.projectId} poolId={itemPoolId} onPreviewOpenChange={setNoteFilesPreviewOpen} />
-      </View>
-    ) : isPureBlankTask ? (
-      <View
-        testID="task-empty-guide"
-        {...dcProps("empty-task-guide")}
-        style={{
-          padding: space.md,
-          gap: space.sm,
-          borderRadius: radius.lg,
-          borderWidth: hairline,
-          borderColor: colors.border,
-          backgroundColor: colors.surface1,
-        }}
-      >
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 20 }}>
-          {t("detail.emptyTaskGuide")}
-        </Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          <Button
-            theme={theme}
-            size="sm"
-            compact={compact}
-            variant="secondary"
-            icon="Pencil"
-            label={t("detail.editBodyAction")}
-            disabled={busy}
-            onPress={() => actions.edit(displayItem)}
-          />
-          {isWorkNode && triggerCreateSubtask ? (
-            <Button
-              testID="detail-add-subtask-footer"
-              theme={theme}
-              size="sm"
-              compact={compact}
-              variant="secondary"
-              icon="Plus"
-              label={t("detail.addSubtask")}
-              disabled={busy}
-              onPress={() => triggerCreateSubtask(item)}
-            />
-          ) : null}
-          {canCreateDesign ? (
-            <Button
-              theme={theme}
-              size="sm"
-              compact={compact}
-              variant="secondary"
-              icon="Palette"
-              label={t("detail.newDesign")}
-              disabled={busy}
-              onPress={() => {
-                if (onRequestNewDesign) {
-                  onRequestNewDesign();
-                  return;
-                }
-                setDesignError(null);
-                setNewDesignOpen(true);
-              }}
-            />
-          ) : null}
-        </View>
-      </View>
-    ) : null}
-    {quick?.on && item.kind === "prompt" && !trashed ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{quick.template ? t("detail.quickTemplateHint") : t("detail.quickHint")}</Text> : null}
-    {item.historyCount ? <View style={{ gap: space.sm }}>
-      <Button theme={theme} compact={compact} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />
-      {historyOpen ? <>
-        {history.isPending ? <Text style={{ color: colors.foregroundMuted }}>{t("detail.loadingHistory")}</Text> : null}
-        {history.isError ? <Banner theme={theme} tone="danger" message={history.error.message} action={{ label: t("detail.retry"), onPress: () => void history.refetch() }} /> : null}
-        {history.data?.missing ? <View style={{ gap: space.sm }}>
-          <Banner theme={theme} tone="warning" message={t("detail.missingHistory", { count: history.data.missingCount })} />
-          {onRepairHistory ? repairRevision === null ? <Button theme={theme} compact={compact} label={t("detail.discardMissing")} icon="History" tone="warning" disabled={busy} onPress={() => setRepairRevision(history.data!.itemRevision)} />
-            : <View style={{ gap: space.sm }}>
-              <Banner theme={theme} tone="warning" message={t("detail.discardWarning")} />
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-                <Button theme={theme} compact={compact} label={t("detail.cancelDiscard")} disabled={busy} onPress={() => setRepairRevision(null)} />
-                <Button theme={theme} compact={compact} label={t("detail.confirmDiscard")} tone="warning" busy={busy} onPress={() => { void onRepairHistory(repairRevision).then(done => { if (done) setRepairRevision(null); }); }} />
-              </View>
-            </View> : null}
-        </View> : null}
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.restoreHint")}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{[...versions].reverse().map(version => <Chip key={version.revision} theme={theme} compact={compact} tone="violet" selected={previewRevision === version.revision}
-          label={t("detail.revision", { revision: version.revision })} onPress={() => setPreviewRevision(version.revision)} />)}</View>
-        {preview ? <View style={{ padding: space.md, gap: space.sm, borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.lg }}>
-          <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{preview.title}</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{new Date(preview.updatedAt).toLocaleString(currentLanguage())}</Text>
-          <Text selectable style={{ color: colors.foreground, fontSize: fontSize.content }}>{preview.body?.trim() ? preview.body : t("detail.noBody")}</Text>
-          {!trashed && onRestoreVersion ? <Button theme={theme} compact={compact} label={t("detail.restoreRevision", { revision: preview.revision })} icon="RotateCcw" tone="success" busy={busy} disabled={history.data?.missing} onPress={() => onRestoreVersion(preview.revision)} /> : null}
-        </View> : null}
-      </> : null}
-    </View> : null}
-    {/* 启动记录: the single list of this task's launches, sessions and retries. */}
-    {primaryFooter && showAgentPicker ? <View testID="detail-agent-picker" style={{ gap: space.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}>
-          <Icon name="Bot" size={iconSize.md} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editor.execAgent")}</Text>
-        </View>
-        {agentTrigger}
-      </View>
-      {agentMenuOpen ? agentPicker : null}
-    </View> : null}
-    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} sourceProjectId={item.projectId} repoId={item.repoId ?? null} compact={compact} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
-      designCount={designs.length} designSlug={designs[0]?.slug ?? null} designBadgeLabel={t("launchStatus.design")}
-      onOpenDesign={onOpenDesign ? (slug) => onOpenDesign(slug ?? designs[0]?.slug ?? null) : undefined} /> : null}
-    <AdaptiveModal
-      theme={theme}
-      title={t("detail.move")}
-      open={moveOpen && canMove}
-      onOpenChange={open => { if (!open) setMoveOpen(false); }}
-      layer="POPOVER"
-      contentContainerStyle={{ padding: space.lg, gap: space.sm }}
-    >
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
-      <Pressable key="__unassigned__" testID="detail-move-unassigned" accessibilityRole="button" accessibilityLabel={t("boot.moveToUnassigned")}
-        onPress={() => { onFiling?.(null); setMoveOpen(false); }}
-        style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === null ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
-        <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{t("boot.moveToUnassigned")}</Text>
-      </Pressable>
-      {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name}
-        onPress={() => { onFiling?.(pool.id); setMoveOpen(false); }}
-        style={state => ({ width: "100%", alignSelf: "stretch", minHeight: compact ? control.compactMd : 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: itemPoolId === pool.id ? toneColor(theme, "accent", "soft") : hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface1 })}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.body, textAlign: "left" }}>{pool.name}</Text>
-      </Pressable>)}
-      <Button theme={theme} compact={compact} label={t("detail.cancel")} onPress={() => setMoveOpen(false)} />
-    </AdaptiveModal>
-    <AdaptiveModal
-      theme={theme}
-      title={imagePreview ? t("detail.imageOpen") : ""}
-      open={imagePreview !== null}
-      onOpenChange={open => { if (!open) setImagePreview(null); }}
-      layer="CONFIRM"
-      contentContainerStyle={{ padding: space.md, gap: space.md }}
-    >
-      {imagePreview ? <MediaPicture image={imagePreview} /> : null}
-      <Button theme={theme} label={t("detail.imageClose")} onPress={() => setImagePreview(null)} />
-    </AdaptiveModal>
-    {filePreview ? (
-      <FilePreviewDialog theme={theme} hostId={hostId} file={filePreview} projectId={item.repoId ?? item.projectId} poolId={itemPoolId} onClose={() => setFilePreview(null)} />
-    ) : null}
-    <AdaptiveModal
-      theme={theme}
-      title={t("detail.newDesignTitle")}
-      open={newDesignOpen}
-      onOpenChange={open => { if (!open) closeNewDesign(); }}
-      layer="CONFIRM"
-      dismissible={!designSending}
-      contentContainerStyle={{ padding: space.md, gap: space.md }}
-    >
-      <AvoidView behavior={insideBoundary ? undefined : (isIos() ? "padding" : undefined)} style={{ gap: space.md }}>
-        <TextInput
-          testID="new-design-brief"
-          accessibilityLabel={t("detail.newDesignTitle")}
-          value={newDesignBrief}
-          onChangeText={setNewDesignBrief}
-          multiline
-          autoFocus
-          placeholder={t("detail.newDesignPlaceholder")}
-          placeholderTextColor={colors.foregroundMuted}
-          style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: 16, textAlignVertical: "top" }}
+  const inlineActions = !(compact && hideStart && hideEdit && !trashed);
+  const showSubtasksSection = isWorkNode && (trashed ? subtaskDescendants.length > 0 : (allItems !== undefined || Boolean(triggerCreateSubtask)));
+  const activitySummary = [
+    launch.entries.length > 0 ? t("vNext.activityFoldSummary", { sessions: launch.entries.length }) : null,
+    item.historyCount ? t("detail.historySummary", { count: item.historyCount }) : null,
+  ].filter(Boolean).join(t("ui.metaSeparator")) || null;
+
+  return (
+    <View {...dcProps("unified-task-sheet")} style={{ gap: space.lg }}>
+      {/* 1. Header & Actions */}
+      <View style={{ gap: space.sm }}>
+        <UnifiedTaskHeader
+          theme={theme} item={item} ancestors={ancestors} projectLabel={projectLabel} parentTitle={currentParent?.title ?? null}
+          compact={compact} busy={busy} canMove={canMove} metaTestID="detail-meta" showTrashedBanner={trashed}
+          onSelectAncestor={id => { const target = allItems?.find(e => e.id === id); if (target) openSiblingOrChild(target); }}
+          onPromoteSelf={!trashed && triggerPromote && item.parentId ? () => triggerPromote(item) : undefined}
+          onChangeStatus={isWorkNode && !trashed ? status => {
+            if (item.kind === "idea" && status !== "inbox") actions.update(item, { kind: "task", status, workType: item.workType ?? "requirement" });
+            else if (status !== item.status) actions.status(item, status);
+          } : undefined}
+          onOpenMove={canMove ? () => setMoveOpen(true) : undefined}
+          onOpenReparent={!trashed && isWorkNode && allItems !== undefined && triggerReparent ? () => setReparentOpen(true) : undefined}
+          onUndoAutoTransition={actions.undoAutoTransition ? () => actions.undoAutoTransition?.(item) : undefined}
+          extraMeta={!trashed && quick && item.kind === "prompt"
+            ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} compact={compact} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} />
+            : undefined}
         />
-        {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
-        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-          <Button theme={theme} compact={compact} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
-          <Button theme={theme} compact={compact} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
+        {isInboxNode ? (
+          <View testID="detail-inbox-shortcut" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+            <Icon name="Inbox" size={iconSize.md} color={colors.foregroundMuted} />
+            <Text style={{ flex: 1, minWidth: 140, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("detail.inboxBannerHint")}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+              <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={moveFromInboxToTodo} />
+              {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
+            </View>
+          </View>
+        ) : null}
+        {!trashed && item.kind === "task" && resolution.waiting ? (
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
+            <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected />
+            <Text style={{ flex: 1, minWidth: 120, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
+          </View>
+        ) : null}
+        {!trashed && resolution.failed && launch.primary?.error ? <Banner theme={theme} tone="danger" message={launch.primary.error} /> : null}
+        {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message} /> : null}
+        {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
+        {inlineActions && !primaryFooter ? (
+          <View style={{ gap: space.sm }}>
+            <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", flexWrap: "wrap", gap: space.sm, minHeight: control.md }}>
+              {rowEntries.map((entry, index) => entry.custom ? entry.node
+                : cloneElement(entry.node as ReactElement<{ grow?: boolean; variant?: string }>, index === 0 ? { grow: true } : { grow: false, variant: "secondary" }))}
+            </View>
+            {showAgentPicker && agentMenuOpen ? agentPicker : null}
+          </View>
+        ) : null}
+        {primaryFooter && showAgentPicker ? (
+          <View testID="detail-agent-picker" style={{ gap: space.sm }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}>
+                <Icon name="Bot" size={iconSize.md} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editor.execAgent")}</Text>
+              </View>
+              {agentTrigger}
+            </View>
+            {agentMenuOpen ? agentPicker : null}
+          </View>
+        ) : null}
+      </View>
+
+      {/* 2. Task Description */}
+      <View {...dcProps("section-body")} style={{ gap: space.xs + 2 }}>
+        <TaskBodySection theme={theme} body={displayItem.body} hostId={hostId} compact={compact} busy={busy} trashed={trashed} hasMarkdown
+          testID="detail-body" emptyTestID="detail-empty-body-btn" onOpenImage={setImagePreview} onEditBody={() => actions.edit(displayItem)} />
+        {quick?.on && item.kind === "prompt" && !trashed ? (
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
+            {quick.template ? t("detail.quickTemplateHint") : t("detail.quickHint")}
+          </Text>
+        ) : null}
+      </View>
+
+      {/* 3. Subtasks Tree */}
+      {showSubtasksSection ? (
+        <TaskSubtasksSection
+          theme={theme} parentId={item.id} descendants={subtaskDescendants} compact={compact} busy={busy} readOnly={trashed} compactEmpty
+          onSelectSubtask={openSiblingOrChild}
+          onToggleStatus={!trashed ? (child, nextStatus) => actions.status(child, nextStatus) : undefined}
+          onQuickCreateSubtask={!trashed ? handleQuickCreateSubtask : undefined}
+          onCreateSubtask={!trashed && triggerCreateSubtask ? () => triggerCreateSubtask(item) : undefined}
+          onPromote={!trashed ? triggerPromote : undefined} onDemote={!trashed ? triggerDemote : undefined}
+        />
+      ) : null}
+
+      {/* 4. Linked Designs */}
+      {canCreateDesign || designs.length > 0 ? (
+        <TaskLinkedDesignsSection
+          theme={theme} count={designs.length} compact={compact} busy={busy} canManage={canCreateDesign}
+          sectionTestID="detail-designs" linkTestID="detail-link-design-btn" newTestID="detail-new-design-btn"
+          onLinkExisting={() => setLinkDesignOpen(true)}
+          onNewDesign={() => { if (onRequestNewDesign) onRequestNewDesign(); else setNewDesignOpen(true); }}
+        >
+          {designs.map((entry, index) => {
+            const refKey = entry.key && entry.slug ? `${entry.key}/${entry.slug}` : null;
+            return (
+              <View key={refKey ?? entry.slug ?? index} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <DesignListCard theme={theme} status={entry} onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />
+                </View>
+                {canCreateDesign && refKey ? (
+                  <IconButton testID={`detail-unlink-design-${entry.slug}`} theme={theme} icon="Unlink" size="sm" compact={compact}
+                    label={t("vNext.unlinkDesign")} disabled={busy || unlinkingKey === refKey} onPress={() => { void handleUnlinkDesign(entry); }} />
+                ) : null}
+              </View>
+            );
+          })}
+        </TaskLinkedDesignsSection>
+      ) : null}
+
+      {/* 5. AI Session Summary Stream */}
+      {hasTaskSnapshotContent(displayItem.snapshot, displayItem.autoSummary, undefined, contextSummaries) ? (
+        <View testID="detail-snapshot">
+          <TaskSnapshotCard
+            snapshot={displayItem.snapshot ?? null} autoSummary={displayItem.autoSummary} summaries={contextSummaries}
+            designTitles={designTitles} theme={theme} compact={compact}
+            onOpenCommit={sha => {
+              if (onOpenCommit) onOpenCommit(sha);
+              else openTaskCommitDiff(sha, { wsLayout, toast, copiedMessage: short => `${t("board.copied")} ${short}` });
+            }}
+          />
         </View>
-      </AvoidView>
-    </AdaptiveModal>
-    {reparentOpen && allItems !== undefined && triggerReparent ? (
-      <ReparentPicker
-        itemId={item.id}
-        currentParentId={item.parentId ?? null}
-        items={activeAll}
-        pools={pools}
-        theme={theme}
-        open={reparentOpen}
-        busy={busy}
-        onClose={() => setReparentOpen(false)}
-        onSelectParent={nextParentId => {
-          setReparentOpen(false);
-          void triggerReparent(item, nextParentId);
-        }}
-      />
-    ) : null}
-  </View>;
+      ) : null}
+
+      {/* L2 Folded Activity: Sessions & Revision Snapshots */}
+      {launches || item.historyCount ? (
+        <TaskActivityFoldFrame
+          theme={theme} open={activityOpen} compact={compact} summary={activitySummary}
+          foldTestID="detail-activity-fold" toggleTestID="detail-activity-fold-toggle" bodyTestID="detail-activity-fold-body"
+          onToggle={() => setActivityOpen(v => !v)}
+        >
+          {launches ? (
+            <LaunchHistory
+              theme={theme} links={launches} itemId={item.id} hostId={hostId} sourceProjectId={item.projectId} repoId={item.repoId ?? null}
+              compact={compact} onNewSession={() => actions.start(item)}
+              onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined}
+              onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
+              designCount={0} onOpenDesign={undefined}
+            />
+          ) : null}
+          {item.historyCount ? (
+            <View style={{ gap: space.sm }}>
+              <Button theme={theme} compact={compact} icon="History"
+                label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })}
+                onPress={() => setHistoryOpen(v => !v)} />
+              {historyOpen ? (
+                <>
+                  {history.isPending ? <Text style={{ color: colors.foregroundMuted }}>{t("detail.loadingHistory")}</Text> : null}
+                  {history.isError ? <Banner theme={theme} tone="danger" message={history.error.message} action={{ label: t("detail.retry"), onPress: () => void history.refetch() }} /> : null}
+                  {history.data?.missing ? (
+                    <View style={{ gap: space.sm }}>
+                      <Banner theme={theme} tone="warning" message={t("detail.missingHistory", { count: history.data.missingCount })} />
+                      {onRepairHistory ? (
+                        repairRevision === null ? (
+                          <Button theme={theme} compact={compact} label={t("detail.discardMissing")} icon="History" tone="warning" disabled={busy} onPress={() => setRepairRevision(history.data!.itemRevision)} />
+                        ) : (
+                          <View style={{ gap: space.sm }}>
+                            <Banner theme={theme} tone="warning" message={t("detail.discardWarning")} />
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+                              <Button theme={theme} compact={compact} label={t("detail.cancelDiscard")} disabled={busy} onPress={() => setRepairRevision(null)} />
+                              <Button theme={theme} compact={compact} label={t("detail.confirmDiscard")} tone="warning" busy={busy} onPress={() => { void onRepairHistory(repairRevision).then(done => { if (done) setRepairRevision(null); }); }} />
+                            </View>
+                          </View>
+                        )
+                      ) : null}
+                    </View>
+                  ) : null}
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.restoreHint")}</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+                    {[...versions].reverse().map(v => (
+                      <Chip key={v.revision} theme={theme} compact={compact} tone="violet" selected={previewRevision === v.revision}
+                        label={t("detail.revision", { revision: v.revision })} onPress={() => setPreviewRevision(v.revision)} />
+                    ))}
+                  </View>
+                  {preview ? (
+                    <View style={{ padding: space.md, gap: space.sm, borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.lg }}>
+                      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{preview.title}</Text>
+                      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{new Date(preview.updatedAt).toLocaleString(currentLanguage())}</Text>
+                      <Text selectable style={{ color: colors.foreground, fontSize: fontSize.content }}>{preview.body?.trim() ? preview.body : t("detail.noBody")}</Text>
+                      {!trashed && onRestoreVersion ? (
+                        <Button theme={theme} compact={compact} label={t("detail.restoreRevision", { revision: preview.revision })} icon="RotateCcw" tone="success" busy={busy} disabled={history.data?.missing} onPress={() => onRestoreVersion(preview.revision)} />
+                      ) : null}
+                    </View>
+                  ) : null}
+                </>
+              ) : null}
+            </View>
+          ) : null}
+        </TaskActivityFoldFrame>
+      ) : null}
+
+      <TaskMovePoolModal theme={theme} open={moveOpen && canMove} compact={compact} currentPoolId={itemPoolId} pools={pools ?? []} unassignedTestID="detail-move-unassigned" onClose={() => setMoveOpen(false)} onSelectPool={poolId => onFiling?.(poolId)} />
+      <TaskImagePreviewModal theme={theme} image={imagePreview} compact={compact} onClose={() => setImagePreview(null)} />
+      <TaskNewDesignModal theme={theme} hostId={hostId} item={item} poolId={itemPoolId} open={newDesignOpen} compact={compact} defaultMode="ai" callRpc={designCallRpc} onSubmitAiBrief={submitNewDesignAi} onCreatedBlank={created => onOpenDesign?.(created.slug)} onClose={() => setNewDesignOpen(false)} />
+      <DesignLinkPickerModal theme={theme} hostId={hostId} taskId={item.id} open={linkDesignOpen && canCreateDesign} compact={compact} initialLinkedRefs={linkedDesignRefs} callRpc={designCallRpc} onClose={() => setLinkDesignOpen(false)} />
+      {reparentOpen && allItems !== undefined && triggerReparent ? (
+        <ReparentPicker itemId={item.id} currentParentId={item.parentId ?? null} items={activeAll} pools={pools} theme={theme} open={reparentOpen} busy={busy}
+          onClose={() => setReparentOpen(false)} onSelectParent={nextParentId => { setReparentOpen(false); void triggerReparent(item, nextParentId); }} />
+      ) : null}
+    </View>
+  );
 }

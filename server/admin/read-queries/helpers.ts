@@ -124,6 +124,10 @@ export interface EnrichedDesignRecord {
   reportCount: number;
   artboardCount: number;
   archived: boolean;
+  versionCount: number;
+  branchCount: number;
+  currentVersionId: string | null;
+  primaryVersionId: string | null;
   updatedAt: string | null;
 }
 
@@ -324,6 +328,11 @@ export async function listEnrichedDesigns(
       : allItems(runtime),
   ]);
 
+  const poolIdByWs = new Map<string, string | null>();
+  for (const [wsId, pid] of linkIndex.projectBySpace.entries()) {
+    poolIdByWs.set(wsId, pid);
+  }
+
   const catalog = await designCatalogProjection.query({
     root,
     env: runtime.env,
@@ -331,6 +340,7 @@ export async function listEnrichedDesigns(
     items,
     pools: tax.pools,
     linkIndex,
+    poolIdByWs,
     includeReports: false,
     includeComments: false,
     includeManifest: true,
@@ -359,6 +369,10 @@ export async function listEnrichedDesigns(
       reportCount: item.reportCount,
       artboardCount: item.artboardRefs.length,
       archived: item.archived,
+      versionCount: item.versionCount,
+      branchCount: item.branchCount,
+      currentVersionId: item.currentVersionId,
+      primaryVersionId: item.primaryVersionId,
       updatedAt: item.updatedAt,
     };
     enrichedDesignReports.set(record, item.reports);

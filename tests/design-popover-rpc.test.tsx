@@ -239,7 +239,8 @@ describe("DesignPopover RPC routing", () => {
       const style = node.props.style as { flex?: number; flexShrink?: number; minHeight?: number } | undefined;
       return (node.type as unknown) === "ScrollView" && style?.minHeight === 0 && (style?.flex === 1 || style?.flexShrink === 1);
     }).length).toBeGreaterThan(0);
-    expect(tree.root.findAll(node => node.props.accessibilityLabel === "预览 规格.md").length).toBeGreaterThan(0);
+    // AC-U2: NoteFiles auto-scanned file list is removed; markdown text and inline images stay intact.
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === "预览 规格.md")).toHaveLength(0);
     expect(tree.root.findAll(node => (node.type as unknown) === "Text" && String(node.props.children ?? "").includes("图片")).length + tree.root.findAll(node => node.props.accessibilityLabel === "截图").length).toBeGreaterThan(0);
     await act(async () => tree.unmount());
   });

@@ -621,17 +621,29 @@ describe("2. EditorForm audit fixes (Bug E2, Bug E3, Title Enter, compact edit C
 });
 
 describe("3. NoteDetail pills, Markdown body, poolId propagation & zero nested native Modal on iOS", () => {
-  it("renders WorkType & repo pills, renders Markdown via host Markdown, and forwards poolId to FilePreviewDialog", async () => {
-    harness.handlers.set("project-notes.file.read", async (input: { path: string; poolId?: string }) => ({
-      kind: "text",
-      name: "spec.md",
-      path: input.path,
-      size: 20,
-      mime: "text/markdown",
-      text: "# Spec",
-      truncated: false,
+  it("converges header metadata (no detail-repo-pill), renders Markdown via host Markdown with zero NoteFiles/authorityRefs noise, and omits false workflow-blocker pool jump", async () => {
+    harness.handlers.set("project-notes.workflows.read", async () => ({
+      revision: 1,
+      config: {
+        version: 1,
+        space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool.name}}" },
+        roles: {},
+        skills: { roots: [], default: [] },
+        workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator", skills: [], syncNote: true }] } } },
+        templates: { task: "{title}", parent: "{title}", syncNote: "", analyze: "", designDoc: "" },
+      },
+      defaults: {
+        version: 1,
+        space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool.name}}" },
+        roles: {},
+        skills: { roots: [], default: [] },
+        workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator", skills: [], syncNote: true }] } } },
+        templates: { task: "{title}", parent: "{title}", syncNote: "", analyze: "", designDoc: "" },
+      },
+      issues: [{ code: "role.missing", path: "workflows.items.direct.stages.0.role", message: "缺少 orchestrator 角色配置" }],
     }));
 
+    const onManage = vi.fn();
     const inboxBoundTask = makeItem({
       id: PARENT_ID,
       projectId: "__inbox__",
@@ -639,10 +651,12 @@ describe("3. NoteDetail pills, Markdown body, poolId propagation & zero nested n
       repoId: "prj_git",
       workType: "bug",
       title: "修复相对路径预览",
-      body: "## 标题\n\n- 列表项",
+      body: "## 标题\n\n- 列表项\n- 见 /tmp/spec.md",
       snapshot: {
-        goal: "验证 poolId 透传",
+        goal: "不应渲染的目标字段",
         authorityRefs: ["docs/spec.md"],
+        branch: "fix/detail-noise",
+        headCommit: "abcdef1234567890",
         updatedAt: now,
       },
     });
@@ -655,6 +669,7 @@ describe("3. NoteDetail pills, Markdown body, poolId propagation & zero nested n
       repoName: "核心仓库",
       pools,
       onFiling: vi.fn(),
+      onManage,
       actions: {
         open: vi.fn(), start: vi.fn(), edit: vi.fn(), copy: vi.fn(),
         remove: vi.fn(), restore: vi.fn(), status: vi.fn(), update: vi.fn(),
@@ -662,53 +677,28 @@ describe("3. NoteDetail pills, Markdown body, poolId propagation & zero nested n
       busy: false,
       compact: false,
     }));
+    await advance(0);
+    await advance(0);
 
-    // WorkType & Repo pills appear in detail-meta.
+    // WorkType pill renders for top-level tasks; redundant detail-repo-pill is removed.
     const wtPill = r.root.find(node => node.props.testID === "detail-worktype-pill");
     expect(texts(wtPill)).toContain("缺陷");
-    const repoPill = r.root.find(node => node.props.testID === "detail-repo-pill");
-    expect(texts(repoPill)).toContain("核心仓库");
+    expect(r.root.findAll(node => node.props.testID === "detail-repo-pill")).toHaveLength(0);
 
-    // Markdown text renders through Paseo's HostMarkdown component.
+    // Markdown text renders through Paseo's HostMarkdown component with ZERO NoteFiles file-preview scanning noise.
     const markdownNodes = r.root.findAll(node => is(node, "HostMarkdown"));
     expect(markdownNodes.length).toBeGreaterThan(0);
-    expect(markdownNodes[0]!.children).toEqual(["## 标题\n\n- 列表项"]);
+    expect(markdownNodes[0]!.children).toEqual(["## 标题\n\n- 列表项\n- 见 /tmp/spec.md"]);
+    expect(r.root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("预览 "))).toHaveLength(0);
 
-    // Opening relative file ref forwards poolId to project-notes.file.read (after expanding folded execution log).
+    // Zero L3 authorityRefs rendering; lightweight commit chip remains visible.
     expect(r.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
-    await pressTestId(r.root, "snapshot-log-toggle");
-    await advance(0);
-    await pressTestId(r.root, "snapshot-ref-0");
-    await advance(0);
-    const fileCall = harness.calls.find(call => call.method === "project-notes.file.read");
-    expect(fileCall?.input).toEqual({
-      path: "docs/spec.md",
-      projectId: "prj_git",
-      poolId: "pool_core",
-    });
+    expect(r.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
+    expect(texts(r.root)).toContain("fix/detail-noise @ abcdef1");
 
-    // When repoId === "__none__", repo pill stays hidden.
-    const noRepoTask = makeItem({
-      id: CHILD_ID,
-      projectId: "__inbox__",
-      poolId: "pool_core",
-      repoId: "__none__",
-      title: "纯无仓库任务",
-    });
-    const r2 = await mountNode(createElement(NoteDetail, {
-      theme,
-      hostId: "srv-audit",
-      item: noRepoTask,
-      project: { id: "__inbox__", name: "随手记", path: "" },
-      poolName: "核心平台",
-      actions: {
-        open: vi.fn(), start: vi.fn(), edit: vi.fn(), copy: vi.fn(),
-        remove: vi.fn(), restore: vi.fn(), status: vi.fn(), update: vi.fn(),
-      },
-      busy: false,
-      compact: false,
-    }));
-    expect(r2.root.findAll(node => node.props.testID === "detail-repo-pill")).toHaveLength(0);
+    // AC-U4: workflow blocker warning renders WITHOUT misrouting to pool management ("项目管理").
+    expect(texts(r.root)).toContain("缺少 orchestrator 角色配置");
+    expect(r.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "项目管理")).toHaveLength(0);
   });
 
   it("falls back cleanly to selectable Text in NoteBody when HostMarkdown is unavailable", async () => {

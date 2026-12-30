@@ -2,13 +2,13 @@ import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginTranslations } from "@getpaseo/plugin/client";
 import {
   boot as bootEn,
-  files as filesEn,
   schema as schemaEn,
+  vNext as vNextEn,
 } from "../shared/locales/en.json";
 import {
   boot as bootZh,
-  files as filesZh,
   schema as schemaZh,
+  vNext as vNextZh,
 } from "../shared/locales/zh-CN.json";
 import {
   kitDeferred as kitDeferredEn,
@@ -85,32 +85,21 @@ export const BOOT_RESOURCES = {
       viewCanvas: "View canvas",
     },
     detail: {
-      addSubtask: "Add subtask",
       breadcrumbsLabel: "Task hierarchy breadcrumbs",
+      cancel: "Cancel",
       changeStatus: "Change status: {{status}}",
       designsTitle: "Linked designs · {{count}}",
-      editBodyAction: "Edit description",
-      emptyTaskGuide: "No details yet. Add a description or break it into subtasks.",
+      move: "Move to project",
+      newDesign: "New design",
       noBody: "No body",
       noSubtasks: "No sub-items yet. Break work down into nested steps anytime.",
       purge: "Delete permanently",
       restore: "Restore",
       snapshotCompleted: "Done",
-      snapshotCompletedCount: "{{count}} completed",
-      snapshotDesigns: "Linked designs",
-      snapshotDesignsCount: "Linked designs {{count}}",
-      snapshotLogHide: "Hide execution log",
-      snapshotLogShow: "Show execution log",
-      snapshotLogTitle: "Execution log",
       snapshotNext: "Next",
-      snapshotNextMore: "+{{count}} more",
-      snapshotPitfalls: "Risks & notes",
       snapshotRefs: "Reference docs",
-      snapshotRefsCount: "Ref docs {{count}}",
       snapshotSummaryLess: "Show less",
-      snapshotSummaryMore: "Show more",
       snapshotVerified: "Verified",
-      snapshotVerifiedBadge: "Verified",
       subtaskDoingBadge: "Doing",
       subtaskInlinePlaceholder: "Enter subtask title and press Enter…",
       subtaskInlineSubmit: "Add",
@@ -121,18 +110,27 @@ export const BOOT_RESOURCES = {
       subtasksTitle: "Sub-items",
       trashedReadonlyHint: "This task is in the trash (read-only). Restore it to continue editing.",
     },
+    detailUi: {
+      openSession: "Open session",
+    },
     editor: {
       body: "Body",
       title: "Title",
     },
-    files: filesEn,
+    launchStatus: {
+      sessionArchived: "Archived",
+      sessionFallback: "Session",
+      sessionRunning: "Running",
+      sessionWaiting: "Waiting for reply",
+    },
     launchUi: {
       requestFailed: "The request did not complete. Try again.",
     },
+    library: {
+      moveHint: "Pick a project; the tasks move under it.",
+    },
     peek: {
       commitOpenDiff: "View commit {{sha}} diff",
-      openFileRef: "Open file {{path}}",
-      telemetryTitle: "Progress summary",
     },
     schema: schemaEn,
     status: {
@@ -150,6 +148,7 @@ export const BOOT_RESOURCES = {
       metaSeparator: "·",
       priority: "Important",
     },
+    vNext: vNextEn,
     kitDeferred: kitDeferredEn,
     kitLazy: kitLazyEn,
     kitText: kitTextEn,
@@ -207,32 +206,21 @@ export const BOOT_RESOURCES = {
       viewCanvas: "查看画布", // i18n-ignore
     },
     detail: {
-      addSubtask: "添加子任务", // i18n-ignore
       breadcrumbsLabel: "任务层级路径", // i18n-ignore
+      cancel: "取消", // i18n-ignore
       changeStatus: "切换状态：{{status}}", // i18n-ignore
       designsTitle: "关联设计 · {{count}}", // i18n-ignore
-      editBodyAction: "编辑需求说明", // i18n-ignore
-      emptyTaskGuide: "暂无详细内容，可直接补充需求说明或拆分子任务。", // i18n-ignore
+      move: "移动到项目", // i18n-ignore
+      newDesign: "新建设计", // i18n-ignore
       noBody: "没有正文", // i18n-ignore
       noSubtasks: "还没有子任务，可随时向下拆分执行步骤。", // i18n-ignore
       purge: "彻底删除", // i18n-ignore
       restore: "恢复", // i18n-ignore
       snapshotCompleted: "已完成", // i18n-ignore
-      snapshotCompletedCount: "已完成 {{count}} 项", // i18n-ignore
-      snapshotDesigns: "关联设计", // i18n-ignore
-      snapshotDesignsCount: "关联设计 {{count}}", // i18n-ignore
-      snapshotLogHide: "收起执行记录", // i18n-ignore
-      snapshotLogShow: "展开执行记录", // i18n-ignore
-      snapshotLogTitle: "执行记录", // i18n-ignore
       snapshotNext: "下一步", // i18n-ignore
-      snapshotNextMore: "+{{count}} 项后续", // i18n-ignore
-      snapshotPitfalls: "风险提醒", // i18n-ignore
       snapshotRefs: "参考文档", // i18n-ignore
-      snapshotRefsCount: "参考文档 {{count}}", // i18n-ignore
       snapshotSummaryLess: "收起", // i18n-ignore
-      snapshotSummaryMore: "展开全文", // i18n-ignore
       snapshotVerified: "验证结论", // i18n-ignore
-      snapshotVerifiedBadge: "已通过验收", // i18n-ignore
       subtaskDoingBadge: "进行中", // i18n-ignore
       subtaskInlinePlaceholder: "输入子任务标题后回车或点添加…", // i18n-ignore
       subtaskInlineSubmit: "添加", // i18n-ignore
@@ -243,18 +231,27 @@ export const BOOT_RESOURCES = {
       subtasksTitle: "子任务", // i18n-ignore
       trashedReadonlyHint: "该任务在回收站中（只读），恢复后可继续编辑。", // i18n-ignore
     },
+    detailUi: {
+      openSession: "进入会话", // i18n-ignore
+    },
     editor: {
       body: "正文", // i18n-ignore
       title: "标题", // i18n-ignore
     },
-    files: filesZh,
+    launchStatus: {
+      sessionArchived: "已归档", // i18n-ignore
+      sessionFallback: "会话", // i18n-ignore
+      sessionRunning: "运行中", // i18n-ignore
+      sessionWaiting: "等待回复", // i18n-ignore
+    },
     launchUi: {
       requestFailed: "请求未完成，请重试。", // i18n-ignore
     },
+    library: {
+      moveHint: "选一个项目；移动后任务归到该项目。", // i18n-ignore
+    },
     peek: {
       commitOpenDiff: "查看提交 {{sha}} 变更", // i18n-ignore
-      openFileRef: "打开文件 {{path}}", // i18n-ignore
-      telemetryTitle: "进展摘要", // i18n-ignore
     },
     schema: schemaZh,
     status: {
@@ -272,6 +269,7 @@ export const BOOT_RESOURCES = {
       metaSeparator: "·", // i18n-ignore
       priority: "重点", // i18n-ignore
     },
+    vNext: vNextZh,
     kitDeferred: kitDeferredZh,
     kitLazy: kitLazyZh,
     kitText: kitTextZh,

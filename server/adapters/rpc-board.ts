@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import {
   INBOX_PROJECT_ID,
@@ -17,7 +15,6 @@ import {
 import { composerAttachmentsRpc, composerCapabilitiesRpc, composerSearchRpc, notesDeferred } from "../../shared/composer";
 import { effectiveItemPoolId } from "../../shared/display-labels";
 import { promptEnvironmentRpc } from "../../shared/enhance";
-import { basename, fileReferences, hasFileHashLineSuffix, readFileRpc, stripFileLineSuffix } from "../../shared/files";
 import {
   NO_REPO_ID,
   bindNewNoteRpc,
@@ -42,16 +39,14 @@ import { readTaxonomyRpc, writeTaxonomyRpc } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
 import { workflowsReadRpc } from "../../shared/workflows";
 import { AnalyzeService } from "../analyze";
-import type { OrganizeScope } from "../auto-organize";
 import { keyFromDirectory } from "../canvas/paths";
 import { workspaceRoot } from "../canvas/workspace";
 import { boardProjects } from "../dashboard";
 import { probeProject } from "../enhance";
-import { isSameOrInside, readFilePreview } from "../files";
 import { loadLaunchOptions } from "../launch";
 import { readMediaList, saveMedia, saveMediaFromPath } from "../media";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
-import { defaultStorageRoot, pluginDataRoot } from "../store";
+import { defaultStorageRoot } from "../store";
 import type { PluginContainer } from "./container";
 
 /**
@@ -80,7 +75,6 @@ export function registerBoardRpcs(container: PluginContainer): void {
     composer,
     deferred,
     quick,
-    organizer,
     trackedWorkspaces,
     latestAgentOf,
     trackWorkspace,
@@ -280,164 +274,6 @@ export function registerBoardRpcs(container: PluginContainer): void {
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
   handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
-  handle(readFileRpc, async ({ path: file, projectId, poolId }, { paseo }) => {
-    const listed = await projects.list(paseo).catch(() => []);
-    const literal = file.trim();
-    const trimmed = stripFileLineSuffix(literal);
-    const hasLiteralColonCandidate = literal !== trimmed && !hasFileHashLineSuffix(literal);
-    const isRelative =
-      trimmed !== "~"
-      && !trimmed.startsWith("~/")
-      && !path.isAbsolute(trimmed)
-      && !/^[A-Za-z]:[\\/]|^\\\\/.test(trimmed);
-    const allowedRoots = listed.map(project => project.projectRootPath);
-    const rootByProjectId = new Map(listed.map(project => [project.projectId, project.projectRootPath]));
-
-    const isOutsideRelative = (rel: string): boolean =>
-      rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
-
-    const relativeFileExistsInRoot = async (root: string, rel: string): Promise<boolean> => {
-      const resolvedRoot = path.resolve(root);
-      const candidate = path.resolve(resolvedRoot, rel);
-      const relFromRoot = path.relative(resolvedRoot, candidate);
-      if (isOutsideRelative(relFromRoot)) return false;
-      const [realRoot, realCandidate] = await Promise.all([
-        realpath(resolvedRoot).catch(() => resolvedRoot),
-        realpath(candidate).catch(() => null),
-      ]);
-      if (!realCandidate || realCandidate === realRoot || !isSameOrInside(realRoot, realCandidate)) return false;
-      const info = await stat(realCandidate).catch(() => null);
-      return Boolean(info?.isFile());
-    };
-
-    const probeRoot = async (root: string): Promise<boolean> => {
-      if (hasLiteralColonCandidate && await relativeFileExistsInRoot(root, literal)) return true;
-      return relativeFileExistsInRoot(root, trimmed);
-    };
-
-    if (isRelative) {
-      const virtualBase = path.resolve(path.sep, "__paseo_relative_guard__");
-      const virtualRel = path.relative(virtualBase, path.resolve(virtualBase, trimmed));
-      if (isOutsideRelative(virtualRel)) {
-        throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(trimmed) }));
-      }
-
-      const checkedRoots = new Set<string>();
-      const tryRoot = async (root: string | undefined): Promise<boolean> => {
-        if (!root) return false;
-        const normalized = path.resolve(root);
-        if (checkedRoots.has(normalized)) return false;
-        checkedRoots.add(normalized);
-        return probeRoot(root);
-      };
-
-      let baseDir: string | undefined;
-      const projectRoot = projectId ? rootByProjectId.get(projectId) : undefined;
-      let poolRoots: string[] = [];
-
-      // Tier 1: explicit projectId root (commit only when the file actually exists there).
-      if (projectRoot && await tryRoot(projectRoot)) {
-        baseDir = projectRoot;
-      }
-
-      // Tier 2: sibling repositories in the task's pool (skipping already-checked roots).
-      if (!baseDir && poolId) {
-        const library = await taxonomy.read(() => legacyPools(paseo)).catch(() => null);
-        const pool = library?.pools.find(entry => entry.id === poolId);
-        if (pool && pool.repoIds.length > 0) {
-          poolRoots = pool.repoIds
-            .map(repoId => rootByProjectId.get(repoId))
-            .filter((root): root is string => Boolean(root));
-          for (const root of poolRoots) {
-            if (await tryRoot(root)) {
-              baseDir = root;
-              break;
-            }
-          }
-        }
-      }
-
-      // Tier 3: remaining authorized bound project roots (skipping already-checked roots).
-      if (!baseDir) {
-        for (const root of allowedRoots) {
-          if (await tryRoot(root)) {
-            baseDir = root;
-            break;
-          }
-        }
-      }
-
-      // Never fall back to daemon process.cwd() or board scanning on unresolved relative paths.
-      const fallbackBaseDir = baseDir ?? projectRoot ?? poolRoots[0];
-      return readFilePreview(file, {
-        allowedRoots,
-        ...(fallbackBaseDir ? { baseDir: fallbackBaseDir } : {}),
-      });
-    }
-
-    // Fast path: when target path (and its realpath) already resides inside a bound project root or plugin data dir,
-    // skip scanning all boards for explicit note file references.
-    const candidatePath = trimmed === "~"
-      ? homedir()
-      : trimmed.startsWith("~/")
-        ? path.join(homedir(), trimmed.slice(2))
-        : path.resolve(trimmed);
-    const realCandidate = await realpath(candidatePath).catch(() => candidatePath);
-    const rootCandidates = [pluginDataRoot(), ...allowedRoots];
-    const resolvedRoots = await Promise.all(
-      rootCandidates.map(root => realpath(root).catch(() => path.resolve(root))),
-    );
-    const insideAllowedRoot = resolvedRoots.some(root => isSameOrInside(root, realCandidate));
-
-    let explicit: Set<string> | undefined;
-    if (!insideAllowedRoot) {
-      explicit = new Set<string>();
-      const baseName = path.basename(candidatePath);
-      let matchedViaSearch = false;
-      if (baseName.length >= 3) {
-        const scope = await store.prepareSearchScope(INBOX_PROJECT_ID, false).catch(() => null);
-        if (scope && scope.eligibleProjectIds.length > 0) {
-          const searchRes = await store
-            .searchItems({
-              query: baseName,
-              eligibleProjectIds: scope.eligibleProjectIds,
-              promptsOnly: false,
-              projectNames: new Map(),
-              fallbackProjectName: "",
-            })
-            .catch(() => null);
-          if (searchRes) {
-            for (const entry of searchRes.matches) {
-              if (entry.item.deletedAt !== null) continue;
-              for (const reference of fileReferences(entry.item.body)) {
-                explicit.add(reference.path);
-                const refAbs = reference.path === "~"
-                  ? homedir()
-                  : reference.path.startsWith("~/")
-                    ? path.join(homedir(), reference.path.slice(2))
-                    : path.resolve(reference.path);
-                if (refAbs === candidatePath || refAbs === realCandidate) matchedViaSearch = true;
-              }
-            }
-          }
-        }
-      }
-      if (!matchedViaSearch) {
-        const boards = await store.readAll().catch(() => []);
-        for (const board of boards) {
-          for (const item of board.items) {
-            if (item.deletedAt !== null) continue;
-            for (const reference of fileReferences(item.body)) explicit.add(reference.path);
-          }
-        }
-      }
-    }
-
-    return readFilePreview(file, {
-      allowedRoots,
-      ...(explicit ? { explicitPaths: explicit } : {}),
-    });
-  });
   handle(readDashboardRpc, (input, { paseo }) =>
     dashboard.read(paseo, input.revision, input.refreshProjectIds, {
       projection: input.projection,
@@ -475,8 +311,8 @@ export function registerBoardRpcs(container: PluginContainer): void {
     return { ids };
   });
 
-  handle(readTaskContextRpc, ({ itemId }, { paseo }) =>
-    spaceContextProjection.loadTaskContext({
+  handle(readTaskContextRpc, async ({ itemId }, { paseo }) => {
+    const context = await spaceContextProjection.loadTaskContext({
       itemId,
       paseo,
       boards: store,
@@ -488,8 +324,18 @@ export function registerBoardRpcs(container: PluginContainer): void {
       workspaceTitles,
       listActiveAgentIds: (host, candidateIds) => listActiveAgentIds(host as typeof paseo, candidateIds),
       latestAgentOf,
-    }),
-  );
+    });
+    const summaries = context.summaries ?? (
+      context.task
+        ? await store.listSummaries(context.task.id, {
+            fallbackAutoSummary: context.task.autoSummary ?? null,
+            fallbackUpdatedAt: context.task.updatedAt,
+            fallbackSnapshot: context.task.snapshot ?? null,
+          })
+        : []
+    );
+    return { ...context, summaries };
+  });
 
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
   handle(writeBoardRpc, async (input, { paseo }) => {
@@ -502,31 +348,6 @@ export function registerBoardRpcs(container: PluginContainer): void {
       originRequestId: input.requestId,
     });
     const current = result.item;
-    // A new card was already saved from local inference; the agent refines it afterwards, off this request.
-    if (!result.replayed && current && input.operation.type === "create" && input.operation.organize) {
-      const scope: OrganizeScope = { title: false, workType: false, priority: false, pool: false, ...input.operation.organize };
-      organizer.schedule({
-        projectId: input.projectId,
-        itemId: current.id,
-        scope,
-        paseo,
-        analyze: async () => {
-          const [library, boardSnapshot] = await Promise.all([
-            taxonomy.read(() => legacyPools(paseo)),
-            store.read(input.projectId).catch(() => ({ items: [] as BoardItem[] })),
-          ]);
-          return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze({
-            projectId: input.projectId,
-            itemId: current.id,
-            body: current.body,
-            title: current.title,
-            kind: current.kind,
-            pools: library.pools.map(({ id, name }) => ({ id, name })),
-            knownTags: [...new Set(boardSnapshot.items.flatMap(item => item.tags ?? []))],
-          });
-        },
-      });
-    }
     if (compactRequested) {
       const dashboardRevision = await dashboard.currentRevision(paseo).catch(() => undefined);
       return {

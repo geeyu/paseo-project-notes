@@ -3,11 +3,17 @@ import path from "node:path";
 import pLimit from "p-limit";
 import {
   artboardKind,
+  artboardSchema,
+  effectiveDesignArchetype,
+  MANIFEST_FILE,
+  slugSchema,
   type Artboard,
+  type ArtboardLayout,
   type Manifest,
   type MoveStyle,
   type TextTarget,
 } from "../../shared/canvas/design";
+import { escapeHtml } from "../../shared/html-utils";
 import {
   prune,
   renderTweaksCss,
@@ -17,8 +23,10 @@ import {
   type TweakValues,
   tweaksFileSchema,
 } from "../../shared/canvas/tweaks";
+import { clearJsonCache } from "../design-library/paths";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { htmlUsesCssVariable } from "./check";
+import { starterArtboardHtml } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { designDir, resolveInside } from "./paths";
 import {
@@ -243,6 +251,123 @@ export function renameDesign(
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     await writeManifest(root, slug, { ...read.manifest, title }, designKey, env);
+    clearJsonCache(path.join(dir, MANIFEST_FILE));
     return { title };
+  });
+}
+
+function nextManualArtboardId(
+  title: string,
+  existingIds: ReadonlySet<string>,
+  existingFiles: ReadonlySet<string>,
+): { id: string; file: string } {
+  const ascii = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  const stem = ascii && slugSchema.safeParse(ascii).success ? ascii : "board";
+  let n = existingIds.size + 1;
+  let id = !existingIds.has(stem) && !existingFiles.has(`${stem}.html`) ? stem : `${stem}-${n}`;
+  while (existingIds.has(id) || existingFiles.has(`${id}.html`) || !slugSchema.safeParse(id).success) {
+    n += 1;
+    id = `${stem.slice(0, 50)}-${n}`;
+  }
+  return { id, file: `${id}.html` };
+}
+
+export interface AddManualArtboardInput {
+  title: string;
+  description?: string;
+  layout?: ArtboardLayout;
+  stageId?: string;
+}
+
+/**
+ * Manually appends a new editable HTML artboard to an existing design without requiring an AI agent,
+ * placing it at non-overlapping canvas coordinates beside existing artboards.
+ */
+export function addManualArtboard(
+  root: string,
+  slug: string,
+  input: AddManualArtboardInput,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ artboard: Artboard }> {
+  const dir = designDir(root, slug, designKey, env);
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
+    if (!read.manifest) throw new Error(read.error);
+    if (read.manifest.artboards.length >= 48) {
+      throw new Error("Design already reached the maximum of 48 artboards");
+    }
+    const cleanTitle = input.title.trim().slice(0, 120);
+    if (!cleanTitle) throw new Error("Artboard title is required");
+
+    const existingIds = new Set(read.manifest.artboards.map(b => b.id));
+    const existingFiles = new Set(read.manifest.artboards.map(b => b.file));
+    const { id, file } = nextManualArtboardId(cleanTitle, existingIds, existingFiles);
+
+    const archetype = effectiveDesignArchetype(read.manifest);
+    const effectiveLayout: ArtboardLayout = input.layout ?? (archetype === "diagram" ? "diagram" : "flow");
+    const width = effectiveLayout === "fixed" ? 390 : effectiveLayout === "diagram" ? 1200 : 1440;
+    const height = effectiveLayout === "fixed" ? 844 : undefined;
+
+    const GAP = 80;
+    const positioned = read.manifest.artboards.filter(b => typeof b.x === "number" && typeof b.y === "number");
+    let nextX = 0;
+    let nextY = 0;
+    if (positioned.length > 0) {
+      nextY = Math.round(positioned[0]!.y!);
+      const maxRight = Math.max(...positioned.map(b => b.x! + b.width));
+      nextX = Math.round(maxRight + GAP);
+    } else if (read.manifest.artboards.length > 0) {
+      let cursor = 0;
+      for (const board of read.manifest.artboards) {
+        cursor += board.width + GAP;
+      }
+      nextX = Math.round(cursor);
+      nextY = 0;
+    }
+
+    const validStageId = input.stageId && (!read.manifest.stages || read.manifest.stages.some(s => s.id === input.stageId))
+      ? input.stageId
+      : undefined;
+
+    const artboard = artboardSchema.parse({
+      id,
+      title: cleanTitle,
+      file,
+      width,
+      ...(height !== undefined ? { height } : {}),
+      layout: effectiveLayout,
+      ...(validStageId ? { stageId: validStageId } : {}),
+      ...(input.description?.trim() ? { note: input.description.trim().slice(0, 4000) } : {}),
+      x: nextX,
+      y: nextY,
+    });
+
+    let html = starterArtboardHtml({
+      title: read.manifest.title,
+      artboardTitle: cleanTitle,
+      archetype,
+    });
+    if (input.description?.trim()) {
+      const safeDesc = escapeHtml(input.description.trim());
+      html = html.replace(
+        /<p>请替换为[^<]*<\/p>/,
+        `<p data-dc-id="board-description">${safeDesc}</p>`,
+      );
+    }
+
+    await writeFileAtomic(path.join(dir, file), html);
+    const artboards = [...read.manifest.artboards, artboard];
+    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
+    clearJsonCache(path.join(dir, MANIFEST_FILE));
+    return { artboard };
+  }).then(async (result) => {
+    await enterRevisingIfApproved(root, slug, designKey, env);
+    return result;
   });
 }

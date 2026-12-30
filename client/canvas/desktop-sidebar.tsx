@@ -14,6 +14,7 @@ export function DesktopSidebar() {
   const {
     theme,
     t,
+    isReadOnly,
     displayedView,
     groups,
     other,
@@ -32,6 +33,7 @@ export function DesktopSidebar() {
     openBoard,
     selectCatalogArtboard,
     openReport,
+    openAddArtboard,
   } = ui;
 
   const displayedArtboards = displayedView?.artboards ?? [];
@@ -546,6 +548,42 @@ export function DesktopSidebar() {
           ) : null}
         </View>
       )}
+      {!isReadOnly && openAddArtboard ? (
+        <View
+          style={{
+            padding: leftOpen ? space.sm : 6,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            alignItems: leftOpen ? "stretch" : "center",
+          }}
+        >
+          <Pressable
+            testID="canvas-add-artboard-btn"
+            accessibilityRole="button"
+            accessibilityLabel={t("addArtboardAction")}
+            onPress={openAddArtboard}
+            style={({ pressed }) => ({
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              minHeight: 32,
+              ...(leftOpen ? { paddingHorizontal: space.sm } : { width: 32 }),
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: toneColor(theme, "accent", "line"),
+              backgroundColor: pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
+            })}
+          >
+            <Icon name="Plus" size={14} color={accentMark} />
+            {leftOpen ? (
+              <Text numberOfLines={1} style={{ color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
+                {t("addArtboardAction")}
+              </Text>
+            ) : null}
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }

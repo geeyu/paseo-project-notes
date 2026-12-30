@@ -93,6 +93,7 @@ export const THEME_LIST = UI_TOKEN_THEMES.join("|");
 
 export const ADMIN_COMMANDS = new Set([
   "overview",
+  "doctor",
   "project",
   "task",
   "idea",

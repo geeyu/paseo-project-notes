@@ -2,6 +2,8 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import {
   attachedReportSummarySchema,
+  designLibraryCreateBlankInputSchema,
+  designLibraryCreateBlankOutputSchema,
   designLibraryEntrySchema,
   designLibraryFolderEntrySchema,
   designLibraryStartDesignInputSchema,
@@ -91,4 +93,10 @@ export const designLibraryStartDesignRpc = defineRpc({
   name: "project-notes.design-library.start-design",
   input: designLibraryStartDesignInputSchema,
   output: designLibraryStartDesignOutputSchema,
+});
+
+export const designLibraryCreateBlankRpc = defineRpc({
+  name: "project-notes.design-library.create-blank",
+  input: designLibraryCreateBlankInputSchema,
+  output: designLibraryCreateBlankOutputSchema,
 });

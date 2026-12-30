@@ -311,8 +311,8 @@ export const gitRepoPoolTargetResolver: PoolTargetResolver = {
 };
 
 /**
- * Step 4: Heuristic match by non-managed directory name or repo-backed workspace name,
- * and clean project name derivation (never synthesizing a pool from an ad-hoc projectless chat title).
+ * Step 4: Heuristic match against ALREADY-EXISTING pools by non-managed directory name or
+ * repo-backed workspace name. Never synthesizes or silently creates a new project pool.
  */
 export const heuristicPoolTargetResolver: PoolTargetResolver = {
   id: "heuristic-match",
@@ -324,9 +324,7 @@ export const heuristicPoolTargetResolver: PoolTargetResolver = {
     if (matched) {
       return { matchedPool: matched, derivedName: matched.name, source: "heuristic_pool_match" };
     }
-    const derivedName = ctx.repoNameFromPaseo ?? ctx.gitRootName ?? ctx.cwdName;
-    if (!derivedName) return null;
-    return { matchedPool: null, derivedName, source: "heuristic_name_derivation" };
+    return null;
   },
 };
 
@@ -492,7 +490,9 @@ export async function ensureSpaceProject(
       return skippedResult(previousPool.id, previousPool.name, "already_bound");
     }
 
-    if (!matchedPool && !derivedName) {
+    // Automatic classification (`!hasExplicitTarget`) MUST ONLY bind to an existing project pool;
+    // when no existing pool matches with high confidence, leave the Space unassigned (`poolId: null`).
+    if (!matchedPool && (!hasExplicitTarget || !derivedName)) {
       return skippedResult(previousPoolId, previousPoolName, "skipped");
     }
 

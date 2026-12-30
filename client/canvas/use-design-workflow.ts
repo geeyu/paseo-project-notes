@@ -6,12 +6,17 @@ import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcil
 import { sendAgentQueued, type QueuedAgentHost } from "../design-canvas-api";
 import type { CallRpc } from "./types";
 import {
+  addManualArtboardRpc,
   approveDesignRpc,
   discardRevisionRpc,
+  forkDesignVersionRpc,
   handoffDesignRpc,
   publishDesignRpc,
   resolveDecisionRpc,
+  saveDesignVersionRpc,
+  setPrimaryDesignVersionRpc,
   startRevisionRpc,
+  switchDesignVersionRpc,
   syncRevisionToDevRpc,
 } from "./workflow-actions";
 
@@ -174,8 +179,13 @@ export async function undoDesignReconcile(
 }
 
 export {
+  addManualArtboardRpc,
   discardRevisionRpc,
+  forkDesignVersionRpc,
   publishDesignRpc,
   resolveDecisionRpc,
+  saveDesignVersionRpc,
+  setPrimaryDesignVersionRpc,
   startRevisionRpc,
+  switchDesignVersionRpc,
 };

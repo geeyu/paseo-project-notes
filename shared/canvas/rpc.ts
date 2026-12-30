@@ -11,6 +11,8 @@ import {
   designDecisionSchema,
   designKindSchema,
   designRevisionSnapshotSchema,
+  designVersionIdSchema,
+  designVersionNodeSchema,
   designWorkflowFileSchema,
   editTextSchema,
   moveStyleSchema,
@@ -99,7 +101,11 @@ export type DesignView = z.infer<typeof designViewSchema>;
 
 export const getDesign = defineRpc({
   name: "project-notes.canvas.get_design",
-  input: designInput.extend({ baselineVersion: z.string().min(1).max(32).optional() }),
+  input: designInput.extend({
+    baselineVersion: z.string().min(1).max(32).optional(),
+    /** Optional version tree node id (e.g. "v1", "v2-alt") or snapshot ref ("versions/...", "baselines/...", "revisions/...") for read-only viewing & arbitrary version compare. */
+    versionId: z.string().min(1).max(160).optional(),
+  }),
   output: designViewSchema,
 });
 
@@ -406,4 +412,76 @@ export const runDesignGate = defineRpc({
     attachReport: z.boolean().optional(),
   }),
   output: runDesignGateOutputSchema,
+});
+
+// ---- Design version & fork tree RPCs + manual artboard creation ------------------------
+
+/** Captures current working design into an immutable version node under `versions/<id>/` (linear advance on current branch). */
+export const saveDesignVersion = defineRpc({
+  name: "project-notes.canvas.save_version",
+  input: designInput.extend({
+    label: z.string().trim().min(1).max(80).optional(),
+    note: z.string().max(1000).optional(),
+    approved: z.boolean().optional(),
+    branch: z.string().trim().min(1).max(64).optional(),
+  }),
+  output: z.object({
+    versionNode: designVersionNodeSchema,
+    workflow: designWorkflowFileSchema,
+  }),
+});
+
+/** Forks a new branch version node from any existing version node (or current working state) and checks it out. */
+export const forkDesignVersion = defineRpc({
+  name: "project-notes.canvas.fork_version",
+  input: designInput.extend({
+    fromVersionId: designVersionIdSchema.optional(),
+    branch: z.string().trim().min(1).max(64),
+    label: z.string().trim().min(1).max(80).optional(),
+    note: z.string().max(1000).optional(),
+  }),
+  output: z.object({
+    versionNode: designVersionNodeSchema,
+    workflow: designWorkflowFileSchema,
+  }),
+});
+
+/** Checks out any version node in the version tree into the live working directory (auto-protecting unsaved edits first). */
+export const switchDesignVersion = defineRpc({
+  name: "project-notes.canvas.switch_version",
+  input: designInput.extend({
+    versionId: designVersionIdSchema,
+  }),
+  output: z.object({
+    activeVersion: designVersionNodeSchema,
+    autoSavedVersion: designVersionNodeSchema.nullable().optional(),
+    workflow: designWorkflowFileSchema,
+  }),
+});
+
+/** Designates any version node in the tree as the design's primary version. */
+export const setPrimaryDesignVersion = defineRpc({
+  name: "project-notes.canvas.set_primary_version",
+  input: designInput.extend({
+    versionId: designVersionIdSchema,
+  }),
+  output: z.object({
+    primaryVersionId: designVersionIdSchema,
+    workflow: designWorkflowFileSchema,
+  }),
+});
+
+/** Manually appends a new editable artboard to an existing design without requiring an AI agent. */
+export const addManualArtboard = defineRpc({
+  name: "project-notes.canvas.add_manual_artboard",
+  input: designInput.extend({
+    title: z.string().trim().min(1).max(120),
+    description: z.string().max(4000).optional(),
+    layout: z.enum(["flow", "diagram", "fixed"]).optional(),
+    stageId: slugSchema.optional(),
+  }),
+  output: z.object({
+    artboard: artboardSchema,
+    version: z.string(),
+  }),
 });

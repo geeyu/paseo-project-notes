@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import type { PluginArchiveWarning, PluginServerContext } from "@getpaseo/plugin/server";
 import { ENABLED_LABEL } from "../../shared/canvas/prompts";
+import { sanitizeUserFacingSummary } from "../../shared/schema";
 import { AGENT_META_KEYS, WORKSPACE_META_KEYS } from "../../shared/space-checklist";
 import { t } from "../../shared/text";
 import {
@@ -72,7 +73,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
     designs,
     workspaceTitles,
     spaceContextProjection,
-    reconciler,
     lifecycle,
     deferred,
     stopHooks,
@@ -333,7 +333,8 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
                 const shownNodes = fullFlat.filter(node => selectedIds.has(node.item.id));
                 for (const node of shownNodes) {
                   const indent = "  ".repeat(Math.min(node.depth, 4));
-                  const summaryHint = node.item.autoSummary ? ` — ${node.item.autoSummary.slice(0, 80)}` : "";
+                  const cleanSummary = sanitizeUserFacingSummary(node.item.autoSummary);
+                  const summaryHint = cleanSummary ? ` — ${cleanSummary.slice(0, 80)}` : "";
                   const rollupHint = node.rollup.totalDescendants > 0
                     ? ` [${node.rollup.doneDescendants}/${node.rollup.totalDescendants}]`
                     : "";
@@ -365,12 +366,10 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
               taskLines.length > 0 ? `Tasks:\n${taskLines.join("\n")}` : "Tasks: (none yet)",
               ...(designLines.length > 0 ? [`Designs:\n${designLines.join("\n")}`] : []),
               "Protocol:",
-              '1. Before starting substantive work in this Space (skip pure greetings/simple Q&A), proactively call pm_task(action="create", status="doing", bindCurrentSpace=true) to register or attach to the task; break complex work into subtasks using parentId or nested children[] (infinite hierarchy).',
-              '2. As scope evolves, adjust the hierarchy freely with pm_task(action="reparent", mode="set_parent"|"promote"|"demote") and link designs via linkDesignIds or pm_link.',
-              '3. When completing a task or subtask, call pm_task(action="transition", id, status="done", autoSummary="<1 concise factual sentence of what you did & verified>", snapshot={ completed, verified, nextSteps, headCommit }). Only put human-readable PRD/spec docs (.md, spec/*.yaml) or URLs (https://) into snapshot.authorityRefs — NEVER put modified source code files (.ts/.tsx/.go/.py) or git commit strings there (use linkDesignIds/pm_link for designs and headCommit for code commits).',
-              '4. If this Space belongs to a different project or a new product/repo without a project pool yet, call pm_project(action="ensure_space", name/poolId, confidence="high"|"low", reason) (high auto-applies with 1-click undo card; low emits a 1-click confirmation card when already bound elsewhere).',
-              "5. Never fabricate verification results and never overwrite user-locked fields or user-resolved design decisions.",
-              '6. When visual diagrams, architecture/API specs, or interactive UI prototypes help explain or align on a task, call design_create(archetype="diagram"|"spec"|"ui", bindCurrentSpace=true) and follow its returned authoringGuide (tailor board count & layout to the problem — no rigid boilerplate); run design_check to 0 errors before design_transition(action="submit_review").',
+              '1. Before starting substantive work (skip pure greetings/simple Q&A), call pm_task(action="create", status="doing", bindCurrentSpace=true). When the conversation pivots to a new subtopic, immediately call pm_task(action="create", parentId=<current-task-id>, status="doing", bindCurrentSpace=true) to open a subtask — never overwrite or pollute the old task.',
+              '2. Only on substantive progress or completion, record one concise human-readable `autoSummary` via pm_task(action="update"|"transition", id, status="done", autoSummary="..."). NEVER fill `snapshot.authorityRefs` and NEVER dump source code paths or Markdown path lists into summaries.',
+              '3. Calling design_create(archetype="diagram"|"spec"|"ui", bindCurrentSpace=true) automatically links the design to the current active task; follow its returned authoringGuide and run design_check to 0 errors before design_transition(action="submit_review").',
+              "4. Never fabricate verification results and never overwrite user-locked fields or user-resolved design decisions.",
             ];
             if (isBotManagedWorker(request.labels)) {
               protocolLines.push(
@@ -735,10 +734,9 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
     }));
   } catch { /* older host without agent.permission.after */ }
 
-  // Event-driven background reconciliation: only top-level interactive dev/worker sessions trigger it
-  // (never background/subagents, IM image subagents, or IM bot control sessions).
+  // Track top-level interactive session turn errors for attention badges without triggering per-turn background LLM or turn-digest spam.
   try {
-    stopHooks.push(registerHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    stopHooks.push(registerHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
       const ident = resolveAgentIdentity(agent as HookAgentIdentityInput);
       if (ident.isSubagentLike || ident.isBotControl || !agent.workspaceId) return;
       trackWorkspace(agent.workspaceId, agent.id);
@@ -758,7 +756,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
         return;
       }
       lifecycle.onAgentTurnAfter(agent.id, paseo);
-      reconciler.scheduleWorkspace({ workspaceId: agent.workspaceId, agentId: agent.id, turnId, trigger: "agent.turn.after", paseo });
     }));
   } catch { /* older host without agent.turn.after */ }
 
@@ -776,9 +773,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
       ]);
       stateBus.emit([workspace.id, "*"], "launch");
       syncSpaceTaskStats(paseo, workspace.id);
-      if (!isBotInternalWorkspaceMetadata(workspace.metadata)) {
-        reconciler.scheduleWorkspace({ workspaceId: workspace.id, trigger: "workspace.archive.after", paseo });
-      }
     }));
   } catch { /* older host */ }
 }

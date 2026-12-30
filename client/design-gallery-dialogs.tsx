@@ -6,16 +6,16 @@ import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
-import type { DesignArchetype } from "../shared/canvas/design";
+import { normalizeCoreDesignState, type DesignArchetype } from "../shared/canvas/design";
 import { inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
 import { UI_TOKEN_THEME_META, type UiTokenTheme } from "../shared/canvas/themes";
-import type { DesignLibraryEntryView } from "../shared/report";
-import { designLibraryCleanRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
+import type { DesignLibraryCreateBlankOutput, DesignLibraryEntryView } from "../shared/report";
+import { designLibraryCleanRpc, designLibraryCreateBlankRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import type { Pool } from "../shared/taxonomy";
-import { AdaptiveModal, Banner, Button, EmptyState, ProjectMark, SearchField, TextField, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
+import { AdaptiveModal, Banner, Button, EmptyState, NO_WRAP_LABEL, ProjectMark, SearchField, TextField, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { agentDisplayName, agentMetaLine } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import { OverlayModalShell } from "./design-modal-shell";
@@ -111,15 +111,20 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
   const queryClient = useQueryClient();
   const updateMeta = useRpc(designLibraryUpdateMetaRpc);
   const cleanDesign = useRpc(designLibraryCleanRpc);
+  const initialTaskIds = useMemo(() => {
+    const raw = design.taskIds?.length ? design.taskIds : design.noteId ? [design.noteId] : [];
+    return [...new Set(raw.filter(Boolean))];
+  }, [design.noteId, design.taskIds]);
   const [step, setStep] = useState<"menu" | "status" | "rename" | "project" | "task" | "delete">(initialStep);
   const [title, setTitle] = useState(() => designDisplayTitle(design));
   const [taskSearch, setTaskSearch] = useState("");
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>(initialTaskIds);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const designId = `${design.key}/${design.slug}`;
   useEffect(() => {
-    setStep(initialStep); setTitle(designDisplayTitle(design)); setTaskSearch(""); setBusy(false); setError(null);
-  }, [designId, initialStep]);
+    setStep(initialStep); setTitle(designDisplayTitle(design)); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setBusy(false); setError(null);
+  }, [designId, initialStep, initialTaskIds]);
 
   const sortTasks = useMemo(() => [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [tasks]);
   const filteredTasks = useMemo(() => {
@@ -132,9 +137,11 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
     queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", resolvedHostId] }),
     queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
+    queryClient.invalidateQueries({ queryKey: ["project-notes", "task-context", resolvedHostId] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(resolvedHostId) }),
   ]);
   const runMeta = async (
-    patch: { title?: string; poolId?: string | null; noteId?: string | null; lifecycleState?: "drafting" | "in_review" | "approved" | "implementing" | "delivered" | "revising"; archived?: boolean | null },
+    patch: { title?: string; poolId?: string | null; noteId?: string | null; taskIds?: string[]; lifecycleState?: "drafting" | "in_review" | "approved"; archived?: boolean | null },
     toastKey: "designLibrary.renamed" | "designGallery.metaUpdated" | "designGallery.statusUpdated",
   ) => {
     if (busy) return;
@@ -214,33 +221,22 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.backToMenu")}</Text>
     </Pressable>
   </View> : null;
-  const currentLifecycle = design.lifecycleState === "in_review"
-    || design.lifecycleState === "approved"
-    || design.lifecycleState === "implementing"
-    || design.lifecycleState === "delivered"
-    || design.lifecycleState === "revising"
-    ? design.lifecycleState : "drafting";
+  const currentLifecycle = normalizeCoreDesignState(design.lifecycleState);
   const currentStatusLabel = design.archived ? t("designGallery.statusArchived")
     : currentLifecycle === "in_review" ? t("designLibrary.badgePending")
-      : currentLifecycle === "delivered" ? t("designGallery.statusDelivered")
-        : currentLifecycle === "implementing" ? t("designGallery.statusImplementing")
-          : currentLifecycle === "approved" ? t("designGallery.statusApproved")
-            : currentLifecycle === "revising" ? t("designGallery.statusRevising")
-              : t("designLibrary.badgeDrafting");
+      : currentLifecycle === "approved" ? t("designGallery.statusApproved")
+        : t("designLibrary.badgeDrafting");
   const statusOptions: Array<{
     key: string;
     label: string;
     desc: string;
-    tone: "neutral" | "warning" | "info" | "accent" | "success";
+    tone: "neutral" | "warning" | "success";
     selected: boolean;
-    patch: { lifecycleState?: "drafting" | "in_review" | "approved" | "implementing" | "delivered" | "revising"; archived?: boolean };
+    patch: { lifecycleState?: "drafting" | "in_review" | "approved"; archived?: boolean };
   }> = [
     { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: !design.archived && currentLifecycle === "drafting", patch: { lifecycleState: "drafting", archived: false } },
     { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: !design.archived && currentLifecycle === "in_review", patch: { lifecycleState: "in_review", archived: false } },
-    { key: "revising", label: t("designGallery.statusRevising"), desc: t("designGallery.statusRevisingDesc"), tone: "info", selected: !design.archived && currentLifecycle === "revising", patch: { lifecycleState: "revising", archived: false } },
     { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: !design.archived && currentLifecycle === "approved", patch: { lifecycleState: "approved", archived: false } },
-    { key: "implementing", label: t("designGallery.statusImplementing"), desc: t("designGallery.statusImplementingDesc"), tone: "accent", selected: !design.archived && currentLifecycle === "implementing", patch: { lifecycleState: "implementing", archived: false } },
-    { key: "delivered", label: t("designGallery.statusDelivered"), desc: t("designGallery.statusDeliveredDesc"), tone: "success", selected: !design.archived && currentLifecycle === "delivered", patch: { lifecycleState: "delivered", archived: false } },
     { key: "archived", label: t("designGallery.statusArchived"), desc: t("designGallery.statusArchivedDesc"), tone: "neutral", selected: Boolean(design.archived), patch: { archived: true } },
   ];
   const displayTitle = designDisplayTitle(design);
@@ -248,7 +244,12 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     : step === "project" ? t("designGallery.changeProject") : step === "task" ? t("designGallery.linkTask")
       : step === "delete" ? t("designGallery.deleteTitle") : displayTitle;
   const projectName = sanitizeDisplayTitle(poolNameOf(design)) ?? t("designGallery.unassigned");
-  const taskTitle = sanitizeDisplayTitle(design.noteTitle) ?? (design.noteId ? t("designGallery.linkedTask") : "");
+  const taskTitle = initialTaskIds.length > 1
+    ? t("vNext.designLinksMultiHint", { count: initialTaskIds.length })
+    : sanitizeDisplayTitle(design.noteTitle) ?? (initialTaskIds.length === 1 ? t("designGallery.linkedTask") : "");
+  const toggleSelectedTask = (taskId: string) => {
+    setSelectedTaskIds(prev => (prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]));
+  };
 
   return (
     <AdaptiveModal
@@ -272,7 +273,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { setError(null); setStep("status"); }, { trailing: currentStatusLabel })}
         {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(displayTitle); setStep("rename"); })}
         {row("project", t("designGallery.changeProject"), "FolderInput", () => { setError(null); setStep("project"); }, { trailing: projectName })}
-        {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setTaskSearch(""); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
+        {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
         {row("export", t("designGallery.exportShare"), "Share2", () => { onClose(); onExport(design); })}
         <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
         {row("delete", t("designGallery.deleteDesign"), "Trash2", () => { setError(null); setStep("delete"); }, { tone: "danger" })}
@@ -324,11 +325,42 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         {pools.map(pool => option(`pool:${pool.id}`, pool.name, design.poolId === pool.id, () => void runMeta({ poolId: pool.id }, "designGallery.metaUpdated"), undefined, <ProjectMark theme={theme} name={pool.name} size={16} />))}
       </View> : null}
       {step === "task" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
-        {sortTasks.length > 8 ? (
+        {sortTasks.length > 5 ? (
           <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
         ) : null}
-        {option("task:none", t("designGallery.noTask"), !design.noteId, () => void runMeta({ noteId: null, ...(design.poolId ? { poolId: design.poolId } : {}) }, "designGallery.metaUpdated"))}
-        {filteredTasks.slice(0, 30).map(task => option(`task:${task.id}`, task.title, design.noteId === task.id, () => void runMeta({ noteId: task.id }, "designGallery.metaUpdated")))}
+        {selectedTaskIds.length > 1 ? (
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("vNext.designLinksMultiHint", { count: selectedTaskIds.length })}
+          </Text>
+        ) : null}
+        {option("task:none", t("designGallery.noTask"), selectedTaskIds.length === 0, () => setSelectedTaskIds([]), undefined, <Icon name={selectedTaskIds.length === 0 ? "CheckSquare" : "Square"} size={14} color={selectedTaskIds.length === 0 ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />)}
+        {filteredTasks.map(task => {
+          const picked = selectedTaskIds.includes(task.id);
+          return option(
+            `task:${task.id}`,
+            task.title,
+            picked,
+            () => toggleSelectedTask(task.id),
+            undefined,
+            <Icon name={picked ? "CheckSquare" : "Square"} size={14} color={picked ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />,
+          );
+        })}
+        <View style={{ flexDirection: "row", gap: space.sm, paddingTop: space.sm }}>
+          <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy} onPress={() => setStep("menu")} />
+          <Button
+            theme={theme}
+            label={t("designLibrary.save")}
+            grow
+            variant="primary"
+            busy={busy}
+            disabled={busy}
+            onPress={() => void runMeta({
+              taskIds: selectedTaskIds,
+              noteId: selectedTaskIds[0] ?? null,
+              ...(design.poolId !== undefined ? { poolId: design.poolId } : {}),
+            }, "designGallery.metaUpdated")}
+          />
+        </View>
       </View> : null}
       {step === "delete" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.md }}>
         <Banner theme={theme} tone="danger" message={t("designGallery.deleteMessage", { title: displayTitle })} />
@@ -347,12 +379,14 @@ type NewDesignDialogProps = {
   hostId?: string;
   open: boolean;
   compact?: boolean;
+  initialMode?: "manual" | "ai";
   defaultPoolId: string | null;
   defaultNoteId?: string | null;
   initialBrief?: string;
   pools: readonly Pool[];
   tasks: readonly BoardItem[];
   openAgent?(agentId: string): void;
+  onCreatedDesign?(created: DesignLibraryCreateBlankOutput): void;
   onClose(): void;
 };
 
@@ -361,7 +395,7 @@ export function NewDesignDialog(props: NewDesignDialogProps) {
   return <NewDesignDialogContent {...props} />;
 }
 
-function NewDesignDialogContent({ theme, hostId = "default", open, compact, defaultPoolId, defaultNoteId = null, initialBrief, pools, tasks, openAgent, onClose }: NewDesignDialogProps) {
+function NewDesignDialogContent({ theme, hostId = "default", open, compact, initialMode, defaultPoolId, defaultNoteId = null, initialBrief, pools, tasks, openAgent, onCreatedDesign, onClose }: NewDesignDialogProps) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const { width } = useWindowDimensions();
@@ -369,7 +403,14 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
   const toast = useToast();
   const queryClient = useQueryClient();
   const startDesign = useRpc(designLibraryStartDesignRpc);
+  const createBlank = useRpc(designLibraryCreateBlankRpc);
   const optionsRpc = useRpc(launchOptionsRpc);
+  const [createMode, setCreateMode] = useState<"manual" | "ai">(initialMode ?? "ai");
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualBoardTitle, setManualBoardTitle] = useState("");
+  const [manualArchetype, setManualArchetype] = useState<DesignArchetype>("ui");
+  const [manualTaskIds, setManualTaskIds] = useState<string[]>(() => (defaultNoteId ? [defaultNoteId] : []));
+  const [manualTaskPickerOpen, setManualTaskPickerOpen] = useState(false);
   const [brief, setBrief] = useState(initialBrief ?? "");
   const [archetypeOverride, setArchetypeOverride] = useState<DesignArchetype | "auto">("auto");
   const [focusOverride, setFocusOverride] = useState<DesignIntentFocus | null>(null);
@@ -387,8 +428,14 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
+    setCreateMode(initialMode ?? "ai");
+    setManualTitle("");
+    setManualBoardTitle("");
+    setManualArchetype("ui");
+    setManualTaskIds(defaultNoteId ? [defaultNoteId] : []);
+    setManualTaskPickerOpen(false);
     setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(defaultNoteId ?? null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setAdvancedOpen(false); setBusy(false); setError(null);
-  }, [open, defaultPoolId, defaultNoteId, initialBrief]);
+  }, [open, initialMode, defaultPoolId, defaultNoteId, initialBrief]);
   const inferred = useMemo(
     () => inferDesignIntent(brief, {
       ...(archetypeOverride !== "auto" ? { archetype: archetypeOverride } : {}),
@@ -406,7 +453,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
   }, [selectedPool, pools]);
   const options = useQuery({
     queryKey: queryKeys.launchOptions(resolvedHostId, currentLanguage(), repoId ? `design-gallery:${repoId}` : "design-gallery"),
-    enabled: open,
+    enabled: open && createMode === "ai",
     retry: false,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -458,7 +505,48 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
   }, [sortTasks, taskSearch]);
   const selectedTask = noteId ? sortTasks.find(task => task.id === noteId) ?? null : null;
   const selectedAgent = agents.find(agent => agent.id === profileId);
+  const manualTasksSummary = useMemo(() => {
+    if (manualTaskIds.length === 0) return t("designGallery.noTaskHint");
+    if (manualTaskIds.length === 1) {
+      return sortTasks.find(task => task.id === manualTaskIds[0])?.title ?? t("designGallery.linkedTask");
+    }
+    return t("vNext.designLinksMultiHint", { count: manualTaskIds.length });
+  }, [manualTaskIds, sortTasks]);
+  const toggleManualTask = (taskId: string) => {
+    setManualTaskIds(prev => (prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]));
+  };
+  const submitManual = async () => {
+    const cleanTitle = manualTitle.trim();
+    if (!cleanTitle || busy) return;
+    setBusy(true); setError(null);
+    try {
+      const boardTitle = manualBoardTitle.trim();
+      const created = await createBlank({
+        title: cleanTitle,
+        archetype: manualArchetype,
+        poolId,
+        ...(manualTaskIds.length > 0 ? { taskIds: manualTaskIds } : {}),
+        ...(boardTitle ? { initialArtboardTitle: boardTitle } : {}),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "design", resolvedHostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", resolvedHostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "task-context", resolvedHostId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(resolvedHostId) }),
+      ]);
+      toast.show(t("vNext.manualCreatedToast"), { variant: "success" });
+      onClose();
+      onCreatedDesign?.(created);
+    } catch (failure) {
+      setError(errorMessage(failure, t("designGallery.startFailed")));
+    } finally { setBusy(false); }
+  };
   const submit = async () => {
+    if (createMode === "manual") {
+      await submitManual();
+      return;
+    }
     if (!brief.trim() || busy) return;
     setBusy(true); setError(null);
     try {
@@ -492,13 +580,13 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
     style={state => {
       const { pressed, hovered } = hoverable(state);
       return {
-        minHeight: chipHeight, paddingHorizontal: space.md, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: radius.full, borderWidth: hairline,
+        flexShrink: 0, minHeight: chipHeight, paddingHorizontal: space.md, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: radius.full, borderWidth: hairline,
         borderColor: selected ? toneColor(theme, "accent", "line") : hovered ? colors.foregroundMuted : colors.border,
         backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1,
       };
     }}>
     {leading ?? (markName ? <ProjectMark theme={theme} name={markName} size={14} /> : null)}
-    <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
+    <Text style={{ ...NO_WRAP_LABEL, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
   </Pressable>;
   const projectSection = (
     <View style={{ gap: space.xs }}>
@@ -586,7 +674,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
         {sortTasks.length > 8 ? (
           <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
         ) : null}
-        {[{ id: null as string | null, title: t("designGallery.noTaskHint") }, ...filteredTasks.slice(0, 30).map(task => ({ id: task.id, title: task.title }))].map(item =>
+        {[{ id: null as string | null, title: t("designGallery.noTaskHint") }, ...filteredTasks.map(task => ({ id: task.id, title: task.title }))].map(item =>
           <Pressable key={item.id ?? "none"} accessibilityRole="button" accessibilityLabel={item.title} onPress={() => { setNoteId(item.id); setTaskPickerOpen(false); }}
             style={state => {
               const { pressed, hovered } = hoverable(state);
@@ -681,47 +769,198 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, defa
       <View style={{ flex: 1, minHeight: 0 }}>
         {/* Single vertical ScrollView for the entire form; task & agent pickers expand inline to prevent nested-scroll jank. */}
         <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.lg }}>
+          <View
+            testID="new-design-mode-switch"
+            style={{
+              flexDirection: "row",
+              gap: 4,
+              padding: 3,
+              borderRadius: radius.md,
+              borderWidth: hairline,
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+            }}
+          >
+            {([
+              { id: "manual" as const, label: t("vNext.createModeManual"), icon: "PenTool" },
+              { id: "ai" as const, label: t("vNext.createModeAi"), icon: "Sparkles" },
+            ]).map(seg => {
+              const selected = createMode === seg.id;
+              return (
+                <Pressable
+                  key={seg.id}
+                  testID={`new-design-mode-${seg.id}`}
+                  accessibilityRole="tab"
+                  accessibilityLabel={seg.label}
+                  accessibilityState={{ selected }}
+                  disabled={busy}
+                  onPress={() => { setError(null); setCreateMode(seg.id); }}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    return {
+                      flex: 1,
+                      minHeight: isCompact ? control.compactSm : 34,
+                      paddingHorizontal: space.sm,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      borderRadius: radius.sm + 1,
+                      borderWidth: hairline,
+                      borderColor: selected ? toneColor(theme, "accent", "line") : "transparent",
+                      backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : "transparent",
+                    };
+                  }}
+                >
+                  <Icon name={seg.icon} size={iconSize.sm} color={selected ? accentMark : colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ flexShrink: 1, color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "500" }}>
+                    {seg.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
-          <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
-          {isCompact ? <>
+          {createMode === "manual" ? <>
+            <TextField
+              theme={theme}
+              label={t("vNext.manualTitleLabel")}
+              value={manualTitle}
+              onChangeText={setManualTitle}
+              placeholder={t("vNext.manualTitlePlaceholder")}
+              autoFocus
+            />
+            <TextField
+              theme={theme}
+              label={t("vNext.manualBoardLabel")}
+              value={manualBoardTitle}
+              onChangeText={setManualBoardTitle}
+              placeholder={t("vNext.manualBoardPlaceholder")}
+            />
+            <View style={{ gap: space.xs }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                {([
+                  { id: "ui" as const, label: t("designGallery.archetypeUi") },
+                  { id: "diagram" as const, label: t("designGallery.archetypeDiagram") },
+                  { id: "spec" as const, label: t("designGallery.archetypeSpec") },
+                ]).map(opt => chip(`manual-arch:${opt.id}`, opt.label, manualArchetype === opt.id, () => setManualArchetype(opt.id)))}
+              </View>
+            </View>
             {projectSection}
-            <Pressable
-              testID="new-design-advanced-toggle"
-              accessibilityRole="button"
-              accessibilityLabel={t("designGallery.advancedOptions")}
-              accessibilityState={{ expanded: advancedOpen }}
-              {...aria({ expanded: advancedOpen })}
-              onPress={() => setAdvancedOpen(value => !value)}
-              style={state => {
-                const { pressed, hovered } = hoverable(state);
-                return {
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: space.sm,
-                  minHeight: control.compactMd,
-                  paddingHorizontal: space.md,
-                  borderRadius: radius.md,
-                  borderWidth: hairline,
-                  borderColor: hovered ? colors.foregroundMuted : colors.border,
-                  backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
-                };
-              }}
-            >
-              <Icon name="SlidersHorizontal" size={iconSize.md} color={colors.foregroundMuted} />
-              <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-                {t("designGallery.advancedOptions")}
-              </Text>
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 130 }}>
-                {focusLabel(inferred.focus)}
-              </Text>
-              <Icon name={advancedOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
-            </Pressable>
-            {advancedOpen ? advancedSections : null}
-          </> : advancedSections}
+            <View style={{ gap: space.xs }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.taskLabel")}</Text>
+              <Pressable
+                testID="new-design-manual-tasks-toggle"
+                accessibilityRole="button"
+                accessibilityLabel={t("designGallery.taskPickerLabel")}
+                onPress={() => setManualTaskPickerOpen(value => !value)}
+                style={state => ({
+                  flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
+                  borderWidth: hairline, borderColor: manualTaskPickerOpen ? colors.accent : hoverable(state).hovered ? colors.foregroundMuted : colors.border, backgroundColor: colors.surface2,
+                })}
+              >
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{manualTasksSummary}</Text>
+                <Icon name={manualTaskPickerOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
+              </Pressable>
+              {manualTaskPickerOpen ? <View style={{ gap: space.xs }}>
+                {sortTasks.length > 5 ? (
+                  <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("designGallery.noTaskHint")}
+                  onPress={() => setManualTaskIds([])}
+                  style={state => {
+                    const { pressed, hovered } = hoverable(state);
+                    const selected = manualTaskIds.length === 0;
+                    return {
+                      flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
+                      borderWidth: hairline, borderColor: selected ? colors.accent : hovered ? colors.foregroundMuted : colors.border,
+                      backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1,
+                    };
+                  }}
+                >
+                  <Icon name={manualTaskIds.length === 0 ? "CheckSquare" : "Square"} size={iconSize.md} color={manualTaskIds.length === 0 ? accentMark : colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{t("designGallery.noTaskHint")}</Text>
+                </Pressable>
+                {filteredTasks.map(task => {
+                  const selected = manualTaskIds.includes(task.id);
+                  return (
+                    <Pressable
+                      key={task.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={task.title}
+                      accessibilityState={{ selected }}
+                      onPress={() => toggleManualTask(task.id)}
+                      style={state => {
+                        const { pressed, hovered } = hoverable(state);
+                        return {
+                          flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: rowHeight, paddingHorizontal: space.md, borderRadius: radius.md,
+                          borderWidth: hairline, borderColor: selected ? colors.accent : hovered ? colors.foregroundMuted : colors.border,
+                          backgroundColor: selected ? accentSoft : pressed || hovered ? colors.surface2 : colors.surface1,
+                        };
+                      }}
+                    >
+                      <Icon name={selected ? "CheckSquare" : "Square"} size={iconSize.md} color={selected ? accentMark : colors.foregroundMuted} />
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{task.title}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View> : null}
+            </View>
+          </> : <>
+            <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
+            {isCompact ? <>
+              {projectSection}
+              <Pressable
+                testID="new-design-advanced-toggle"
+                accessibilityRole="button"
+                accessibilityLabel={t("designGallery.advancedOptions")}
+                accessibilityState={{ expanded: advancedOpen }}
+                {...aria({ expanded: advancedOpen })}
+                onPress={() => setAdvancedOpen(value => !value)}
+                style={state => {
+                  const { pressed, hovered } = hoverable(state);
+                  return {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.sm,
+                    minHeight: control.compactMd,
+                    paddingHorizontal: space.md,
+                    borderRadius: radius.md,
+                    borderWidth: hairline,
+                    borderColor: hovered ? colors.foregroundMuted : colors.border,
+                    backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+                  };
+                }}
+              >
+                <Icon name="SlidersHorizontal" size={iconSize.md} color={colors.foregroundMuted} />
+                <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
+                  {t("designGallery.advancedOptions")}
+                </Text>
+                <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 130 }}>
+                  {focusLabel(inferred.focus)}
+                </Text>
+                <Icon name={advancedOpen ? "ChevronUp" : "ChevronDown"} size={iconSize.md} color={colors.foregroundMuted} />
+              </Pressable>
+              {advancedOpen ? advancedSections : null}
+            </> : advancedSections}
+          </>}
         </ScrollView>
         <View style={{ flexShrink: 0, flexDirection: "row", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
           <Button theme={theme} label={t("designGallery.newDesignCancel")} size="lg" compact={isCompact} grow disabled={busy} onPress={onClose} />
-          <Button theme={theme} label={t("designGallery.newDesignSubmit")} size="lg" variant="primary" compact={isCompact} grow busy={busy} disabled={busy || !brief.trim()} onPress={() => void submit()} />
+          <Button
+            theme={theme}
+            label={createMode === "manual" ? t("vNext.manualCreateSubmit") : t("designGallery.newDesignSubmit")}
+            size="lg"
+            variant="primary"
+            compact={isCompact}
+            grow
+            busy={busy}
+            disabled={busy || (createMode === "manual" ? !manualTitle.trim() : !brief.trim())}
+            onPress={() => void submit()}
+          />
         </View>
       </View>
     </AdaptiveModal>

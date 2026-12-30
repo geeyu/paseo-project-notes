@@ -7,6 +7,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "verify:acceptance": "node scripts/verify-acceptance.mjs",
     "test:ui": "playwright test --config tests/playwright.config.mjs",
     "preview:build": "node scripts/preview.mjs",
     "preview:shots": "node scripts/shots.mjs",

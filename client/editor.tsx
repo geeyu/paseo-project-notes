@@ -245,7 +245,7 @@ function EditorFormBody({ theme, hostId, editor, poolName, parentLabel, allItems
     const linked = trimmed && !trimmed.includes("\n") ? filePathFromLink(trimmed) : null;
     if (linked) links.push(fileLinkMarkdown(basename(linked), linked));
     if (!images.length && !links.length) {
-      if (files.length) setPasteNotice(t("files.noPath"));
+      if (files.length) setPasteNotice(t("editor.fileNoPath"));
       return files.length > 0;
     }
     setPasteNotice(null);
