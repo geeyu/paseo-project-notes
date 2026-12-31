@@ -743,22 +743,34 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     expect(diffChip.props.accessibilityLabel).toBe(t("peek.commitOpenDiff", { sha: "a1b2c3d" }));
     expect(diffChip.findAllByProps({ name: "ArrowUpRight" })).toHaveLength(1);
 
+    const prevPlatformForMeasure = env.platform;
+    env.platform = "ios";
     let compactMed!: ReactTestRenderer;
-    act(() => {
-      compactMed = create(
-        <TaskSnapshotCard
-          theme={theme}
-          compact
-          summaries={[{ id: "med-1", taskId: "t1", summary: mediumHundred, source: "agent", createdAt: "2026-12-30T12:00:00.000Z" }]}
-        />,
-      );
-    });
-    expect(compactMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(1);
-    const summaryTextNode = compactMed.root.findAllByType("Text" as never).find(n => n.props.children === mediumHundred)!;
-    await act(async () => {
-      summaryTextNode.props.onTextLayout({ nativeEvent: { lines: [{}, {}, {}] } });
-    });
-    expect(compactMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(0);
+    try {
+      act(() => {
+        compactMed = create(
+          <TaskSnapshotCard
+            theme={theme}
+            compact
+            summaries={[{ id: "med-1", taskId: "t1", summary: mediumHundred, source: "agent", createdAt: "2026-12-30T12:00:00.000Z" }]}
+          />,
+        );
+      });
+      expect(compactMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(1);
+      // Visible text must keep stable numberOfLines=3 without an onTextLayout feedback loop; measurement runs on the unclamped one-shot probe.
+      const visibleText = compactMed.root.findByProps({ testID: "ai-summary-text" });
+      expect(visibleText.props.numberOfLines).toBe(3);
+      expect(visibleText.props.onTextLayout).toBeUndefined();
+      const probeNode = compactMed.root.findByProps({ testID: "ai-summary-measure-probe" });
+      expect(probeNode.props.numberOfLines).toBeUndefined();
+      await act(async () => {
+        probeNode.props.onTextLayout({ nativeEvent: { lines: [{}, {}, {}] } });
+      });
+      expect(compactMed.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(0);
+      expect(compactMed.root.findAllByProps({ testID: "ai-summary-measure-probe" })).toHaveLength(0);
+    } finally {
+      env.platform = prevPlatformForMeasure;
+    }
 
     // NoteDetail without wsLayout or onOpenCommit passes commitActionMode="copy".
     const task = makeTask();
@@ -1130,7 +1142,7 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     expect(textContent(ghostPicker)).not.toContain(t("detail.designsTitle", { count: 3 }));
     act(() => { ghostPicker.unmount(); });
 
-    // 3. Beta-P2-4: Native TaskSnapshotCard does not falsely show expand toggle when a 3-line summary contains ellipsis (…)
+    // 3. Beta-P2-4 + iOS oscillation guard: Native TaskSnapshotCard measures once via unclamped probe, never oscillates on >3 lines, and never renders probe on web.
     const prevPlatform = env.platform;
     env.platform = "ios";
     try {
@@ -1145,20 +1157,79 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
           />,
         );
       });
-      const summaryTextNode = snapTree.root.find(n => typeof n.props?.onTextLayout === "function");
+      const probeNode = snapTree.root.findByProps({ testID: "ai-summary-measure-probe" });
+      expect(probeNode.props.numberOfLines).toBeUndefined();
+      // Ignore degenerate width=0 layout events before real width settles
       act(() => {
-        summaryTextNode.props.onTextLayout({
+        probeNode.props.onTextLayout({
+          nativeEvent: { lines: [{ text: "第", width: 0 }, { text: "一", width: 0 }, { text: "行", width: 0 }, { text: "说", width: 0 }] },
+        });
+      });
+      expect(snapTree.root.findAllByProps({ testID: "ai-summary-measure-probe" })).toHaveLength(1);
+      act(() => {
+        probeNode.props.onTextLayout({
           nativeEvent: {
             lines: [
-              { text: "第一行说明进度…" },
-              { text: "第二行记录验收" },
-              { text: "第三行已完结" },
+              { text: "第一行说明进度…", width: 120 },
+              { text: "第二行记录验收", width: 110 },
+              { text: "第三行已完结", width: 95 },
             ],
           },
         });
       });
       expect(snapTree.root.findAll(n => n.props?.accessibilityLabel === t("vNext.aiSummaryExpand"))).toHaveLength(0);
+      expect(snapTree.root.findAllByProps({ testID: "ai-summary-measure-probe" })).toHaveLength(0);
       act(() => { snapTree.unmount(); });
+
+      // 4-line summary on iOS: probe measures 4 lines once -> shows expand toggle -> unmounts probe -> visible text keeps numberOfLines=3 without re-triggering onTextLayout.
+      const fourLineSummary = "完成生产库安全清理、第二阶段纯减法重构与两轮独立红蓝对抗至零阻塞缺陷，合入主仓并重载插件就绪且全量门禁通过验证。";
+      let iosFourTree!: ReactTestRenderer;
+      act(() => {
+        iosFourTree = create(
+          <TaskSnapshotCard
+            theme={theme}
+            compact
+            snapshot={null}
+            autoSummary={fourLineSummary}
+          />,
+        );
+      });
+      const visibleFour = iosFourTree.root.findByProps({ testID: "ai-summary-text" });
+      expect(visibleFour.props.numberOfLines).toBe(3);
+      expect(visibleFour.props.onTextLayout).toBeUndefined();
+      const fourProbe = iosFourTree.root.findByProps({ testID: "ai-summary-measure-probe" });
+      act(() => {
+        fourProbe.props.onTextLayout({
+          nativeEvent: {
+            lines: [
+              { text: "完成生产库安全清理、第二阶段纯减法", width: 300 },
+              { text: "重构与两轮独立红蓝对抗至零阻塞缺陷，", width: 300 },
+              { text: "合入主仓并重载插件就绪且全量门禁通", width: 300 },
+              { text: "过验证。", width: 80 },
+            ],
+          },
+        });
+      });
+      expect(iosFourTree.root.findAllByProps({ testID: "ai-summary-expand-toggle" })).toHaveLength(1);
+      // Probe is immediately unmounted: impossible to ping-pong back to 3 lines!
+      expect(iosFourTree.root.findAllByProps({ testID: "ai-summary-measure-probe" })).toHaveLength(0);
+      expect(iosFourTree.root.findByProps({ testID: "ai-summary-text" }).props.numberOfLines).toBe(3);
+      // Clicking expand switches visible text to unclamped without remounting probe
+      act(() => {
+        iosFourTree.root.findByProps({ testID: "ai-summary-expand-toggle" }).props.onPress();
+      });
+      expect(iosFourTree.root.findByProps({ testID: "ai-summary-text" }).props.numberOfLines).toBeUndefined();
+      expect(iosFourTree.root.findAllByProps({ testID: "ai-summary-measure-probe" })).toHaveLength(0);
+      act(() => { iosFourTree.unmount(); });
+
+      // On Web, no native measurement probe is ever mounted (zero duplicate DOM text / Ctrl+F hits)
+      env.platform = "web";
+      let webTree!: ReactTestRenderer;
+      act(() => {
+        webTree = create(<TaskSnapshotCard theme={theme} compact snapshot={null} autoSummary={fourLineSummary} />);
+      });
+      expect(webTree.root.findAllByProps({ testID: "ai-summary-measure-probe" })).toHaveLength(0);
+      act(() => { webTree.unmount(); });
     } finally {
       env.platform = prevPlatform;
     }

@@ -26,6 +26,7 @@ import {
   toneColor,
   type Tone,
 } from "../kit";
+import { isWeb } from "../platform/capabilities";
 import { isLocalPathRef } from "./host-bridge";
 
 export { isLocalPathRef };
@@ -265,7 +266,7 @@ export function TaskSnapshotCard({
     [snapshot, entries],
   );
 
-  const resetSignature = `${entries[0]?.id ?? ""}:${entries.length}:${entries[0]?.summary ?? ""}:${branch}:${headCommit}`;
+  const resetSignature = `${entries.map(e => `${e.id}:${e.summary.length}`).join("|")}:${branch}:${headCommit}`;
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [measuredOverflow, setMeasuredOverflow] = useState<Record<string, boolean>>({});
@@ -279,6 +280,7 @@ export function TaskSnapshotCard({
   if (entries.length === 0 && !branch && !headCommit) return null;
 
   const { colors } = theme;
+  const nativeMeasure = !isWeb();
   const visibleEntries = showAllHistory ? entries : entries.slice(0, DEFAULT_VISIBLE_SUMMARIES);
   const hiddenCount = Math.max(0, entries.length - DEFAULT_VISIBLE_SUMMARIES);
   const chipHeight = compact ? control.compactSm : control.sm;
@@ -287,31 +289,25 @@ export function TaskSnapshotCard({
   const shortSha = headCommit ? headCommit.slice(0, 7) : "";
   const pointerLabel = branch && shortSha ? `${branch} @ ${shortSha}` : branch || shortSha;
   const isCopyCommit = commitActionMode === "copy";
-  const visualThreshold = compact ? 84 : 140;
+  const visualThreshold = compact ? 76 : 140;
+  const summaryTextStyle = {
+    fontSize: compact ? fontSize.small : fontSize.body,
+    lineHeight: compact ? 19 : 21,
+    fontWeight: "400" as const,
+  };
 
-  const handleSummaryTextLayout = (
+  // Strictly write-once unclamped measurement on native: measures real line count from an off-flow probe
+  // without numberOfLines, then unmounts the probe so visible Text's numberOfLines never feeds back into
+  // onTextLayout (prevents the iOS CoreText 60fps 3-line <-> 4-line oscillation loop).
+  const handleSummaryMeasureLayout = (
     entryId: string,
-    summaryText: string,
-    event: { nativeEvent?: { lines?: ReadonlyArray<{ text?: string }> } },
+    event: { nativeEvent?: { lines?: ReadonlyArray<{ text?: string; width?: number }> } },
   ) => {
     const lines = event?.nativeEvent?.lines;
     if (!Array.isArray(lines) || lines.length === 0) return;
-    let overflows: boolean;
-    if (lines.length > 3) {
-      overflows = true;
-    } else if (lines.length < 3) {
-      overflows = false;
-    } else {
-      const hasLineTexts = lines.every(line => typeof line?.text === "string");
-      if (hasLineTexts) {
-        const renderedCompact = lines.map(line => line.text ?? "").join("").replace(/[\s\u2026]+/g, "");
-        const sourceCompact = summaryText.replace(/[\s\u2026]+/g, "");
-        overflows = renderedCompact.length > 0 && renderedCompact.length < sourceCompact.length;
-      } else {
-        overflows = false;
-      }
-    }
-    setMeasuredOverflow(prev => (prev[entryId] === overflows ? prev : { ...prev, [entryId]: overflows }));
+    if (lines.every(line => typeof line?.width === "number" && line.width <= 0)) return;
+    const overflows = lines.length > 3;
+    setMeasuredOverflow(prev => (prev[entryId] !== undefined ? prev : { ...prev, [entryId]: overflows }));
   };
 
   return (
@@ -390,19 +386,39 @@ export function TaskSnapshotCard({
                   ) : null}
                 </View>
 
-                <Text
-                  selectable
-                  numberOfLines={!needsToggle || isExpanded ? undefined : 3}
-                  onTextLayout={e => handleSummaryTextLayout(entry.id, entry.summary, e)}
-                  style={{
-                    color: colors.foreground,
-                    fontSize: compact ? fontSize.small : fontSize.body,
-                    lineHeight: compact ? 19 : 21,
-                    fontWeight: "400",
-                  }}
-                >
-                  {entry.summary}
-                </Text>
+                <View style={{ position: "relative", overflow: "hidden" }}>
+                  {nativeMeasure && !isExpanded && measured === undefined ? (
+                    <Text
+                      testID="ai-summary-measure-probe"
+                      accessible={false}
+                      importantForAccessibility="no"
+                      pointerEvents="none"
+                      onTextLayout={e => handleSummaryMeasureLayout(entry.id, e)}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        opacity: 0,
+                        color: "transparent",
+                        ...summaryTextStyle,
+                      }}
+                    >
+                      {entry.summary}
+                    </Text>
+                  ) : null}
+                  <Text
+                    testID="ai-summary-text"
+                    selectable
+                    numberOfLines={isExpanded ? undefined : 3}
+                    style={{
+                      color: colors.foreground,
+                      ...summaryTextStyle,
+                    }}
+                  >
+                    {entry.summary}
+                  </Text>
+                </View>
 
                 {needsToggle ? (
                   <Pressable
