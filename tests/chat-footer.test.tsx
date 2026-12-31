@@ -305,7 +305,7 @@ describe("chat footer", () => {
       let stage: "review" | "approved" | "delivered" = "review";
       const { tree, rpc, emitWorkspaceState } = mount({
         designStatus: () => stage === "delivered"
-          ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "delivered", activeBaseline: "v1.0", workingVersion: "v1.0" }
+          ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "delivered", activeBaseline: "v1.1", workingVersion: "v1.1" }
           : stage === "approved"
             ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0" }
             : { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
@@ -326,14 +326,15 @@ describe("chat footer", () => {
       expect(afterPush).toBeGreaterThan(initialCalls);
       expect(text(tree)).toContain("设计 · v1.0");
 
-      // Returning from background to foreground via AppState triggers a fresh read.
+      // Returning from background to foreground via AppState triggers a fresh read; legacy delivered converges to 3-state approved version label.
       stage = "delivered";
       await act(async () => { appState.emit("background"); });
       await act(async () => { appState.emit("active"); });
       await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
       const afterForeground = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
       expect(afterForeground).toBeGreaterThan(afterPush);
-      expect(text(tree)).toContain("设计 · 已落地");
+      expect(text(tree)).toContain("设计 · v1.1");
+      expect(text(tree)).not.toContain("设计 · 已落地");
       await act(async () => tree.unmount());
     } finally {
       vi.useRealTimers();

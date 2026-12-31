@@ -8,4 +8,6 @@ export const getClientChunk = createClientChunkRpc("project-notes.client-chunk.g
   "prompt",
   "quick",
   "canvas",
+  "iframe-desktop",
+  "iframe-preview",
 ]);

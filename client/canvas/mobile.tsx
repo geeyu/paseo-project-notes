@@ -861,6 +861,8 @@ function MobileCanvasPanelBody({
                 onToggleAnnotate={toggleAnnotate}
                 onOpenComments={() => { actions.setCommentsError(null); actions.setCommentsOpen(true); }}
                 onDeliver={() => void actions.publishTarget(false)}
+                onAddArtboard={!effectiveReadOnly ? () => setAddArtboardOpen(true) : undefined}
+                hasLinkedTask={workspaceId.startsWith("pn:key:note-") || workspaceId.startsWith("pn:snap:note-")}
                 onAskAgentDraft={() => void actions.runAskAgentDraft()}
                 onStartImplementation={() => void actions.runStartImplementation()}
                 onOpenDevPage={actions.runOpenDevPage}

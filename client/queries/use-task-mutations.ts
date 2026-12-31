@@ -40,14 +40,14 @@ export interface UseTaskMutationsDeps {
 }
 
 /**
- * Only ask for confirmation before marking a task done when it has active linked Spaces or a running agent.
- * Normal tasks can be toggled with a single tap and zero modal friction.
+ * Only ask for confirmation before marking a task done when a linked agent session is actively running.
+ * Idle linked Spaces and normal tasks complete in a single tap without modal friction.
  */
 export function shouldConfirmMarkDone(opts: {
   activeSpaceCount?: number;
   hasRunningAgent?: boolean;
 }): boolean {
-  return (opts.activeSpaceCount ?? 0) > 0 || opts.hasRunningAgent === true;
+  return opts.hasRunningAgent === true;
 }
 
 /**

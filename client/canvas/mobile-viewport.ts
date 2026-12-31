@@ -11,7 +11,7 @@ import {
   type RuntimeCommand,
 } from "../../shared/canvas/runtime-protocol";
 import type { PageCanvasControl, ViewMode } from "./mobile-page-canvas";
-import { fitScale, fitWidthScale, parseRuntimeMessage, previewHtml } from "./preview";
+import { buildPreviewSrcdoc, fitScale, fitWidthScale, parseRuntimeMessage, usePreviewRuntime } from "./preview";
 
 /** User-intent view mode preference: `"auto"` picks per artboard layout; `"phone"`/`"desktop"` persists across HTML artboards. */
 export type ViewModePreference = "auto" | "phone" | "desktop";
@@ -152,6 +152,12 @@ export function useMobileCanvasViewport({
   const pageScales = useRef<Record<string, number>>({});
   const pagePans = useRef<Record<string, { x: number; y: number }>>({});
   const documents = useRef(new Map<string, string>());
+  const previewRuntime = usePreviewRuntime();
+  const lastPreviewRuntime = useRef(previewRuntime);
+  if (lastPreviewRuntime.current !== previewRuntime) {
+    lastPreviewRuntime.current = previewRuntime;
+    documents.current.clear();
+  }
   const sharedDemoState = useRef<Record<string, unknown>>({});
   const frames = useRef(new Map<string, HtmlFrameHandle>());
   const measuredHeights = useRef<Record<string, number>>({});
@@ -518,10 +524,10 @@ export function useMobileCanvasViewport({
   }, [grayscale, artboards]);
 
   function documentFor(artboard: ArtboardView): string {
-    const key = `${activeSlug ?? ""}:${viewingVersion ?? "live"}:${artboard.id}:${artboard.version}`;
+    const key = `${activeSlug ?? ""}:${viewingVersion ?? "live"}:${artboard.id}:${artboard.version}:${previewRuntime ? "rt" : "boot"}`;
     const cached = documents.current.get(key);
     if (cached !== undefined) return cached;
-    const html = artboard.html === null ? "" : previewHtml(artboard.html);
+    const html = artboard.html === null ? "" : buildPreviewSrcdoc(artboard.html, undefined, previewRuntime);
     if (documents.current.size > 96) documents.current.clear();
     documents.current.set(key, html);
     return html;

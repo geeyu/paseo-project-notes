@@ -5,6 +5,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { Pressable, Text, View } from "react-native";
+import { normalizeCoreDesignState } from "../shared/canvas/design";
 import { designStatusRpc, type DesignStatus } from "../shared/launch";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { NO_WRAP_LABEL, cardElevation, clampedPillLabel, fontSize, hairline, hoverable, iconSize, radius, space, toneColor, type Tone } from "./kit";
@@ -71,30 +72,23 @@ export interface DesignBadge {
 }
 
 /**
- * One signal for a design's business state, ordered by what needs attention:
- * needs dev sync → in review (with open decisions) → revising → approved → drafting.
+ * One signal for a design's business state, converged onto the 3 canonical states:
+ * in_review (with optional open decision count) → approved → drafting.
+ * Legacy 6-state values (`revising` / `implementing` / `delivered`) and `needsDevSync` map compatibly.
  * Legacy designs without a workflow fall back to null so callers show branch/commit.
  */
 export function designStatusBadge(status?: DesignStatus | null): DesignBadge | null {
   if (!status?.lifecycleState) return null;
-  if ((status.lifecycleState === "approved" || status.lifecycleState === "implementing") && status.needsDevSync) {
-    return { label: t("designs.pillNeedsSync", { version: status.activeBaseline ?? status.workingVersion ?? "" }), tone: "info" };
-  }
-  if (status.lifecycleState === "in_review") {
+  const coreState = normalizeCoreDesignState(status.lifecycleState);
+  if (coreState === "in_review") {
     const count = status.openDecisions ?? 0;
     return { label: count > 0 ? t("designs.pillInReviewDecisions", { count }) : t("designs.pillInReview"), tone: "warning" };
   }
-  if (status.lifecycleState === "revising") {
-    return { label: t("designs.pillRevising", { version: status.workingVersion ?? "" }), tone: "info" };
-  }
-  if (status.lifecycleState === "delivered") {
-    return { label: t("designs.pillDelivered"), tone: "success" };
-  }
-  if (status.lifecycleState === "implementing") {
-    return { label: t("designs.pillImplementing"), tone: "accent" };
-  }
-  if (status.lifecycleState === "approved") {
-    return { label: t("designs.pillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" }), tone: "success" };
+  if (coreState === "approved") {
+    return {
+      label: t("designs.pillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" }).trim(),
+      tone: "success",
+    };
   }
   return { label: t("designs.pillDrafting"), tone: "neutral" };
 }

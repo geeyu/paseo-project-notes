@@ -351,13 +351,13 @@ describe("NotesSurface actions", () => {
       totals: { needsYouCount: 0, activeSpaces: 1, activeTasks: 1, inboxTasks: 0, todoTasks: 1, doingTasks: 0, doneTasks: 0 },
     }));
     const root = await mount();
-    // 1) Detail status picker -> 已完成 requires confirmation warning that linked session will end.
+    // 1) Detail status picker -> 已完成 requires truthful confirmation when a linked session is running.
     await press(root, "上线检查");
     await press(root, "切换状态：待办");
     const doneTab = () => root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
     await act(async () => doneTab().props.onPress());
     expect(writes()).toHaveLength(0);
-    expect(texts(root).some(text => text.includes("会自动结束并归档关联会话"))).toBe(true);
+    expect(texts(root).some(text => text.includes("标记完成不会自动关闭会话"))).toBe(true);
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-cancel").props.onPress());
     expect(writes()).toHaveLength(0);
 
@@ -367,7 +367,7 @@ describe("NotesSurface actions", () => {
     await act(async () => editorDoneTab.props.onPress());
     await press(root, "保存");
     expect(writes()).toHaveLength(0);
-    expect(texts(root).some(text => text.includes("会自动结束并归档关联会话"))).toBe(true);
+    expect(texts(root).some(text => text.includes("标记完成不会自动关闭会话"))).toBe(true);
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-cancel").props.onPress());
     await press(root, "取消");
     await press(root, "关闭");
@@ -377,7 +377,7 @@ describe("NotesSurface actions", () => {
     await press(root, "选择：上线检查");
     await press(root, "标记完成");
     expect(writes()).toHaveLength(0);
-    expect(texts(root).some(text => text.includes("将选中的 1 项任务标记为已完成"))).toBe(true);
+    expect(texts(root).some(text => text.includes("选中的 1 项任务中仍有会话正在运行中") && text.includes("标记完成不会自动关闭会话"))).toBe(true);
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-submit").props.onPress());
     await advance(0);
     expect(writes()).toHaveLength(1);

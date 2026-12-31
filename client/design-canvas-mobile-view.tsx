@@ -8,8 +8,10 @@ import {
   setPrimaryDesignVersion,
   switchDesignVersion,
 } from "../shared/canvas/rpc";
+import { getClientChunk } from "../shared/ui-chunk";
 import { canvasUpdateDesignMetaRpc } from "./canvas/desktop-meta-rpc";
 import { MobileCanvasPanel } from "./canvas/mobile";
+import { usePreviewRuntime } from "./canvas/preview";
 import { useCanvasTranslate } from "./canvas/translations";
 import type { CallRpc } from "./canvas/types";
 import {
@@ -43,6 +45,7 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
   const c3 = useRpc(setPrimaryDesignVersion);
   const c4 = useRpc(addManualArtboard);
   const c5 = useRpc(canvasUpdateDesignMetaRpc);
+  const c6 = useRpc(getClientChunk);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
     () => [
       [saveDesignVersion, c0],
@@ -51,8 +54,9 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
       [setPrimaryDesignVersion, c3],
       [addManualArtboard, c4],
       [canvasUpdateDesignMetaRpc, c5],
+      [getClientChunk, c6],
     ],
-    [c0, c1, c2, c3, c4, c5],
+    [c0, c1, c2, c3, c4, c5, c6],
   );
   return <DesignCanvasMobileBody {...props} callRpc={useDesignCanvasHostRpc(extra)} />;
 }
@@ -106,6 +110,8 @@ function DesignCanvasMobileBody({
       if (!/\.(list_|get_|export_)/.test(n) && MOBILE_WRITE_RE.test(n)) void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
       return result;
     })) as CallRpc, [queryClient, resolvedHostId]);
+
+  usePreviewRuntime(mobileRpc);
 
   const isArchived = archivedOverride ?? entry.archived === true;
   const readOnly = entry.live !== true || isArchived;

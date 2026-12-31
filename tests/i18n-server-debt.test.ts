@@ -375,7 +375,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     ])).toEqual([]);
   });
 
-  it("outputs bilingual English (zero CJK) and Chinese copy in StateReconciler.onTaskCompleted", async () => {
+  it("keeps linked designs untouched in StateReconciler.onTaskCompleted across both en and zh-CN locales (AC-G1 / AC-G4)", async () => {
     const runScenario = async (lang: "en" | "zh-CN") => {
       if (lang === "en") useEnglish();
       else useChinese();
@@ -391,7 +391,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
       const reconciler = new StateReconciler({ boards, taxonomy, links, stateBus, env, debounceMs: 0 });
 
       try {
-        // Case 1: 1 open decision (tests singular pluralization in en)
+        // Case 1: in_review design with 1 open decision stays in_review and keeps its open decision.
         const d1 = await admin.createDesign({
           slug: "checkout-single",
           title: "Checkout Single",
@@ -416,101 +416,49 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
         const actions1 = await reconciler.onTaskCompleted(t1.task!.id);
         const wf1 = await canvasStore.readWorkflow(d1.directory, "checkout-single", d1.key, env);
 
-        // Case 2: 2 open decisions (tests plural form in en)
+        // Case 2: approved design stays approved (never auto-mutated to delivered).
         const d2 = await admin.createDesign({
-          slug: "checkout-plural",
-          title: "Checkout Plural",
+          slug: "checkout-approved",
+          title: "Checkout Approved",
           archetype: "ui",
           artboards: [{ id: "home", title: "Home", width: 1440 }],
           bindCurrentSpace: false,
         });
-        await admin.mutateDesign({
-          op: "add_decision",
-          designId: d2.designId,
-          id: "d-plur01",
-          title: "Layout density",
-          options: [{ id: "compact", label: "Compact", recommended: true }],
-        });
-        await admin.mutateDesign({
-          op: "add_decision",
-          designId: d2.designId,
-          id: "d-plur02",
-          title: "Toast timeout",
-          options: [{ id: "t3", label: "3s", recommended: true }],
-        });
-        await admin.transitionDesign({ designId: d2.designId, action: "submit_review" });
+        await canvasStore.approveDesign(
+          d2.directory,
+          "checkout-approved",
+          { requestId: `approve-${lang}-d2`, note: "Approved" },
+          "2026-12-28T10:00:00.000Z",
+          async () => ({ commit: "a1b2c3d" }),
+          d2.key,
+          env,
+        );
         const t2 = await admin.mutateTask({
           action: "create",
-          title: "Ship Multi Decision Flow",
+          title: "Ship Approved Flow",
           status: "done",
           linkDesignIds: [d2.designId],
         });
         const actions2 = await reconciler.onTaskCompleted(t2.task!.id);
+        const wf2 = await canvasStore.readWorkflow(d2.directory, "checkout-approved", d2.key, env);
 
-        // Case 3: 0 open decisions
-        const d3 = await admin.createDesign({
-          slug: "checkout-clean",
-          title: "Checkout Clean",
-          archetype: "ui",
-          artboards: [{ id: "home", title: "Home", width: 1440 }],
-          bindCurrentSpace: false,
-        });
-        await admin.transitionDesign({ designId: d3.designId, action: "submit_review" });
-        const t3 = await admin.mutateTask({
-          action: "create",
-          title: "Ship Clean Flow",
-          status: "done",
-          linkDesignIds: [d3.designId],
-        });
-        const actions3 = await reconciler.onTaskCompleted(t3.task!.id);
-
-        return { actions1, wf1, actions2, actions3 };
+        return { actions1, wf1, actions2, wf2 };
       } finally {
         boards.close();
       }
     };
 
-    const enRes = await runScenario("en");
-    expect(enRes.actions1).toHaveLength(1);
-    expect(enRes.actions1[0]!.reason).toBe(
-      "Linked task “Ship Checkout Flow” completed; automatically converged to delivered (and settled 1 open decision)",
-    );
-    expect(enRes.actions2[0]!.reason).toBe(
-      "Linked task “Ship Multi Decision Flow” completed; automatically converged to delivered (and settled 2 open decisions)",
-    );
-    expect(enRes.actions3[0]!.reason).toBe(
-      "Linked task “Ship Clean Flow” completed; automatically converged to delivered",
-    );
-    const enHistoryReason = enRes.wf1.stateHistory?.at(-1)?.reason ?? "";
-    const enDeliverySummary = enRes.wf1.delivery?.summary ?? "";
-    const enResolutionNote = enRes.wf1.decisions.find((d) => d.id === "d-single")?.resolutionNote ?? "";
-    expect(enHistoryReason).toBe("Linked task “Ship Checkout Flow” completed");
-    expect(enDeliverySummary).toBe("Automatically marked delivered on completion of task “Ship Checkout Flow”");
-    expect(enResolutionNote).toBe("Automatically marked delivered on completion of task “Ship Checkout Flow”");
-    for (const text of [
-      enRes.actions1[0]!.reason,
-      enRes.actions2[0]!.reason,
-      enRes.actions3[0]!.reason,
-      enHistoryReason,
-      enDeliverySummary,
-      enResolutionNote,
-    ]) {
-      expect(text).not.toMatch(CJK);
-    }
+    for (const lang of ["en", "zh-CN"] as const) {
+      const res = await runScenario(lang);
+      expect(res.actions1).toEqual([]);
+      expect(res.wf1.state).toBe("in_review");
+      expect(res.wf1.delivery).toBeUndefined();
+      expect(res.wf1.decisions.find((d) => d.id === "d-single")?.status).toBe("open");
 
-    const zhRes = await runScenario("zh-CN");
-    expect(zhRes.actions1[0]!.reason).toBe(
-      "关联任务「Ship Checkout Flow」已完成，自动收敛为已落地（并收敛 1 条待拍板决策）",
-    );
-    expect(zhRes.actions2[0]!.reason).toBe(
-      "关联任务「Ship Multi Decision Flow」已完成，自动收敛为已落地（并收敛 2 条待拍板决策）",
-    );
-    expect(zhRes.actions3[0]!.reason).toBe("关联任务「Ship Clean Flow」已完成，自动收敛为已落地");
-    expect(zhRes.wf1.stateHistory?.at(-1)?.reason).toBe("关联任务「Ship Checkout Flow」已完成");
-    expect(zhRes.wf1.delivery?.summary).toBe("随任务「Ship Checkout Flow」完成自动标记已落地");
-    expect(zhRes.wf1.decisions.find((d) => d.id === "d-single")?.resolutionNote).toBe(
-      "随任务「Ship Checkout Flow」完成自动标记已落地",
-    );
+      expect(res.actions2).toEqual([]);
+      expect(res.wf2.state).toBe("approved");
+      expect(res.wf2.delivery).toBeUndefined();
+    }
   });
 
   it("outputs bilingual English (zero CJK) and Chinese copy across StateReconciler.reconcileAll and reconcileWorkspace", async () => {

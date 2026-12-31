@@ -41,6 +41,7 @@ import {
   renderHubIndexForbiddenHtml,
   textResponse,
 } from "./html-shell";
+import { resolveHubBuildHash } from "./hub-process";
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
 type HubIndexRenderer = (req: IncomingMessage, validatedHost: string) => Promise<string>;
@@ -48,6 +49,8 @@ type HubIndexRenderer = (req: IncomingMessage, validatedHost: string) => Promise
 interface RequestHandlerOptions extends HostAllowlistOptions {
   /** Opt-in to allow non-loopback (LAN) requests to enumerate active shares on Hub root routes. */
   allowLanIndex?: boolean;
+  /** Stable build hash captured at server startup for stale-hub restart detection. */
+  buildHash?: string;
 }
 
 function createRequestHandler(
@@ -81,9 +84,11 @@ function createRequestHandler(
     applySecurityHeaders(c.res.headers);
   });
 
+  const buildHash = hostOptions.buildHash ?? resolveHubBuildHash();
+
   app.get(HEALTH_PATH, (c) => {
     const headers = baseSecurityHeaders({ "Content-Type": "application/json; charset=utf-8" });
-    const body = c.req.method === "HEAD" ? null : JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid });
+    const body = c.req.method === "HEAD" ? null : JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid, buildHash });
     return new Response(body, { status: 200, headers });
   });
 
@@ -282,6 +287,7 @@ export interface ReportServerOptions {
   host: string;
   port?: number;
   shareId?: string;
+  buildHash?: string;
 }
 
 export interface ReportServerHandle {
@@ -291,6 +297,7 @@ export interface ReportServerHandle {
   port: number;
   shareId: string;
   dir: string;
+  buildHash: string;
   close(): Promise<void>;
 }
 
@@ -303,8 +310,9 @@ export async function createReportServer(options: ReportServerOptions): Promise<
   const port = await resolvePort(host, options.port);
   const shareId = options.shareId ?? randomBytes(16).toString("hex");
   if (!SHARE_ID.test(shareId)) throw new Error(t("serverReport.invalidShareId"));
+  const buildHash = options.buildHash ?? resolveHubBuildHash();
   const server = http.createServer(
-    createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null, undefined, { host, bindHost: host }),
+    createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null, undefined, { host, bindHost: host, buildHash }),
   );
   const actualPort = await listenOn(server, host, port);
   return {
@@ -314,6 +322,7 @@ export async function createReportServer(options: ReportServerOptions): Promise<
     port: actualPort,
     shareId,
     dir,
+    buildHash,
     close: () => closeServer(server),
   };
 }
@@ -346,6 +355,8 @@ export interface ReportHubServerOptions {
   allowAllInterfaces?: boolean;
   /** Opt-in to expose the Hub share directory listing on `/`, `/index.html`, `/s/`, `/s/index.html` to non-loopback requests. */
   allowLanIndex?: boolean;
+  /** Optional build hash frozen at hub startup; defaults to `resolveHubBuildHash()`. */
+  buildHash?: string;
 }
 
 export interface ReportHubServerHandle {
@@ -354,6 +365,7 @@ export interface ReportHubServerHandle {
   bindHost: string;
   port: number;
   root: string;
+  buildHash: string;
   close(): Promise<void>;
 }
 
@@ -364,6 +376,7 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const host = assertBindHost(options.host);
   const bindHost = desiredHubBindHost(host, options.allowAllInterfaces === true);
   const port = await resolvePortForBind(bindHost, options.port);
+  const buildHash = options.buildHash ?? resolveHubBuildHash();
   let actualPort = 0;
   const renderHubIndex: HubIndexRenderer = async (req, validatedHost) => {
     const items = await collectHubItems(root);
@@ -387,7 +400,7 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
     createRequestHandler(
       shareId => resolveServingDirCached(root, shareId),
       renderHubIndex,
-      { host, bindHost, root, allowLanIndex: options.allowLanIndex === true },
+      { host, bindHost, root, allowLanIndex: options.allowLanIndex === true, buildHash },
     ),
   );
   actualPort = await listenOn(server, bindHost, port);
@@ -397,6 +410,7 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
     bindHost,
     port: actualPort,
     root,
+    buildHash,
     close: () => closeServer(server),
   };
 }

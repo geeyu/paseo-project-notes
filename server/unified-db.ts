@@ -496,11 +496,14 @@ export interface DomainEventRow {
   createdAt: string;
 }
 
+/** Maximum rows retained in `domain_events` to prevent unbounded SQLite growth. */
+export const MAX_DOMAIN_EVENTS = 2000;
+
 /** Appends an immutable domain event inside the caller's active transaction (or its own single statement). */
 export function recordDomainEvent(db: DatabaseSync, input: DomainEventInput): string {
   const id = randomUUID();
   const createdAt = input.createdAt ?? new Date().toISOString();
-  db.prepare(
+  const res = db.prepare(
     `INSERT INTO domain_events (id, event_type, aggregate_type, aggregate_id, actor, payload_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(
@@ -512,6 +515,15 @@ export function recordDomainEvent(db: DatabaseSync, input: DomainEventInput): st
     JSON.stringify(input.payload ?? {}),
     createdAt,
   );
+  const lastSeq = Number(res.lastInsertRowid);
+  if (Number.isFinite(lastSeq) && lastSeq > MAX_DOMAIN_EVENTS) {
+    db.prepare(
+      `DELETE FROM domain_events
+       WHERE seq <= (
+         SELECT seq FROM domain_events ORDER BY seq DESC LIMIT 1 OFFSET ?
+       )`,
+    ).run(MAX_DOMAIN_EVENTS);
+  }
   return id;
 }
 

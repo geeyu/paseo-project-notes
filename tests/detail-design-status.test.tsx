@@ -100,11 +100,12 @@ async function mountDetail(design: DesignStatus | null, onOpenDesign = vi.fn(), 
 describe("board card design pill and detail design list", () => {
   it("shows one business signal per design, in priority order, and falls back to branch/commit for legacy designs", async () => {
     const cases: Array<[DesignStatus, string]> = [
-      [{ ...statusBase, lifecycleState: "approved", activeBaseline: "v1.1", needsDevSync: true }, "待同步 v1.1"],
+      [{ ...statusBase, lifecycleState: "approved", activeBaseline: "v1.1", needsDevSync: true }, "设计已确认 v1.1"],
       [{ ...statusBase, lifecycleState: "in_review", openDecisions: 2 }, "设计待确认 · 2 待拍板"],
       [{ ...statusBase, lifecycleState: "in_review", openDecisions: 0 }, "设计待确认"],
-      [{ ...statusBase, lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" }, "修订中 v1.1"],
+      [{ ...statusBase, lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" }, "设计草稿"],
       [{ ...statusBase, lifecycleState: "approved", activeBaseline: "v1.0", needsDevSync: false }, "设计已确认 v1.0"],
+      [{ ...statusBase, lifecycleState: "delivered", activeBaseline: "v1.0" }, "设计已确认 v1.0"],
       [{ ...statusBase, lifecycleState: "drafting" }, "设计草稿"],
       [{ branch: "works", commit: "abcdef1234567890", updatedAt: null, title: "旧设计" }, "设计 · works · abcdef1"],
     ];
@@ -129,7 +130,7 @@ describe("board card design pill and detail design list", () => {
     });
     const tree = textOf(renderer);
     expect(tree).toContain("项目插件重设计");
-    expect(tree).toContain("修订中 v1.1");
+    expect(tree).toContain("设计草稿");
     expect(tree).toContain("2 张画板");
     expect(tree).toContain("正式版：v1.0");
     expect(tree).toContain("工作版 v1.1");

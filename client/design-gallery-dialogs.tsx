@@ -218,23 +218,26 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     </Pressable>
   </View> : null;
   const currentLifecycle = normalizeCoreDesignState(design.lifecycleState);
-  const currentStatusLabel = design.archived ? t("designGallery.statusArchived")
-    : currentLifecycle === "in_review" ? t("designLibrary.badgePending")
-      : currentLifecycle === "approved" ? t("designGallery.statusApproved")
+  const coreStatusLabel =
+    currentLifecycle === "in_review"
+      ? t("designLibrary.badgePending")
+      : currentLifecycle === "approved"
+        ? t("designGallery.statusApproved")
         : t("designLibrary.badgeDrafting");
+  const currentStatusLabel = design.archived ? `${coreStatusLabel} · ${t("designGallery.statusArchived")}` : coreStatusLabel;
   const statusOptions: Array<{
-    key: string;
+    key: "drafting" | "in_review" | "approved";
     label: string;
     desc: string;
     tone: "neutral" | "warning" | "success";
     selected: boolean;
-    patch: { lifecycleState?: "drafting" | "in_review" | "approved"; archived?: boolean };
+    patch: { lifecycleState: "drafting" | "in_review" | "approved"; archived: false };
   }> = [
-    { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: !design.archived && currentLifecycle === "drafting", patch: { lifecycleState: "drafting", archived: false } },
-    { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: !design.archived && currentLifecycle === "in_review", patch: { lifecycleState: "in_review", archived: false } },
-    { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: !design.archived && currentLifecycle === "approved", patch: { lifecycleState: "approved", archived: false } },
-    { key: "archived", label: t("designGallery.statusArchived"), desc: t("designGallery.statusArchivedDesc"), tone: "neutral", selected: Boolean(design.archived), patch: { archived: true } },
+    { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: currentLifecycle === "drafting", patch: { lifecycleState: "drafting", archived: false } },
+    { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: currentLifecycle === "in_review", patch: { lifecycleState: "in_review", archived: false } },
+    { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: currentLifecycle === "approved", patch: { lifecycleState: "approved", archived: false } },
   ];
+  const archiveToggleLabel = design.archived ? t("designGallery.unarchiveDesign") : t("designGallery.archiveDesign");
   const displayTitle = designDisplayTitle(design);
   const titleText = step === "status" ? t("designGallery.changeStatus") : step === "rename" ? t("designGallery.renameTitle")
     : step === "project" ? t("designGallery.changeProject") : step === "task" ? t("designGallery.linkTask")
@@ -272,6 +275,13 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
         {row("export", t("designGallery.exportShare"), "Share2", () => { onClose(); onExport(design); })}
         <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
+        {row(
+          "archive",
+          archiveToggleLabel,
+          design.archived ? "ArchiveRestore" : "Archive",
+          () => void runMeta({ archived: !design.archived }, "designGallery.statusUpdated"),
+          { trailing: design.archived ? t("designGallery.statusArchived") : undefined },
+        )}
         {row("delete", t("designGallery.deleteDesign"), "Trash2", () => { setError(null); setStep("delete"); }, { tone: "danger" })}
       </> : null}
       {step === "status" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs + 2 }}>
@@ -355,6 +365,49 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
             {item.selected ? <Icon name="Check" size={14} color={checkColor} /> : null}
           </Pressable>;
         })}
+        <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
+        <Pressable
+          key="archived-toggle"
+          testID="design-status-option-archived"
+          accessibilityRole="switch"
+          accessibilityLabel={archiveToggleLabel}
+          accessibilityState={{ checked: Boolean(design.archived) }}
+          disabled={busy}
+          onPress={() => {
+            setPendingDowngrade(null);
+            void runMeta({ archived: !design.archived }, "designGallery.statusUpdated");
+          }}
+          style={state => {
+            const { pressed, hovered } = hoverable(state);
+            const dark = isDarkTheme(theme);
+            const active = Boolean(design.archived);
+            return {
+              flexDirection: "row", alignItems: "center", gap: space.sm + 2, minHeight: 48, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md,
+              borderWidth: hairline,
+              borderColor: active ? colors.foregroundMuted : hovered ? withAlpha(colors.foreground, dark ? 0.22 : 0.18) : colors.border,
+              backgroundColor: active ? colors.surface2 : pressed || hovered ? colors.surface2 : colors.surface1,
+            };
+          }}
+        >
+          <Icon name={design.archived ? "ArchiveRestore" : "Archive"} size={15} color={design.archived ? colors.foreground : colors.foregroundMuted} />
+          <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: design.archived ? "600" : "500" }}>{archiveToggleLabel}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designGallery.statusArchivedDesc")}</Text>
+          </View>
+          <View
+            style={{
+              width: 34,
+              height: 20,
+              borderRadius: radius.full,
+              padding: 2,
+              justifyContent: "center",
+              alignItems: design.archived ? "flex-end" : "flex-start",
+              backgroundColor: design.archived ? colors.accent : colors.border,
+            }}
+          >
+            <View style={{ width: 16, height: 16, borderRadius: radius.full, backgroundColor: colors.surface0 }} />
+          </View>
+        </Pressable>
       </View> : null}
       {step === "rename" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.md }}>
         <TextField theme={theme} label={t("designGallery.renameTitle")} value={title} onChangeText={setTitle} placeholder={t("designGallery.renamePlaceholder")} autoFocus />

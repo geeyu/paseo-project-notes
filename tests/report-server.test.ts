@@ -1,9 +1,11 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderDesignShareDocument } from "../shared/design-share/template";
 import { renderReportIndexHtml, type ExportSnapshot } from "../shared/report";
@@ -13,7 +15,7 @@ import {
   listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, reportServerStateFile, resolveHubNodeRuntime, selectReportHost, shareConfigFile,
   stopHubProcess, verifyReportServer, writeReportServerState, writeShareConfig,
 } from "../server/report-server";
-import { clearServingRecordsCache, readServingRecordsCached, resolveServingDirCached } from "../server/report-server/config";
+import { clearServingRecordsCache, HEALTH_PATH, HEALTH_SERVICE, readServingRecordsCached, resolveServingDirCached } from "../server/report-server/config";
 import {
   ACTIVE_NON_HTML_CSP,
   applySecurityHeaders,
@@ -25,7 +27,7 @@ import {
   MAX_INLINE_CSS_TOTAL_BYTES,
   patchEmbedShareIndexHtml,
 } from "../server/report-server/html-shell";
-import { isSupportedNodeSqliteVersion } from "../server/report-server/hub-process";
+import { HUB_BUILD_HASH_ENV, isSupportedNodeSqliteVersion, resolveHubBuildHash } from "../server/report-server/hub-process";
 import { closeUnifiedDb, openUnifiedDb, setMeta } from "../server/unified-db";
 
 const directories: string[] = [];
@@ -710,5 +712,174 @@ describe("E2E-Alpha regressions: share HTML CSS scoping & resolveHubNodeRuntime 
     );
     expect(electronFallback.command).toBe("/Applications/Paseo.app/Contents/MacOS/Paseo");
     expect(electronFallback.env.ELECTRON_RUN_AS_NODE).toBe("1");
+  });
+
+  it("exposes buildHash on hub health endpoint and restarts stale hub processes when buildHash diverges", async () => {
+    const { root, dir } = await exportFixture();
+    const hub = await createReportHubServer({ root, host: "127.0.0.1", port: 0, buildHash: "build-v1-test" });
+    const single = await createReportServer({ dir, host: "127.0.0.1", port: 0, buildHash: "single-v1-test" });
+    try {
+      expect(hub.buildHash).toBe("build-v1-test");
+      expect(single.buildHash).toBe("single-v1-test");
+      const hubHealth = await request(hub.port, HEALTH_PATH);
+      expect(hubHealth.status).toBe(200);
+      expect(JSON.parse(hubHealth.body)).toEqual({
+        service: HEALTH_SERVICE,
+        pid: process.pid,
+        buildHash: "build-v1-test",
+      });
+      const singleHealth = await request(single.port, HEALTH_PATH);
+      expect(singleHealth.status).toBe(200);
+      expect(JSON.parse(singleHealth.body)).toEqual({
+        service: HEALTH_SERVICE,
+        pid: process.pid,
+        buildHash: "single-v1-test",
+      });
+
+      expect(await verifyReportServer("127.0.0.1", hub.port, 800, { expectedBuildHash: "build-v1-test" })).toBe(true);
+      expect(await verifyReportServer("127.0.0.1", hub.port, 800, { expectedBuildHash: "build-v2-test" })).toBe(false);
+    } finally {
+      await hub.close();
+      await single.close();
+    }
+
+    // Spawn a real stale hub child answering with an outdated buildHash, then verify `ensureHubServer`
+    // gracefully stops the stale process and spawns the new CLI bundle with the updated buildHash.
+    const restartRoot = await mkdtemp(path.join(tmpdir(), "pn-hub-restart-"));
+    directories.push(restartRoot);
+    const staleScript = path.join(restartRoot, "stale-hub.mjs");
+    const freshCli = path.join(restartRoot, "fresh-cli.mjs");
+    const staleReady = path.join(restartRoot, "stale-ready.json");
+
+    await writeFile(
+      staleScript,
+      [
+        'import http from "node:http";',
+        'import { writeFileSync } from "node:fs";',
+        `const server = http.createServer((req, res) => {`,
+        `  if (req.url === ${JSON.stringify(HEALTH_PATH)}) {`,
+        `    res.writeHead(200, { "Content-Type": "application/json" });`,
+        `    res.end(JSON.stringify({ service: ${JSON.stringify(HEALTH_SERVICE)}, pid: process.pid, buildHash: "stale-old-hash" }));`,
+        "    return;",
+        "  }",
+        "  res.writeHead(404); res.end();",
+        "});",
+        'server.listen(0, "127.0.0.1", () => {',
+        "  const addr = server.address();",
+        `  writeFileSync(${JSON.stringify(staleReady)}, JSON.stringify({ pid: process.pid, port: addr.port }), "utf8");`,
+        "});",
+        'const shutdown = () => { server.close(() => process.exit(0)); server.closeAllConnections(); };',
+        'process.once("SIGTERM", shutdown);',
+        'process.once("SIGINT", shutdown);',
+      ].join("\n"),
+      "utf8",
+    );
+
+    await writeFile(
+      freshCli,
+      [
+        'import http from "node:http";',
+        'import { writeFileSync } from "node:fs";',
+        "const args = process.argv.slice(2);",
+        'const argVal = (flag) => { const idx = args.indexOf(flag); return idx >= 0 ? args[idx + 1] : undefined; };',
+        'const port = Number(argVal("--port") ?? "0");',
+        'const readyFile = argVal("--ready-file");',
+        `const buildHash = process.env[${JSON.stringify(HUB_BUILD_HASH_ENV)}] || "missing";`,
+        "const server = http.createServer((req, res) => {",
+        `  if (req.url === ${JSON.stringify(HEALTH_PATH)}) {`,
+        '    res.writeHead(200, { "Content-Type": "application/json" });',
+        `    res.end(JSON.stringify({ service: ${JSON.stringify(HEALTH_SERVICE)}, pid: process.pid, buildHash }));`,
+        "    return;",
+        "  }",
+        "  res.writeHead(404); res.end();",
+        "});",
+        'server.listen(port, "127.0.0.1", () => {',
+        "  const addr = server.address();",
+        '  if (readyFile) writeFileSync(readyFile, JSON.stringify({ host: "127.0.0.1", port: addr.port, pid: process.pid }), "utf8");',
+        "});",
+        'const shutdown = () => { server.close(() => process.exit(0)); server.closeAllConnections(); };',
+        'process.once("SIGTERM", shutdown);',
+        'process.once("SIGINT", shutdown);',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const expectedFreshHash = resolveHubBuildHash(freshCli);
+    expect(expectedFreshHash).toMatch(/^[a-f0-9]{16}$/);
+    expect(expectedFreshHash).not.toBe("stale-old-hash");
+
+    const staleChild = spawn(process.execPath, [staleScript], { stdio: "ignore" });
+    let staleExited = false;
+    staleChild.once("exit", () => { staleExited = true; });
+    let freshPid: number | null = null;
+    try {
+      let staleInfo: { pid: number; port: number } | null = null;
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !staleInfo) {
+        const raw = await readFile(staleReady, "utf8").catch(() => null);
+        if (raw) {
+          try { staleInfo = JSON.parse(raw) as { pid: number; port: number }; } catch { /* retry */ }
+        }
+        if (!staleInfo) await sleep(30);
+      }
+      expect(staleInfo).not.toBeNull();
+      const { pid: stalePid, port: stalePort } = staleInfo!;
+      await writeReportServerState(restartRoot, {
+        pid: stalePid,
+        host: "127.0.0.1",
+        bindHost: "127.0.0.1",
+        port: stalePort,
+        startedAt: new Date().toISOString(),
+      });
+
+      const restarted = await ensureHubServer({
+        root: restartRoot,
+        host: "127.0.0.1",
+        port: stalePort,
+        cliPath: freshCli,
+        waitMs: 5000,
+      });
+      expect(restarted).toEqual({
+        host: "127.0.0.1",
+        bindHost: "127.0.0.1",
+        port: stalePort,
+        reused: false,
+      });
+
+      // Give exit event a brief tick if still propagating after port close.
+      const exitDeadline = Date.now() + 2000;
+      while (!staleExited && Date.now() < exitDeadline) await sleep(20);
+      expect(staleExited).toBe(true);
+
+      const freshHealth = await request(stalePort, HEALTH_PATH);
+      expect(freshHealth.status).toBe(200);
+      const parsedFresh = JSON.parse(freshHealth.body) as { service: string; pid: number; buildHash: string };
+      freshPid = parsedFresh.pid;
+      expect(parsedFresh).toEqual({
+        service: HEALTH_SERVICE,
+        pid: expect.any(Number),
+        buildHash: expectedFreshHash,
+      });
+      expect(freshPid).not.toBe(stalePid);
+
+      // Once state records the fresh pid, subsequent ensureHubServer reuses it cleanly.
+      await writeReportServerState(restartRoot, {
+        pid: freshPid,
+        host: "127.0.0.1",
+        bindHost: "127.0.0.1",
+        port: stalePort,
+        startedAt: new Date().toISOString(),
+      });
+      await expect(
+        ensureHubServer({ root: restartRoot, host: "127.0.0.1", port: stalePort, cliPath: freshCli }),
+      ).resolves.toMatchObject({ host: "127.0.0.1", port: stalePort, reused: true });
+    } finally {
+      if (!staleExited && staleChild.pid) {
+        try { process.kill(staleChild.pid, "SIGTERM"); } catch { /* already gone */ }
+      }
+      if (freshPid && freshPid !== process.pid) {
+        try { process.kill(freshPid, "SIGTERM"); } catch { /* already gone */ }
+      }
+    }
   });
 });

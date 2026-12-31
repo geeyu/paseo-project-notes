@@ -372,7 +372,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       onTaskDone: async id => { await reconciler.onTaskCompleted(id); },
     });
 
-    // Case A: Design linked to a task that transitions to done → auto delivered + open decision converged.
+    // Case A: Per AC-G1 / AC-G4, transitioning a linked task to `done` NEVER silently mutates design state or settles open decisions.
     const d1 = await admin.createDesign({
       slug: "auto-deliver",
       title: "Auto Deliver",
@@ -397,15 +397,10 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     await admin.mutateTask({ action: "transition", id: t1.task!.id, status: "done" });
 
     const wf1 = await canvasStore.readWorkflow(d1.directory, "auto-deliver", d1.key, env);
-    expect(wf1.state).toBe("delivered");
-    expect(wf1.stateHistory?.at(-1)?.reason).toContain("Implement Auto Deliver");
-    expect(wf1.stateHistory?.at(-1)?.reason).not.toContain("reconciler.");
-    expect(wf1.delivery?.summary).toContain("Implement Auto Deliver");
-    expect(wf1.delivery?.summary).not.toContain("reconciler.");
-    const settled1 = wf1.decisions.find(d => d.id === "d-open01");
-    expect(settled1?.status).toBe("resolved");
-    expect(settled1?.resolutionNote).toContain("Implement Auto Deliver");
-    expect(settled1?.resolutionNote).not.toContain("reconciler.");
+    expect(wf1.state).toBe("in_review");
+    expect(wf1.delivery).toBeUndefined();
+    const stillOpen1 = wf1.decisions.find(d => d.id === "d-open01");
+    expect(stillOpen1?.status).toBe("open");
 
     // Case B: Standalone design with passed verify compare report stuck in `in_review` → reconcileAll catches and fixes it.
     const d2 = await admin.createDesign({
@@ -738,7 +733,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(fallbackReadAll).not.toHaveBeenCalled();
     expect(fallbackGetItem).toHaveBeenCalledWith(longTask.task!.id);
 
-    // 6. StateReconciler.onTaskCompleted uses indexed `getItemsByIds` (and `getItem` fallback), NEVER `boards.readAll()`.
+    // 6. Per AC-G1 / AC-G4, StateReconciler.onTaskCompleted is a zero-side-effect no-op: NEVER calls `boards.readAll()` and NEVER auto-delivers linked designs.
     const peerDesign = await admin.createDesign({
       slug: "indexed-on-complete",
       title: "Indexed On Complete",
@@ -763,14 +758,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     readAllSpy.mockClear();
     getItemsByIdsSpy.mockClear();
     const indexedReconciler = new StateReconciler({ boards, taxonomy, links, stateBus, env, debounceMs: 0 });
-    // Peer Task 2 is still doing, so design stays in_review — and readAll is never called.
-    const blockedActions = await indexedReconciler.onTaskCompleted(peerTask1.task!.id);
-    expect(blockedActions).toEqual([]);
+    const firstActions = await indexedReconciler.onTaskCompleted(peerTask1.task!.id);
+    expect(firstActions).toEqual([]);
     expect(readAllSpy).not.toHaveBeenCalled();
-    expect(getItemsByIdsSpy).toHaveBeenCalledTimes(1);
-    expect(new Set(getItemsByIdsSpy.mock.calls[0]![0])).toEqual(new Set([peerTask1.task!.id, peerTask2.task!.id]));
 
-    // Complete Peer Task 2 and run via a getItem-only fallback store: delivers design without calling readAll.
+    // Even after completing Peer Task 2, onTaskCompleted stays a pure no-op and preserves the design's `in_review` state.
     await admin.mutateTask({ action: "transition", id: peerTask2.task!.id, status: "done" });
     fallbackReadAll.mockClear();
     fallbackGetItem.mockClear();
@@ -782,12 +774,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       env,
       debounceMs: 0,
     });
-    const deliveredActions = await fallbackReconciler.onTaskCompleted(peerTask2.task!.id);
-    expect(deliveredActions).toHaveLength(1);
-    expect(deliveredActions[0]).toMatchObject({ entity: "design", id: peerDesign.designId, to: "delivered" });
+    const secondActions = await fallbackReconciler.onTaskCompleted(peerTask2.task!.id);
+    expect(secondActions).toEqual([]);
     expect(fallbackReadAll).not.toHaveBeenCalled();
-    expect(fallbackGetItem).toHaveBeenCalledWith(peerTask1.task!.id);
-    expect(fallbackGetItem).toHaveBeenCalledWith(peerTask2.task!.id);
+    const peerWorkflow = await canvasStore.readWorkflow(peerDesign.directory, "indexed-on-complete", peerDesign.key, env);
+    expect(peerWorkflow.state).toBe("in_review");
   });
 
   it("collects zero-token deterministic verification signals (deleted tests, added skips, failed tool calls) and blocks auto-done when no code changed and recent execution failed", async () => {

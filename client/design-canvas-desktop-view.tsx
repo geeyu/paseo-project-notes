@@ -1,12 +1,12 @@
 import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import type { AgentStatus, CanvasApi, CanvasHandle } from "./canvas/canvas";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
 import { pickZip } from "./canvas/files";
 import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
-import { buildSrcdoc } from "./canvas/runtime";
+import { buildSrcdoc, useDesktopRuntime, type BuildSrcdoc } from "./canvas/runtime";
 import { useCanvasTranslate } from "./canvas/translations";
 import type { CallRpc } from "./canvas/types";
 import {
@@ -243,6 +243,12 @@ function DesignCanvasDesktopBody({
     startImplementation,
   }), [resolvedHostId, workspaceId, queryClient, startImplementation]);
 
+  const desktopRuntime = useDesktopRuntime(callRpc);
+  const buildDesktopSrcdoc = useCallback<BuildSrcdoc>(
+    (html, opts, runtimeOverride) => buildSrcdoc(html, opts, runtimeOverride ?? desktopRuntime),
+    [desktopRuntime],
+  );
+
   const canvasLang = currentLanguage();
   const [canvasActive, setCanvasActive] = useState(false);
   const currentCanvasKey = `${resolvedHostId}:${entry.key}:${entry.slug}:${compact ? "1" : "0"}`;
@@ -270,7 +276,7 @@ function DesignCanvasDesktopBody({
         host,
         t: (key, values) => latest.current.translate(key, values),
         api,
-        buildSrcdoc,
+        buildSrcdoc: buildDesktopSrcdoc,
         theme: theme.colors as never,
         fontSizes: theme.fontSize,
         embedded: true,
@@ -295,9 +301,9 @@ function DesignCanvasDesktopBody({
       handle?.destroy();
       handleRef.current = null;
     };
-    // Keep the whiteboard alive across view-mode switches; destroy only on design/lang/layout change or modal close.
+    // Keep the whiteboard alive across view-mode switches; destroy only on design/lang/layout/runtime change or modal close.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, resolvedHostId, entry.key, entry.slug, canvasLang, canvasAttempt, compact, keepCanvasMounted]);
+  }, [api, buildDesktopSrcdoc, resolvedHostId, entry.key, entry.slug, canvasLang, canvasAttempt, compact, keepCanvasMounted]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, theme.fontSize); }, [theme]);
   // The review stream queues a send while the agent is working.
@@ -308,7 +314,7 @@ function DesignCanvasDesktopBody({
     <>
       {effectiveAgentId ? <DesktopAgentStatusObserver agentId={effectiveAgentId} onStatus={setAgentStatus} /> : null}
       <DesktopWorkspace
-        key={`${resolvedHostId}:${workspaceId}:${entry.slug}`}
+        key={`${resolvedHostId}:${workspaceId}:${entry.slug}:${desktopRuntime ? "rt" : "boot"}`}
         hostId={resolvedHostId}
         theme={theme}
         workspaceId={workspaceId}

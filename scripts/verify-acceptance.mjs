@@ -45,12 +45,48 @@ function runStep(name, cmd, args, extraEnv = {}) {
   return { name, ok, ms };
 }
 
+function latestMtimeMs(dirs, extraFiles = []) {
+  let latest = 0;
+  const generatedClientDir = path.join(root, "server", "generated");
+  const walk = (d) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) {
+        if (full === generatedClientDir) continue;
+        walk(full);
+      } else if (/\.(ts|tsx|json|mjs|cjs)$/.test(entry.name)) {
+        const mtime = statSync(full).mtimeMs;
+        if (mtime > latest) latest = mtime;
+      }
+    }
+  };
+  for (const dir of dirs) {
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) walk(dir);
+  }
+  for (const file of extraFiles) {
+    const st = statSync(file, { throwIfNoEntry: false });
+    if (st?.isFile() && st.mtimeMs > latest) latest = st.mtimeMs;
+  }
+  return latest;
+}
+
 function runDoctorCliStep() {
   const name = "CLI Data Doctor (`notes doctor --json`)";
   const start = Date.now();
   console.log(`\n=== [STEP] ${name} ===`);
   const cliBin = path.join(root, "bin", "notes.mjs");
-  if (!existsSync(cliBin)) {
+  const cliStat = statSync(cliBin, { throwIfNoEntry: false });
+  const newestSourceMtime = latestMtimeMs(
+    [path.join(root, "server"), path.join(root, "shared")],
+    [path.join(root, "package.json")],
+  );
+  if (!cliStat?.isFile() || cliStat.mtimeMs < newestSourceMtime) {
+    console.log(
+      !cliStat?.isFile()
+        ? "bin/notes.mjs missing; running `npm run build`..."
+        : "bin/notes.mjs is older than server/ or shared/ sources; rebuilding CLI...",
+    );
     const buildRes = spawnSync("npm", ["run", "build"], { cwd: root, stdio: "inherit", env: process.env });
     if (buildRes.status !== 0) {
       return { name, ok: false, ms: Date.now() - start };

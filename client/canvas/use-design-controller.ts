@@ -71,6 +71,10 @@ export interface UseDesignControllerOptions {
   agentId: string | null;
   /** Agent used specifically for starter drafting (defaults to `agentId`). */
   draftAgentId?: string | null;
+  /** Whether this design is linked to at least one task (guards standalone approved CTA). */
+  hasLinkedTask?: boolean;
+  /** Opens the manual add-artboard flow when a standalone starter design has no agent attached. */
+  onAddArtboard?(): void;
   sendDisabledReason: string | null;
   toast?: DesignControllerToast | null;
   notify?(variant: "success" | "warning" | "error", message: string): void;
@@ -102,6 +106,8 @@ export function useDesignController({
   isReadOnly,
   agentId,
   draftAgentId,
+  hasLinkedTask,
+  onAddArtboard,
   sendDisabledReason,
   toast,
   notify,
@@ -585,9 +591,9 @@ export function useDesignController({
 
   const askAgentDraft = useCallback(async (): Promise<boolean> => {
     const targetSlug = activeSlugRef.current;
-    const targetAgent = draftAgentId !== undefined ? draftAgentId : agentId;
+    const targetAgent = (draftAgentId ?? agentId) || null;
     if (!targetSlug || !manifest || actionBusy) return false;
-    if (!targetAgent || (draftAgentId === undefined && sendDisabledReason)) {
+    if (!targetAgent || (!draftAgentId && sendDisabledReason)) {
       setNotice(null);
       setActionError(t("starterNoAgent"));
       emitToast("warning", t("starterNoAgent"));
@@ -774,6 +780,12 @@ export function useDesignController({
     [approve, confirm, decisionSummary.hasBlocking, discardRevision, syncToDev],
   );
 
+  const effectiveHasAgent = Boolean(draftAgentId || agentId);
+  const effectiveHasLinkedTask =
+    hasLinkedTask !== undefined
+      ? hasLinkedTask
+      : workspaceId.startsWith("pn:key:note-") || workspaceId.startsWith("pn:snap:note-");
+
   const primaryActionDescriptor = useMemo(
     () =>
       derivePrimaryWorkflowAction({
@@ -784,8 +796,10 @@ export function useDesignController({
         devAgents,
         needsSync,
         busy: actionBusy !== null || publishing,
+        hasAgent: effectiveHasAgent,
+        hasLinkedTask: effectiveHasLinkedTask,
       }),
-    [actionBusy, devAgents, isReadOnly, manifest, needsSync, publishing, starter, workflow],
+    [actionBusy, devAgents, effectiveHasAgent, effectiveHasLinkedTask, isReadOnly, manifest, needsSync, publishing, starter, workflow],
   );
 
   const primaryAction = useMemo(() => {
@@ -794,6 +808,10 @@ export function useDesignController({
       switch (primaryActionDescriptor.key) {
         case "share":
           void publish();
+          break;
+        case "add-artboard":
+          if (onAddArtboard) onAddArtboard();
+          else void publish();
           break;
         case "ask-agent-draft":
           void askAgentDraft();
@@ -819,7 +837,7 @@ export function useDesignController({
       disabled: primaryActionDescriptor.disabled,
       onPress,
     };
-  }, [askAgentDraft, openConfirm, openDevPage, primaryActionDescriptor, publish, startImplementation, t]);
+  }, [askAgentDraft, onAddArtboard, openConfirm, openDevPage, primaryActionDescriptor, publish, startImplementation, t]);
 
   const dismissNotice = useCallback(() => {
     setNotice(null);

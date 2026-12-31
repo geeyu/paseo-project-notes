@@ -7,8 +7,14 @@ import type { DesignVersionNode } from "../shared/canvas/design";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
-import { bindCanvasInteractions } from "../client/canvas/canvas-interactions";
+import { bindCanvasInteractions, createCanvasFloatingControls, type ActiveCanvasMode } from "../client/canvas/canvas-interactions";
 import { PROTOCOL_MARK } from "../shared/canvas/runtime-protocol";
+import { shouldConfirmMarkDone } from "../client/queries/use-task-mutations";
+import { buildSpinoffDraft } from "../client/task-create-sheet";
+import { designStatusBadge } from "../client/design";
+import { formatDesignPill } from "../client/chat-footer/design-pill";
+import { designLifecycleLabel } from "../client/native-hooks/cockpit-bridge";
+import { starterArtboardHtml } from "../server/canvas/guide";
 import { KEY_SCOPE_PRIORITY, registerKeyScope, resetKeyScopes } from "../client/platform/key-scope";
 import { queryKeys } from "../client/queries/keys";
 
@@ -1780,5 +1786,402 @@ describe("Slice C regressions (topbar currentVersionId + dirty, compare routing,
     expect(snapLabels).not.toContain("归档设计稿");
     expect(snapLabels).not.toContain("提交待确认");
     await act(async () => snapRenderer.unmount());
+  });
+});
+
+describe("Batch 1D P0 fixes (move edit mode, standalone safe CTA, 3-state convergence, archive toggle, done confirm, clean spinoff)", () => {
+  it("exposes 3-mode floating toolbar (move | comment | preview), records moves/text edits in move mode, and switches via V/C/P/Escape", () => {
+    const clickHandlers = new Map<string, () => void>();
+    const makeFakeNode = () => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const node: Record<string, unknown> = {
+        type: "",
+        innerHTML: "",
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        disabled: false,
+        hidden: false,
+        children: [] as unknown[],
+        classList: { toggle: () => undefined },
+        setAttribute: (k: string, v: string) => { attrs.set(k, v); },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        append: (...items: unknown[]) => { (node.children as unknown[]).push(...items); },
+        replaceChildren: () => { (node.children as unknown[]).length = 0; },
+        addEventListener: (type: string, fn: (ev: unknown) => void) => {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+          const list = listeners.get(type) ?? [];
+          listeners.set(type, list.filter((x) => x !== fn));
+        },
+        dispatchEvent: (ev: { type: string }) => {
+          for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+          return true;
+        },
+        contains: () => false,
+      };
+      return node;
+    };
+
+    const setModeCalls: ActiveCanvasMode[] = [];
+    let currentMode: ActiveCanvasMode = "comment";
+    const controls = createCanvasFloatingControls(
+      {
+        el: (() => makeFakeNode()) as never,
+        button: ((label: string, _icon: string | null, onClick: () => void) => {
+          const btn = makeFakeNode();
+          btn.textContent = label;
+          clickHandlers.set(label, onClick);
+          return btn;
+        }) as never,
+      },
+      (key) => ({ edit: "编辑", toolComment: "批注", toolRun: "交互" }[key] ?? key),
+      {
+        onSetMode: (m) => { currentMode = m; setModeCalls.push(m); },
+        onZoomStep: () => undefined,
+        onFit: () => undefined,
+        onReadableView: () => undefined,
+        onRestoreOverview: () => undefined,
+        onToggleGuides: () => undefined,
+        onToggleGrayscale: () => undefined,
+        onToggleStory: () => undefined,
+        onToggleInk: () => undefined,
+        onOpenShortcuts: () => undefined,
+      },
+    );
+
+    // Floating toolbar exposes move | comment | preview in order.
+    expect(controls.tools.map(([name]) => name)).toEqual(["move", "comment", "preview"]);
+    expect((controls.tools[0]![1].dataset as Record<string, string>).tool).toBe("move");
+    expect((controls.tools[1]![1].dataset as Record<string, string>).tool).toBe("comment");
+    expect((controls.tools[2]![1].dataset as Record<string, string>).tool).toBe("preview");
+
+    clickHandlers.get("编辑 (V)")!();
+    clickHandlers.get("批注 (C)")!();
+    clickHandlers.get("交互 (P)")!();
+    expect(setModeCalls).toEqual(["move", "comment", "preview"]);
+
+    // Verify bindCanvasInteractions honors defaultCanvasMode="move", records moved/text-edited in move mode,
+    // and supports V/C/Escape mode switching.
+    setModeCalls.length = 0;
+    currentMode = "comment";
+    const winListeners = new Map<string, (ev: unknown) => void>();
+    const hostEl = makeFakeNode();
+    (hostEl.dataset as Record<string, string>).defaultCanvasMode = "move";
+    const rootEl = makeFakeNode();
+    rootEl.parentElement = hostEl;
+    const frameSource = { postMessage: vi.fn() };
+    const board = { view: { id: "main-flow", file: "main-flow.html" }, frame: { contentWindow: frameSource }, ready: false, editing: false };
+    const queueMove = vi.fn();
+    const textEdited = vi.fn();
+    const post = vi.fn();
+
+    class FakeCustomEvent {
+      type: string;
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    }
+
+    const ctrl = bindCanvasInteractions({
+      win: {
+        addEventListener: (type: string, fn: (ev: unknown) => void) => winListeners.set(type, fn),
+        removeEventListener: () => undefined,
+        CustomEvent: FakeCustomEvent,
+        HTMLElement: class {},
+        HTMLIFrameElement: class {},
+        Node: class {},
+      } as never,
+      doc: {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        activeElement: null,
+      } as never,
+      root: rootEl as never,
+      dom: { el: (() => makeFakeNode()) as never, button: (() => makeFakeNode()) as never },
+      t: (k) => k,
+      boards: new Map([["main-flow", board as never]]),
+      controls: { ...controls },
+      viewportCtrl: {
+        getView: () => ({ x: 0, y: 0, zoom: 1 }),
+        resizeBoard: () => undefined,
+        toScreen: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+        wheel: () => undefined,
+        panFrom: () => undefined,
+        stopMiddlePanIfActive: () => undefined,
+        focusBoard: () => undefined,
+        setSpaceHeld: () => undefined,
+        isSpaceHeld: () => false,
+      } as never,
+      minimapCtrl: null,
+      storyCtrl: { toggle: () => undefined, isActive: () => false, step: () => undefined, fitOverview: () => undefined } as never,
+      popoverCtrl: { open: vi.fn(), isOpen: () => false, isNew: () => false, close: () => undefined } as never,
+      menuCtrl: { openShortcuts: () => undefined, isModalOpen: () => false, closeModal: () => undefined } as never,
+      history: { queueMove, textEdited, undo: vi.fn(), redo: vi.fn() } as never,
+      ink: { getTool: () => "off", setTool: () => undefined, hasStrokes: () => false, getColor: () => "#000", setColor: () => undefined, undo: () => undefined, clear: () => undefined } as never,
+      getDesign: () => makeView() as never,
+      isReadOnly: () => false,
+      getMode: () => currentMode,
+      setMode: (next) => { currentMode = next; setModeCalls.push(next); },
+      togglePreview: () => { currentMode = currentMode === "preview" ? "comment" : "preview"; setModeCalls.push(currentMode); },
+      getGuides: () => false,
+      setGuides: vi.fn(),
+      getGrayscale: () => false,
+      setGrayscale: vi.fn(),
+      getInteractHeld: () => false,
+      setInteractHeld: vi.fn(),
+      post,
+      broadcast: vi.fn(),
+      linkTitles: () => [],
+      sendTweaks: vi.fn(),
+      sendPins: vi.fn(),
+      toast: vi.fn(),
+    });
+
+    // Initial defaultCanvasMode="move" activated automatically!
+    expect(currentMode).toBe("move");
+    expect(setModeCalls).toEqual(["move"]);
+
+    const onMsg = winListeners.get("message")!;
+    // Ready sends mode="move" into iframe runtime.
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "ready", height: 600 } });
+    expect(post).toHaveBeenCalledWith(board, { type: "mode", mode: "move" });
+
+    // Element drag & inline text edits are accepted and persisted in move mode.
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "moved", dcId: "screen-hero", before: { translate: "" }, after: { translate: "12px 8px" } } });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "text-edited", target: { dcId: "screen-title", path: [], index: 0 }, before: "旧标题", after: "新标题" } });
+    expect(queueMove).toHaveBeenCalledTimes(1);
+    expect(textEdited).toHaveBeenCalledTimes(1);
+
+    // P enters preview, Escape returns to previous edit mode (move), C switches to comment, V back to move.
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "p", meta: false, shift: false } });
+    expect(currentMode).toBe("preview");
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "Escape", meta: false, shift: false } });
+    expect(currentMode).toBe("move");
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "c", meta: false, shift: false } });
+    expect(currentMode).toBe("comment");
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "v", meta: false, shift: false } });
+    expect(currentMode).toBe("move");
+    ctrl.destroy();
+  });
+
+  it("defaults standalone/no-agent and starter designs to move edit mode with inline hint and safe primary CTA", async () => {
+    const modeCalls: ActiveCanvasMode[] = [];
+    (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+      mountCanvas: (options: { api: unknown }) => {
+        host.mount = options;
+        return {
+          destroy: () => undefined,
+          setTheme: () => undefined,
+          setAgentStatus: () => undefined,
+          setReadOnly: () => undefined,
+          setMode: (m: ActiveCanvasMode) => { modeCalls.push(m); },
+        };
+      },
+    };
+
+    // 1. Standalone drafting design with no agent -> lands on whiteboard in move mode + shows edit hint.
+    const standaloneEntry: DesignLibraryEntryView = {
+      ...entry,
+      key: "dsn-1234abcd",
+      slug: "manual-solo",
+      agentId: null,
+      workspaceId: null,
+      noteId: undefined,
+      taskIds: [],
+    };
+    host.handlers.set("project-notes.canvas.get_design", async () =>
+      makeView({
+        slug: "manual-solo",
+        workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] },
+        devAgents: [],
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () =>
+      create(canvasElement(client, standaloneEntry) as never, { createNodeMock: () => ({ dataset: {} }) }),
+    );
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "canvas-edit-mode-hint").length === 1);
+    expect(allText(renderer)).toContain("编辑模式 · 双击改字 / 拖拽或方向键微调");
+    expect(modeCalls).toContain("move");
+    await act(async () => renderer.unmount());
+
+    // 2. Standalone starter blank design without agent -> primary CTA is 新建画板 (not 让 Agent 出稿).
+    const starterHtml = '<html data-dc-starter="true"><body><div data-dc-starter="true">blank</div></body></html>';
+    host.handlers.set("project-notes.canvas.get_design", async () =>
+      makeView({
+        slug: "manual-solo",
+        workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] },
+        devAgents: [],
+        artboards: [{ id: "starter", title: "空白画板", file: "index.html", width: 390, html: starterHtml, image: null, error: null, version: "v1", source: "s1" }],
+      }),
+    );
+    const starterClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const starterRenderer = await act(async () =>
+      create(canvasElement(starterClient, standaloneEntry) as never, { createNodeMock: () => ({ dataset: {} }) }),
+    );
+    await waitFor(() => {
+      const bar = starterRenderer.root.findAll(n => is(n, "View") && (n.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0];
+      if (!bar) return false;
+      const barLabels = bar.findAll(n => is(n, "Pressable")).map(n => String(n.props.accessibilityLabel ?? ""));
+      return barLabels.includes("新建画板");
+    });
+    const starterBar = starterRenderer.root.findAll(n => is(n, "View") && (n.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
+    const starterBarLabels = starterBar.findAll(n => is(n, "Pressable")).map(n => String(n.props.accessibilityLabel ?? ""));
+    expect(starterBarLabels).toContain("新建画板");
+    expect(starterBarLabels).not.toContain("让 Agent 出稿");
+    const addBtnInBar = starterBar.findAll(n => is(n, "Pressable") && n.props.accessibilityLabel === "新建画板")[0]!;
+    await act(async () => { addBtnInBar.props.onPress(); });
+    expect(starterRenderer.root.findAll(n => n.props?.testID === "add-artboard-title-input")).toHaveLength(1);
+    await act(async () => starterRenderer.unmount());
+
+    // 3. Standalone approved design with no agent and no linked task -> primary CTA is 外发分享 (not 进入开发).
+    host.handlers.set("project-notes.canvas.get_design", async () =>
+      makeView({
+        slug: "manual-solo",
+        workflow: { ...workflowBase, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", decisions: [] },
+        devAgents: [],
+      }),
+    );
+    const approvedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const approvedRenderer = await act(async () =>
+      create(canvasElement(approvedClient, standaloneEntry) as never, { createNodeMock: () => ({ dataset: {} }) }),
+    );
+    await waitFor(() => labels(approvedRenderer).includes("外发分享"));
+    expect(labels(approvedRenderer)).not.toContain("进入开发");
+    await act(async () => approvedRenderer.unmount());
+  });
+
+  it("verifies done-confirm gating, clean spinoff without snapshot leakage, 3-state badges, and purified blank artboard HTML", () => {
+    // 1. shouldConfirmMarkDone only prompts when hasRunningAgent === true (idle Spaces complete immediately).
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 2, hasRunningAgent: false })).toBe(false);
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 0, hasRunningAgent: true })).toBe(true);
+    expect(shouldConfirmMarkDone({})).toBe(false);
+
+    // 2. buildSpinoffDraft omits L3 engineering snapshot fields from body and preserves source parentId.
+    const draft = buildSpinoffDraft(
+      {
+        itemId: "task-root-1",
+        projectId: "prj_1",
+        title: "重构画布",
+        body: "人工编写的核心需求说明",
+        workType: "requirement",
+        priority: "high",
+        poolId: "pool-1",
+        repoId: "repo-1",
+        autoSummary: "AI 自动总结不应混入人工正文",
+        snapshot: {
+          goal: "工程目标快照",
+          branch: "feat/x",
+          headCommit: "abcdef1234567",
+          verified: "vitest passed",
+          completed: ["完成模块 A"],
+          nextSteps: ["补齐模块 B"],
+          authorityRefs: ["docs/spec.md"],
+        },
+        designRefs: ["dsn-1234abcd/demo"],
+      },
+      null,
+      null,
+      { "dsn-1234abcd/demo": "画布交互稿" },
+    );
+    expect(draft.parentId).toBe("task-root-1");
+    expect(draft.body).toBe("人工编写的核心需求说明");
+    expect(draft.body).not.toContain("工程目标快照");
+    expect(draft.body).not.toContain("abcdef1");
+    expect(draft.body).not.toContain("vitest passed");
+    expect(draft.body).not.toContain("完成模块 A");
+    expect(draft.body).not.toContain("补齐模块 B");
+    expect(draft.body).not.toContain("docs/spec.md");
+    expect(draft.sourceDesignRefs).toEqual(["dsn-1234abcd/demo"]);
+
+    // Caller can explicitly opt out of parentId.
+    const detached = buildSpinoffDraft(
+      {
+        id: "task-root-2",
+        title: "独立拆分",
+        body: "",
+        workType: "requirement",
+        priority: "normal",
+        poolId: null,
+        repoId: null,
+        designRefs: [],
+      },
+      null,
+      null,
+      undefined,
+      { parentId: null },
+    );
+    expect(detached.parentId).toBeNull();
+    expect(detached.body).toBe("");
+
+    // 3. 3-state badge convergence across client/design.tsx, design-pill.tsx, and cockpit-bridge.ts.
+    expect(designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: "revising", workingVersion: "v1.1" })).toMatchObject({ label: "设计草稿", tone: "neutral" });
+    expect(designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: "implementing", activeBaseline: "v1.0", needsDevSync: true })).toMatchObject({ label: "设计已确认 v1.0", tone: "success" });
+    expect(designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: "delivered", activeBaseline: "v2.0" })).toMatchObject({ label: "设计已确认 v2.0", tone: "success" });
+    expect(formatDesignPill({ lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1", needsDevSync: true })).toBe("设计 · 草稿");
+    expect(formatDesignPill({ lifecycleState: "delivered", activeBaseline: "v2.0", workingVersion: "v2.0", needsDevSync: false })).toBe("设计 · v2.0");
+    expect(designLifecycleLabel("revising")).toBe("草稿");
+    expect(designLifecycleLabel("implementing")).toBe("已确认");
+    expect(designLifecycleLabel("delivered")).toBe("已确认");
+    expect(designLifecycleLabel("needs_sync")).toBe("已确认");
+
+    // 4. Purified blank artboard HTML contains zero AI-directed placeholder strings and provides editable data-dc-id blocks.
+    for (const archetype of ["ui", "spec", "diagram"] as const) {
+      const html = starterArtboardHtml({ title: "手工蓝图", artboardTitle: "首页骨架", archetype });
+      expect(html).not.toContain("请替换为");
+      expect(html).not.toContain("替换为业务步骤");
+      expect(html).toContain('data-dc-id="board-description"');
+      expect(html).toContain("首页骨架");
+    }
+  });
+
+  it("DesignCardMenu separates 3 core states from an independent archive/unarchive switch in both menu and status steps", async () => {
+    host.handlers.set("project-notes.design-library.update-meta", async (input) => ({
+      key: entry.key,
+      slug: entry.slug,
+      ...(input as object),
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const archivedEntry: DesignLibraryEntryView = { ...entry, lifecycleState: "approved", archived: true };
+    const renderer = await act(async () =>
+      create(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(DesignCardMenu, {
+            theme,
+            hostId: "default",
+            design: archivedEntry,
+            initialStep: "menu",
+            pools: [],
+            tasks: [],
+            poolNameOf: () => "",
+            onClose: vi.fn(),
+            onOpenCanvas: vi.fn(),
+            onExport: vi.fn(),
+          } as never),
+        ) as never,
+        { createNodeMock: () => ({}) },
+      ),
+    );
+    // Main menu exposes independent unarchive row.
+    expect(labels(renderer)).toContain("取消归档");
+    await press(renderer, "调整状态");
+    const switchNode = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-archived");
+    expect(switchNode.props.accessibilityRole).toBe("switch");
+    expect(switchNode.props.accessibilityState).toEqual({ checked: true });
+    await act(async () => { switchNode.props.onPress(); });
+    expect(host.calls.find(c => c.name === "project-notes.design-library.update-meta")?.input).toEqual({
+      key: entry.key,
+      slug: entry.slug,
+      archived: false,
+    });
+    await act(async () => renderer.unmount());
   });
 });

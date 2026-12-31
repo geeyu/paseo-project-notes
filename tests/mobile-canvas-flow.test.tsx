@@ -700,7 +700,7 @@ describe("mobile canvas block paging", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("opens the Revisions/History sheet when tapping View changes in Overview during a revision", async () => {
+  it("collapses legacy revising onto 3-state drafting in Overview and opens Baseline History via overflow menu", async () => {
     current = makeDesign({
       workflow: {
         state: "revising",
@@ -713,11 +713,13 @@ describe("mobile canvas block paging", () => {
       },
     });
     const { renderer } = await mountPanel();
-    expect(treeText(renderer)).toContain("overviewRevising");
-    const viewChanges = renderer.root.find((node) => node.props?.testID === "mobile-overview-view-changes");
-    await act(async () => { viewChanges.props.onPress(); });
+    // Per AC-G4, legacy `revising` converges onto `drafting`: no standalone `overviewRevising` banner or view-changes button.
+    expect(treeText(renderer)).not.toContain("overviewRevising");
+    expect(renderer.root.findAll((node) => node.props?.testID === "mobile-overview-view-changes")).toHaveLength(0);
+    // Users still access baseline versions cleanly via the overflow menu.
+    await pressLabel(renderer, "more");
+    await pressLabel(renderer, "menuHistory");
     await flush();
-    // Opens the Revisions/History dialog instead of silently jumping away to an artboard.
     expect(treeText(renderer)).toContain("historyTitle");
     expect(treeText(renderer)).toContain("v1.0");
     await act(async () => renderer.unmount());

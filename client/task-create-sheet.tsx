@@ -10,12 +10,10 @@ import {
   writeBoardRpc,
   type BoardItem,
   type NoteFields,
-  type TaskSnapshot,
   type TaskStatus,
 } from "../shared/board";
 import { bindWorkspaceRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
-import { extractDesignAuthorityTarget, isDuplicateLinkedDesignRef, sanitizeAuthorityRefs } from "../shared/authority-refs";
-import { formatAuthorityRefDisplay, sanitizeDesignLabel } from "../shared/display-labels";
+import { sanitizeDesignLabel } from "../shared/display-labels";
 import type { SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -78,64 +76,25 @@ export interface TaskCreateSheetProps {
   onOpenWorkspace?: (workspaceId: string) => void;
 }
 
-/** Formats AI summary, handover snapshot, body, and linked design refs into a rich spinoff draft. */
+/**
+ * Builds a clean spinoff draft preserving hierarchy (`parentId`), human-authored body text,
+ * and structured design references without leaking L3 engineering snapshots into human `body`.
+ */
 export function buildSpinoffDraft(
-  task: Pick<SpaceInboxTask, "title" | "body" | "workType" | "priority" | "poolId" | "repoId" | "autoSummary" | "snapshot" | "designRefs">,
+  task: Pick<SpaceInboxTask, "title" | "body" | "workType" | "priority" | "poolId" | "repoId" | "designRefs"> &
+    Partial<Pick<SpaceInboxTask, "itemId" | "projectId" | "parentId" | "autoSummary" | "snapshot">> & {
+      id?: string;
+    },
   fallbackPoolId?: string | null,
   fallbackRepoId?: string | null,
   designTitles?: ReadonlyMap<string, string> | Record<string, string>,
+  options?: { parentId?: string | null },
 ): TaskCreateDraft {
-  const sections: string[] = [];
-  if (task.autoSummary?.trim()) {
-    sections.push(`> ${task.autoSummary.trim()}`);
-  }
-  const snap: TaskSnapshot | null | undefined = task.snapshot;
-  if (snap) {
-    const snapLines: string[] = [];
-    if (snap.goal?.trim()) snapLines.push(`- ${t("cockpit.snapshotGoal")}: ${snap.goal.trim()}`);
-    if (snap.branch || snap.headCommit) {
-      const ref = [snap.branch, snap.headCommit ? snap.headCommit.slice(0, 7) : ""].filter(Boolean).join("@");
-      if (ref) snapLines.push(`- Git: \`${ref}\``);
-    }
-    if (snap.verified?.trim()) snapLines.push(`- ${t("detail.snapshotVerified")}: ${snap.verified.trim()}`);
-    if (snap.completed?.length) {
-      snapLines.push(`- ${t("detail.snapshotCompleted")}:`);
-      for (const line of snap.completed) snapLines.push(`  - ${line}`);
-    }
-    if (snap.nextSteps?.length) {
-      snapLines.push(`- ${t("detail.snapshotNext")}:`);
-      for (const line of snap.nextSteps) snapLines.push(`  - ${line}`);
-    }
-    if (snap.authorityRefs?.length) {
-      const linkedDesignIdentities = (task.designRefs ?? []).map(ref => {
-        const parsed = extractDesignAuthorityTarget(ref);
-        if (parsed) return { key: parsed.key, slug: parsed.slug };
-        const [k, s] = ref.includes("/") ? ref.split("/", 2) : [null, ref];
-        return { key: k || null, slug: s || ref };
-      });
-      const { kept } = sanitizeAuthorityRefs(snap.authorityRefs);
-      const visibleRefs = kept.filter(ref => !isDuplicateLinkedDesignRef(ref, linkedDesignIdentities));
-      if (visibleRefs.length > 0) {
-        const formattedRefs = visibleRefs.map(ref =>
-          formatAuthorityRefDisplay(ref, { designTitles, designPrefix: t("boot.designLabel") }),
-        );
-        snapLines.push(`- ${t("detail.snapshotRefs")}: ${formattedRefs.join(", ")}`);
-      }
-    }
-    if (snapLines.length) sections.push(snapLines.join("\n"));
-  }
-  if (task.designRefs?.length) {
-    const formattedDesignRefs = task.designRefs.map(ref =>
-      formatAuthorityRefDisplay(ref.startsWith("design:") ? ref : `design:${ref}`, {
-        designTitles,
-        designPrefix: t("boot.designLabel"),
-      }),
-    );
-    sections.push(`${t("cockpit.designsSectionTitle")}: ${formattedDesignRefs.join(", ")}`);
-  }
-  if (task.body?.trim()) {
-    sections.push(task.body.trim());
-  }
+  const cleanBody = task.body?.trim() ? task.body.trim().slice(0, 32000) : "";
+  const resolvedParentId =
+    options && "parentId" in options
+      ? (options.parentId ?? null)
+      : (task.id ?? task.itemId ?? null);
   let serializedDesignTitles: Record<string, string> | undefined;
   if (designTitles) {
     const record: Record<string, string> = {};
@@ -152,12 +111,15 @@ export function buildSpinoffDraft(
   }
   return {
     title: task.title,
-    body: sections.join("\n\n").slice(0, 32000),
+    body: cleanBody,
     status: "todo",
     workType: task.workType ?? "requirement",
     priority: task.priority ?? "normal",
     poolId: task.poolId ?? fallbackPoolId ?? null,
     repoId: task.repoId ?? fallbackRepoId ?? null,
+    parentId: resolvedParentId,
+    ...(resolvedParentId ? { parentTitle: task.title } : {}),
+    ...(task.projectId ? { parentProjectId: task.projectId } : {}),
     sourceDesignRefs: task.designRefs ?? [],
     ...(serializedDesignTitles ? { designTitles: serializedDesignTitles } : {}),
   };
@@ -283,7 +245,7 @@ export function TaskCreateSheet({
 
   const invalidateAfterMutation = (itemId: string, parentId?: string | null) => {
     void invalidateProjectNotesQueries(queryClient, hostId, { itemId });
-    const parentToInvalidate = parentId ?? (mode === "subtask" ? initialDraft?.parentId : null);
+    const parentToInvalidate = parentId ?? (mode === "subtask" || mode === "spinoff" ? initialDraft?.parentId : null);
     if (parentToInvalidate) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, parentToInvalidate) });
     }
@@ -316,7 +278,7 @@ export function TaskCreateSheet({
         pinned: initialDraft?.pinned ?? false,
         poolId: initialDraft?.poolId ?? null,
         repoId: resolvedRepo,
-        ...(mode === "subtask" && initialDraft?.parentId ? { parentId: initialDraft.parentId } : {}),
+        ...(initialDraft?.parentId ? { parentId: initialDraft.parentId } : {}),
       },
     };
   }, [mode, initialDraft, validRepos, poolById, repoById, targetProjectId, projectlessSpace]);
@@ -421,7 +383,7 @@ export function TaskCreateSheet({
     );
   };
 
-  const parentTitle = mode === "subtask" ? (initialDraft?.parentTitle?.trim() || null) : null;
+  const parentTitle = mode === "subtask" || mode === "spinoff" ? (initialDraft?.parentTitle?.trim() || null) : null;
   const selectedPoolName = selectedPoolId ? poolById.get(selectedPoolId)?.name : undefined;
   const designRefs = mode === "spinoff" ? (initialDraft?.sourceDesignRefs ?? []) : [];
 

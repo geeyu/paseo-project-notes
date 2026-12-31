@@ -217,7 +217,7 @@ const SERVER_FILES = collectTsFiles("server");
 const ALL_FILES = [...SHARED_FILES, ...CLIENT_FILES, ...SERVER_FILES];
 const KNOWN_FILE_SET = new Set(ALL_FILES.map(toPosixRel));
 
-describe("Architecture Hard-Law Automated Guards", () => {
+describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
   it("Guard 1a (Layer Boundaries): shared/ never imports server|client; client/ never imports server|node:*; server/ never imports client|react|react-native", () => {
     const violations: string[] = [];
 
@@ -625,5 +625,390 @@ describe("Architecture Hard-Law Automated Guards", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  const HOOK_NAME_RE = /^use[A-Z0-9]/;
+  const COMPONENT_NAME_RE = /^[A-Z][A-Za-z0-9_$]*$/;
+  const REACT_COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
+  const MUTABLE_COLLECTION_CTORS = new Set(["Map", "WeakMap", "Set", "WeakSet"]);
+
+  const unwrapExpression = (expr: ts.Expression): ts.Expression => {
+    let cur = expr;
+    while (
+      ts.isParenthesizedExpression(cur)
+      || ts.isNonNullExpression(cur)
+      || ts.isAsExpression(cur)
+      || ts.isSatisfiesExpression(cur)
+      || ts.isTypeAssertionExpression(cur)
+    ) {
+      cur = cur.expression;
+    }
+    return cur;
+  };
+
+  const isNestedScopeBoundary = (node: ts.Node): boolean =>
+    ts.isFunctionDeclaration(node)
+    || ts.isFunctionExpression(node)
+    || ts.isArrowFunction(node)
+    || ts.isMethodDeclaration(node)
+    || ts.isGetAccessorDeclaration(node)
+    || ts.isSetAccessorDeclaration(node)
+    || ts.isConstructorDeclaration(node)
+    || ts.isClassDeclaration(node)
+    || ts.isClassExpression(node);
+
+  const isComponentOrHookName = (name: string | null): name is string =>
+    Boolean(name && (HOOK_NAME_RE.test(name) || COMPONENT_NAME_RE.test(name)));
+
+  const getDirectHookCallName = (node: ts.Node): string | null => {
+    if (!ts.isCallExpression(node)) return null;
+    const callee = unwrapExpression(node.expression);
+    if (ts.isIdentifier(callee) && HOOK_NAME_RE.test(callee.text)) {
+      return callee.text;
+    }
+    if (
+      ts.isPropertyAccessExpression(callee)
+      && ts.isIdentifier(callee.expression)
+      && callee.expression.text === "React"
+      && HOOK_NAME_RE.test(callee.name.text)
+    ) {
+      return `React.${callee.name.text}`;
+    }
+    return null;
+  };
+
+  type ReactCallableNode = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction;
+
+  const getReactCallableName = (fn: ReactCallableNode): string | null => {
+    if ((ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn)) && fn.name) {
+      return isComponentOrHookName(fn.name.text) ? fn.name.text : null;
+    }
+    let cur: ts.Node = fn;
+    let wrappedByReactHelper = false;
+    while (cur.parent) {
+      const parent = cur.parent;
+      if (
+        ts.isParenthesizedExpression(parent)
+        || ts.isAsExpression(parent)
+        || ts.isSatisfiesExpression(parent)
+        || ts.isNonNullExpression(parent)
+        || ts.isTypeAssertionExpression(parent)
+      ) {
+        cur = parent;
+        continue;
+      }
+      if (ts.isCallExpression(parent) && parent.arguments[0] === cur) {
+        const callee = unwrapExpression(parent.expression);
+        const helperName = ts.isIdentifier(callee)
+          ? callee.text
+          : ts.isPropertyAccessExpression(callee)
+            && ts.isIdentifier(callee.expression)
+            && callee.expression.text === "React"
+            ? callee.name.text
+            : null;
+        if (helperName && REACT_COMPONENT_WRAPPERS.has(helperName)) {
+          wrappedByReactHelper = true;
+          cur = parent;
+          continue;
+        }
+      }
+      if (ts.isVariableDeclaration(parent) && parent.initializer === cur && ts.isIdentifier(parent.name)) {
+        return isComponentOrHookName(parent.name.text) ? parent.name.text : null;
+      }
+      if (ts.isPropertyAssignment(parent) && parent.initializer === cur && ts.isIdentifier(parent.name)) {
+        return isComponentOrHookName(parent.name.text) ? parent.name.text : null;
+      }
+      break;
+    }
+    return wrappedByReactHelper ? "<memo/forwardRef>" : null;
+  };
+
+  const findFirstOwnReturnLine = (sf: ts.SourceFile, stmt: ts.Statement): number | null => {
+    if (isNestedScopeBoundary(stmt)) return null;
+    let foundLine: number | null = null;
+    const visit = (node: ts.Node): void => {
+      if (foundLine !== null) return;
+      if (isNestedScopeBoundary(node)) return;
+      if (ts.isReturnStatement(node)) {
+        foundLine = lineNumberOf(sf, node.getStart(sf));
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(stmt);
+    return foundLine;
+  };
+
+  const findRulesOfHooksViolations = (sourceFile: ts.SourceFile, rel: string): string[] => {
+    const violations: string[] = [];
+
+    const checkCallable = (fn: ReactCallableNode, fnName: string): void => {
+      if (!fn.body) return;
+
+      const scanNode = (node: ts.Node, branchContext: string | null): void => {
+        if (node !== fn && isNestedScopeBoundary(node)) return;
+
+        const hookName = getDirectHookCallName(node);
+        if (hookName && ts.isCallExpression(node)) {
+          if (branchContext !== null) {
+            // Known test-only provider-less fallback in `useCanvasTranslateNative` (guarded in try block).
+            const isAllowedCanvasTranslateTry =
+              rel === "client/canvas/translations.ts"
+              && fnName === "useCanvasTranslateNative"
+              && hookName === "useSdkTranslation"
+              && branchContext === "TryStatement(try)";
+            if (!isAllowedCanvasTranslateTry) {
+              const line = lineNumberOf(sourceFile, node.getStart(sourceFile));
+              violations.push(`${rel}:${line} [${fnName}] hook "${hookName}" inside ${branchContext}`);
+            }
+          }
+          for (const arg of node.arguments) {
+            scanNode(arg, branchContext);
+          }
+          return;
+        }
+
+        if (ts.isIfStatement(node)) {
+          scanNode(node.expression, branchContext);
+          scanNode(node.thenStatement, branchContext ?? "IfStatement");
+          if (node.elseStatement) scanNode(node.elseStatement, branchContext ?? "IfStatement");
+          return;
+        }
+        if (ts.isForStatement(node)) {
+          if (node.initializer) scanNode(node.initializer, branchContext);
+          if (node.condition) scanNode(node.condition, branchContext ?? "ForStatement");
+          if (node.incrementor) scanNode(node.incrementor, branchContext ?? "ForStatement");
+          scanNode(node.statement, branchContext ?? "ForStatement");
+          return;
+        }
+        if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+          scanNode(node.expression, branchContext);
+          scanNode(node.statement, branchContext ?? (ts.isForInStatement(node) ? "ForInStatement" : "ForOfStatement"));
+          return;
+        }
+        if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+          const kindLabel = ts.isWhileStatement(node) ? "WhileStatement" : "DoStatement";
+          scanNode(node.expression, branchContext ?? kindLabel);
+          scanNode(node.statement, branchContext ?? kindLabel);
+          return;
+        }
+        if (ts.isSwitchStatement(node)) {
+          scanNode(node.expression, branchContext);
+          scanNode(node.caseBlock, branchContext ?? "SwitchStatement");
+          return;
+        }
+        if (ts.isConditionalExpression(node)) {
+          scanNode(node.condition, branchContext);
+          scanNode(node.whenTrue, branchContext ?? "ConditionalExpression");
+          scanNode(node.whenFalse, branchContext ?? "ConditionalExpression");
+          return;
+        }
+        if (
+          ts.isBinaryExpression(node)
+          && (
+            node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+            || node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+            || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+          )
+        ) {
+          const op = node.operatorToken.getText(sourceFile);
+          scanNode(node.left, branchContext);
+          scanNode(node.right, branchContext ?? `BinaryExpression(${op})`);
+          return;
+        }
+        if (ts.isTryStatement(node)) {
+          scanNode(node.tryBlock, branchContext ?? "TryStatement(try)");
+          if (node.catchClause) scanNode(node.catchClause, branchContext ?? "TryStatement(catch)");
+          if (node.finallyBlock) scanNode(node.finallyBlock, branchContext ?? "TryStatement(finally)");
+          return;
+        }
+
+        ts.forEachChild(node, child => scanNode(child, branchContext));
+      };
+
+      if (ts.isBlock(fn.body)) {
+        let earlyReturnLine: number | null = null;
+        for (const stmt of fn.body.statements) {
+          if (earlyReturnLine !== null) {
+            const reportPostReturnHooks = (node: ts.Node): void => {
+              if (isNestedScopeBoundary(node)) return;
+              const hookName = getDirectHookCallName(node);
+              if (hookName) {
+                const line = lineNumberOf(sourceFile, node.getStart(sourceFile));
+                violations.push(
+                  `${rel}:${line} [${fnName}] hook "${hookName}" called after return at line ${earlyReturnLine}`,
+                );
+              }
+              ts.forEachChild(node, reportPostReturnHooks);
+            };
+            reportPostReturnHooks(stmt);
+          }
+          scanNode(stmt, null);
+          if (earlyReturnLine === null) {
+            const retLine = findFirstOwnReturnLine(sourceFile, stmt);
+            if (retLine !== null) earlyReturnLine = retLine;
+          }
+        }
+      } else {
+        scanNode(fn.body, null);
+      }
+    };
+
+    const walk = (node: ts.Node): void => {
+      if (
+        ts.isFunctionDeclaration(node)
+        || ts.isFunctionExpression(node)
+        || ts.isArrowFunction(node)
+      ) {
+        const name = getReactCallableName(node);
+        if (name) checkCallable(node, name);
+      }
+      ts.forEachChild(node, walk);
+    };
+
+    walk(sourceFile);
+    return violations;
+  };
+
+  const findModuleTopLevelMutableCollections = (sourceFile: ts.SourceFile, rel: string): string[] => {
+    const violations: string[] = [];
+
+    const scanTopLevelNode = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
+      if (ts.isNewExpression(node)) {
+        const callee = unwrapExpression(node.expression);
+        const ctorName = ts.isIdentifier(callee)
+          ? callee.text
+          : ts.isPropertyAccessExpression(callee)
+            && ts.isIdentifier(callee.expression)
+            && callee.expression.text === "globalThis"
+            ? callee.name.text
+            : null;
+        if (ctorName && MUTABLE_COLLECTION_CTORS.has(ctorName)) {
+          const line = lineNumberOf(sourceFile, node.getStart(sourceFile));
+          const snippet = node.getText(sourceFile).replace(/\s+/g, " ").slice(0, 120);
+          violations.push(
+            `${rel}:${line}: module top-level mutable \`new ${ctorName}()\` must live in client/runtime-slots.ts -> ${snippet}`,
+          );
+        }
+      }
+      ts.forEachChild(node, scanTopLevelNode);
+    };
+
+    for (const stmt of sourceFile.statements) {
+      if (ts.isFunctionDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+        continue;
+      }
+      scanTopLevelNode(stmt);
+    }
+
+    return violations;
+  };
+
+  it("Guard 7 (React Rules-of-Hooks AST Static Gate): zero conditional, looped, catch/finally, or post-return hook calls in index.client.tsx and client/", () => {
+    const indexClientPath = path.join(REPO_ROOT, "index.client.tsx");
+    const targetFiles = [
+      ...(existsSync(indexClientPath) ? [indexClientPath] : []),
+      ...CLIENT_FILES,
+    ];
+    const violations: string[] = [];
+
+    for (const absPath of targetFiles) {
+      const rel = toPosixRel(absPath);
+      const { sourceFile } = parseSource(absPath);
+      violations.push(...findRulesOfHooksViolations(sourceFile, rel));
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("Guard 7 (Self-Test): detects post-return and branched/looped/try-catch hook violations without false positives on nested scopes or method calls", () => {
+    const sample = `
+      function BadAfterReturn(props: { ready: boolean }) {
+        if (!props.ready) return null;
+        const [x] = useState(0);
+        return x;
+      }
+      const useBadBranches = (flag: boolean, items: string[]) => {
+        if (flag) { useEffect(() => {}, []); }
+        for (const item of items) { useMemo(() => item, [item]); }
+        while (flag) { useRef(null); }
+        switch (flag) { case true: useContext(Ctx); break; }
+        const a = flag ? useQuery() : null;
+        const b = flag && useRpc();
+        const c = flag || React.useCallback(() => {}, []);
+        try { useState(1); } catch { useState(2); } finally { useState(3); }
+        return [a, b, c];
+      };
+      function GoodComponent(props: { ok: boolean }) {
+        const [v] = useState(0);
+        function localHelper() {
+          if (!props.ok) return 0;
+          return 1;
+        }
+        const memoized = useMemo(() => {
+          if (!props.ok) return null;
+          return foo.useBar(v);
+        }, [props.ok, v]);
+        const Inner = () => {
+          const [inner] = useState(1);
+          return inner;
+        };
+        if (!props.ok) return null;
+        return [localHelper(), memoized, Inner];
+      }
+    `;
+    const sf = ts.createSourceFile("virtual.tsx", sample, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const hits = findRulesOfHooksViolations(sf, "virtual.tsx");
+
+    expect(hits.some(h => h.includes("[BadAfterReturn]") && h.includes(`hook "useState" called after return`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useEffect" inside IfStatement`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useMemo" inside ForOfStatement`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useRef" inside WhileStatement`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useContext" inside SwitchStatement`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useQuery" inside ConditionalExpression`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useRpc" inside BinaryExpression(&&)`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "React.useCallback" inside BinaryExpression(||)`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useState" inside TryStatement(try)`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useState" inside TryStatement(catch)`))).toBe(true);
+    expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useState" inside TryStatement(finally)`))).toBe(true);
+    expect(hits.some(h => h.includes("[GoodComponent]") || h.includes("[Inner]"))).toBe(false);
+  });
+
+  it("Guard 8 (Cross-Chunk Singleton Split-Brain Gate): zero module top-level mutable Map/WeakMap/Set declarations in client/queries/*.ts", () => {
+    const queryFiles = CLIENT_FILES.filter(absPath => /^client\/queries\/[^/]+\.tsx?$/.test(toPosixRel(absPath)));
+    expect(queryFiles.length).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    for (const absPath of queryFiles) {
+      const rel = toPosixRel(absPath);
+      const { sourceFile } = parseSource(absPath);
+      violations.push(...findModuleTopLevelMutableCollections(sourceFile, rel));
+    }
+
+    expect(violations).toEqual([]);
+
+    // Self-test: top-level mutable collections are rejected while function-local collections are allowed.
+    const probeSf = ts.createSourceFile(
+      "client/queries/probe.ts",
+      `
+        const badMap = new Map<string, number>();
+        const badWeak = new WeakMap<object, string>();
+        const badSet = new Set<string>();
+        export function okHelper() {
+          const localMap = new Map<string, number>();
+          const localSet = new Set<string>();
+          return { localMap, localSet };
+        }
+      `,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const probeHits = findModuleTopLevelMutableCollections(probeSf, "client/queries/probe.ts");
+    expect(probeHits).toHaveLength(3);
+    expect(probeHits.some(h => h.includes("new Map()"))).toBe(true);
+    expect(probeHits.some(h => h.includes("new WeakMap()"))).toBe(true);
+    expect(probeHits.some(h => h.includes("new Set()"))).toBe(true);
   });
 });

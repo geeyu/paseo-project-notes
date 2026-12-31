@@ -25,6 +25,7 @@ import {
   clearReportServerState, createReportHubServer, createReportServer, selectReportHost,
   writeReportServerState, type ReportHubServerHandle, type ReportServerState,
 } from "./report-server";
+import { resolveHubBuildHash } from "./report-server/hub-process";
 import { TaskService } from "./services/task-service";
 import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "./store";
 import { TaxonomyStore } from "./taxonomy";
@@ -583,19 +584,20 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
     const host = selectReportHost({ host: args.values.get("host"), local: args.flags.has("local") }), port = parseReportPort(args.values.get("port"));
     const readyFile = args.values.get("ready-file"), singleDir = args.values.get("dir") ? path.resolve(deps.cwd, args.values.get("dir")!) : null;
     const allowAllInterfaces = args.flags.has("all-interfaces") && !args.flags.has("local");
+    const buildHash = resolveHubBuildHash(undefined, deps.env);
     let hub: ReportHubServerHandle, url: string;
     if (singleDir) {
-      const h = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id")! } : {}) });
-      hub = { baseUrl: `http://${h.host}:${h.port}`, host: h.host, bindHost: h.bindHost, port: h.port, root, close: h.close };
+      const h = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id")! } : {}), buildHash });
+      hub = { baseUrl: `http://${h.host}:${h.port}`, host: h.host, bindHost: h.bindHost, port: h.port, root, buildHash: h.buildHash, close: h.close };
       url = h.url;
     } else {
-      hub = await createReportHubServer({ root, host, ...(port !== undefined ? { port } : {}), ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}) });
+      hub = await createReportHubServer({ root, host, ...(port !== undefined ? { port } : {}), ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}), buildHash });
       url = hub.baseUrl;
     }
     const state: ReportServerState = { pid: process.pid, host: hub.host, bindHost: hub.bindHost, port: hub.port, startedAt: new Date().toISOString() };
     await writeReportServerState(root, state);
-    if (readyFile) await writeFile(readyFile, JSON.stringify({ host: hub.host, port: hub.port, url }), "utf8");
-    emit(t("cli.reportServerStarted", { url }), { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid });
+    if (readyFile) await writeFile(readyFile, JSON.stringify({ host: hub.host, port: hub.port, url, buildHash: hub.buildHash }), "utf8");
+    emit(t("cli.reportServerStarted", { url }), { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid, buildHash: hub.buildHash });
     await new Promise<void>(resolve => {
       const done = () => void hub.close().finally(() => void clearReportServerState(root, process.pid).finally(() => { resolve(); process.exit(0); }));
       process.once("SIGINT", done);

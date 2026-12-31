@@ -1,7 +1,7 @@
 {
   "id": "paseo-project-notes",
   "name": "Paseo Project Notes",
-  "description": "Self-reconciling engineering workspace for Paseo: Notion-style infinite-depth WorkNode task trees, agent-driven startup bookkeeping, tiered auto-project pooling, an isomorphic right-side cockpit with single-slot Side Peek, a decoupled prompt library, and an interactive Design Canvas with 6-state lifecycle sync, SVG geometry gating, and read-only LAN sharing.",
+  "description": "Engineering project workbench for Paseo centered on 4 core entities (Projects, infinite-depth Task trees, single-track Session Summaries, and standalone Designs with branching version trees): full manual CRUD, 3-state design review (drafting/in_review/approved + archive), SVG geometry gating, isomorphic right-side cockpit with single-slot Side Peek, decoupled prompt library, and read-only LAN sharing.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-board.png",
@@ -17,7 +17,7 @@
   "translations": {
     "zh-CN": {
       "name": "项目",
-      "description": "Paseo 自治对账工程工作台：提供 Notion 风格无限层级任务树（WorkNode）、Agent 启动自驱记账、分级自动建池、同构右侧驾驶舱与单槽 Side Peek、独立指令库及交互式设计画布，支持 6 态设计生命周期自动对账、SVG 几何质检门禁、一键启动智能体与只读局域网分享。",
+      "description": "Paseo 工程协作工作台：围绕项目、无限层级任务树、单轨会话摘要与独立设计稿（内含版本分叉树）4 大核心实体，提供完整手动创建与编辑体验、3 态设计评审（草稿/待评审/已定版 + 独立归档）、同构右侧驾驶舱与单槽 Side Peek、独立指令库、SVG 几何质检门禁、一键启动智能体与只读局域网分享。",
       "media": [
         "assets/screenshot-board-zh.png",
         "assets/screenshot-canvas-zh.png",

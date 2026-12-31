@@ -13,7 +13,6 @@ import {
   type DesignArchetype,
   type DesignKind,
 } from "../../shared/canvas/design";
-import { escapeHtml } from "../../shared/html-utils";
 import { currentLanguage } from "../../shared/i18n";
 import { designRef } from "../../shared/links";
 import {
@@ -213,7 +212,7 @@ async function createLibraryDesignUnlocked(folderKey: string, title: string, env
   const artboardTitle = t("serverDesign.starterArtboardTitle");
   const starterHeading = t("serverDesign.starterHeading");
   const starterHint = t("serverDesign.starterHint");
-  const html = `<!doctype html>\n<html lang="${htmlLang}" data-dc-starter="true">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div data-dc-starter="true" style="width:100%;max-width:340px;margin:16px;padding:24px;border-radius:16px;background:#fff;border:1px solid #e5e7eb;box-shadow:0 8px 24px rgba(15,23,42,0.06);text-align:center">\n    <div style="width:44px;height:44px;margin:0 auto 14px;border-radius:12px;background:#eef2ff;color:#4f46e5;display:grid;place-items:center;font-size:20px">✦</div>\n    <h1 style="font-size:18px;margin:0 0 8px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="margin:0 0 10px;color:#111827;font-size:14px;font-weight:600">${starterHeading}</p>\n    <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.7">${starterHint}</p>\n  </div>\n</body>\n</html>\n`;
+  const html = `<!doctype html>\n<html lang="${htmlLang}" data-dc-starter="true">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div data-dc-starter="true" data-dc-id="starter-card" style="width:100%;max-width:340px;margin:16px;padding:24px;border-radius:16px;background:#fff;border:1px solid #e5e7eb;box-shadow:0 8px 24px rgba(15,23,42,0.06);text-align:center">\n    <div style="width:44px;height:44px;margin:0 auto 14px;border-radius:12px;background:#eef2ff;color:#4f46e5;display:grid;place-items:center;font-size:20px">✦</div>\n    <h1 data-dc-id="starter-title" style="font-size:18px;margin:0 0 8px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p data-dc-id="starter-heading" style="margin:0 0 10px;color:#111827;font-size:14px;font-weight:600">${starterHeading}</p>\n    <p data-dc-id="starter-hint" style="margin:0;color:#6b7280;font-size:13px;line-height:1.7">${starterHint}</p>\n  </div>\n</body>\n</html>\n`;
   const manifest = {
     version: 1, title: clean, kind: "prototype",
     stages: [{ id: "initial", title: stageTitle, kind: "custom", order: 1 }],
@@ -258,19 +257,12 @@ function blankArtboardHtml(options: {
   archetype: DesignArchetype;
   description?: string;
 }): string {
-  let html = starterArtboardHtml({
+  return starterArtboardHtml({
     title: options.title,
     artboardTitle: options.artboardTitle,
     archetype: options.archetype,
+    ...(options.description?.trim() ? { description: options.description.trim() } : {}),
   });
-  if (options.description?.trim()) {
-    const safeDesc = escapeHtml(options.description.trim());
-    html = html.replace(
-      /<p>请替换为[^<]*<\/p>/,
-      `<p data-dc-id="board-description">${safeDesc}</p>`,
-    );
-  }
-  return html;
 }
 
 export interface CreateBlankDesignOptions {

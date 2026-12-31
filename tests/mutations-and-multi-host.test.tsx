@@ -190,8 +190,10 @@ describe("useTaskMutations", () => {
   it("checks shouldConfirmMarkDone thresholds", () => {
     expect(shouldConfirmMarkDone({})).toBe(false);
     expect(shouldConfirmMarkDone({ activeSpaceCount: 0, hasRunningAgent: false })).toBe(false);
-    expect(shouldConfirmMarkDone({ activeSpaceCount: 1 })).toBe(true);
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 1 })).toBe(false);
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 1, hasRunningAgent: false })).toBe(false);
     expect(shouldConfirmMarkDone({ hasRunningAgent: true })).toBe(true);
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 1, hasRunningAgent: true })).toBe(true);
   });
 
   it("creates subtasks with trimmed/capped titles, inherits pool/repo, and invalidates host queries", async () => {

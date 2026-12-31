@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { PLUGIN_VERSION } from "../server/admin-service";
+import { resolveHubBuildHash } from "../server/report-server/hub-process";
 import { PLUGIN_ID, pluginDataRoot } from "../server/store";
 
 // The registry installs exactly what is committed: a Git install runs the manifest build with production
@@ -387,5 +389,25 @@ describe("packaging", () => {
 
   it("resolves pluginDataRoot directly under plugin-data/paseo-project-notes", () => {
     expect(pluginDataRoot({ PASEO_HOME: "/srv/paseo" })).toBe("/srv/paseo/plugin-data/paseo-project-notes");
+  });
+
+  it("exports resolveHubBuildHash and ensures built bin/notes.mjs is not older than core server report entrypoints", async () => {
+    expect(resolveHubBuildHash(join(root, "nonexistent-cli-bundle.mjs"))).toBe("dev");
+    const pkgHash = resolveHubBuildHash(join(root, "package.json"));
+    expect(pkgHash).toMatch(/^[a-f0-9]{16}$/);
+
+    // Skip mtime check in clean CI checkouts where `bin/notes.mjs` has not been built yet.
+    const cliBin = join(root, "bin", "notes.mjs");
+    if (existsSync(cliBin)) {
+      const cliHash = resolveHubBuildHash(cliBin);
+      expect(cliHash).toMatch(/^[a-f0-9]{16}$/);
+      expect(cliHash).not.toBe("dev");
+      const cliStat = await stat(cliBin);
+      const htmlShellStat = await stat(join(root, "server", "report-server", "html-shell.ts"));
+      expect(
+        cliStat.mtimeMs,
+        'bin/notes.mjs is older than server/report-server/html-shell.ts; run "npm run build" to refresh the bundled CLI',
+      ).toBeGreaterThanOrEqual(htmlShellStat.mtimeMs);
+    }
   });
 });

@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text } from "react-native";
 import type { BoardItem } from "../../shared/board";
+import { normalizeCoreDesignState } from "../../shared/canvas/design";
 import type { ChatNote, DesignStatus } from "../../shared/launch";
 import { t } from "../../shared/text";
 import type { NotesServices } from "../board-controller";
@@ -36,27 +37,26 @@ export function chatNote(item: BoardItem): FooterNote {
   };
 }
 
-/** Formats the concise status pill label for either a Space-level or task-linked design. */
+/** Formats the concise 3-state status pill label for either a Space-level or task-linked design. */
 export function formatDesignPill(
   status: Pick<DesignStatus, "lifecycleState" | "activeBaseline" | "workingVersion" | "needsDevSync"> | null,
   count = 1,
 ): string | null {
   if (!status) return null;
-  const label = status.needsDevSync
-    ? t("boot.designPillNeedsSync")
-    : status.lifecycleState === "delivered"
-      ? t("boot.designPillDelivered")
-      : status.lifecycleState === "implementing"
-        ? t("boot.designPillImplementing")
-        : status.lifecycleState === "revising"
-          ? t("boot.designPillRevising", { version: status.workingVersion ?? "" })
-          : status.lifecycleState === "in_review"
-            ? t("boot.designPillInReview")
-            : status.lifecycleState === "approved"
-              ? t("boot.designPillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" })
-              : status.lifecycleState === "drafting"
-                ? t("boot.designPillDraft")
-                : t("boot.designLabel");
+  if (!status.lifecycleState) {
+    const fallback = t("boot.designLabel");
+    return count > 1 ? `${fallback} · ${count}` : fallback;
+  }
+  const coreState = normalizeCoreDesignState(status.lifecycleState);
+  const version = (status.activeBaseline ?? status.workingVersion ?? "").trim();
+  const label =
+    coreState === "in_review"
+      ? t("boot.designPillInReview")
+      : coreState === "approved"
+        ? version
+          ? t("boot.designPillApproved", { version })
+          : `${t("boot.designLabel")} · ${t("boot.designStatusApproved")}`
+        : t("boot.designPillDraft");
   return count > 1 ? `${label} · ${count}` : label;
 }
 

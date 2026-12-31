@@ -843,6 +843,7 @@ describe("3. NoteDetail pills, Markdown body, poolId propagation & zero nested n
     await press(root, "标记完成");
     await advance(0);
     expect(texts(root)).toContain("确认标记完成");
+    expect(texts(root).some(text => text.includes("标记完成不会自动关闭会话"))).toBe(true);
     expect(root.findAll(node => is(node, "RNModal"))).toHaveLength(0);
     expect(root.findAll(node => is(node, "HostModal"))).toHaveLength(0);
   });

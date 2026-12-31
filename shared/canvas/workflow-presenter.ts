@@ -2,6 +2,7 @@ import type {
   ArtboardChangeKind,
   AttachedReportMeta,
   Comment,
+  CoreDesignLifecycleState,
   DesignBaseline,
   DesignDecision,
   DesignDelivery,
@@ -13,6 +14,13 @@ import type {
   WorkflowTransitionAudit,
 } from "./design";
 import type { ArtboardView, DevAgent } from "./rpc";
+
+/** Pure zero-Zod core-state mapping (keeps SHARE_RUNTIME_SOURCE free of Zod runtime). */
+function normalizeCoreDesignState(state: DesignLifecycleState | string | null | undefined): CoreDesignLifecycleState {
+  if (state === "in_review") return "in_review";
+  if (state === "approved" || state === "implementing" || state === "delivered") return "approved";
+  return "drafting";
+}
 
 const REVISION_ID_PATTERN = /^r-[a-z0-9-]{4,30}$/;
 
@@ -66,6 +74,7 @@ export type WorkflowConfirmKind = "approve" | "sync" | "discard";
 
 export type WorkflowPrimaryActionKind =
   | "share"
+  | "add-artboard"
   | "ask-agent-draft"
   | "confirm-design"
   | "confirm-revision"
@@ -74,12 +83,12 @@ export type WorkflowPrimaryActionKind =
   | "open-dev";
 
 export interface WorkflowStatusPresentation {
-  state: DesignLifecycleState | "archived";
+  state: CoreDesignLifecycleState | "archived";
   version: string | null;
   label: string;
   desktopTone: WorkflowDesktopStatusTone;
   shareTone: WorkflowShareStatusTone;
-  shareStatusKey: "delivered" | "implementing" | "approved" | "pending" | "revising" | "draft";
+  shareStatusKey: "approved" | "pending" | "draft";
   showVersionInShare: boolean;
   isReviewing: boolean;
 }
@@ -92,6 +101,10 @@ export interface PrimaryWorkflowActionInput {
   devAgents: readonly DevAgent[];
   needsSync?: boolean;
   busy?: boolean;
+  /** Whether an agent session is attached to this design (defaults to `true` for backwards compatibility). */
+  hasAgent?: boolean;
+  /** Whether this design is linked to a task that can orchestrate implementation (defaults to `true` for backwards compatibility). */
+  hasLinkedTask?: boolean;
 }
 
 export interface PrimaryWorkflowActionDescriptor {
@@ -149,31 +162,29 @@ export type InitialLandingRoute =
   | { kind: "board" };
 
 export interface ShareStatusPresentation {
-  statusKey: "delivered" | "implementing" | "approved" | "pending" | "revising" | "draft";
+  statusKey: "approved" | "pending" | "draft";
   tone: WorkflowShareStatusTone;
   label: string;
 }
 
 const SHARE_STATUS_META: Record<
-  DesignLifecycleState,
+  CoreDesignLifecycleState,
   { key: ShareStatusPresentation["statusKey"]; tone: WorkflowShareStatusTone; showVersion: boolean }
 > = {
-  delivered: { key: "delivered", tone: "success", showVersion: true },
-  implementing: { key: "implementing", tone: "info", showVersion: true },
   approved: { key: "approved", tone: "success", showVersion: true },
   in_review: { key: "pending", tone: "warning", showVersion: false },
-  revising: { key: "revising", tone: "info", showVersion: false },
   drafting: { key: "draft", tone: "neutral", showVersion: false },
 };
 
-/** Derives canonical workflow badge status label & semantic tones across Desktop, Mobile, and Share. */
+/** Derives canonical 3-state workflow badge label & semantic tones across Desktop, Mobile, and Share. */
 export function deriveWorkflowStatus(
   workflow: Pick<DesignWorkflowFile, "state" | "activeBaseline" | "workingVersion"> | null | undefined,
   isReadOnly: boolean,
   t: WorkflowPresenterTranslate,
 ): WorkflowStatusPresentation | null {
   const activeBaseline = workflow?.activeBaseline ?? null;
-  const shareMeta = workflow ? SHARE_STATUS_META[workflow.state] : SHARE_STATUS_META.drafting;
+  const coreState = normalizeCoreDesignState(workflow?.state);
+  const shareMeta = SHARE_STATUS_META[coreState];
   if (isReadOnly) {
     return {
       state: "archived",
@@ -187,22 +198,22 @@ export function deriveWorkflowStatus(
     };
   }
   if (!workflow) return null;
-  const s = workflow.state;
   const version = activeBaseline ?? workflow.workingVersion;
   const label =
-    s === "drafting" ? t("statusDraft")
-      : s === "in_review" ? t("statusInReview")
-        : s === "revising" ? t("statusRevising", { version: workflow.workingVersion })
-          : t(s === "delivered" ? "statusDelivered" : s === "implementing" ? "statusImplementing" : "statusApproved", { version });
+    coreState === "drafting"
+      ? t("statusDraft")
+      : coreState === "in_review"
+        ? t("statusInReview")
+        : t("statusApproved", { version });
   return {
-    state: s,
+    state: coreState,
     version,
     label,
-    desktopTone: s === "in_review" ? "warning" : s === "approved" || s === "delivered" ? "success" : "accent",
+    desktopTone: coreState === "in_review" ? "warning" : coreState === "approved" ? "success" : "accent",
     shareTone: shareMeta.tone,
     shareStatusKey: shareMeta.key,
     showVersionInShare: shareMeta.showVersion,
-    isReviewing: s === "in_review",
+    isReviewing: coreState === "in_review",
   };
 }
 
@@ -215,22 +226,15 @@ export function formatWorkflowStatusLabel(
   return deriveWorkflowStatus(workflow, isReadOnly, t)?.label ?? null;
 }
 
-/** Derives offline Share page status badge label + tone from raw state/version and dictionary. */
+/** Derives offline Share page status badge label + tone from raw state/version and dictionary (3-state converged). */
 export function deriveShareStatus(
   state: string | null | undefined,
   version: string | null | undefined,
   dict: Readonly<Record<string, string>>,
   fallbackLabel = "",
 ): ShareStatusPresentation {
-  const normalized: DesignLifecycleState =
-    state === "delivered" ||
-    state === "implementing" ||
-    state === "approved" ||
-    state === "in_review" ||
-    state === "revising"
-      ? state
-      : "drafting";
-  const meta = SHARE_STATUS_META[normalized];
+  const coreState = normalizeCoreDesignState(state);
+  const meta = SHARE_STATUS_META[coreState];
   const base = dict[meta.key] ?? fallbackLabel;
   const ver = version?.trim() ?? "";
   const label = meta.showVersion && ver ? `${base} ${ver}` : base;
@@ -239,16 +243,40 @@ export function deriveShareStatus(
 
 /** Derives the single primary workflow CTA descriptor used identically by Desktop topbar and Mobile bottom bar. */
 export function derivePrimaryWorkflowAction(input: PrimaryWorkflowActionInput): PrimaryWorkflowActionDescriptor {
-  const { isReadOnly, hasManifest, workflow, starter, devAgents, busy = false } = input;
-  const mk = (key: WorkflowPrimaryActionKind, labelKey: string, confirmKind: "approve" | "sync" | null = null, disabled = busy): PrimaryWorkflowActionDescriptor =>
-    ({ key, labelKey, confirmKind, disabled });
+  const {
+    isReadOnly,
+    hasManifest,
+    workflow,
+    starter,
+    devAgents,
+    busy = false,
+    hasAgent = true,
+    hasLinkedTask = true,
+  } = input;
+  const mk = (
+    key: WorkflowPrimaryActionKind,
+    labelKey: string,
+    confirmKind: "approve" | "sync" | null = null,
+    disabled = busy,
+  ): PrimaryWorkflowActionDescriptor => ({ key, labelKey, confirmKind, disabled });
+
   if (isReadOnly || !hasManifest) return mk("share", "actionShare");
-  const s = workflow?.state;
-  if (s === "drafting" && starter) return mk("ask-agent-draft", "actionAskAgentDraft");
-  if (s === "drafting" || s === "in_review") return mk("confirm-design", "actionConfirmDesign", "approve");
-  if (s === "revising") return mk("confirm-revision", "actionConfirmRevision", "approve");
-  if (s === "delivered") return mk("share", "actionShare");
-  if (devAgents.length === 0) return mk("start-implementation", "actionStartImplementation");
+  const rawState = workflow?.state;
+  const coreState = normalizeCoreDesignState(rawState);
+
+  if (coreState === "drafting" && starter) {
+    if (!hasAgent) return mk("add-artboard", "addArtboardAction");
+    return mk("ask-agent-draft", "actionAskAgentDraft");
+  }
+  if (rawState === "revising") return mk("confirm-revision", "actionConfirmRevision", "approve");
+  if (coreState === "drafting" || coreState === "in_review") {
+    return mk("confirm-design", "actionConfirmDesign", "approve");
+  }
+  if (rawState === "delivered") return mk("share", "actionShare");
+  if (devAgents.length === 0) {
+    if (!hasAgent && !hasLinkedTask) return mk("share", "actionShare");
+    return mk("start-implementation", "actionStartImplementation");
+  }
   const needsSync = input.needsSync ?? (workflow ? needsDevSyncOf(workflow as DesignWorkflowFile, devAgents) : false);
   return needsSync ? mk("sync-dev", "actionSyncToDev", "sync") : mk("open-dev", "actionOpenDevPage", null, false);
 }
@@ -336,23 +364,20 @@ export function deriveOverviewBanner(
     if (!readOnlyReason && !showArchivedWithoutReason) return null;
     return mk("archived", t("overviewArchived"), readOnlyReason || t("overviewArchivedBody"), "neutral");
   }
-  if (workflow.state === "revising") {
-    return mk("revising", t("overviewRevising", { version }), t("overviewRevisingBody", { baseline: baseline ?? "-", version }), "warning", workflow.pendingChanges);
-  }
-  if (needsDevSyncOf(workflow, devAgents)) {
+  const coreState = normalizeCoreDesignState(workflow.state);
+  if (coreState === "approved" && needsDevSyncOf(workflow, devAgents)) {
     return mk("unsynced", t("overviewApprovedUnsynced", { version: ver }), t("overviewApprovedUnsyncedBody"), "accent");
   }
-  if (workflow.state === "in_review") {
+  if (coreState === "in_review") {
     return mk("in_review", t("overviewAwaitingReview"), t("overviewAwaitingReviewBody", { version }), "warning");
   }
-  if (workflow.state === "delivered") {
-    return mk("delivered", t("overviewDelivered", { version: ver }), base.deliverySummary ? t("overviewDeliveredBody", { summary: base.deliverySummary }) : "", "success");
-  }
-  if (workflow.state === "implementing") {
-    return mk("implementing", t("overviewImplementing", { version: ver }), t("overviewImplementingBody"), "accent");
-  }
-  if (workflow.state === "approved") {
-    return mk("approved", t("overviewApproved", { version: ver }), showApprovedWorkingHint && version !== ver ? t("overviewWorkingBadge", { version }) : "", "success");
+  if (coreState === "approved") {
+    const approvedText = base.deliverySummary
+      ? t("overviewDeliveredBody", { summary: base.deliverySummary })
+      : showApprovedWorkingHint && version !== ver
+        ? t("overviewWorkingBadge", { version })
+        : "";
+    return mk("approved", t("overviewApproved", { version: ver }), approvedText, "success");
   }
   return null;
 }
@@ -484,11 +509,11 @@ export function deriveBaselinePickerLabel(
     const cur = curId ? versions.find((n) => n.id === curId) : undefined;
     if (cur) return formatVersionNodeTag(cur);
   }
-  if (workflow.state === "approved" || workflow.state === "implementing" || workflow.state === "delivered") {
+  const coreState = normalizeCoreDesignState(workflow.state);
+  if (coreState === "approved") {
     return t("desktopCurrentBaseline", { version: workflow.activeBaseline ?? workflow.workingVersion });
   }
-  if (workflow.state === "revising") return t("desktopWorkingRevision", { version: workflow.workingVersion });
-  if (workflow.state === "in_review") return t("desktopWorkingReview", { version: workflow.workingVersion });
+  if (coreState === "in_review") return t("desktopWorkingReview", { version: workflow.workingVersion });
   return t("desktopWorkingDraft", { version: workflow.workingVersion });
 }
 
@@ -515,13 +540,11 @@ export function deriveDecisionStatusPresentation(
 ): DecisionStatusPresentation {
   const settled = decision.status !== "open";
   const statusLabel =
-    decision.status === "converged"
-      ? t("overviewDecisionConverged")
-      : decision.status === "dropped"
-        ? t("overviewDecisionDropped")
-        : decision.status === "resolved"
-          ? t("overviewDecisionResolved")
-          : t("overviewDecisionOpen");
+    decision.status === "dropped"
+      ? t("overviewDecisionDropped")
+      : decision.status === "resolved" || decision.status === "converged"
+        ? t("overviewDecisionResolved")
+        : t("overviewDecisionOpen");
   const evidenceText =
     decision.evidence?.quote ||
     decision.evidence?.note ||

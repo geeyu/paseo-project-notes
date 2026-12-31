@@ -1,6 +1,7 @@
 import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginClientContext, PluginNewWorkspace } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
+import { normalizeCoreDesignState } from "../../shared/canvas/design";
 import { t } from "../../shared/text";
 import type { NotesServices } from "../board-controller";
 import { openSpaceCockpit as openCockpitBridge } from "../primitives/host-bridge";
@@ -110,23 +111,27 @@ function stripDesignPrefix(pill: string): string {
   return (pill.startsWith(prefix) ? pill.slice(prefix.length) : pill).trim();
 }
 
+const KNOWN_DESIGN_STATES = new Set([
+  "drafting",
+  "in_review",
+  "approved",
+  "revising",
+  "implementing",
+  "delivered",
+  "needs_sync",
+]);
+
 export function designLifecycleLabel(state: string): string {
-  switch (state.trim().toLowerCase()) {
-    case "drafting":
-      return stripDesignPrefix(t("boot.designPillDraft"));
+  const raw = state.trim().toLowerCase();
+  if (!KNOWN_DESIGN_STATES.has(raw)) return state;
+  const coreState = normalizeCoreDesignState(raw === "needs_sync" ? "approved" : raw);
+  switch (coreState) {
     case "in_review":
       return stripDesignPrefix(t("boot.designPillInReview"));
     case "approved":
       return t("boot.designStatusApproved");
-    case "revising":
-      return stripDesignPrefix(t("boot.designPillRevising", { version: "" }));
-    case "implementing":
-      return stripDesignPrefix(t("boot.designPillImplementing"));
-    case "delivered":
-      return stripDesignPrefix(t("boot.designPillDelivered"));
-    case "needs_sync":
-      return stripDesignPrefix(t("boot.designPillNeedsSync"));
+    case "drafting":
     default:
-      return state;
+      return stripDesignPrefix(t("boot.designPillDraft"));
   }
 }

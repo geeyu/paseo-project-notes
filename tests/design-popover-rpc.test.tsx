@@ -245,11 +245,33 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => tree.unmount());
   });
 
-  it("asks for confirmation in TaskDialog before marking a task done", async () => {
+  it("asks for confirmation in TaskDialog before marking a task done when a linked session is running", async () => {
     probe.platform = "web";
     const writes: unknown[] = [];
+    const taskItem = {
+      id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "点不动", status: "doing",
+      priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null,
+      repoId: null, workType: "bug", completedAt: null, revision: 1,
+      createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null,
+    };
     const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
-      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [{ id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "点不动", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null, revision: 1, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null }] }] };
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: taskItem,
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [{
+            workspaceId: "wks-running-1",
+            title: "运行中会话",
+            agentId: "agent-running-1",
+            agentStatus: "running",
+            archived: false,
+          }],
+          linkedDesigns: [],
+          summaries: [],
+        };
+      }
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [taskItem] }] };
       if (contract.name === "project-notes.write") { writes.push(input); return { board: { projectId: "prj_x", revision: 2, items: [] }, itemId: "task-1", replayed: false }; }
       throw new Error(`unexpected ${contract.name}: ${JSON.stringify(input)}`);
     });
@@ -263,6 +285,9 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => tree.root.find(node => node.props.testID === "detail-status-option-done").props.onPress());
     expect(writes).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === "task-dialog-confirm-done")).toHaveLength(1);
+    const confirmText = tree.root.findAllByType("Text" as never).map(node => String(node.props.children ?? "")).join("|");
+    expect(confirmText).toContain("标记完成不会自动关闭会话");
+    expect(confirmText).not.toContain("会自动结束并归档关联会话");
     await act(async () => tree.root.find(node => node.props.testID === "confirm-done-cancel").props.onPress());
     expect(writes).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === "task-dialog-confirm-done")).toHaveLength(0);

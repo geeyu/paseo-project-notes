@@ -174,10 +174,15 @@ export class LaunchSqliteRepo {
     const db = this.db();
     const nowIso = new Date().toISOString();
     const createdAt = record.createdAt ?? fallbackAt ?? nowIso;
-    const updatedAt = record.createdAt ?? fallbackAt ?? nowIso;
     const payloadJson = JSON.stringify(record);
 
     withUnifiedTx(db, () => {
+      const exists = Boolean(
+        db.prepare("SELECT 1 FROM execution_runs WHERE launch_id = ?").get(record.launchId),
+      );
+      // On updates, always advance `updated_at` to `nowIso` instead of freezing it at `record.createdAt`.
+      // On initial insert, honor an explicit `createdAt`/`fallbackAt` so seeded historical rows keep their initial timestamp.
+      const updatedAt = exists ? nowIso : createdAt;
       const pendingQueuedJson = getMeta(db, queuedMetaKey(record.launchId));
       db.prepare(
         `INSERT INTO execution_runs

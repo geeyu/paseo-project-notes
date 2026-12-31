@@ -1507,7 +1507,7 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
     await act(async () => renderer.unmount());
   });
 
-  it("wires MobileOverview revising banner viewChanges as a real Pressable with compare callback and artboard fallback", async () => {
+  it("collapses legacy revising onto 3-state drafting in MobileOverview without rendering the legacy revising banner", async () => {
     const base = makeDemoView();
     const revisingView: DesignView = {
       ...base,
@@ -1521,6 +1521,7 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
     };
     const onOpenCompare = vi.fn();
     const onOpenArtboard = vi.fn();
+    const onOpenStage = vi.fn();
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(
@@ -1530,39 +1531,30 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
           readOnly: false,
           t,
           onOpenArtboard,
-          onOpenStage: () => undefined,
+          onOpenStage,
           onOpenReport: () => undefined,
           onOpenCompare,
           onResolveDecision: async () => undefined,
         }),
       );
     });
-    const viewChangesBtn = renderer.root.find((n) => n.props?.testID === "mobile-overview-view-changes");
-    expect(isType(viewChangesBtn, "Pressable")).toBe(true);
-    expect(viewChangesBtn.props.accessibilityLabel).toBe("viewChanges");
-    await act(async () => { viewChangesBtn.props.onPress(); });
-    expect(onOpenCompare).toHaveBeenCalledWith("v1.0");
-    await act(async () => renderer.unmount());
+    // Per AC-G4 (3-state convergence), legacy `revising` maps to `drafting` so no standalone revising banner is shown.
+    expect(renderer.root.findAll((n) => n.props?.testID === "mobile-overview-view-changes")).toHaveLength(0);
+    const renderedText = renderer.root
+      .findAll((n) => isType(n, "Text"))
+      .flatMap((n) => n.children)
+      .filter((c): c is string => typeof c === "string")
+      .join("|");
+    expect(renderedText).not.toContain("overviewRevising");
+    expect(renderedText).toContain("01 主流程");
+    expect(renderedText).toContain("markModified");
 
-    // Without onOpenCompare, pressing viewChanges falls back to jumping straight to the changed artboard.
-    await act(async () => {
-      renderer = create(
-        createElement(MobileOverview, {
-          theme,
-          view: revisingView,
-          readOnly: false,
-          t,
-          onOpenArtboard,
-          onOpenStage: () => undefined,
-          onOpenReport: () => undefined,
-          onResolveDecision: async () => undefined,
-        }),
-      );
-    });
-    await act(async () => {
-      renderer.root.find((n) => n.props?.testID === "mobile-overview-view-changes").props.onPress();
-    });
-    expect(onOpenArtboard).toHaveBeenCalledWith("detail");
+    // Stage rows remain interactive and open the chapter's first artboard directly.
+    const stageBtn = renderer.root.find((n) => isType(n, "Pressable") && n.props?.accessibilityLabel === "01 主流程");
+    await act(async () => { stageBtn.props.onPress(); });
+    expect(onOpenArtboard).toHaveBeenCalledWith("home");
+    expect(onOpenCompare).not.toHaveBeenCalled();
+    expect(onOpenStage).not.toHaveBeenCalled();
     await act(async () => renderer.unmount());
   });
 

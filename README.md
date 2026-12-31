@@ -2,7 +2,7 @@
 
 适用于 [Paseo](https://paseo.sh) 的统一工作节点树、指令库与交互式设计画布插件（版本 **0.24.0**，插件 ID `paseo-project-notes`）。
 
-在 Paseo 内以统一 `WorkNode` 无限层级树管理跨项目任务与收集箱灵感，解耦独立全局指令库并内置交互式设计画布、前台 Agent 自驱记账 + 后台确定性安全网、同构右侧驾驶舱、只读局域网分享服务与命令行工具 `bin/notes.mjs`——**开箱即用，不依赖任何外部私有工具、账号或额外服务**。
+在 Paseo 内围绕 **4 大核心实体**（项目、无限层级 `WorkNode` 任务树、单轨会话摘要流 `task_summaries`、内含版本分叉树的独立设计稿）与 1 张统一关系表管理研发协作，支持完整手动创建与编辑、解耦独立全局指令库、同构右侧驾驶舱、只读局域网分享服务与命令行工具 `bin/notes.mjs`——**开箱即用，不依赖任何外部私有工具、账号或额外服务**。
 
 > 插件市场说明页见 [OVERVIEW.md](OVERVIEW.md) / [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -10,25 +10,21 @@
 
 ## 核心功能
 
-- **Notion 统一 `WorkNode` 无限层级树与解耦指令库**：
-  - 将灵感与任务统一为同一类 `WorkNode`（`inbox | todo | doing | done`），通过带环路检测的 `parentId` 支持无限层级拆解与后代完成率自动 Rollup；支持一键「升级一层 / 降级为子任务 / 无环移动层级」，旧灵感数据自动无损归一。
-  - **独立全局指令库**：可复用 `{{变量}}` 提示词彻底解耦至独立 `prompts.json` 与独立全屏入口，不受项目筛选隐藏；支持跨端填入草稿、一键发送胶囊与防打断排队队列。
-- **前台顶层 Agent 启动自驱记账 + 后台克制安全网**：
-  - **前台主 Agent 自驱记账**：`agent.open.before` 向顶层交互 Agent 注入精简自驱协议与当前 Space 实时任务树/设计上下文，由 Agent 主动调用 `pm_task` 建树、调层级，并在完工时写入结构化 `autoSummary` 与 **≤20 行指针式 `TaskSnapshot`**（永不覆写 `body`）。
-  - **后台 `StateReconciler` 退守确定性安全网**：挂钩 `agent.turn.after`、`workspace.archive.after` 与任务完成事件；闲聊/查资料 0ms 零成本短路，仅执行确定性状态收口与交接兜底，**自动回合零自动建卡**、严格禁止越权推进设计至 `approved`。
-  - **人类最高主权锁与子 Agent 只读隔离**：人工编辑字段自动记入 `lockedFields`，撤回自动流转锁定 `userLockedState`，审批（`approved`）与基线快照锁定 100% 唯人专属，人工拍板决策永不被覆盖；子 Agent 与后台助手严格限定 3 个只读工具（`pm_overview`、`pm_query`、`pm_get`）。随时可在设计库点击「对账」或执行 `node bin/notes.mjs reconcile --all --apply`（省略 `--apply` 默认预览）幂等收敛存量状态。
-- **分级全自动项目归属与建池**：
-  - 新开 Space 时按绑定仓库或 Git worktree 主仓自动匹配/创建逻辑项目池（支持 0 仓库纯规划池）。
-  - 高置信匹配自动生效，并在时间线推送可一键撤回的「自动归属」卡片；低置信场景零写盘，推送「项目建议」一键确认卡片。
-  - 若新建 Space 时暂未打开 Agent，则暂存待办动作（24h TTL），待首个交互 Agent 打开时自动冲刷入时间线。
+- **4 大核心实体与完整人类手动 CRUD**：
+  - **项目 + 无限层级 `WorkNode` 任务树**：项目由人类创建与管理（支持绑定 0–N 个代码仓，未匹配现有项目时默认未分类，绝不静默按 `wks_*` 裸 ID 自动建池）；灵感与任务统一为 `WorkNode`（`inbox | todo | doing | done`），通过带环路检测的 `parentId` 支持无限层级拆解与后代完成率自动 Rollup，随时可手动新建、编辑正文与状态，一键「升级一层 / 降级为子任务 / 无环移动层级」。
+  - **独立全局指令库**：可复用 `{{变量}}` 提示词彻底解耦至独立指令库与独立全屏入口，不受项目筛选隐藏；支持跨端填入草稿、一键发送胶囊与防打断排队队列。
+- **单轨会话 AI 摘要流 + 人类主权边界**：
+  - **单轨 `task_summaries` 会话摘要**：`agent.open.before` 向顶层交互 Agent 注入精简自驱协议与当前 Space 实时上下文；每次实质对话或阶段完成后最多追加 1 条干净人话摘要（显式标注来源与时间、永不覆写人工 `body`）；业务转向新子议题时建子任务切焦点，不污染父任务。
+  - **克制后台安全网与零噪音**：闲聊/查资料 0ms 零成本短路、零后台 LLM、零聊天流刷屏；取消 `Auto-Organize` 静默改卡与任务完成时隐式归档会话或隐式把设计稿推为 `delivered`。
+  - **人类最高主权锁与子 Agent 只读隔离**：人工编辑字段自动记入 `lockedFields`，审批（`approved`）与基线锁定 100% 唯人专属，人工拍板决策永不被覆盖；子 Agent 与后台助手严格限定 3 个只读工具（`pm_overview`、`pm_query`、`pm_get`）。随时可执行 `node bin/notes.mjs doctor --json` 做数据一致性体检。
 - **同构右侧驾驶舱、单槽 Side Peek、4 视图工作台与零轮询聊天壳**：
   - **同构右侧 `SpaceCockpit`**：右上角唯一 `project-notes-hub`（快捷键 `Mod+Shift+L`）一键开关右侧驾驶舱，「当前窗口 | 全局」100% 同构，全局下钻支持原地展开内嵌 `<AgentChat />` 无需来回切窗。
   - **原生单槽 Side Peek（`page-peek`）与「摘出到新窗口」**：点击任务在原位单槽预览，杜绝三栏夹心；从会话或任务「摘出到新窗口」自动预填完整摘要、交接快照与关联设计草稿，并支持「创建并开新窗口开始」。
   - **全屏 4 视图与持久化状态**：提供「大纲树 | 看板（仅顶层 / 打平全部）| 收集箱 | 设计」4 个主视图，通过 `WorkbenchStateStore` 跨视图按主机持久保留项目/阻塞/类型/重点筛选与树折叠态；另有可选「项目树」侧栏（`project-tree`）按需切换，不强占默认侧栏。
   - **无摩擦状态流转与分级完成保护**：大纲树、驾驶舱与 Side Peek 状态圆标支持一键快捷流转（`收集箱 → 待办 → 进行中 → 已完成 → 待办`，重开跳过收集箱），卡片与详情随时可改；全屏工作台与任务弹窗采用分级保护（`shouldConfirmMarkDone`），仅当任务关联活跃 Space 或运行中 Agent 时才弹确认，普通任务一键直达无摩擦。
   - **零定时轮询实时同步**：聊天壳（右上角唯一按钮、侧栏每行 ≤1 枚徽章、单行底栏）、驾驶舱与 Side Peek 全面采用 `WorkspaceStateBus` 实时推流与元数据直读（零定时轮询）；全屏工作台采用增量 delta 同步并配合后台自动暂停。
-- **全面升级的设计画布（桌面 / 手机 390px / 离线分享）与 5 类质检门禁**：
-  - **6 态生命周期 + 4 态决策**：设计稿完整支持 `drafting → in_review → approved → implementing → delivered`（加 `revising`）6 态演进与 `open / resolved / converged / dropped` 4 态决策收敛，沉淀 `actor`、`evidence`、`delivery` 与 `stateHistory`。
+- **独立设计稿（桌面 / 手机 390px / 离线分享）、版本分叉树与 5 类质检门禁**：
+  - **3 态核心状态 + 版本分叉树 + 3 态决策**：设计稿是一等独立资产，支持零任务/零项目/零代码仓手动空白创建或 AI 起稿；对外核心状态收敛为 **3 态（草稿 `drafting` / 待评审 `in_review` / 已定版 `approved`）+ 独立人工归档开关 `archived`**（关联任务完成后不隐式归档也不隐式推送旧 `delivered`）；内部维护带 `parentId` 的版本分叉树（线性 `v1 → v2 → v3`、任意节点分叉、自由切换、设主版本、任意两节点互比）；决策项收敛为 **`open / resolved / dropped` 3 态**，沉淀 `actor`、`evidence` 与 `stateHistory`。
   - **桌面三栏工作台 & 手机 390px 独立分包**：桌面端支持总览/演讲/无限连线白板/版本对比、`⌘K` 命令面板、响应式视口切换（原宽 / `1440` / `768` / `390`）、局部灯箱、小地图与评审摘要复制；手机端独立分包（硬锁 `< 320 KB`）提供沉浸阅读、单手拇指阅读胶囊、实拍对照滑块、双指缩放与选区扩缩；离线分享输出去套娃 `index.html` + `demo.html`。
   - **5 类零依赖质检门禁与 6 套预设皮肤**：内置 `html / css / color / svg / a11y` 质检门禁（含零依赖 SVG 几何防穿字压框与壳体污染检查）与 `pm_get(include:["diff"])` 结构化版本差异；内置 6 套 APCA/WCAG/OKLCH 校验皮肤（`minimal-tool`、`tactile-playful`、`obsidian-dark`、`editorial-paper`、`glass-ios`、`high-contrast-pro`）、3 套通用工作流（`direct` / `design-first` / `tech-design`）与零评审壳演示模式。
 - **内置通用 Skill + CLI + Stdio MCP + 双语 i18n**：附带 [skills/project-notes/SKILL.md](skills/project-notes/SKILL.md)、零宿主依赖 CLI `bin/notes.mjs` 与标准 Stdio MCP（`node bin/notes.mjs mcp`）；全量简中/英文客户端、服务端与 CLI i18n，支持自定义语言包。
@@ -100,7 +96,7 @@ paseo plugin ls paseo-project-notes
 - **全屏 4 视图与持久化筛选**：顶栏切换「大纲树 | 看板 | 收集箱 | 设计」。看板支持切换「仅顶层 / 打平全部」与列/列表排版；折叠筛选栏（项目池、需要处理、需求/缺陷/杂项、重点）与大纲树折叠态通过 `WorkbenchStateStore` 跨视图按主机持久保存。
 - **层级管理与单槽 Side Peek**：在大纲树、驾驶舱或原生单槽 Side Peek（`page-peek`）中可随时新建子节点，执行「升级一层 / 降级为子任务 / 无环移动层级」，自动汇总后代 Rollup 完成率；`page-peek` 始终原位复用同一槽位，避免打开多个标签挤成三栏夹心。
 - **一键状态循环与分级完成确认**：大纲树、驾驶舱与 Side Peek 的状态圆标支持点击按 `收集箱 → 待办 → 进行中 → 已完成 → 待办` 快捷流转（已完成重开直接回到待办，跳过收集箱），卡片与详情可随时修改。标记「已完成」采用分级保护（`shouldConfirmMarkDone`）：仅当任务关联活跃 Space 或运行中 Agent 时弹出确认以防误归档，普通任务一键完成无摩擦。
-- **项目池与分级自动归属**：通过顶栏齿轮或项目设置管理项目池并绑定 0–N 个代码仓库（第一个为默认仓库）。新建 Space 时插件按仓库或 Git worktree 主仓自动归属：高置信自动生效并推送可一键撤回的「自动归属」卡片；低置信零写盘并推送「项目建议」一键确认卡片；尚无 Agent 时暂存 24h TTL，待首个交互 Agent 打开时冲刷呈现。
+- **项目池与显式归属**：通过顶栏齿轮或项目设置手动创建与管理项目池并绑定 0–N 个代码仓库（第一个为默认仓库，支持 0 仓纯规划池）；未匹配现有项目时默认未分类，绝不静默按 `wks_*` 裸 ID 自动建池。
 - **新建、摘出与图文附件**：新建任务只填正文即可保存，也可点「创建并开始」立即开工；在驾驶舱或详情使用「摘出到新窗口」会自动预填摘要、交接快照与设计草稿，支持「创建并开新窗口开始」。正文支持粘贴图片（存入 `media/`）与引用本地文件。
 
 ### 3. 设计画布与一键分享
@@ -144,12 +140,10 @@ node bin/notes.mjs mcp
 
 # 4. 常用 CLI 命令（全部支持 --json）
 node bin/notes.mjs --help
+node bin/notes.mjs doctor --json
 node bin/notes.mjs overview --json
-node bin/notes.mjs reconcile --all --dry-run --json
 node bin/notes.mjs design create --slug my-flow --title "系统连线讲解" --archetype diagram --theme minimal-tool --json
 node bin/notes.mjs design check <designId> --json
-node bin/notes.mjs design implementing <designId> --json
-node bin/notes.mjs design delivered <designId> --json
 node bin/notes.mjs design share <designId> --json
 ```
 

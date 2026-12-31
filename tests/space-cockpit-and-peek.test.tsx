@@ -719,7 +719,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     });
   });
 
-  it("opens TaskCreateSheet pre-filled with AI summary, handover snapshot, body, and linked design refs on spinoff", async () => {
+  it("opens TaskCreateSheet inheriting parent hierarchy, clean human body, and structured design refs without leaking L3 snapshot into body on spinoff", async () => {
     setupCockpitRpc();
     const { tree } = renderCockpit();
     await flush();
@@ -738,22 +738,24 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const modal = tree.root.findByType("Modal" as never);
     expect(modal.props.title).toBe("摘出独立任务");
     const modalText = collectText(modal);
-    expect(modalText).toContain("已预填原任务 AI 摘要、交接快照、正文与关联设计稿上下文，默认不硬绑旧会话。");
+    expect(modalText).toContain("已继承原任务层级、人工正文与关联设计稿，默认不硬绑旧会话。");
     expect(modalText).toContain("系统架构图");
+    expect(modal.findAll(node => node.props.accessibilityLabel === "上级任务：顶层需求：重构工作区闭环").length).toBeGreaterThan(0);
 
     const inputs = modal.findAllByType("TextInput" as never);
     const titleInput = inputs.find(node => node.props.defaultValue === "顶层需求：重构工作区闭环");
     expect(titleInput).toBeDefined();
-    const bodyInput = inputs.find(node => typeof node.props.defaultValue === "string" && node.props.defaultValue.includes("打通 Space Cockpit 与 Page Peek 端到端闭环"));
+    const bodyInput = inputs.find(node => node.props.defaultValue === "需要完成树形任务、侧栏预览与时间线确认卡。");
     expect(bodyInput).toBeDefined();
     const bodyText = String(bodyInput!.props.defaultValue);
-    expect(bodyText).toContain("已完成核心树形模型与设计稿双向关联，正在补齐侧栏与单测");
-    expect(bodyText).toContain("feat/cockpit-v2@abc1234");
-    expect(bodyText).toContain("核心树结构单测全部通过");
-    expect(bodyText).toContain("补齐 PagePeek 遥测卡单测");
-    expect(bodyText).toContain("系统架构图");
+    expect(bodyText).toBe("需要完成树形任务、侧栏预览与时间线确认卡。");
+    expect(bodyText).not.toContain("打通 Space Cockpit 与 Page Peek 端到端闭环");
+    expect(bodyText).not.toContain("已完成核心树形模型与设计稿双向关联，正在补齐侧栏与单测");
+    expect(bodyText).not.toContain("feat/cockpit-v2@abc1234");
+    expect(bodyText).not.toContain("核心树结构单测全部通过");
+    expect(bodyText).not.toContain("补齐 PagePeek 遥测卡单测");
+    expect(bodyText).not.toContain("docs/space-cockpit.md");
     expect(bodyText).not.toContain(`note-${ID_ROOT}/arch-v1`);
-    expect(bodyText).toContain("需要完成树形任务、侧栏预览与时间线确认卡。");
   });
 
   it("stays focused on Current Space, opens Global Workbench via header button, and opens centered TaskDialog on task click", async () => {

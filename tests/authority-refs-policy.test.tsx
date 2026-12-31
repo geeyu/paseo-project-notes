@@ -339,17 +339,22 @@ describe("authorityRefs product boundary (designs vs reference docs vs rejected 
       subtitle: "can-word-admin/",
     });
 
-    // buildSpinoffDraft deduplicates task.designRefs out of snapshot.authorityRefs and strips code files
+    // buildSpinoffDraft keeps human body clean, inherits parentId + structured sourceDesignRefs, and never leaks L3 snapshot fields
     const draft = buildSpinoffDraft(
       {
+        id: "task-parent-1",
         title: "派生测试",
-        body: "",
+        body: "人工编写的背景说明",
         workType: "requirement",
         priority: "normal",
         poolId: null,
         repoId: null,
-        autoSummary: undefined,
+        autoSummary: "自动生成的工程摘要",
         snapshot: {
+          goal: "工程目标快照",
+          completed: ["完成底层迁移"],
+          verified: "全部单测通过",
+          nextSteps: ["补齐集成验证"],
           authorityRefs: ["design:dsn-dcac466a/can-word-admin-design", "client/kit.tsx", "docs/prd.md"],
         },
         designRefs: ["dsn-dcac466a/can-word-admin-design"],
@@ -359,8 +364,16 @@ describe("authorityRefs product boundary (designs vs reference docs vs rejected 
       { "dsn-dcac466a/can-word-admin-design": "词啃啃管理后台设计" },
     );
     const draftBody = draft.body ?? "";
-    expect(draftBody).toContain("docs/prd.md");
+    expect(draftBody).toBe("人工编写的背景说明");
+    expect(draftBody).not.toContain("docs/prd.md");
     expect(draftBody).not.toContain("kit.tsx");
-    expect(draftBody.match(/词啃啃管理后台设计/g)).toHaveLength(1);
+    expect(draftBody).not.toContain("完成底层迁移");
+    expect(draftBody).not.toContain("全部单测通过");
+    expect(draftBody).not.toContain("补齐集成验证");
+    expect(draftBody).not.toContain("自动生成的工程摘要");
+    expect(draftBody).not.toContain("工程目标快照");
+    expect(draft.parentId).toBe("task-parent-1");
+    expect(draft.sourceDesignRefs).toEqual(["dsn-dcac466a/can-word-admin-design"]);
+    expect(draft.designTitles).toEqual({ "dsn-dcac466a/can-word-admin-design": "词啃啃管理后台设计" });
   });
 });

@@ -1,7 +1,14 @@
-import { createContext, createElement, useCallback, useContext, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useMemo, useRef, useSyncExternalStore, type Context, type ReactNode } from "react";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import { subscribeStorageUnload } from "./platform/storage";
 import { readPref, writePref } from "./prefs";
+import {
+  cancelWorkbenchStorePersist,
+  getRuntimeSlots,
+  peekRuntimeSlots,
+  registerRuntimeCleanup,
+  registerWorkbenchStoreCanceler,
+} from "./runtime-slots";
 
 export type WorkbenchView = "tree" | "board" | "inbox" | "designs" | "spaces";
 export type WorkbenchBoardLayout = "kanban" | "list";
@@ -250,8 +257,6 @@ export interface CreateWorkbenchStoreOptions {
   persist?: boolean;
 }
 
-const cancelPersistByStore = new WeakMap<WorkbenchStateStore, () => void>();
-
 export function createWorkbenchStore(
   hostId: string,
   initial?: Partial<WorkbenchState>,
@@ -273,6 +278,15 @@ export function createWorkbenchStore(
   const listeners = new Set<() => void>();
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingPersist = false;
+  let unregisterPersistCleanup: (() => void) | null = null;
+
+  const clearPersistCleanup = () => {
+    if (unregisterPersistCleanup) {
+      const unregister = unregisterPersistCleanup;
+      unregisterPersistCleanup = null;
+      unregister();
+    }
+  };
 
   const flushPersist = () => {
     if (persistTimer !== null) {
@@ -280,6 +294,7 @@ export function createWorkbenchStore(
       persistTimer = null;
     }
     pendingFlushers.delete(flushPersist);
+    clearPersistCleanup();
     if (!pendingPersist) return;
     pendingPersist = false;
     const serialized = persistWorkbench(key, state);
@@ -293,12 +308,16 @@ export function createWorkbenchStore(
     }
     pendingPersist = false;
     pendingFlushers.delete(flushPersist);
+    clearPersistCleanup();
   };
 
   const schedulePersist = () => {
     pendingPersist = true;
     ensureUnloadListeners();
     pendingFlushers.add(flushPersist);
+    if (!unregisterPersistCleanup) {
+      unregisterPersistCleanup = registerRuntimeCleanup("workbench:persist", cancelPersist);
+    }
     if (persistTimer !== null) clearTimeout(persistTimer);
     persistTimer = setTimeout(flushPersist, PERSIST_DEBOUNCE_MS);
   };
@@ -363,19 +382,22 @@ export function createWorkbenchStore(
       commit(defaultWorkbenchState());
     },
   };
-  cancelPersistByStore.set(store, cancelPersist);
+  registerWorkbenchStoreCanceler(store, cancelPersist);
   return store;
 }
 
-const storesByHost = new Map<string, WorkbenchStateStore>();
+function getWorkbenchStoresByHost(): Map<string, WorkbenchStateStore> {
+  return getRuntimeSlots().workbenchStoresByHost as unknown as Map<string, WorkbenchStateStore>;
+}
 
 /** Returns the singleton persisted `WorkbenchStateStore` for `hostId` (re-reads storage if cleared/replaced externally). */
 export function getWorkbenchStore(hostId: string): WorkbenchStateStore {
   const key = hostId || "default";
+  const storesByHost = getWorkbenchStoresByHost();
   let store = storesByHost.get(key);
   const currentRaw = readPref(workbenchStorageKey(key)).value;
   if (!store || store.lastPersistedRaw() !== currentRaw) {
-    if (store) cancelPersistByStore.get(store)?.();
+    if (store) cancelWorkbenchStorePersist(store);
     store = createWorkbenchStore(key);
     storesByHost.set(key, store);
   }
@@ -384,36 +406,49 @@ export function getWorkbenchStore(hostId: string): WorkbenchStateStore {
 
 /** Clears cached host stores (useful for test isolation). */
 export function clearWorkbenchStoreCache(hostId?: string): void {
+  const slots = peekRuntimeSlots();
+  const storesByHost = slots
+    ? (slots.workbenchStoresByHost as unknown as Map<string, WorkbenchStateStore>)
+    : null;
   if (hostId !== undefined) {
     const key = hostId || "default";
-    const existing = storesByHost.get(key);
-    if (existing) cancelPersistByStore.get(existing)?.();
-    storesByHost.delete(key);
+    const existing = storesByHost?.get(key);
+    if (existing) cancelWorkbenchStorePersist(existing);
+    storesByHost?.delete(key);
     writePref(workbenchStorageKey(key), "");
     return;
   }
-  for (const [key, existing] of storesByHost.entries()) {
-    cancelPersistByStore.get(existing)?.();
-    writePref(workbenchStorageKey(key), "");
+  if (storesByHost) {
+    for (const [key, existing] of storesByHost.entries()) {
+      cancelWorkbenchStorePersist(existing);
+      writePref(workbenchStorageKey(key), "");
+    }
+    storesByHost.clear();
   }
-  storesByHost.clear();
 }
 
-const WorkbenchContext = createContext<WorkbenchStateStore | null>(null);
+function getWorkbenchContext(): Context<WorkbenchStateStore | null> {
+  const slots = getRuntimeSlots();
+  if (!slots.workbenchContext) {
+    slots.workbenchContext = createContext<WorkbenchStateStore | null>(null) as unknown as Context<unknown>;
+  }
+  return slots.workbenchContext as unknown as Context<WorkbenchStateStore | null>;
+}
 
 /** Reads the nearest `WorkbenchStateProvider` store when present, without creating a singleton store. */
 export function useOptionalWorkbenchStore(): WorkbenchStateStore | null {
-  return useContext(WorkbenchContext);
+  return useContext(getWorkbenchContext());
 }
 
 export function WorkbenchStateProvider({ hostId, store, children }: { hostId?: string; store?: WorkbenchStateStore; children: ReactNode }) {
   const value = useMemo(() => store ?? getWorkbenchStore(hostId ?? "default"), [store, hostId]);
+  const WorkbenchContext = getWorkbenchContext();
   return createElement(WorkbenchContext.Provider, { value }, children);
 }
 
 /** Resolves the active `WorkbenchStateStore` for `hostId` without subscribing to state changes. */
 export function useWorkbenchStore(hostId: string): WorkbenchStateStore {
-  const provided = useContext(WorkbenchContext);
+  const provided = useContext(getWorkbenchContext());
   return useMemo(
     () => (provided && (!hostId || provided.hostId === hostId) ? provided : getWorkbenchStore(hostId)),
     [provided, hostId],

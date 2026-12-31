@@ -14,6 +14,7 @@ import {
 } from "../../shared/canvas/workflow-presenter";
 import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import type { DesignLibraryEntryView } from "../../shared/report";
+import { t as sharedT } from "../../shared/text";
 import { backdropColor, elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
 import { useCommandRegistration, type CommandDescriptor } from "../platform/command-registry";
@@ -30,6 +31,7 @@ import {
   type DesktopMoreItem,
   type DesktopWorkspaceMode,
 } from "./canvas-context";
+import type { ActiveCanvasMode } from "./canvas-interactions";
 import {
   buildDesktopCommandItems,
   DesktopCommandPalette,
@@ -109,6 +111,7 @@ export interface DesktopWorkspaceProps {
     syncComments?(comments: readonly DesignView["comments"][number][]): void;
     syncDesign?(view: DesignView): void;
     setReadOnly?(ro: boolean): void;
+    setMode?(mode: ActiveCanvasMode): void;
   } | null>;
   /**
    * Optional bridge ref populated by DesktopWorkspace so the imperative canvas host (`mountCanvas`)
@@ -250,6 +253,20 @@ export function DesktopWorkspace({
   const view = session.view;
   const displayedView = session.displayedView;
 
+  const openAddArtboard = useCallback(() => {
+    closeLightbox();
+    closeMenus();
+    setAddArtboardOpen(true);
+  }, [closeLightbox, closeMenus]);
+
+  const hasLinkedTask = metaOverride
+    ? metaOverride.taskIds.length > 0
+    : Boolean(
+        (entry.taskIds?.length ?? 0) > 0
+        || entry.noteId
+        || effectiveDesignKey.startsWith("note-"),
+      );
+
   const controller = useDesignController({
     hostId: resolvedHostId,
     workspaceId,
@@ -262,6 +279,8 @@ export function DesktopWorkspace({
     isReadOnly,
     agentId,
     draftAgentId: entry.agentId ?? null,
+    hasLinkedTask,
+    onAddArtboard: openAddArtboard,
     sendDisabledReason,
     toast,
     sendToAgent,
@@ -573,6 +592,63 @@ export function DesktopWorkspace({
 
   const showCanvas = mode.kind === "board" && !baselineVersion;
   const selectedReport = mode.kind === "report" ? view?.reports.find((r) => r.id === mode.id) ?? null : null;
+  const preferEditMode = !effectiveReadOnly && (starter || !agentId);
+  const [canvasInteractionMode, setCanvasInteractionMode] = useState<ActiveCanvasMode>(() =>
+    effectiveReadOnly ? "preview" : preferEditMode ? "move" : "comment",
+  );
+  const autoEditAppliedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    autoEditAppliedRef.current = null;
+    setCanvasInteractionMode(effectiveReadOnly ? "preview" : preferEditMode ? "move" : "comment");
+  }, [workspaceId, entry.slug, effectiveDesignKey]);
+
+  useEffect(() => {
+    if (effectiveReadOnly) {
+      setCanvasInteractionMode("preview");
+      return;
+    }
+    const designSessionKey = `${workspaceId}:${entry.slug}:${effectiveDesignKey}`;
+    const hostEl = hostRef.current as unknown as HTMLElement | null;
+    if (hostEl && typeof hostEl === "object" && hostEl.dataset) {
+      hostEl.dataset.defaultCanvasMode = preferEditMode ? "move" : "comment";
+    }
+    if (!preferEditMode || !showCanvas) return;
+    if (autoEditAppliedRef.current === designSessionKey) return;
+    setCanvasInteractionMode("move");
+    canvasHandleRef?.current?.setMode?.("move");
+    if (hostEl && typeof hostEl.dispatchEvent === "function" && typeof CustomEvent === "function") {
+      hostEl.dispatchEvent(new CustomEvent("dc:set-mode", { detail: { mode: "move" } }));
+    }
+    if (canvasStatus?.state === "ready" || canvasHandleRef?.current) {
+      autoEditAppliedRef.current = designSessionKey;
+    }
+  }, [
+    canvasHandleRef,
+    canvasStatus?.state,
+    effectiveDesignKey,
+    effectiveReadOnly,
+    entry.slug,
+    hostRef,
+    preferEditMode,
+    showCanvas,
+    workspaceId,
+  ]);
+
+  useEffect(() => {
+    const hostEl = hostRef.current as unknown as HTMLElement | null;
+    if (!hostEl || typeof hostEl.addEventListener !== "function") return;
+    const onModeChange = (event: Event) => {
+      const next = (event as CustomEvent<{ mode?: ActiveCanvasMode }>).detail?.mode;
+      if (next === "move" || next === "comment" || next === "preview") {
+        setCanvasInteractionMode(next);
+      }
+    };
+    hostEl.addEventListener("dc:mode-change", onModeChange);
+    return () => {
+      hostEl.removeEventListener("dc:mode-change", onModeChange);
+    };
+  }, [hostRef, showCanvas, canvasStatus?.state]);
 
   useEffect(() => {
     onCanvasActiveChange?.(showCanvas);
@@ -635,12 +711,6 @@ export function DesktopWorkspace({
     },
     [closeLightbox, mode],
   );
-
-  const openAddArtboard = useCallback(() => {
-    closeLightbox();
-    closeMenus();
-    setAddArtboardOpen(true);
-  }, [closeLightbox, closeMenus]);
 
   const openMetaLinks = useCallback(() => {
     closeLightbox();
@@ -1125,6 +1195,31 @@ export function DesktopWorkspace({
                   {(view?.artboards.length ?? 0) > 1
                     ? wBtn(t("deleteArtboard"), () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), iconBox, <Icon name="Trash2" size={13} color={danger} />, { testID: "artboard-delete-trigger", disabled: actionBusy !== null })
                     : null}
+                </View>
+              ) : null}
+
+              {showCanvas && !effectiveReadOnly && canvasInteractionMode === "move" ? (
+                <View
+                  pointerEvents="none"
+                  style={{ position: "absolute" as never, left: 0, right: 0, bottom: 58, zIndex: 44, alignItems: "center" }}
+                >
+                  <View
+                    testID="canvas-edit-mode-hint"
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 5,
+                      borderRadius: radius.full,
+                      borderWidth: 1,
+                      borderColor: toneColor(theme, "accent", "line"),
+                      backgroundColor: colors.surface1,
+                    }}
+                  >
+                    <Icon name="Pencil" size={12} color={accentText} />
+                    {sl(sharedT("vNext.canvasEditModeHint"), colors.foreground, fontSize.meta, "600")}
+                  </View>
                 </View>
               ) : null}
 

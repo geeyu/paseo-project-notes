@@ -11,7 +11,7 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
-import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, collectCanvasLocaleUsage, collectChunkLocaleUsage, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, buildIframeRuntimeManifest, collectCanvasLocaleUsage, collectChunkLocaleUsage, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
 import { BOOT_RESOURCES } from "../client/boot-translations";
 import { followFullText, FULL_RESOURCES } from "../client/full-translations";
 import canvasEn from "../client/canvas/locales/en.json";
@@ -19,11 +19,16 @@ import canvasZh from "../client/canvas/locales/zh-CN.json";
 import { lookup, mergeCatalogs, readyText, refreshText, type Catalog, type TextSource } from "../shared/i18n";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
+import { buildPreviewSrcdoc, previewHtml } from "../client/canvas/preview";
+import { buildSrcdoc } from "../client/canvas/runtime";
+import { disposeIframeRuntimeCache, ensureIframeRuntime, getCachedIframeRuntime } from "../client/canvas/runtime-loader";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
 import { COCKPIT_CHUNK } from "../shared/generated/cockpit-chunk-manifest";
 import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { DIALOGS_CHUNK } from "../shared/generated/dialogs-chunk-manifest";
+import { IFRAME_DESKTOP_CHUNK } from "../shared/generated/iframe-desktop-chunk-manifest";
+import { IFRAME_PREVIEW_CHUNK } from "../shared/generated/iframe-preview-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "../shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "../shared/generated/ui-chunk-manifest";
@@ -48,17 +53,25 @@ const manifests: Record<string, { name: string; hash: string; api: number; bytes
   prompt: PROMPT_CHUNK,
   quick: QUICK_CHUNK,
   canvas: CANVAS_CHUNK,
+  "iframe-desktop": IFRAME_DESKTOP_CHUNK,
+  "iframe-preview": IFRAME_PREVIEW_CHUNK,
 };
+const iframeRuntimeChunks = [
+  { name: "iframe-desktop", entry: "client/canvas/iframe-runtime/desktop.ts", exportName: "RUNTIME_SOURCE", committed: RUNTIME_SOURCE, manifest: IFRAME_DESKTOP_CHUNK },
+  { name: "iframe-preview", entry: "client/canvas/iframe-runtime/mobile.ts", exportName: "PREVIEW_SOURCE", committed: PREVIEW_SOURCE, manifest: IFRAME_PREVIEW_CHUNK },
+] as const;
 /** Per-chunk byte budgets (~12-18% headroom above measured sizes; tight enough to catch any regression in mangle, marked/fuse isolation, runtime dedup, or locale pruning). */
 const CHUNK_BYTE_BUDGETS: Record<string, number> = {
   ui: 700_000,
   cockpit: 415_000,
   dialogs: 315_000,
-  "design-desktop": 430_000,
-  "design-mobile": 325_000,
+  "design-desktop": 400_000,
+  "design-mobile": 300_000,
   canvas: 125_000,
   prompt: 118_000,
   quick: 16_000,
+  "iframe-desktop": 55_000,
+  "iframe-preview": 50_000,
 };
 
 const chunks: { name: string; entry: string; manifest: string; api: number }[] = JSON.parse(await readFile(join(root, "client-chunks.json"), "utf8"));
@@ -126,6 +139,15 @@ describe("client chunks", () => {
       });
       const expected = result.outputFiles[0]!.text.trimEnd();
       expect(rt.committed, `${rt.name} drifted from ${rt.entry}; run npm run build:client`).toBe(expected);
+    }
+
+    // Raw iframe runtime RPC chunks match the compiled IIFE sources verbatim (no CJS factory wrapper) and fit in 1 part.
+    for (const rt of iframeRuntimeChunks) {
+      const committedChunk = await readFile(join(root, "server", "generated", `${rt.name}-chunk.txt`), "utf8");
+      expect(committedChunk).toBe(rt.committed);
+      expect(committedChunk).not.toContain("__PASEO_CHUNK_FACTORY__");
+      expect(rt.manifest).toEqual(buildIframeRuntimeManifest({ name: rt.name, api: 1 }, rt.committed));
+      expect(rt.manifest.parts).toBe(1);
     }
   });
 
@@ -200,21 +222,31 @@ describe("client chunks", () => {
     expect(mobileInputs).not.toContain("client/canvas/desktop-demo.tsx");
     expect(mobileInputs).not.toContain("client/canvas/desktop-present.tsx");
     expect(mobileInputs).not.toContain("client/canvas/generated/runtime-source.ts");
+    expect(mobileInputs).not.toContain("client/canvas/generated/preview-source.ts");
     expect(mobileInputs).not.toContain("client/canvas/load-canvas-chunk.ts");
     expect(mobileCode).not.toContain("DesktopWorkspace");
     expect(mobileCode).not.toContain("DesktopDemo");
     expect(mobileCode).not.toContain("RUNTIME_SOURCE");
     expect(mobileCode).not.toContain(RUNTIME_SOURCE.slice(0, 120));
+    const previewProbe = PREVIEW_SOURCE.slice(0, 120);
+    expect(mobileCode).not.toContain(previewProbe);
+    expect(mobileCode).not.toContain(JSON.stringify(previewProbe).slice(1, -1));
 
     expect(desktopInputs).not.toContain("client/canvas/mobile.tsx");
     expect(desktopInputs).not.toContain("client/canvas/generated/preview-source.ts");
+    expect(desktopInputs).not.toContain("client/canvas/generated/runtime-source.ts");
     expect(desktopCode).not.toContain("MobileCanvasPanel");
+    const desktopRuntimeProbe = RUNTIME_SOURCE.slice(0, 120);
+    expect(desktopCode).not.toContain(desktopRuntimeProbe);
+    expect(desktopCode).not.toContain(JSON.stringify(desktopRuntimeProbe).slice(1, -1));
 
-    // Both design chunks stay free of `marked`, and mobile stays well leaner than desktop.
+    // Both design chunks stay free of `marked` and static iframe runtimes, and stay under tight byte budgets.
     expect(mobileInputs).not.toContain("shared/canvas/markdown.ts");
     expect(mobileInputs.some(input => input.includes("node_modules/marked/"))).toBe(false);
     expect(desktopInputs).not.toContain("shared/canvas/markdown.ts");
     expect(desktopInputs.some(input => input.includes("node_modules/marked/"))).toBe(false);
+    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(300_000);
+    expect(DESIGN_DESKTOP_CHUNK.bytes).toBeLessThan(400_000);
     expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(DESIGN_DESKTOP_CHUNK.bytes);
   });
 
@@ -232,14 +264,14 @@ describe("client chunks", () => {
     expect(subInputs.some(input => input.startsWith("shared/canvas/"))).toBe(false);
   });
 
-  it("enforces per-chunk byte budgets across all 6 client chunks", () => {
-    for (const chunk of chunks) {
-      const manifest = manifests[chunk.name]!;
-      const budget = CHUNK_BYTE_BUDGETS[chunk.name];
-      expect(budget, `Missing byte budget for chunk "${chunk.name}"`).toBeTypeOf("number");
+  it("enforces per-chunk byte budgets across all client and iframe runtime chunks", () => {
+    for (const name of [...chunks.map(c => c.name), ...iframeRuntimeChunks.map(c => c.name)]) {
+      const manifest = manifests[name]!;
+      const budget = CHUNK_BYTE_BUDGETS[name];
+      expect(budget, `Missing byte budget for chunk "${name}"`).toBeTypeOf("number");
       expect(
         manifest.bytes,
-        `Chunk "${chunk.name}" (${manifest.bytes} bytes) exceeded budget (${budget} bytes)`,
+        `Chunk "${name}" (${manifest.bytes} bytes) exceeded budget (${budget} bytes)`,
       ).toBeLessThan(budget!);
     }
   });
@@ -359,21 +391,64 @@ describe("client chunks", () => {
     });
     expect(handler).toBeTypeOf("function");
 
-    for (const chunk of chunks) {
-      const manifest = manifests[chunk.name]!;
+    for (const name of [...chunks.map(c => c.name), ...iframeRuntimeChunks.map(c => c.name)]) {
+      const manifest = manifests[name]!;
       const parsedInput = getClientChunk.input.parse({ name: manifest.name, hash: manifest.hash, part: 0 });
       const rawOutput = await handler!(parsedInput);
       const parsedOutput = getClientChunk.output.parse(rawOutput);
-      expect(parsedOutput.name).toBe(chunk.name);
+      expect(parsedOutput.name).toBe(name);
       expect(parsedOutput.hash).toBe(manifest.hash);
       expect(parsedOutput.code.length).toBeGreaterThan(0);
     }
   });
 
+  it("lazily fetches, deduplicates, caches, and injects iframe runtimes while failing silently on unsupported RPCs", async () => {
+    disposeIframeRuntimeCache();
+    try {
+      expect(getCachedIframeRuntime("desktop")).toBe("");
+      expect(getCachedIframeRuntime("preview")).toBe("");
+
+      // Failing RPC (e.g. test harnesses that do not register getClientChunk) resolves silently to "".
+      const failingRpc = (async () => { throw new Error("unexpected project-notes.client-chunk.get"); }) as never;
+      await expect(ensureIframeRuntime("desktop", failingRpc)).resolves.toBe("");
+      expect(getCachedIframeRuntime("desktop")).toBe("");
+
+      const loaded = await Promise.all(iframeRuntimeChunks.map(async chunk => ({
+        ...manifests[chunk.name]!,
+        code: await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8"),
+      })));
+      const realHandler = createClientChunkHandler(loaded);
+      let rpcCalls = 0;
+      const rpc = (async (_contract: unknown, input: unknown) => {
+        rpcCalls += 1;
+        return realHandler(getClientChunk.input.parse(input));
+      }) as never;
+
+      // Concurrent calls coalesce into 1 RPC fetch.
+      const [d1, d2] = await Promise.all([
+        ensureIframeRuntime("desktop", rpc),
+        ensureIframeRuntime("desktop", rpc),
+      ]);
+      expect(d1).toBe(RUNTIME_SOURCE);
+      expect(d2).toBe(RUNTIME_SOURCE);
+      expect(rpcCalls).toBe(1);
+      expect(buildSrcdoc("<html><head></head><body>ok</body></html>")).toContain(RUNTIME_SOURCE.slice(0, 80));
+
+      const p1 = await ensureIframeRuntime("preview", rpc);
+      expect(p1).toBe(PREVIEW_SOURCE);
+      expect(rpcCalls).toBe(2);
+      expect(buildPreviewSrcdoc("<html><head></head><body>ok</body></html>")).toContain(PREVIEW_SOURCE.slice(0, 80));
+      expect(previewHtml("<html><head></head><body>ok</body></html>")).toContain(PREVIEW_SOURCE.slice(0, 80));
+    } finally {
+      disposeIframeRuntimeCache();
+    }
+  });
+
   it("partitions and reassembles every real UTF-8 chunk through createClientChunkHandler within reply byte budgets", async () => {
-    const loaded = await Promise.all(chunks.map(async chunk => ({
-      ...manifests[chunk.name]!,
-      code: await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8"),
+    const allNames = [...chunks.map(c => c.name), ...iframeRuntimeChunks.map(c => c.name)];
+    const loaded = await Promise.all(allNames.map(async name => ({
+      ...manifests[name]!,
+      code: await readFile(join(root, "server", "generated", `${name}-chunk.txt`), "utf8"),
     })));
     const realHandler = createClientChunkHandler(loaded);
 

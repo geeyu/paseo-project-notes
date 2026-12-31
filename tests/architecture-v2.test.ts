@@ -349,12 +349,13 @@ describe("Architecture v2 — Frontend Primitives & Workbench State", () => {
     expect(forChild.map(c => c.item.title)).toEqual(["Root A", "Root B"]);
   });
 
-  it("cycles task statuses canonically (done -> todo, never done -> inbox) and gates done confirmation on active Space/running agent", () => {
+  it("cycles task statuses canonically (done -> todo, never done -> inbox) and gates done confirmation strictly on a running agent", () => {
     expect(TASK_STATUS_CYCLE).toEqual({ inbox: "todo", todo: "doing", doing: "done", done: "todo" });
     expect(nextTaskStatus("done")).toBe("todo");
     expect(shouldConfirmMarkDone({ activeSpaceCount: 0, hasRunningAgent: false })).toBe(false);
-    expect(shouldConfirmMarkDone({ activeSpaceCount: 1, hasRunningAgent: false })).toBe(true);
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 1, hasRunningAgent: false })).toBe(false);
     expect(shouldConfirmMarkDone({ activeSpaceCount: 0, hasRunningAgent: true })).toBe(true);
+    expect(shouldConfirmMarkDone({ activeSpaceCount: 1, hasRunningAgent: true })).toBe(true);
   });
 
   it("preserves filters and tree collapse state across view switches and caps collapsed IDs at 200", () => {

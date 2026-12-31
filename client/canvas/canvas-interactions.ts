@@ -17,7 +17,7 @@ import type { CanvasStoryController } from "./canvas-story";
 import type { CanvasViewportController } from "./canvas-viewport";
 import { INK_PALETTE, type PresentationInkController, type PresentationInkTool } from "./presentation-ink";
 
-export type ActiveCanvasMode = "comment" | "preview";
+export type ActiveCanvasMode = "move" | "comment" | "preview";
 
 export interface CanvasFloatingControls {
   tools: Array<[ActiveCanvasMode, HTMLButtonElement]>;
@@ -61,12 +61,15 @@ export function createCanvasFloatingControls(
 ): CanvasFloatingControls {
   const { el, button } = dom;
   const tools: Array<[ActiveCanvasMode, HTMLButtonElement]> = [
-    ["comment", button(t("toolComment"), "comment", () => actions.onSetMode("comment"), "dc-btn dc-mode-btn")],
+    ["move", button(`${t("edit")} (V)`, "edit", () => actions.onSetMode("move"), "dc-btn dc-mode-btn")],
+    ["comment", button(`${t("toolComment")} (C)`, "comment", () => actions.onSetMode("comment"), "dc-btn dc-mode-btn")],
     ["preview", button(`${t("toolRun")} (P)`, "play", () => actions.onSetMode("preview"), "dc-btn dc-mode-btn")],
   ];
   const modeSeg = el("div", "dc-mode-seg");
   for (const [name, node] of tools) {
     node.dataset.tool = name;
+    node.dataset.testid = `design-canvas-mode-${name}`;
+    node.setAttribute("aria-pressed", "false");
     modeSeg.append(node);
   }
   const zoomOut = button(t("zoomOut"), "minus", () => actions.onZoomStep(-1), "dc-btn dc-icon");
@@ -135,7 +138,7 @@ export interface CanvasInteractionsDeps {
   controls: Pick<
     CanvasFloatingControls,
     "floatDock" | "floatCamera" | "floatInspect" | "minimapButton" | "laserButton" | "penButton" | "dockInk"
-  >;
+  > & Partial<Pick<CanvasFloatingControls, "tools">>;
   viewportCtrl: CanvasViewportController;
   minimapCtrl: CanvasMinimapController | null;
   storyCtrl: CanvasStoryController;
@@ -187,6 +190,65 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
 
   let unmovableToastAt = 0;
   let hoverClearedAt = 0;
+  let lastEditMode: "move" | "comment" = "comment";
+  let lastNotifiedMode: ActiveCanvasMode | null = null;
+
+  const hostEl = (root as { parentElement?: HTMLElement | null }).parentElement ?? null;
+
+  function syncModeChrome(): void {
+    const curMode = deps.getMode();
+    const ro = deps.isReadOnly();
+    if (curMode === "move" || curMode === "comment") lastEditMode = curMode;
+    for (const [name, node] of controls.tools ?? []) {
+      node.setAttribute("aria-pressed", String(name === curMode));
+      if (name === "move" || name === "comment") {
+        node.disabled = ro;
+        if (node.style) node.style.display = ro ? "none" : "";
+      }
+    }
+    if (curMode !== lastNotifiedMode) {
+      lastNotifiedMode = curMode;
+      const CustomEventCtor = (win as { CustomEvent?: typeof CustomEvent }).CustomEvent;
+      if (hostEl && typeof hostEl.dispatchEvent === "function" && typeof CustomEventCtor === "function") {
+        hostEl.dispatchEvent(new CustomEventCtor("dc:mode-change", { detail: { mode: curMode } }));
+      }
+    }
+  }
+
+  function applyHostMode(requested: unknown): void {
+    if (deps.isReadOnly()) return;
+    if (requested === "move" || requested === "comment" || requested === "preview") {
+      deps.setMode(requested);
+      syncModeChrome();
+    }
+  }
+
+  const onHostSetMode = (event: Event) => {
+    const detail = (event as CustomEvent<{ mode?: ActiveCanvasMode }>).detail;
+    applyHostMode(detail?.mode);
+  };
+  root.addEventListener("dc:set-mode", onHostSetMode);
+  if (hostEl && typeof hostEl.addEventListener === "function") {
+    hostEl.addEventListener("dc:set-mode", onHostSetMode);
+  }
+
+  const MutationObserverCtor = (win as { MutationObserver?: typeof MutationObserver }).MutationObserver;
+  let modeObserver: MutationObserver | null = null;
+  if (typeof MutationObserverCtor === "function") {
+    modeObserver = new MutationObserverCtor(() => syncModeChrome());
+    try {
+      modeObserver.observe(root, { attributes: true, attributeFilter: ["data-mode", "data-readonly"] });
+    } catch {
+      modeObserver = null;
+    }
+  }
+
+  const initialDefaultMode = hostEl?.dataset?.defaultCanvasMode;
+  if (initialDefaultMode) {
+    applyHostMode(initialDefaultMode);
+  } else {
+    syncModeChrome();
+  }
 
   // ---- Capsule pointer isolation & minimap toggle -----------------------------------------
 
@@ -251,11 +313,15 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
     else if (shift && (key === "G" || key === "g")) deps.setGuides(!deps.getGuides());
     else if (shift && (key === "M" || key === "m")) deps.setGrayscale(!deps.getGrayscale());
     else if (meta && (key === "z" || key === "Z")) { if (!deps.isReadOnly()) void (shift ? history.redo() : history.undo()); }
-    else if (!meta && !shift && key.toLowerCase() === "p") { if (!deps.isReadOnly()) deps.togglePreview(); }
+    else if (!meta && !shift && key.toLowerCase() === "v") { if (!deps.isReadOnly()) { deps.setMode("move"); syncModeChrome(); } }
+    else if (!meta && !shift && key.toLowerCase() === "p") { if (!deps.isReadOnly()) { deps.togglePreview(); syncModeChrome(); } }
     else if (!meta && !shift && key.toLowerCase() === "s") storyCtrl.toggle();
     else if (!meta && !shift && key.toLowerCase() === "l") toggleInkTool("laser");
     else if (!meta && !shift && key.toLowerCase() === "d") toggleInkTool("pen");
-    else if (!meta && !shift && key.toLowerCase() === "c" && (ink.getTool() !== "off" || ink.hasStrokes())) ink.clear();
+    else if (!meta && !shift && key.toLowerCase() === "c") {
+      if (ink.getTool() !== "off" || ink.hasStrokes()) ink.clear();
+      else if (!deps.isReadOnly()) { deps.setMode("comment"); syncModeChrome(); }
+    }
     else if (!meta && storyCtrl.isActive() && key === "ArrowRight") storyCtrl.step(1);
     else if (!meta && storyCtrl.isActive() && key === "ArrowLeft") storyCtrl.step(-1);
     else if (!meta && !shift && key === "0" && storyCtrl.isActive()) storyCtrl.fitOverview();
@@ -265,7 +331,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
       else if (storyCtrl.isActive()) storyCtrl.toggle(false);
       else if (menuCtrl.isModalOpen()) menuCtrl.closeModal();
       else if (popoverCtrl.isOpen()) popoverCtrl.close();
-      else if (!deps.isReadOnly() && deps.getMode() === "preview") deps.setMode("comment");
+      else if (!deps.isReadOnly() && deps.getMode() === "preview") { deps.setMode(lastEditMode); syncModeChrome(); }
       else return false;
     } else return false;
     return true;
@@ -337,10 +403,10 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         }
         break;
       case "moved":
-        if (!deps.isReadOnly() && deps.getMode() === "comment") history.queueMove(board, message.dcId, message.before, message.after);
+        if (!deps.isReadOnly() && (deps.getMode() === "move" || deps.getMode() === "comment")) history.queueMove(board, message.dcId, message.before, message.after);
         break;
       case "text-edited":
-        if (!deps.isReadOnly() && deps.getMode() === "comment") void history.textEdited(board, message.target, message.before, message.after);
+        if (!deps.isReadOnly() && (deps.getMode() === "move" || deps.getMode() === "comment")) void history.textEdited(board, message.target, message.before, message.after);
         break;
       case "editing":
         if (deps.isReadOnly()) break;
@@ -390,7 +456,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
 
   const onRootPointerMove = (event: PointerEvent) => {
     if (deps.getInteractHeld() && !event.metaKey && !event.ctrlKey) deps.setInteractHeld(false);
-    if (deps.getMode() !== "comment") return;
+    if (deps.getMode() !== "comment" && deps.getMode() !== "move") return;
     const now = Date.now();
     if (now - hoverClearedAt < 200) return;
     hoverClearedAt = now;
@@ -455,6 +521,11 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
     renderInkBar,
     toggleInkTool,
     destroy() {
+      modeObserver?.disconnect();
+      root.removeEventListener("dc:set-mode", onHostSetMode);
+      if (hostEl && typeof hostEl.removeEventListener === "function") {
+        hostEl.removeEventListener("dc:set-mode", onHostSetMode);
+      }
       for (const capsule of floatCapsules) capsule.removeEventListener("pointerdown", stopCapsulePointer);
       minimapButton.removeEventListener("click", onMinimapClick);
       win.removeEventListener("message", onMessage);

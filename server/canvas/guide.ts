@@ -151,15 +151,17 @@ export interface StarterArtboardOptions {
   artboardTitle: string;
   archetype: DesignArchetype;
   theme?: UiTokenTheme;
+  description?: string;
 }
 
 /**
- * Generates a clean, minimal, 0-error `design_check`-passing semantic starter HTML page for
- * `design_create` tailored to the design's archetype and optional verified token theme.
+ * Generates a clean, minimal, 0-error `design_check`-passing editable starter HTML page for
+ * `design_create` and manual blank canvases tailored to the design's archetype and optional token theme.
  */
 export function starterArtboardHtml(options: StarterArtboardOptions): string {
   const safeTitle = escapeHtml(options.title);
   const safeArtboard = escapeHtml(options.artboardTitle);
+  const safeDesc = options.description?.trim() ? escapeHtml(options.description.trim()) : "";
   const tokenHead = options.theme
     ? `<link rel="stylesheet" href="tokens.css">`
     : "";
@@ -194,6 +196,7 @@ export function starterArtboardHtml(options: StarterArtboardOptions): string {
     padding: var(--space-6);
   }
   main { max-width: 880px; margin: 0 auto; display: grid; gap: var(--space-5); }
+  .cards-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
   .card {
     background-color: var(--color-bg-surface);
     border: var(--border-width-default) solid var(--color-border-subtle);
@@ -223,13 +226,14 @@ export function starterArtboardHtml(options: StarterArtboardOptions): string {
     transition: transform calc(160ms * var(--dc-motion-scale, 1)) ease-out, opacity calc(160ms * var(--dc-motion-scale, 1)) ease-out;
   }
   .primary-btn:active { transform: scale(0.98); }
-  svg.diagram { width: 100%; height: auto; display: block; }
+  svg.diagram { width: 100%; height: auto; display: block; margin-top: var(--space-4); }
   .node-card { fill: var(--color-bg-surface); stroke: var(--color-border-strong); stroke-width: 1.5; }
   .node-title { fill: var(--color-text-primary); font-weight: 600; }
   .node-sub { fill: var(--color-text-secondary); }
   .edge-line { stroke: var(--color-border-strong); stroke-width: 2; }
   @media (max-width: 820px) {
     body { padding: var(--space-4); }
+    .cards-grid { grid-template-columns: 1fr; }
     .card { padding: var(--space-4); }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -238,45 +242,66 @@ export function starterArtboardHtml(options: StarterArtboardOptions): string {
 
   let body: string;
   if (options.archetype === "diagram") {
-    body = `  <!-- 替换为真实矢量图与点击高亮联动逻辑：节点留白 >= 48px（带标签通道 >= 80px），连线不穿字压框 -->
-  <main data-dc-id="diagram-root">
+    const desc = safeDesc || "双击任意标题或说明文字可直接修改，拖拽带锚点的卡片或按方向键微调布局。";
+    body = `  <main data-dc-id="diagram-root">
     <section class="card" data-dc-id="diagram-stage">
       <h1 data-dc-id="diagram-title">${safeArtboard}</h1>
+      <p data-dc-id="board-description">${desc}</p>
       <svg class="diagram" viewBox="0 0 640 200" role="img" aria-label="${safeArtboard}" data-dc-id="diagram-svg">
         <line x1="240" y1="100" x2="360" y2="100" class="edge-line" />
         <g data-dc-id="node-start">
           <rect x="40" y="56" width="200" height="88" rx="12" class="node-card" />
-          <text x="140" y="96" text-anchor="middle" font-size="14" class="node-title">起点节点</text>
-          <text x="140" y="120" text-anchor="middle" font-size="12" class="node-sub">替换为业务步骤</text>
+          <text x="140" y="96" text-anchor="middle" font-size="14" class="node-title">步骤一</text>
+          <text x="140" y="120" text-anchor="middle" font-size="12" class="node-sub">输入与触发条件</text>
         </g>
         <g data-dc-id="node-next">
           <rect x="360" y="56" width="220" height="88" rx="12" class="node-card" />
-          <text x="470" y="96" text-anchor="middle" font-size="14" class="node-title">后续节点</text>
-          <text x="470" y="120" text-anchor="middle" font-size="12" class="node-sub">点击联动下方详情</text>
+          <text x="470" y="96" text-anchor="middle" font-size="14" class="node-title">步骤二</text>
+          <text x="470" y="120" text-anchor="middle" font-size="12" class="node-sub">处理结果与输出</text>
         </g>
       </svg>
     </section>
     <section class="card" data-dc-id="diagram-detail">
-      <h2>节点详情</h2>
-      <p>点击上方节点可展示对应状态、契约或边界说明。</p>
+      <h2 data-dc-id="diagram-detail-title">节点说明</h2>
+      <p data-dc-id="diagram-detail-body">双击此处补充各节点的职责边界、状态流转或异常分支说明。</p>
     </section>
   </main>`;
   } else if (options.archetype === "spec") {
-    body = `  <!-- 先核对目标仓真实代码与同域约定，再按问题复杂度自然编写本画板内容；开放取舍用 design_mutate(op="add_decision") 登记 -->
-  <main data-dc-id="spec-root">
+    const desc = safeDesc || "双击此处填写背景目标、核心边界与关键约束。";
+    body = `  <main data-dc-id="spec-root">
     <section class="card" data-dc-id="spec-summary">
       <h1 data-dc-id="spec-title">${safeArtboard}</h1>
-      <p>请替换为真实技术方案内容（流程、架构边界、数据建模或交互式 API 契约）。</p>
+      <p data-dc-id="board-description">${desc}</p>
     </section>
+    <div class="cards-grid" data-dc-id="spec-cards">
+      <section class="card" data-dc-id="spec-card-flow">
+        <h2 data-dc-id="spec-card-flow-title">核心流程与边界</h2>
+        <p data-dc-id="spec-card-flow-body">双击编辑主要模块职责、调用顺序或状态转换说明。</p>
+      </section>
+      <section class="card" data-dc-id="spec-card-contract">
+        <h2 data-dc-id="spec-card-contract-title">数据与接口契约</h2>
+        <p data-dc-id="spec-card-contract-body">双击记录关键字段、错误码与验收要点。</p>
+      </section>
+    </div>
   </main>`;
   } else {
-    body = `  <!-- 替换为可交互界面原型：使用真实业务数据并覆盖关键交互态，跨页状态用 window.__dcState 共享 -->
-  <main data-dc-id="screen-root">
+    const desc = safeDesc || "双击标题或正文可直接改字，拖拽带锚点的卡片或按方向键微调位置。";
+    body = `  <main data-dc-id="screen-root">
     <section class="card" data-dc-id="screen-hero">
       <h1 data-dc-id="screen-title">${safeArtboard}</h1>
-      <p>请替换为真实交互原型内容（支持桌面与 390px 手机回流）。</p>
+      <p data-dc-id="board-description">${desc}</p>
       <button type="button" class="primary-btn" data-dc-id="primary-action">主要操作</button>
     </section>
+    <div class="cards-grid" data-dc-id="screen-cards">
+      <section class="card" data-dc-id="screen-card-primary">
+        <h2 data-dc-id="screen-card-primary-title">核心信息块</h2>
+        <p data-dc-id="screen-card-primary-body">双击编辑此区域文案，用于承载关键状态或内容摘要。</p>
+      </section>
+      <section class="card" data-dc-id="screen-card-secondary">
+        <h2 data-dc-id="screen-card-secondary-title">辅助说明块</h2>
+        <p data-dc-id="screen-card-secondary-body">双击编辑补充说明、操作引导或次级内容。</p>
+      </section>
+    </div>
   </main>`;
   }
 

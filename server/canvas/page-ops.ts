@@ -348,18 +348,12 @@ export function addManualArtboard(
       y: nextY,
     });
 
-    let html = starterArtboardHtml({
+    const html = starterArtboardHtml({
       title: read.manifest.title,
       artboardTitle: cleanTitle,
       archetype,
+      ...(input.description?.trim() ? { description: input.description.trim() } : {}),
     });
-    if (input.description?.trim()) {
-      const safeDesc = escapeHtml(input.description.trim());
-      html = html.replace(
-        /<p>请替换为[^<]*<\/p>/,
-        () => `<p data-dc-id="board-description">${safeDesc}</p>`,
-      );
-    }
 
     await writeFileAtomic(path.join(dir, file), html);
     const artboards = [...read.manifest.artboards, artboard];

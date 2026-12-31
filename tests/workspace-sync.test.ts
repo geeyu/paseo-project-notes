@@ -264,12 +264,12 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
       );
 
       // Transition task to `done` with NO `paseo` context (CLI / MCP standalone mode).
+      // Per AC-G1 / AC-G4, completing a task never silently rewrites an approved design to `delivered`.
       await admin.mutateTask({ action: "transition", id: taskId, status: "done" }, {});
 
-      await vi.waitFor(async () => {
-        const wf = await canvasStore.readWorkflow(createdDesign.directory, createdDesign.slug, createdDesign.key, env);
-        expect(wf.state).toBe("delivered");
-      });
+      const wf = await canvasStore.readWorkflow(createdDesign.directory, createdDesign.slug, createdDesign.key, env);
+      expect(wf.state).toBe("approved");
+      expect(wf.activeBaseline).toBe("v1.0");
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

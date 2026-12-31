@@ -26,6 +26,7 @@ import {
 } from "./client/design-popover-bus";
 import { disposeDesignCanvasViewSlots } from "./client/design-canvas-view";
 import { disposeCanvasChunkCache } from "./client/canvas/load-canvas-chunk";
+import { disposeRuntimeSlots } from "./client/runtime-slots";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useCallback, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
@@ -273,6 +274,7 @@ export default function contribute(client: PluginClientContext) {
       () => clearCachedChunkTexts(),
       () => resetPromptCache(),
       () => disposeDialogQueryClient(),
+      () => disposeRuntimeSlots(),
       () => services.directory.dispose(),
       () => services.quick.dispose(),
       () => i18n.dispose(),

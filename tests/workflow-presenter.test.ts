@@ -69,22 +69,24 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
 
     const cases: Array<{
       wf: DesignWorkflowFile;
+      state: string;
       label: string;
       desktopTone: string;
       shareTone: string;
       shareKey: string;
       isReviewing: boolean;
     }> = [
-      { wf: makeWorkflow({ state: "drafting" }), label: "statusDraft", desktopTone: "accent", shareTone: "neutral", shareKey: "draft", isReviewing: false },
-      { wf: makeWorkflow({ state: "in_review" }), label: "statusInReview", desktopTone: "warning", shareTone: "warning", shareKey: "pending", isReviewing: true },
-      { wf: makeWorkflow({ state: "revising", workingVersion: "v1.1" }), label: 'statusRevising:{"version":"v1.1"}', desktopTone: "accent", shareTone: "info", shareKey: "revising", isReviewing: false },
-      { wf: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }), label: 'statusApproved:{"version":"v1.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
-      { wf: makeWorkflow({ state: "implementing", activeBaseline: "v1.0" }), label: 'statusImplementing:{"version":"v1.0"}', desktopTone: "accent", shareTone: "info", shareKey: "implementing", isReviewing: false },
-      { wf: makeWorkflow({ state: "delivered", activeBaseline: "v2.0" }), label: 'statusDelivered:{"version":"v2.0"}', desktopTone: "success", shareTone: "success", shareKey: "delivered", isReviewing: false },
+      { wf: makeWorkflow({ state: "drafting" }), state: "drafting", label: "statusDraft", desktopTone: "accent", shareTone: "neutral", shareKey: "draft", isReviewing: false },
+      { wf: makeWorkflow({ state: "in_review" }), state: "in_review", label: "statusInReview", desktopTone: "warning", shareTone: "warning", shareKey: "pending", isReviewing: true },
+      { wf: makeWorkflow({ state: "revising", workingVersion: "v1.1" }), state: "drafting", label: "statusDraft", desktopTone: "accent", shareTone: "neutral", shareKey: "draft", isReviewing: false },
+      { wf: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }), state: "approved", label: 'statusApproved:{"version":"v1.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
+      { wf: makeWorkflow({ state: "implementing", activeBaseline: "v1.0" }), state: "approved", label: 'statusApproved:{"version":"v1.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
+      { wf: makeWorkflow({ state: "delivered", activeBaseline: "v2.0" }), state: "approved", label: 'statusApproved:{"version":"v2.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
     ];
     for (const c of cases) {
       const result = deriveWorkflowStatus(c.wf, false, t);
       expect(result).toMatchObject({
+        state: c.state,
         label: c.label,
         desktopTone: c.desktopTone,
         shareTone: c.shareTone,
@@ -94,17 +96,24 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
     }
 
     const shareDict = {
-      delivered: "Delivered",
-      implementing: "Implementing",
       approved: "Approved",
       pending: "In review",
-      revising: "Revising",
       draft: "Draft",
     };
     expect(deriveShareStatus("delivered", "v1.2", shareDict)).toEqual({
-      statusKey: "delivered",
+      statusKey: "approved",
       tone: "success",
-      label: "Delivered v1.2",
+      label: "Approved v1.2",
+    });
+    expect(deriveShareStatus("implementing", "v1.1", shareDict)).toEqual({
+      statusKey: "approved",
+      tone: "success",
+      label: "Approved v1.1",
+    });
+    expect(deriveShareStatus("revising", "v1.1", shareDict)).toEqual({
+      statusKey: "draft",
+      tone: "neutral",
+      label: "Draft",
     });
     expect(deriveShareStatus("in_review", "v1.0", shareDict)).toEqual({
       statusKey: "pending",
@@ -161,6 +170,58 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
     expect(
       derivePrimaryWorkflowAction({ isReadOnly: false, hasManifest: true, workflow: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }), starter: false, devAgents: devSynced, busy: true }),
     ).toMatchObject({ key: "open-dev", labelKey: "actionOpenDevPage", confirmKind: null, disabled: false });
+
+    // Standalone starter without an agent never returns ask-agent-draft (which errors with starterNoAgent).
+    expect(
+      derivePrimaryWorkflowAction({
+        isReadOnly: false,
+        hasManifest: true,
+        workflow: makeWorkflow({ state: "drafting" }),
+        starter: true,
+        devAgents: [],
+        hasAgent: false,
+        hasLinkedTask: false,
+      }),
+    ).toMatchObject({ key: "add-artboard", labelKey: "addArtboardAction", confirmKind: null, disabled: false });
+
+    // Standalone approved design with no agent and no linked task never returns start-implementation (which errors with noAgent).
+    expect(
+      derivePrimaryWorkflowAction({
+        isReadOnly: false,
+        hasManifest: true,
+        workflow: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }),
+        starter: false,
+        devAgents: [],
+        hasAgent: false,
+        hasLinkedTask: false,
+      }),
+    ).toMatchObject({ key: "share", labelKey: "actionShare", confirmKind: null, disabled: false });
+
+    // Approved design with no agent BUT a linked task still allows starting implementation through task orchestration.
+    expect(
+      derivePrimaryWorkflowAction({
+        isReadOnly: false,
+        hasManifest: true,
+        workflow: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }),
+        starter: false,
+        devAgents: [],
+        hasAgent: false,
+        hasLinkedTask: true,
+      }),
+    ).toMatchObject({ key: "start-implementation", labelKey: "actionStartImplementation", confirmKind: null });
+
+    // Approved design with a live agent but no linked task can still hand off to the active chat agent.
+    expect(
+      derivePrimaryWorkflowAction({
+        isReadOnly: false,
+        hasManifest: true,
+        workflow: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }),
+        starter: false,
+        devAgents: [],
+        hasAgent: true,
+        hasLinkedTask: false,
+      }),
+    ).toMatchObject({ key: "start-implementation", labelKey: "actionStartImplementation", confirmKind: null });
   });
 
   it("derives landing attention and initial route for both Desktop and Mobile", () => {
@@ -208,7 +269,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       deriveOverviewBanner({ workflow: makeWorkflow(), devAgents: [], readOnly: true, showArchivedWithoutReason: true }, t),
     ).toMatchObject({ kind: "archived", title: "overviewArchived", text: "overviewArchivedBody", tone: "neutral" });
 
-    // Revising banner exposes pendingChanges.
+    // Legacy revising collapses onto drafting (returns null banner in 3-state display).
     const revBanner = deriveOverviewBanner(
       {
         workflow: makeWorkflow({
@@ -222,8 +283,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       },
       t,
     );
-    expect(revBanner).toMatchObject({ kind: "revising", tone: "warning" });
-    expect(revBanner?.pendingChanges).toHaveLength(1);
+    expect(revBanner).toBeNull();
 
     // Approved unsynced banner takes precedence over plain approved.
     expect(
@@ -233,7 +293,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       ),
     ).toMatchObject({ kind: "unsynced", tone: "accent" });
 
-    // Delivered banner formats commit + summary and surfaces reconciler transition audit.
+    // Legacy delivered collapses onto approved while preserving delivery summary & reconciler audit.
     const delivered = deriveOverviewBanner(
       {
         workflow: makeWorkflow({
@@ -248,7 +308,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       },
       t,
     );
-    expect(delivered?.kind).toBe("delivered");
+    expect(delivered?.kind).toBe("approved");
     expect(delivered?.tone).toBe("success");
     expect(delivered?.deliverySummary).toBe('desktopCommit:{"commit":"abcdef1"} · Shipped checkout');
     expect(delivered?.autoAudit?.id).toBe("audit-1");
@@ -313,7 +373,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       showDiscardRevision: false,
     });
 
-    expect(deriveBaselinePickerLabel(wf, null, null, t)).toBe('desktopWorkingRevision:{"version":"v1.1"}');
+    expect(deriveBaselinePickerLabel(wf, null, null, t)).toBe('desktopWorkingDraft:{"version":"v1.1"}');
     expect(deriveBaselinePickerLabel(wf, "v1.0", null, t)).toBe('desktopViewingBaseline:{"version":"v1.0"}');
     expect(deriveBaselinePickerLabel(wf, "r-20261228-01", { round: 3 }, t)).toBe('desktopViewingRevision:{"round":3}');
     expect(deriveSnapshotBannerText("r-20261228-01", { round: 2, at: 1000 }, () => "12/28 10:00", t)).toBe(
@@ -327,9 +387,10 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       isBlockingOpen: true,
       recommendedOptionId: "sidebar",
     });
+    // Legacy converged status renders identically to resolved (3-state cleanup).
     expect(deriveDecisionStatusPresentation(resolved, t)).toMatchObject({
       settled: true,
-      statusLabel: "overviewDecisionConverged",
+      statusLabel: "overviewDecisionResolved",
       isBlockingOpen: false,
       evidenceText: "User confirmed sidebar",
     });

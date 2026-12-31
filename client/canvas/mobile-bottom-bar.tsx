@@ -41,7 +41,9 @@ export interface MobileBottomBarProps {
   onOpenComments(): void;
   onSendPendingComments?(): void;
   onDeliver(): void;
+  onAddArtboard?(): void;
   onAskAgentDraft(): void;
+  hasLinkedTask?: boolean;
   onConfirm?(kind: ConfirmKind): void;
   onStartImplementation(): void;
   onOpenDevPage(): void;
@@ -68,6 +70,7 @@ export function MobileBottomBar(props: MobileBottomBarProps) {
   const needsSync = props.needsSync ?? session?.needsSync ?? false;
   const actionBusy = props.actionBusy !== undefined ? props.actionBusy : (session?.actionBusy ?? null);
   const onConfirm = props.onConfirm ?? ui?.openConfirm;
+  const agentId = props.agentId !== undefined ? props.agentId : (session?.agentId ?? null);
   const {
     orderedArtboards,
     activeOrder,
@@ -81,7 +84,9 @@ export function MobileBottomBar(props: MobileBottomBarProps) {
     onToggleAnnotate,
     onOpenComments,
     onDeliver,
+    onAddArtboard,
     onAskAgentDraft,
+    hasLinkedTask,
     onStartImplementation,
     onOpenDevPage,
     onOpenArtboard,
@@ -235,6 +240,8 @@ export function MobileBottomBar(props: MobileBottomBarProps) {
     starter,
     devAgents,
     needsSync,
+    hasAgent: Boolean(agentId),
+    ...(hasLinkedTask !== undefined ? { hasLinkedTask } : {}),
     busy: actionBusy !== null || publishing,
   });
   const primary = {
@@ -245,6 +252,9 @@ export function MobileBottomBar(props: MobileBottomBarProps) {
       switch (primaryDesc.key) {
         case "share":
           onDeliver();
+          break;
+        case "add-artboard":
+          onAddArtboard?.();
           break;
         case "ask-agent-draft":
           onAskAgentDraft();

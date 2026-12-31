@@ -89,6 +89,7 @@ const NO_PROMPTS: PromptItem[] = [];
 const NO_INBOX_SPACES: readonly SpaceInboxEntry[] = [];
 const EMPTY_NEEDS_IDS: ReadonlySet<string> = new Set();
 const NEEDS_PHASES = new Set(["needs", "check", "failed"]);
+const ACTIVE_SPACE_AGENT_STATUSES = new Set(["running", "initializing", "waiting"]);
 const QUERY_OPTS = { retry: false, refetchOnWindowFocus: false } as const;
 
 const WB_KEYS = [
@@ -543,10 +544,17 @@ export function useBoardController({
   }, [inboxSpaces]);
 
   const needsDoneConfirm = useCallback((item: BoardItem): boolean => {
-    const activeSpaces = (activeSpacesByItemId.get(item.id)?.length ?? 0)
+    const linkedActiveSpaces = activeSpacesByItemId.get(item.id) ?? NO_INBOX_SPACES;
+    const activeSpaces = linkedActiveSpaces.length
       + (launches?.records(item.id)?.filter(r => !r.archivedAt && Boolean(r.workspaceId)).length ?? 0);
+    const hasRunningSpaceAgent = linkedActiveSpaces.some(
+      sp => Boolean(sp.agentStatus && ACTIVE_SPACE_AGENT_STATUSES.has(sp.agentStatus)),
+    );
     const phase = launchPhaseOf(item);
-    return shouldConfirmMarkDone({ activeSpaceCount: activeSpaces, hasRunningAgent: Boolean(phase && LIVE_PHASES.has(phase)) });
+    return shouldConfirmMarkDone({
+      activeSpaceCount: activeSpaces,
+      hasRunningAgent: hasRunningSpaceAgent || Boolean(phase && LIVE_PHASES.has(phase)),
+    });
   }, [activeSpacesByItemId, launches, launchPhaseOf]);
 
   // ── Stable overlay dispatch bundle (eliminates 25+ individual useCallback wrappers) ──

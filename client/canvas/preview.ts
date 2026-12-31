@@ -6,9 +6,24 @@ import {
 } from "../../shared/canvas/runtime-protocol";
 import { buildSrcdocBootScript, type SrcdocBootOptions } from "../../shared/canvas/boot-script";
 import { injectHead } from "./csp";
-import { PREVIEW_SOURCE } from "./generated/preview-source";
+import {
+  ensureIframeRuntime,
+  getCachedIframeRuntime,
+  useIframeRuntime,
+} from "./runtime-loader";
+import type { CallRpc } from "./types";
 
-export { PREVIEW_SOURCE };
+export type { SrcdocBootOptions };
+
+/** Ensures the mobile preview iframe runtime chunk is loaded over RPC and cached in memory. */
+export function ensurePreviewRuntime(callRpc: CallRpc): Promise<string> {
+  return ensureIframeRuntime("preview", callRpc);
+}
+
+/** Subscribes to the lazily fetched mobile preview iframe runtime chunk and triggers loading when `callRpc` is supplied. */
+export function usePreviewRuntime(callRpc?: CallRpc): string {
+  return useIframeRuntime("preview", callRpc);
+}
 
 /**
  * The scale that shows a whole artboard inside the viewer: whichever of its two sides runs out of
@@ -30,12 +45,21 @@ export function fitWidthScale(frameWidth: number, viewportWidth: number): number
 }
 
 /**
- * The artboard document for the viewer: the CSP first, then the esbuild-compiled preview runtime, then the page itself.
- * Note: imports `csp.ts` directly (never `runtime.ts`) so the desktop runtime is never pulled into mobile/UI chunks.
+ * The artboard document for the viewer: the CSP first, then synchronous state/motion boot + lazily fetched preview
+ * runtime, then the page itself. Imports `csp.ts` directly (never `runtime.ts`) so the desktop runtime is never
+ * pulled into mobile/UI chunks.
  */
-export function previewHtml(html: string, options?: SrcdocBootOptions): string {
-  return injectHead(html, `${buildSrcdocBootScript(options)}\n${PREVIEW_SOURCE}`);
+export function buildPreviewSrcdoc(
+  html: string,
+  options?: SrcdocBootOptions,
+  runtimeSource: string = getCachedIframeRuntime("preview"),
+): string {
+  const boot = buildSrcdocBootScript(options);
+  return injectHead(html, runtimeSource ? `${boot}\n${runtimeSource}` : boot);
 }
+
+/** Backward-compatible alias for `buildPreviewSrcdoc`. */
+export const previewHtml = buildPreviewSrcdoc;
 
 /**
  * A message from a previewed artboard, validated in full: a design's own scripts post to the same

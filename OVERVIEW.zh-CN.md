@@ -1,4 +1,4 @@
-「项目（Project Notes）」将 Paseo daemon 主机上的每个项目升级为 Notion 式统一任务树与交互式设计工作台。灵感与任务收敛为同一类无限层级 `WorkNode`（`收集箱 → 待办 → 进行中 → 已完成`），自动汇总后代 Rollup 完成率；可复用 `{{变量}}` 指令彻底解耦到独立全局指令库（`prompts.json`），不再受项目筛选隐藏。
+「项目（Project Notes）」将 Paseo daemon 主机升级为围绕 **4 大核心实体**（项目、无限层级任务树、单轨会话摘要、内含版本分叉树的独立设计稿）与 1 张统一关系表运转的工程协作工作台。灵感与任务收敛为同一类无限层级 `WorkNode`（`收集箱 → 待办 → 进行中 → 已完成`），自动汇总后代 Rollup 完成率；支持完整人类手动创建与编辑任务和空白/AI 设计稿；可复用 `{{变量}}` 指令彻底解耦到独立全局指令库，不再受项目筛选隐藏。
 
 大纲树、驾驶舱与 Side Peek 的状态圆标支持一键快捷流转（`收集箱 → 待办 → 进行中 → 已完成 → 待办`，重开跳过收集箱），卡片与详情可随时修改。全屏工作台与任务弹窗采用分级完成保护（`shouldConfirmMarkDone`），仅当任务关联活跃 Space 或运行中 Agent 时才弹确认，普通任务一键直达无摩擦。新建任务只填正文即可保存或「创建并开始」；内置设计画布支持多阶段交互 HTML 画板、基线对比与去套娃一键局域网只读分享。
 
@@ -12,13 +12,13 @@
 
 内置简体中文与英文，覆盖客户端界面、全部服务端文案与 CLI。界面默认跟随 Paseo 与设备语言，服务端与 CLI 按 `$PASEO_HOME/plugin-data/paseo-project-notes/i18n-state.json` 或环境变量（`PASEO_LANG` / `LC_ALL` / `LANG`）解析语言，缺失文案自动回退英文。在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/<code>.json` 中放置自定义语言包即可扩展其他语言；任务与手记正文保留原始书写语言。
 
-## 前台 Agent 自驱记账、分级自动建池与安全网
+## 4 大核心实体、单轨会话摘要与 3 态设计版本树
 
-- **前台顶层交互 Agent 启动自驱记账**：`agent.open.before` 向顶层交互 Agent 注入精简自驱协议与当前 Space 实时任务树/设计上下文，由 Agent 主动调用 `pm_task` 建树、调层级，并在完工时写入结构化 `autoSummary` 与 **≤20 行指针式 `TaskSnapshot`**（只存目标、权威指针、分支/提交、下一步与验证结论，永不覆写 `body`）。
-- **后台 `StateReconciler` 确定性安全网**：挂钩 `agent.turn.after`、`workspace.archive.after` 与任务完成事件。闲聊与只读查询 0ms 短路零消耗，后台仅作确定性状态收口与交接兜底，**自动回合零自动建卡**、严格禁止越权推进设计至 `approved`。随时可在设计库点「对账」或执行 `node bin/notes.mjs reconcile --all --apply`（省略 `--apply` 默认预览）清理存量状态。
-- **人类最高主权锁与子 Agent 只读隔离**：用户在界面修改任务字段自动锁定 `lockedFields`；撤回自动流转自动加锁 `userLockedState`，支持一键撤回与单条决策重开；**设计审批（`approved`）与基线锁定 100% 唯人专属**，人工拍板决策永不被覆盖。子 Agent 与后台助手严格限定 3 个只读工具（`pm_overview`、`pm_query`、`pm_get`）。
-- **分级全自动项目归属与建池**：新开 Space 按仓库或 Git worktree 主仓自动匹配/创建项目池（支持 0 仓纯规划池）。高置信自动生效并在时间线推送可一键撤回的「自动归属」卡片；低置信零写盘并推送「项目建议」一键确认卡片；尚无 Agent 时暂存 24h TTL，待首个交互 Agent 打开时冲刷呈现。
-- **设计稿 6 态生命周期与决策 4 态收敛**：设计稿完整支持 `drafting → in_review → approved → implementing → delivered`（外加 `revising`）6 态演进；决策项支持 `open / resolved / converged / dropped` 4 态流转，全程沉淀 `actor`、`evidence`、`delivery` 与 `stateHistory`。
+- **单轨会话 AI 摘要（`task_summaries`）**：`agent.open.before` 向顶层交互 Agent 注入精简自驱协议与当前 Space 实时上下文；每次实质对话或阶段完成后最多追加 1 条干净人话摘要（显式标注来源与时间，永不覆写人工 `body`）；业务转向新子议题时拆出子任务并切焦点，不污染父任务。
+- **克制后台安全网与零噪音**：闲聊与只读查询 0ms 零成本短路，零后台 LLM 调用、零聊天流刷屏；自动回合零自动建卡，任务完成不静默归档活跃会话，也不隐式将设计稿推为旧 `delivered` 状态。随时可执行 `node bin/notes.mjs doctor --json` 体检数据一致性。
+- **人类最高主权锁与子 Agent 只读隔离**：用户在界面修改任务字段自动锁定 `lockedFields`，停用静默自动改卡；**设计审批（`approved`）与基线锁定 100% 唯人专属**，人工拍板决策永不被覆盖。子 Agent 与后台助手严格限定 3 个只读工具（`pm_overview`、`pm_query`、`pm_get`）。
+- **人类主导的项目边界**：项目池由人工创建与管理（支持绑定 0–N 个代码仓或 0 仓纯规划池）；未匹配现有项目时默认未分类，禁止后台静默按 `wks_*` 裸 ID 建池。
+- **独立设计稿 3 态收敛 + 版本分叉树 + 3 态决策**：设计稿作为一等独立资产支持零任务/零项目手动空白创建或 AI 创建，对外核心状态收敛为 **3 态（草稿 `drafting` / 待评审 `in_review` / 已定版 `approved`）+ 独立人工归档开关 `archived`**；内部维护带 `parentId` 的版本分叉树（线性推进、任意节点分叉、自由切换、设主版本与任意双版本互比）；决策项收敛为 **`open / resolved / dropped` 3 态**，全程沉淀 `actor`、`evidence` 与 `stateHistory`。
 
 ## Notion 统一任务树、工作台视图与独立指令库
 

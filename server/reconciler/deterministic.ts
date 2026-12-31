@@ -366,55 +366,17 @@ export class DeterministicRules {
     if (produced.length > 0) actions.push(...produced);
   }
 
-  async reconcileOnTaskCompleted(taskId: string, options: { commit?: string; summary?: string }, nowIso: string): Promise<ReconcileActionItem[]> {
-    const actions: ReconcileActionItem[] = [];
-    const linkIndex = await this.deps.links.snapshotIndex().catch(() => null);
-    const linkedDesigns = linkIndex?.designsByTask.get(taskId) ?? [];
-    if (!linkIndex || !linkedDesigns.length) return actions;
-
-    const candidateIds = new Set<string>([taskId]);
-    for (const ref of linkedDesigns) for (const peer of linkIndex.tasksByDesign.get(ref.designId) ?? []) if (peer.taskId) candidateIds.add(peer.taskId);
-    const taskById = await this.evidence.loadActiveItemsByIds(candidateIds);
-    const task = taskById.get(taskId);
-    if (!task || task.status !== "done") return actions;
-
-    const env = this.env(), root = designLibraryRoot(env);
-    const touchedWorkspaces = new Set<string>(linkIndex.spacesByTask.get(taskId) ?? []);
-    const commit = options.commit ?? task.snapshot?.headCommit, customSummary = options.summary?.trim() || "";
-
-    for (const ref of linkedDesigns) {
-      const parsed = parseDesignRef(ref.designId);
-      if (!parsed) continue;
-      if ((linkIndex.tasksByDesign.get(ref.designId) ?? []).some(l => { const p = taskById.get(l.taskId); return p && p.status !== "done"; })) continue;
-      const dir = path.join(root, parsed.key, parsed.slug);
-      const state = await readDesignState(dir).catch(() => null);
-      if (!state || state.workflow.userLockedState) continue;
-      const wf = state.workflow;
-      if (!(wf.state === "in_review" || wf.state === "approved" || wf.state === "implementing") && !(wf.state === "delivered" && wf.decisions.some(d => d.status === "open"))) continue;
-
-      const res = await canvasStore.reconcileDesignWorkflow(
-        dir, parsed.slug,
-        {
-          targetState: "delivered", actor: "reconciler",
-          reason: customSummary || t("reconciler.taskCompletedReason", { title: task.title }),
-          evidence: { taskId: task.id, ...(commit ? { commit } : {}) },
-          delivery: { taskId: task.id, ...(commit ? { commit } : {}), ...(task.snapshot?.branch ? { branch: task.snapshot.branch } : {}), summary: customSummary || t("reconciler.taskCompletedDeliverySummary", { title: task.title }) },
-          convergeRemainingOpen: true,
-        },
-        nowIso, parsed.key, env,
-      ).catch(() => null);
-      if (!res?.changed) continue;
-      actions.push({
-        entity: "design", id: ref.designId, title: parsed.slug, action: "transitioned", from: wf.state, to: "delivered",
-        reason: res.settledDecisionIds.length
-          ? t("reconciler.taskCompletedAutoDeliveredWithDecisions", { title: task.title, count: res.settledDecisionIds.length })
-          : t("reconciler.taskCompletedAutoDelivered", { title: task.title }),
-        applied: true,
-      });
-      for (const wsId of linkIndex.spacesByDesign.get(ref.designId) ?? []) touchedWorkspaces.add(wsId);
-    }
-    if (actions.length > 0) this.deps.stateBus?.emit([...touchedWorkspaces, "*"], "reconciled");
-    return actions;
+  /**
+   * Task completion no longer implicitly transitions linked designs to `delivered` or auto-settles
+   * open decisions. Per AC-G1 / AC-G4, designs are standalone assets whose lifecycle stays converged
+   * on the 3 human-controlled states (`drafting` / `in_review` / `approved`) plus manual `archived`.
+   */
+  async reconcileOnTaskCompleted(
+    _taskId: string,
+    _options: { commit?: string; summary?: string },
+    _nowIso: string,
+  ): Promise<ReconcileActionItem[]> {
+    return [];
   }
 
   async reconcileAllStock(options: { dryRun?: boolean; paseo?: Paseo }, nowIso: string): Promise<ReconcileReport> {

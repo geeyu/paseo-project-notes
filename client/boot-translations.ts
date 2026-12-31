@@ -37,7 +37,7 @@ export const BOOT_RESOURCES = {
     board: {
       cancel: "Cancel",
       confirmDoneAction: "Mark as done",
-      confirmDoneWarning: "Mark \"{{title}}\" as done? The workflow will automatically close and archive its linked session (you can reopen it from Completed).",
+      confirmDoneWarning: "\"{{title}}\" still has a running session. Marking it done will not close the session—continue?",
       confirmPurge: "Confirm permanent deletion",
       copied: "Copied",
       deleted: "Deleted permanently",
@@ -51,7 +51,6 @@ export const BOOT_RESOURCES = {
     },
     boot: bootEn,
     cockpit: {
-      snapshotGoal: "Goal",
       taskCreated: "Task created",
       undoAutoSuccess: "Reverted automatic transition and locked status",
     },
@@ -103,11 +102,7 @@ export const BOOT_RESOURCES = {
       noSubtasks: "No sub-items yet. Break work down into nested steps anytime.",
       purge: "Delete permanently",
       restore: "Restore",
-      snapshotCompleted: "Done",
-      snapshotNext: "Next",
-      snapshotRefs: "Reference docs",
       snapshotSummaryLess: "Show less",
-      snapshotVerified: "Verified",
       subtaskDoingBadge: "Doing",
       subtaskInlinePlaceholder: "Enter subtask title and press Enter…",
       subtaskInlineSubmit: "Add",
@@ -170,7 +165,7 @@ export const BOOT_RESOURCES = {
     board: {
       cancel: "取消", // i18n-ignore
       confirmDoneAction: "确认完成", // i18n-ignore
-      confirmDoneWarning: "将「{{title}}」标记为已完成？按流程会自动结束并归档关联会话（可在「已完成」中重新打开）。", // i18n-ignore
+      confirmDoneWarning: "「{{title}}」仍有会话正在运行中。标记完成不会自动关闭会话，确认继续标记为已完成？", // i18n-ignore
       confirmPurge: "确认彻底删除", // i18n-ignore
       copied: "已复制", // i18n-ignore
       deleted: "已彻底删除", // i18n-ignore
@@ -184,7 +179,6 @@ export const BOOT_RESOURCES = {
     },
     boot: bootZh,
     cockpit: {
-      snapshotGoal: "目标", // i18n-ignore
       taskCreated: "任务已创建", // i18n-ignore
       undoAutoSuccess: "已撤回自动流转并锁定状态", // i18n-ignore
     },
@@ -235,11 +229,7 @@ export const BOOT_RESOURCES = {
       noSubtasks: "还没有子任务，可随时向下拆分执行步骤。", // i18n-ignore
       purge: "彻底删除", // i18n-ignore
       restore: "恢复", // i18n-ignore
-      snapshotCompleted: "已完成", // i18n-ignore
-      snapshotNext: "下一步", // i18n-ignore
-      snapshotRefs: "参考文档", // i18n-ignore
       snapshotSummaryLess: "收起", // i18n-ignore
-      snapshotVerified: "验证结论", // i18n-ignore
       subtaskDoingBadge: "进行中", // i18n-ignore
       subtaskInlinePlaceholder: "输入子任务标题后回车或点添加…", // i18n-ignore
       subtaskInlineSubmit: "添加", // i18n-ignore

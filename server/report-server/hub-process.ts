@@ -1,11 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { access, mkdir, readFile, stat, unlink } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { ShareHostConfig } from "../../shared/report";
 import { t } from "../../shared/text";
@@ -37,12 +38,63 @@ export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<b
   });
 }
 
+export const HUB_BUILD_HASH_ENV = "PASEO_NOTES_HUB_BUILD_HASH";
+
+function hashFileShort(filePath: string): string | null {
+  try {
+    const info = statSync(filePath);
+    if (!info.isFile()) return null;
+    return createHash("sha256").update(readFileSync(filePath)).digest("hex").slice(0, 16);
+  } catch {
+    return null;
+  }
+}
+
+function defaultBundledCliPath(): string | null {
+  try {
+    const argvScript = process.argv[1];
+    if (argvScript && path.basename(argvScript) === "notes.mjs" && existsSync(argvScript)) {
+      return argvScript;
+    }
+    const metaUrl = typeof import.meta?.url === "string" ? import.meta.url : "";
+    if (!metaUrl) return null;
+    const selfFile = fileURLToPath(metaUrl);
+    if (path.basename(selfFile) === "notes.mjs" && existsSync(selfFile)) return selfFile;
+    const candidate = path.resolve(path.dirname(selfFile), "..", "..", "bin", "notes.mjs");
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes a stable 16-char hex build hash for the report hub bundle (`bin/notes.mjs`).
+ * When `cliPath` is explicitly provided, hashes that file directly (falling back to `"dev"` if missing).
+ * Otherwise honors `PASEO_NOTES_HUB_BUILD_HASH`, then hashes the resolved `bin/notes.mjs` bundle, or `"dev"`.
+ */
+export function resolveHubBuildHash(
+  cliPath?: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (cliPath) {
+    return hashFileShort(cliPath) ?? "dev";
+  }
+  const fromEnv = env[HUB_BUILD_HASH_ENV]?.trim();
+  if (fromEnv) return fromEnv;
+  const candidate = defaultBundledCliPath();
+  if (candidate) {
+    const hashed = hashFileShort(candidate);
+    if (hashed) return hashed;
+  }
+  return "dev";
+}
+
 /** Confirms a listener is this plugin's report server, not another service that took the port. */
 export async function verifyReportServer(
   host: string,
   port: number,
   timeoutMs = 800,
-  options: { bindHost?: string; expectedPid?: number } = {},
+  options: { bindHost?: string; expectedPid?: number; expectedBuildHash?: string } = {},
 ): Promise<boolean> {
   const probe = async (target: string): Promise<boolean> => {
     try {
@@ -78,9 +130,16 @@ export async function verifyReportServer(
       } finally {
         reader.releaseLock();
       }
-      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown; pid?: unknown };
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        service?: unknown;
+        pid?: unknown;
+        buildHash?: unknown;
+      };
       const pidOk = options.expectedPid === undefined || parsed.pid === undefined || parsed.pid === options.expectedPid;
-      return parsed.service === HEALTH_SERVICE && pidOk;
+      const buildHashOk =
+        options.expectedBuildHash === undefined
+        || (typeof parsed.buildHash === "string" && parsed.buildHash === options.expectedBuildHash);
+      return parsed.service === HEALTH_SERVICE && pidOk && buildHashOk;
     } catch {
       return false;
     }
@@ -148,6 +207,8 @@ export interface EnsureHubOptions {
   allowAllInterfaces?: boolean;
   /** Path to the `notes` CLI entry (`bin/notes.mjs`); the plugin host passes it from Paseo config. */
   cliPath?: string;
+  /** Optional explicit expected build hash override; defaults to `resolveHubBuildHash(cliPath)`. */
+  buildHash?: string;
   waitMs?: number;
 }
 
@@ -262,11 +323,23 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
 
   const existing = await readReportServerState(root);
   const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-  if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
+  const expectedBuildHash = options.buildHash ?? resolveHubBuildHash(options.cliPath);
+  if (
+    existing
+    && existing.host === host
+    && existingBind === desiredBind
+    && (port === undefined || port === 0 || existing.port === port)
+    && await verifyReportServer(existing.host, existing.port, 800, {
+      bindHost: existingBind,
+      expectedPid: existing.pid,
+      expectedBuildHash,
+    })
+  ) {
     return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
   }
   const script = options.cliPath ?? process.argv[1];
   if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error(t("serverReport.cliEntryMissing"));
+  const spawnBuildHash = options.buildHash ?? resolveHubBuildHash(script);
   if (existing) await stopHubProcess(root).catch(() => undefined);
   await mkdir(root, { recursive: true });
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
@@ -276,7 +349,7 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
   const child = spawn(runtime.command, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
     detached: true,
     stdio: "ignore",
-    env: runtime.env,
+    env: { ...runtime.env, [HUB_BUILD_HASH_ENV]: spawnBuildHash },
   });
   let exited: number | null = null;
   const spawnErrors: Error[] = [];
@@ -322,7 +395,8 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   const allowAllInterfaces = options.allowAllInterfaces === true;
   const desiredBind = desiredHubBindHost(host, allowAllInterfaces);
   const port = options.port === undefined ? undefined : validatePort(options.port);
-  const sfKey = `${root}\0${host}\0${desiredBind}\0${port ?? ""}`;
+  const expectedBuildHash = options.buildHash ?? resolveHubBuildHash(options.cliPath);
+  const sfKey = `${root}\0${host}\0${desiredBind}\0${port ?? ""}\0${expectedBuildHash}`;
   const inflight = ensureInFlight.get(sfKey);
   if (inflight) return inflight;
 

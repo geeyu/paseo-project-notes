@@ -7,47 +7,62 @@ import { t } from "../../shared/text";
 import { NO_WRAP_LABEL, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
 import { statusColorToken, statusLabel } from "../primitives/task-status";
 import { disposePluginQueryClient, getPluginQueryClient } from "../queries/keys";
+import { getRuntimeSlots, peekRuntimeSlots } from "../runtime-slots";
 import { DesignPill, FOOTER_HIT_SLOP, TYPE_LABEL, type FooterNote } from "./design-pill";
 
 // Single-owner coordination for Space-level (agentId-less) dialogs so multiple mounted tabs in the same Space
-// never render overlapping DesignDialog overlays simultaneously.
-const workspaceFooters = new Map<string, symbol[]>();
-let spaceDialogOwner: { seq: number; token: symbol } | null = null;
-let ownerVersion = 0;
-const ownerListeners = new Set<() => void>();
-const emitOwnerChange = () => { ownerVersion += 1; for (const listener of ownerListeners) listener(); };
-const subscribeOwner = (listener: () => void) => { ownerListeners.add(listener); return () => { ownerListeners.delete(listener); }; };
+// never render overlapping DesignDialog overlays simultaneously. Stored in the shared cross-chunk runtime slots.
+const emitOwnerChange = () => {
+  const slots = getRuntimeSlots();
+  slots.ownerVersion += 1;
+  for (const listener of [...slots.ownerListeners]) listener();
+};
+const subscribeOwner = (listener: () => void) => {
+  const slots = getRuntimeSlots();
+  slots.ownerListeners.add(listener);
+  return () => {
+    peekRuntimeSlots()?.ownerListeners.delete(listener);
+  };
+};
+const getOwnerVersion = () => getRuntimeSlots().ownerVersion;
 
 function registerWorkspaceFooter(workspaceId: string, token: symbol): () => void {
-  const list = workspaceFooters.get(workspaceId) ?? [];
-  workspaceFooters.set(workspaceId, [...list.filter(item => item !== token), token]);
+  const slots = getRuntimeSlots();
+  const list = slots.workspaceFooters.get(workspaceId) ?? [];
+  slots.workspaceFooters.set(workspaceId, [...list.filter(item => item !== token), token]);
   return () => {
-    const current = workspaceFooters.get(workspaceId);
+    const currentSlots = peekRuntimeSlots();
+    if (!currentSlots) return;
+    const current = currentSlots.workspaceFooters.get(workspaceId);
     if (current) {
       const remaining = current.filter(item => item !== token);
-      if (remaining.length) workspaceFooters.set(workspaceId, remaining);
-      else workspaceFooters.delete(workspaceId);
+      if (remaining.length) currentSlots.workspaceFooters.set(workspaceId, remaining);
+      else currentSlots.workspaceFooters.delete(workspaceId);
     }
-    if (spaceDialogOwner?.token === token) {
-      spaceDialogOwner = null;
+    if (currentSlots.spaceDialogOwner?.token === token) {
+      currentSlots.spaceDialogOwner = null;
       emitOwnerChange();
     }
   };
 }
 
 function claimSpaceLevelDialog(seq: number, workspaceId: string, token: symbol): void {
-  if (spaceDialogOwner && spaceDialogOwner.seq === seq) return;
-  const list = workspaceFooters.get(workspaceId);
+  const slots = getRuntimeSlots();
+  if (slots.spaceDialogOwner && slots.spaceDialogOwner.seq === seq) return;
+  const list = slots.workspaceFooters.get(workspaceId);
   if (list && list.length > 0 && list[list.length - 1] !== token) return;
-  spaceDialogOwner = { seq, token };
+  slots.spaceDialogOwner = { seq, token };
   emitOwnerChange();
 }
 
 /** Releases the shared plugin QueryClient and dialog ownership state on plugin unload. */
 export function disposeDialogQueryClient(): void {
   disposePluginQueryClient();
-  spaceDialogOwner = null;
-  workspaceFooters.clear();
+  const slots = peekRuntimeSlots();
+  if (slots) {
+    slots.spaceDialogOwner = null;
+    slots.workspaceFooters.clear();
+  }
 }
 
 /** Coordinates single-owner rendering for Space-level dialogs across multiple tabs in the same workspace. */
@@ -57,11 +72,12 @@ export function useSpaceDialogOwnership<T extends { seq: number; agentId?: strin
   rawDialog: T | null,
 ): T | null {
   const [ownerToken] = useState(() => Symbol(`chat-footer:${agentId}`));
-  const ownerSnap = useSyncExternalStore(subscribeOwner, () => ownerVersion, () => ownerVersion);
+  const ownerSnap = useSyncExternalStore(subscribeOwner, getOwnerVersion, getOwnerVersion);
   useEffect(() => (workspaceId ? registerWorkspaceFooter(workspaceId, ownerToken) : undefined), [workspaceId, ownerToken]);
   useEffect(() => () => {
-    if (spaceDialogOwner?.token === ownerToken) {
-      spaceDialogOwner = null;
+    const slots = peekRuntimeSlots();
+    if (slots?.spaceDialogOwner?.token === ownerToken) {
+      slots.spaceDialogOwner = null;
       emitOwnerChange();
     }
   }, [ownerToken]);
@@ -72,14 +88,16 @@ export function useSpaceDialogOwnership<T extends { seq: number; agentId?: strin
       claimSpaceLevelDialog(rawDialog.seq, workspaceId, ownerToken);
       return;
     }
-    if (!rawDialog && spaceDialogOwner?.token === ownerToken) {
-      spaceDialogOwner = null;
+    const slots = peekRuntimeSlots();
+    if (!rawDialog && slots?.spaceDialogOwner?.token === ownerToken) {
+      slots.spaceDialogOwner = null;
       emitOwnerChange();
     }
   }, [isSpaceLevelDialog, rawDialog, workspaceId, ownerToken, ownerSnap]);
 
   if (isSpaceLevelDialog && rawDialog) {
-    return spaceDialogOwner !== null && spaceDialogOwner.seq === rawDialog.seq && spaceDialogOwner.token === ownerToken
+    const owner = getRuntimeSlots().spaceDialogOwner;
+    return owner !== null && owner.seq === rawDialog.seq && owner.token === ownerToken
       ? rawDialog
       : null;
   }

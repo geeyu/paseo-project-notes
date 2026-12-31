@@ -2,6 +2,12 @@ import * as paseoClient from "@getpaseo/plugin/client";
 import { QueryClient, QueryClientContext } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { watchWorkspaceStateSub, type WorkspaceStateEvent } from "../../shared/workspace-state-sub";
+import {
+  getRuntimeSlots,
+  peekRuntimeSlots,
+  registerRuntimeCleanup,
+  runRuntimeCleanups,
+} from "../runtime-slots";
 
 export type WorkspaceStateEventWithMeta = WorkspaceStateEvent & {
   originRequestId?: string;
@@ -22,11 +28,19 @@ export function getPluginQueryClient(): QueryClient {
   return g[PLUGIN_QC_SLOT]!;
 }
 
-/** Clears and releases the shared plugin QueryClient on plugin unload or test cleanup. */
+/** Clears and releases the shared plugin QueryClient and query runtime slots on plugin unload or test cleanup. */
 export function disposePluginQueryClient(): void {
   const g = globalThis as GlobalWithPluginQc;
   g[PLUGIN_QC_SLOT]?.clear();
   g[PLUGIN_QC_SLOT] = null;
+  runRuntimeCleanups("queries:coordinators");
+  runRuntimeCleanups("queries:subs");
+  const slots = peekRuntimeSlots();
+  if (slots) {
+    slots.ownMutationRequestsByHost.clear();
+    slots.sharedImperativeSubs = new WeakMap();
+    slots.hostCoordinators = new WeakMap();
+  }
 }
 
 /** Reads the ancestor QueryClient when mounted inside `<QueryClientProvider>`, else returns `getPluginQueryClient()`. */
@@ -42,7 +56,6 @@ export function getSharedFallbackQueryClient(): QueryClient {
 
 const OWN_REQUEST_MAX = 32;
 const OWN_REQUEST_TTL_MS = 15_000;
-const ownMutationRequestsByHost = new Map<string, Map<string, number>>();
 
 function pruneOwnRequests(map: Map<string, number>, now: number): void {
   for (const [key, expiresAt] of map) {
@@ -58,6 +71,7 @@ function pruneOwnRequests(map: Map<string, number>, now: number): void {
 /** Records a client-originated mutation `requestId` so echoed `watchWorkspaceStateSub` events skip redundant dashboard refetches. */
 export function markOwnMutationRequestId(hostId: string, requestId: string, now = Date.now()): void {
   if (!hostId || !requestId) return;
+  const ownMutationRequestsByHost = getRuntimeSlots().ownMutationRequestsByHost;
   let map = ownMutationRequestsByHost.get(hostId);
   if (!map) {
     map = new Map();
@@ -72,6 +86,8 @@ export function markOwnMutationRequestId(hostId: string, requestId: string, now 
 /** Returns true when `requestId` was recently submitted by this client for `hostId`. */
 export function isOwnMutationRequestId(hostId: string, requestId: string | undefined, now = Date.now()): boolean {
   if (!hostId || !requestId) return false;
+  const ownMutationRequestsByHost = peekRuntimeSlots()?.ownMutationRequestsByHost;
+  if (!ownMutationRequestsByHost) return false;
   const map = ownMutationRequestsByHost.get(hostId);
   if (!map) return false;
   const expiresAt = map.get(requestId);
@@ -318,7 +334,16 @@ interface SharedSubscriptionEntry {
   cleanup: () => void;
 }
 
-const sharedImperativeSubs = new WeakMap<ImperativeSubscribe, Map<string, SharedSubscriptionEntry>>();
+function getSharedImperativeSubs(): WeakMap<ImperativeSubscribe, Map<string, SharedSubscriptionEntry>> {
+  return getRuntimeSlots().sharedImperativeSubs as unknown as WeakMap<ImperativeSubscribe, Map<string, SharedSubscriptionEntry>>;
+}
+
+function peekSharedImperativeSubs(): WeakMap<ImperativeSubscribe, Map<string, SharedSubscriptionEntry>> | null {
+  const slots = peekRuntimeSlots();
+  return slots
+    ? (slots.sharedImperativeSubs as unknown as WeakMap<ImperativeSubscribe, Map<string, SharedSubscriptionEntry>>)
+    : null;
+}
 
 /**
  * Host-level single-instance multiplexer for imperative `watchWorkspaceStateSub` subscriptions.
@@ -333,6 +358,7 @@ export function subscribeWorkspaceStateShared(
 ): () => void {
   const targetWorkspaceId = workspaceId || "*";
   const key = `${hostId || "default"}\0${targetWorkspaceId}`;
+  const sharedImperativeSubs = getSharedImperativeSubs();
   let byKey = sharedImperativeSubs.get(subscribe);
   if (!byKey) {
     byKey = new Map();
@@ -358,38 +384,55 @@ export function subscribeWorkspaceStateShared(
     if (maybeReady && typeof (maybeReady as Promise<unknown>).catch === "function") {
       (maybeReady as Promise<unknown>).catch(() => undefined);
     }
-    entry = {
+    let tornDown = false;
+    const teardown = () => {
+      if (tornDown) return;
+      tornDown = true;
+      const currentSubs = peekSharedImperativeSubs();
+      const currentByKey = currentSubs?.get(subscribe);
+      if (currentSubs && currentByKey && currentByKey.get(key) === createdEntry) {
+        currentByKey.delete(key);
+        if (currentByKey.size === 0) currentSubs.delete(subscribe);
+      }
+      listeners.clear();
+      try {
+        if (typeof handle === "function") {
+          (handle as () => void)();
+        } else if (
+          handle
+          && typeof handle === "object"
+          && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function"
+        ) {
+          (handle as { unsubscribe: () => void }).unsubscribe();
+        }
+      } catch {
+        // Ignore host unsubscribe cleanup errors.
+      }
+    };
+    const unregisterRuntimeCleanup = registerRuntimeCleanup("queries:subs", teardown);
+    const createdEntry: SharedSubscriptionEntry = {
       listeners,
       cleanup: () => {
-        try {
-          if (typeof handle === "function") {
-            (handle as () => void)();
-          } else if (
-            handle
-            && typeof handle === "object"
-            && typeof (handle as { unsubscribe?: unknown }).unsubscribe === "function"
-          ) {
-            (handle as { unsubscribe: () => void }).unsubscribe();
-          }
-        } catch {
-          // Ignore host unsubscribe cleanup errors.
-        }
+        unregisterRuntimeCleanup();
+        teardown();
       },
     };
-    byKey.set(key, entry);
+    entry = createdEntry;
+    byKey.set(key, createdEntry);
   }
   entry.listeners.add(listener);
   let active = true;
   return () => {
     if (!active) return;
     active = false;
-    const currentByKey = sharedImperativeSubs.get(subscribe);
+    const currentSubs = peekSharedImperativeSubs();
+    const currentByKey = currentSubs?.get(subscribe);
     const currentEntry = currentByKey?.get(key);
     if (!currentEntry) return;
     currentEntry.listeners.delete(listener);
     if (currentEntry.listeners.size === 0) {
       currentByKey!.delete(key);
-      if (currentByKey!.size === 0) sharedImperativeSubs.delete(subscribe);
+      if (currentByKey!.size === 0) currentSubs!.delete(subscribe);
       currentEntry.cleanup();
     }
   };
@@ -399,11 +442,22 @@ interface HostInvalidationCoordinator {
   refCount: number;
   timer: ReturnType<typeof setTimeout> | null;
   pendingReasons: Set<string>;
+  unregisterRuntimeCleanup: () => void;
 }
 
-const hostCoordinators = new WeakMap<QueryClient, Map<string, HostInvalidationCoordinator>>();
+function getHostCoordinators(): WeakMap<QueryClient, Map<string, HostInvalidationCoordinator>> {
+  return getRuntimeSlots().hostCoordinators as unknown as WeakMap<QueryClient, Map<string, HostInvalidationCoordinator>>;
+}
+
+function peekHostCoordinators(): WeakMap<QueryClient, Map<string, HostInvalidationCoordinator>> | null {
+  const slots = peekRuntimeSlots();
+  return slots
+    ? (slots.hostCoordinators as unknown as WeakMap<QueryClient, Map<string, HostInvalidationCoordinator>>)
+    : null;
+}
 
 function acquireHostCoordinator(queryClient: QueryClient, hostId: string): HostInvalidationCoordinator {
+  const hostCoordinators = getHostCoordinators();
   let byHost = hostCoordinators.get(queryClient);
   if (!byHost) {
     byHost = new Map();
@@ -411,7 +465,27 @@ function acquireHostCoordinator(queryClient: QueryClient, hostId: string): HostI
   }
   let coord = byHost.get(hostId);
   if (!coord) {
-    coord = { refCount: 0, timer: null, pendingReasons: new Set() };
+    const created: HostInvalidationCoordinator = {
+      refCount: 0,
+      timer: null,
+      pendingReasons: new Set(),
+      unregisterRuntimeCleanup: () => {},
+    };
+    created.unregisterRuntimeCleanup = registerRuntimeCleanup("queries:coordinators", () => {
+      if (created.timer !== null) {
+        clearTimeout(created.timer);
+        created.timer = null;
+      }
+      created.pendingReasons.clear();
+      created.refCount = 0;
+      const currentCoords = peekHostCoordinators();
+      const currentByHost = currentCoords?.get(queryClient);
+      if (currentCoords && currentByHost && currentByHost.get(hostId) === created) {
+        currentByHost.delete(hostId);
+        if (currentByHost.size === 0) currentCoords.delete(queryClient);
+      }
+    });
+    coord = created;
     byHost.set(hostId, coord);
   }
   coord.refCount += 1;
@@ -419,18 +493,20 @@ function acquireHostCoordinator(queryClient: QueryClient, hostId: string): HostI
 }
 
 function releaseHostCoordinator(queryClient: QueryClient, hostId: string): void {
-  const byHost = hostCoordinators.get(queryClient);
+  const hostCoordinators = peekHostCoordinators();
+  const byHost = hostCoordinators?.get(queryClient);
   const coord = byHost?.get(hostId);
   if (!coord) return;
   coord.refCount -= 1;
   if (coord.refCount <= 0) {
+    coord.unregisterRuntimeCleanup();
     if (coord.timer !== null) {
       clearTimeout(coord.timer);
       coord.timer = null;
     }
     coord.pendingReasons.clear();
     byHost!.delete(hostId);
-    if (byHost!.size === 0) hostCoordinators.delete(queryClient);
+    if (byHost!.size === 0) hostCoordinators!.delete(queryClient);
   }
 }
 
@@ -473,7 +549,7 @@ function useDebouncedInvalidator(opts: {
     if (ev) onEventRef.current?.(ev);
     const qc = qcRef.current;
     const hostId = hostIdRef.current;
-    const byHost = hostCoordinators.get(qc);
+    const byHost = peekHostCoordinators()?.get(qc);
     const coord = byHost?.get(hostId);
     if (!coord) return;
     const reason = classifyEventReason(hostId, ev as WorkspaceStateEventWithMeta | undefined);
