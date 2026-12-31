@@ -415,7 +415,7 @@ function TaskDialogBody({
   const linkedDesignRefs = useMemo(() => linkedDesigns.map(d => `${d.key}/${d.slug}`), [linkedDesigns]);
   const designTitles = useMemo(() => buildDesignTitleMap(linkedDesigns), [linkedDesigns]);
   const activeSpaceCount = query.data?.fromFallback ? 1 : linkedSpaces.filter(sp => !sp.archived).length;
-  const hasRunningAgent = linkedSpaces.some(sp => sp.agentStatus && ACTIVE_AGENT_STATUSES.has(sp.agentStatus));
+  const hasRunningAgent = linkedSpaces.some(isSpaceRunning);
   const activeLinkedSpace = useMemo(() => linkedSpaces.find(sp => !sp.archived && Boolean(sp.agentId)) ?? null, [linkedSpaces]);
 
   const [busy, setBusy] = useState(false);

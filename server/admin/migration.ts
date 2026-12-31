@@ -5,11 +5,9 @@ import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { keyFromDirectory } from "../canvas/paths";
 import {
   listDesigns,
-  readDesignMeta,
   REPORT_LIBRARY_KEY,
   updateDesignMeta,
   type DesignLibraryEntry,
-  type DesignMeta,
 } from "../design-library";
 import type { LinkStore } from "../links";
 import { pluginDataRoot } from "../store";
@@ -48,12 +46,11 @@ export async function migrateHistoricalData(
   const dryRun = options.dryRun === true;
   const root = designsRoot(runtime);
 
-  const [entries, items, tax, workspaces, meta, linkFile] = await Promise.all([
+  const [entries, items, tax, workspaces, linkFile] = await Promise.all([
     listDesigns({ root }).catch(() => [] as DesignLibraryEntry[]),
     allItems(runtime),
     runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
     runtime.loadWorkspaces().catch(() => []),
-    readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({})),
     runtime.links.read().catch(() => ({ version: 1 as const, revision: 0, edges: [], updatedAt: "" })),
   ]);
 
@@ -138,12 +135,11 @@ export async function migrateHistoricalData(
     if (entry.key === REPORT_LIBRARY_KEY) continue;
     result.scannedDesigns += 1;
     const ref = designRef(entry.key, entry.slug);
-    const entryMeta = meta[ref];
     const folderNoteId = /^note-(.+)$/.exec(entry.key)?.[1];
     let linkedAny = false;
 
-    // 1. Task link from note-<uuid> or design-meta.noteId
-    const taskId = entryMeta?.noteId ?? folderNoteId ?? null;
+    // 1. Task link from note-<uuid> convention
+    const taskId = folderNoteId ?? null;
     const task = taskId ? itemById.get(taskId) : undefined;
     if (taskId && task) {
       linkedAny = true;
@@ -154,9 +150,6 @@ export async function migrateHistoricalData(
       if (taskPool) {
         if (await addEdge({ relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: taskPool })) {
           result.designsLinkedToProjects.push(`${ref} -> ${taskPool}`);
-        }
-        if (!dryRun && entryMeta?.poolId === undefined) {
-          await updateDesignMeta(entry.key, entry.slug, { poolId: taskPool, noteId: taskId }, runtime.env).catch(() => undefined);
         }
       }
     }
@@ -178,27 +171,15 @@ export async function migrateHistoricalData(
       const wsPool = (matchedWs.projectId ? poolByRepo.get(matchedWs.projectId) ?? null : null)
         ?? wsTask?.poolId
         ?? (wsTask?.repoId ? poolByRepo.get(wsTask.repoId) ?? null : null);
-      if (wsPool && !entryMeta?.poolId) {
+      if (wsPool) {
         if (await addEdge({ relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: wsPool })) {
           result.designsLinkedToProjects.push(`${ref} -> ${wsPool}`);
         }
-        if (!dryRun) {
-          await updateDesignMeta(entry.key, entry.slug, { poolId: wsPool, ...(wsTaskId ? { noteId: wsTaskId } : {}) }, runtime.env).catch(() => undefined);
-        }
       }
     }
 
-    // 3. Explicit poolId in design-meta.json or key-level meta
-    const explicitPool = entryMeta?.poolId ?? meta[entry.key]?.poolId ?? null;
-    if (explicitPool) {
-      linkedAny = true;
-      if (await addEdge({ relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: explicitPool })) {
-        result.designsLinkedToProjects.push(`${ref} -> ${explicitPool}`);
-      }
-    }
-
-    // 4. Standalone duplicate where key === slug and a task or workspace already owns the same slug
-    // Non-destructive only: archive in design-meta.json, never permanently delete physical folders.
+    // 3. Standalone duplicate where key === slug and a task or workspace already owns the same slug
+    // Non-destructive only: archive in SQLite `design_records`, never permanently delete physical folders.
     if (!task && !matchedWs && entry.key === entry.slug && canonicalSlugs.has(entry.slug)) {
       result.duplicatesArchived.push(`${ref} (duplicate of ${canonicalSlugs.get(entry.slug)})`);
       if (!dryRun) {

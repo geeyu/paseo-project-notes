@@ -132,6 +132,8 @@
     "subtaskCommandDescription": "Create a subtask under the current task",
     "subtaskCommandArgument": "subtask title",
     "subtaskCreatedNotice": "Subtask created: {{title}}",
+    "subtaskCreatedRoot": "Task created and linked: {{title}}",
+    "subtaskCreateFailed": "Could not create task: {{error}}",
     "summaryUnavailable": "Summarize unavailable: {{error}}"
   },
   "ui": {
@@ -916,10 +918,6 @@
     "gateReportTitleFailed_other": "Design Check Report ({{count}} errors)"
   },
   "reconciler": {
-    "allLinkedTasksDoneReason": "All linked tasks completed (latest: “{{title}}”)",
-    "verifiedReportReason": "Design has a passing verification report",
-    "reasonWithConvergedDecisions_one": "{{reason}} (also converged {{count}} open decision)",
-    "reasonWithConvergedDecisions_other": "{{reason}} (also converged {{count}} open decisions)",
     "convergeDeliveredReason": "Design is delivered; converging remaining open decisions",
     "convergeApprovedReason": "Design is approved; converging remaining open decisions using recommended/default options",
     "convergeResolutionAdoptedRecommended": "{{reason}}: adopted recommended option “{{label}}”",
@@ -937,7 +935,6 @@
     "blockedDoneTestRegression": "Blocked auto-done: detected deleted or skipped tests ({{detail}}); keeping task in progress"
   },
   "lifecycle": {
-    "archivedToast": "Done; linked sessions archived",
     "restoredToast": "Reopened; linked sessions are being restored"
   },
   "workType": {
@@ -1081,6 +1078,7 @@
     "changeStatus": "Change status",
     "changeStatusCard": "Change status: {{title}}",
     "changeStatusHint": "Updates only the status label; never triggers implementation, sync, or launching AI.",
+    "archivedReadOnlyHint": "Archived designs are read-only. Turn off Archive below to change status.",
     "statusDraftingDesc": "Exploring and drafting artboards",
     "statusInReviewDesc": "Ready for review and decisions",
     "statusApprovedDesc": "Finalized and ready for implementation",
@@ -1472,7 +1470,7 @@
     "branchBadge": "{{branches}} branches",
     "linkDesignNoMatch": "No matching designs",
     "clearSearch": "Clear search",
-    "confirmDowngradeDelivered": "This design is already implementing/delivered. Downgrade state?",
+    "confirmDowngradeDelivered": "This design is already confirmed. Revert its status?",
     "blockingDecisionsHint": "Open decisions block approval. Open canvas to resolve them first.",
     "openCanvasToResolve": "Open canvas to resolve",
     "canvasEditModeHint": "Edit mode · Double-click text to edit · Drag or arrow keys to nudge"

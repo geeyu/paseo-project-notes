@@ -1112,6 +1112,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
       hostId: "host-1",
       open: true,
       compact: false,
+      initialMode: "ai",
       defaultPoolId: "pool-core",
       defaultNoteId: ID_ROOT,
       pools: POOLS.map((pool, order) => ({ ...pool, order })),
@@ -1875,5 +1876,122 @@ describe("Slice B real-time invalidation, cockpit design freshness, popover rena
     const shown = collectText(tree.root);
     expect(shown).toContain("顶层需求：重构工作区闭环");
     expect(shown).toContain("设计 · 待确认");
+  });
+
+  it("UX P2 #3: ignores stale running agentStatus on archived Spaces for mark-done confirmation in TaskDialog and SpaceDetailView", async () => {
+    const doingTask = toBoardItems(makeSampleTasks())[0]!;
+
+    // 1) TaskDialog: archived linked Space with stale agentStatus="running" completes directly without confirmation.
+    const archivedWriteCalls: unknown[] = [];
+    const archivedRpc = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: doingTask,
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [
+            { workspaceId: "ws-archived", title: "已归档旧会话", archived: true, agentStatus: "running", poolId: "pool-core", poolName: "核心平台" },
+          ],
+          linkedDesigns: [],
+          summaries: [],
+        };
+      }
+      if (contract.name === "project-notes.write") {
+        archivedWriteCalls.push(input);
+        const updated = { ...doingTask, status: "done" as const, revision: doingTask.revision + 1 };
+        return { board: { projectId: doingTask.projectId, revision: 10, items: [updated] }, item: updated, itemId: doingTask.id, replayed: false };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    });
+    const archivedDialogTree = track(mountWithQuery(createElement(TaskDialog, {
+      theme,
+      host: { id: "host-archived-dialog", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      itemId: ID_ROOT,
+      rpc: archivedRpc as never,
+    })));
+    await flush();
+    await pressByTestId(archivedDialogTree.root, "detail-status-trigger");
+    await pressByTestId(archivedDialogTree.root, "detail-status-option-done");
+    await flush();
+    expect(archivedWriteCalls).toHaveLength(1);
+    expect(archivedWriteCalls[0]).toMatchObject({
+      operation: { type: "update", id: ID_ROOT, fields: { status: "done" } },
+    });
+    expect(collectText(archivedDialogTree.root)).not.toContain("标记完成不会自动关闭会话");
+
+    // 2) TaskDialog control: active (!archived) linked Space with agentStatus="running" still prompts confirmation.
+    const liveWriteCalls: unknown[] = [];
+    const liveRpc = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: doingTask,
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [
+            { workspaceId: "ws-live", title: "运行中会话", archived: false, agentStatus: "running", poolId: "pool-core", poolName: "核心平台" },
+          ],
+          linkedDesigns: [],
+          summaries: [],
+        };
+      }
+      if (contract.name === "project-notes.write") {
+        liveWriteCalls.push(input);
+        return { board: { projectId: doingTask.projectId, revision: 11, items: [] }, itemId: doingTask.id, replayed: false };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    });
+    const liveDialogTree = track(mountWithQuery(createElement(TaskDialog, {
+      theme,
+      host: { id: "host-live-dialog", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      itemId: ID_ROOT,
+      rpc: liveRpc as never,
+    })));
+    await flush();
+    await pressByTestId(liveDialogTree.root, "detail-status-trigger");
+    await pressByTestId(liveDialogTree.root, "detail-status-option-done");
+    await flush();
+    expect(liveWriteCalls).toHaveLength(0);
+    expect(collectText(liveDialogTree.root)).toContain("标记完成不会自动关闭会话");
+
+    // 3) SpaceDetailView (via SpaceCockpitPanel): archived Space with stale agentStatus="running" marks doing task done directly.
+    const archivedInbox = makeSampleInbox();
+    archivedInbox.spaces[0]!.archived = true;
+    archivedInbox.spaces[0]!.agentStatus = "running";
+    harness.rpcCalls.length = 0;
+    harness.rpcHandler = async (contract, input) => {
+      if (contract.name === "project-notes.space.inbox") return archivedInbox;
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
+      if (contract.name === "project-notes.projects") {
+        return { projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false }] };
+      }
+      if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      if (contract.name === "project-notes.write") {
+        const req = input as { projectId: string; operation: { id?: string } };
+        return { board: { projectId: req.projectId, revision: 12, items: [] }, itemId: req.operation.id ?? ID_ROOT, replayed: false };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+    const cockpitTree = track(mountWithQuery(createElement(SpaceCockpitPanel, {
+      theme,
+      host: { id: "host-archived-cockpit", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      workspaceId: "ws-current",
+      tab: { setTitle: vi.fn() },
+      navigation: { openAgent: vi.fn(), openWorkspace: vi.fn() },
+      openScreen: vi.fn(),
+      services: {
+        directory: { ready: () => true, get: () => undefined, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined },
+      },
+    } as never)));
+    await flush();
+    await pressByTestId(cockpitTree.root, `cockpit-task-status-${ID_ROOT}`);
+    await flush();
+    expect(cockpitTree.root.findAll(node => node.props.testID === `cockpit-confirm-done-${ID_ROOT}`)).toHaveLength(0);
+    const cockpitWrite = harness.rpcCalls.find(call => call.name === "project-notes.write");
+    expect(cockpitWrite?.input).toMatchObject({
+      operation: { type: "update", id: ID_ROOT, fields: { status: "done" } },
+    });
   });
 });

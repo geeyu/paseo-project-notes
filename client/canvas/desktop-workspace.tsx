@@ -768,7 +768,8 @@ export function DesktopWorkspace({
   }, [closeLightbox, closeMenus]);
 
   const handleSaveArtboardContent = useCallback(async (input: SaveArtboardContentPayload) => {
-    if (!entry.slug || actionBusy) return;
+    if (!entry.slug) return;
+    if (actionBusy) throw new Error(t("actionBusyHint"));
     setActionBusy("save-artboard-content");
     setActionError(null);
     try {
@@ -881,7 +882,7 @@ export function DesktopWorkspace({
         return [
           mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
           ...(!effectiveReadOnly && workflow?.state === "drafting" ? [mi("to-in-review", t("statusSwitchToInReview"), "CheckCircle2", () => void switchReviewDraftAction("in_review"))] : []),
-          ...(!effectiveReadOnly && workflow?.state === "in_review" ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
+          ...(!effectiveReadOnly && (workflow?.state === "in_review" || workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered") ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
           ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
           ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
           ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
@@ -890,7 +891,6 @@ export function DesktopWorkspace({
           ...(!effectiveReadOnly && activeArtboard && (view?.artboards.length ?? 0) > 1 ? [mi("delete-artboard", t("deleteArtboard"), "Archive", () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), true)] : []),
           ...(!baseReadOnly ? [mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks)] : []),
           ...(!baseReadOnly ? [mi("toggle-archive", effectiveArchived ? t("menuUnarchive") : t("menuArchive"), effectiveArchived ? "ArchiveRestore" : "Archive", () => void toggleArchiveAction())] : []),
-          ...(workflowMenuFlags.showStartRevision ? [mi("start-revision", t("desktopStartRevision"), "GitBranch", () => void controller.startRevision())] : []),
           ...(workflowMenuFlags.showDiscardRevision ? [mi("discard-revision", t("menuDiscardRevision"), "RotateCcw", () => openConfirm("discard"), true)] : []),
         ];
       })()
@@ -1391,6 +1391,7 @@ export function DesktopWorkspace({
             t={t}
             open={editContentTarget !== null}
             busy={actionBusy === "save-artboard-content"}
+            actionBusy={actionBusy}
             artboard={editContentTarget}
             onClose={() => setEditContentTarget(null)}
             onSubmit={handleSaveArtboardContent}

@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   deriveVersionTree,
@@ -494,15 +494,21 @@ export function MobileEditContentDialog({ open, theme, t, busy, artboard, onClos
   const [subtitle, setSubtitle] = useState("");
   const [blocks, setBlocks] = useState<Array<{ heading: string; body: string }>>([{ heading: "", body: "" }]);
   const [html, setHtml] = useState("");
+  const initializedBoardIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!open || !artboard) return;
+    if (!open || !artboard) {
+      initializedBoardIdRef.current = null;
+      return;
+    }
+    if (initializedBoardIdRef.current === artboard.id) return;
+    initializedBoardIdRef.current = artboard.id;
     const parsed = parseMobileArtboardHtml(artboard.title, artboard.html);
     setMode("blocks");
     setTitle(parsed.title);
     setSubtitle(parsed.subtitle);
     setBlocks(parsed.blocks);
     setHtml(artboard.html ?? "");
-  }, [open, artboard?.id, artboard?.title, artboard?.html]);
+  }, [open, artboard]);
 
   const [acT, acS, acL] = tn(theme, "accent");
   const inp = { minHeight: 42, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 };

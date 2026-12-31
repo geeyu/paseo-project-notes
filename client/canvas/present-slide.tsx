@@ -14,7 +14,7 @@ import {
 } from "../../shared/canvas/runtime-protocol";
 import { elevationStyle, fontSize } from "../kit";
 import { hasWebDocument, hasWebWindow, subscribeWebWindowEvent } from "../platform/capabilities";
-import { buildSrcdoc } from "./runtime";
+import { buildSrcdoc, useDesktopRuntime } from "./runtime";
 
 export type PresentTranslate = (key: string, values?: Record<string, string | number>) => string;
 export type ArtboardItem = DesignView["artboards"][number];
@@ -93,9 +93,10 @@ export const SlideFrame = memo(function SlideFrame({
   const readyRef = useRef(false);
 
   const hasHtml = Boolean(artboard.html);
+  const desktopRuntime = useDesktopRuntime();
   const srcDoc = useMemo(
-    () => (mounted && artboard.html ? buildSrcdoc(artboard.html) : null),
-    [mounted, artboard.html],
+    () => (mounted && artboard.html ? buildSrcdoc(artboard.html, undefined, desktopRuntime) : null),
+    [mounted, artboard.html, desktopRuntime],
   );
 
   const availW = containerWidth > 0 ? Math.max(280, containerWidth - (isPhone ? 48 : 0)) : boardWidth;

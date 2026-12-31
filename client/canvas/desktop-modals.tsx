@@ -471,6 +471,7 @@ export interface DesktopEditContentModalProps {
   t: WorkflowTranslate;
   open: boolean;
   busy: boolean;
+  actionBusy?: string | null;
   artboard: Pick<ArtboardView, "id" | "title" | "html"> | null;
   onClose(): void;
   onSubmit(input: SaveArtboardContentPayload): Promise<void>;
@@ -478,7 +479,7 @@ export interface DesktopEditContentModalProps {
 
 /** Lightweight modal for editing an artboard's structured blocks or raw HTML source without Figma bloat. */
 export function DesktopEditContentModal({
-  theme, t, open, busy, artboard, onClose, onSubmit,
+  theme, t, open, busy, actionBusy = null, artboard, onClose, onSubmit,
 }: DesktopEditContentModalProps) {
   const [mode, setMode] = useState<"blocks" | "html">("blocks");
   const [title, setTitle] = useState("");
@@ -517,7 +518,8 @@ export function DesktopEditContentModal({
     fontSize: fontSize.small,
   };
   const labelStyle = { color: muted, fontSize: fontSize.meta, fontWeight: "600" as const };
-  const canSubmit = mode === "html" ? Boolean(htmlDraft.trim()) : Boolean(title.trim());
+  const otherActionBusy = Boolean(actionBusy && actionBusy !== "save-artboard-content");
+  const canSubmit = !otherActionBusy && (mode === "html" ? Boolean(htmlDraft.trim()) : Boolean(title.trim()));
 
   const handleSubmit = () => {
     if (!canSubmit || busy) return;
@@ -547,7 +549,7 @@ export function DesktopEditContentModal({
       maxHeight="82%"
       icon="FileText"
       title={t("editArtboardContent")}
-      error={error}
+      error={error ?? (otherActionBusy ? t("actionBusyHint") : null)}
       busy={busy}
       submitDisabled={!canSubmit}
       submitLabel={t("save")}

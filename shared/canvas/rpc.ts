@@ -521,8 +521,8 @@ export const saveArtboardContent = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.save_artboard_content",
   input: z.object({
     workspaceId: z.string().min(1),
-    slug: z.string().min(1),
-    artboardId: z.string().min(1),
+    slug: slugSchema,
+    artboardId: slugSchema,
     mode: z.enum(["blocks", "html"]),
     title: z.string().trim().min(1).max(160).optional(),
     subtitle: z.string().max(1000).optional(),

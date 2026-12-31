@@ -182,7 +182,8 @@ describe("workflow validation and skills", () => {
     expect(prompt).toContain("适用技能");
     expect(prompt).toContain("architecture");
     expect(prompt).toContain("不再重复追问已拍板项");
-    expect(prompt).toContain("design_add_reference");
+    expect(prompt).toContain('op="add_reference"');
+    expect(prompt).not.toContain("design_add_reference");
     const techPrompt = handoffPrompt({
       slug: "tech-demo",
       directory: "/designs",

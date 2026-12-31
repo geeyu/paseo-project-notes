@@ -369,8 +369,8 @@ export function createPluginContainer(
     },
     () => {
       if (unloading) return;
-      stateBus.emit("*", "board");
-      stateBus.emit("*", "design");
+      stateBus.emitAll("board");
+      stateBus.emitAll("design");
     },
   );
 

@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, statSync, watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import type { WorkspaceStateEvent as BaseWorkspaceStateEvent } from "../shared/reconcile";
 
@@ -140,7 +140,29 @@ export function createSqliteWalWatcher(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let dbWatcher: FSWatcher | null = null;
-  let parentWatcher: FSWatcher | null = null;
+  let ancestorWatcher: FSWatcher | null = null;
+  let watchedAncestorDir: string | null = null;
+
+  const isDirectory = (dirPath: string): boolean => {
+    try {
+      return statSync(dirPath).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+
+  const findNearestExistingAncestor = (targetDir: string): { ancestorDir: string; expectedChild: string } | null => {
+    let child = targetDir;
+    let current = path.dirname(child);
+    while (current !== child) {
+      if (isDirectory(current)) {
+        return { ancestorDir: current, expectedChild: path.basename(child) };
+      }
+      child = current;
+      current = path.dirname(child);
+    }
+    return null;
+  };
 
   const safeGetVersion = (): number | null => {
     try {
@@ -178,14 +200,15 @@ export function createSqliteWalWatcher(
     (timer as { unref?: () => void }).unref?.();
   };
 
-  const closeParentWatcher = (): void => {
-    if (!parentWatcher) return;
+  const closeAncestorWatcher = (): void => {
+    if (!ancestorWatcher) return;
     try {
-      parentWatcher.close();
+      ancestorWatcher.close();
     } catch {
       /* ignore */
     }
-    parentWatcher = null;
+    ancestorWatcher = null;
+    watchedAncestorDir = null;
   };
 
   const attachDbWatcher = (): boolean => {
@@ -204,34 +227,58 @@ export function createSqliteWalWatcher(
       });
       watcher.unref?.();
       dbWatcher = watcher;
-      closeParentWatcher();
+      closeAncestorWatcher();
       return true;
     } catch {
       return false;
     }
   };
 
-  if (!attachDbWatcher()) {
-    const parentDir = path.dirname(dbDir);
-    const dbDirBase = path.basename(dbDir);
-    if (parentDir !== dbDir && existsSync(parentDir)) {
-      try {
-        const watcher = watch(parentDir, (_eventType, filename) => {
-          if (stopped) return;
-          if (filename != null && String(filename) !== dbDirBase) return;
-          if (attachDbWatcher()) {
-            scheduleCheck();
-          }
-        });
-        watcher.on("error", () => {
-          /* ignore transient fs errors */
-        });
-        watcher.unref?.();
-        parentWatcher = watcher;
-      } catch {
-        /* ignore unavailable fs.watch on parent */
-      }
+  const attachNearestAncestorWatcher = (): void => {
+    if (stopped || dbWatcher) return;
+    if (attachDbWatcher()) {
+      scheduleCheck();
+      return;
     }
+    const nearest = findNearestExistingAncestor(dbDir);
+    if (!nearest) {
+      closeAncestorWatcher();
+      return;
+    }
+    if (ancestorWatcher && watchedAncestorDir === nearest.ancestorDir) {
+      return;
+    }
+    closeAncestorWatcher();
+    try {
+      const { ancestorDir, expectedChild } = nearest;
+      const watcher = watch(ancestorDir, (_eventType, filename) => {
+        if (stopped) return;
+        if (filename != null && String(filename) !== expectedChild) return;
+        if (attachDbWatcher()) {
+          scheduleCheck();
+          return;
+        }
+        attachNearestAncestorWatcher();
+      });
+      watcher.on("error", () => {
+        /* ignore transient fs errors */
+      });
+      watcher.unref?.();
+      ancestorWatcher = watcher;
+      watchedAncestorDir = ancestorDir;
+      // Close the race window if `dbDir` or `expectedChild` appeared between `statSync` and `watch()`.
+      if (attachDbWatcher()) {
+        scheduleCheck();
+      } else if (isDirectory(path.join(ancestorDir, expectedChild))) {
+        attachNearestAncestorWatcher();
+      }
+    } catch {
+      /* ignore unavailable fs.watch on ancestor */
+    }
+  };
+
+  if (!attachDbWatcher()) {
+    attachNearestAncestorWatcher();
   }
 
   const stop = (): void => {
@@ -249,7 +296,7 @@ export function createSqliteWalWatcher(
       }
       dbWatcher = null;
     }
-    closeParentWatcher();
+    closeAncestorWatcher();
   };
 
   return { checkNow, stop };

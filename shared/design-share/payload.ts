@@ -1,6 +1,7 @@
 import { Lexer, type Token, type Tokens } from "marked";
 import { buildSrcdocBootScript } from "../canvas/boot-script";
 import { PROTOCOL_MARK } from "../canvas/runtime-constants";
+import { deriveShareStatus } from "../canvas/workflow-presenter";
 import { isRawInternalId, sanitizeDisplayTitle, shortEntityTag } from "../display-labels";
 import { escapeHtml } from "../html-utils";
 import type { ExportSnapshot, ReportArtboard, ReportDesign, ReportStage } from "../report";
@@ -737,14 +738,9 @@ export interface ShareVersionMeta {
 }
 
 export function statusOf(design: ReportDesign, L: ShareLabels): { label: string; tone: "success" | "warning" | "info" | "neutral" } {
-  const state = design.workflow?.state;
   const version = design.workflow?.activeBaseline ?? design.workflow?.workingVersion ?? "";
-  if (state === "delivered") return { label: version ? `${L.delivered} ${version}` : L.delivered, tone: "success" };
-  if (state === "implementing") return { label: version ? `${L.implementing} ${version}` : L.implementing, tone: "info" };
-  if (state === "approved") return { label: version ? `${L.approved} ${version}` : L.approved, tone: "success" };
-  if (state === "in_review") return { label: L.pending, tone: "warning" };
-  if (state === "revising") return { label: L.revising, tone: "info" };
-  return { label: L.draft, tone: "neutral" };
+  const { label, tone } = deriveShareStatus(design.workflow?.state, version, L);
+  return { label, tone };
 }
 
 export function versionMetaOf(design: ReportDesign): ShareVersionMeta {

@@ -7,8 +7,9 @@ import * as paseoPlugin from "@getpaseo/plugin";
 import * as reactQuery from "@tanstack/react-query";
 import * as react from "react";
 import * as reactJsxRuntime from "react/jsx-runtime";
+import { create } from "react-test-renderer";
 import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
 import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, buildIframeRuntimeManifest, collectCanvasLocaleUsage, collectChunkLocaleUsage, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
@@ -21,7 +22,18 @@ import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { buildPreviewSrcdoc, previewHtml } from "../client/canvas/preview";
 import { buildSrcdoc } from "../client/canvas/runtime";
-import { disposeIframeRuntimeCache, ensureIframeRuntime, getCachedIframeRuntime } from "../client/canvas/runtime-loader";
+import { disposeCanvasChunkCache } from "../client/canvas/load-canvas-chunk";
+import {
+  disposeIframeRuntimeCache,
+  ensureIframeRuntime,
+  getCachedIframeRuntime,
+  getIframeRuntimeError,
+  IFRAME_RUNTIME_RETRY_DELAYS_MS,
+  retryIframeRuntime,
+  useIframeRuntime,
+} from "../client/canvas/runtime-loader";
+import { disposeRuntimeSlots, getRuntimeSlots, peekRuntimeSlots } from "../client/runtime-slots";
+import { createWorkbenchStore } from "../client/workbench-state";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
 import { COCKPIT_CHUNK } from "../shared/generated/cockpit-chunk-manifest";
 import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
@@ -441,6 +453,189 @@ describe("client chunks", () => {
       expect(previewHtml("<html><head></head><body>ok</body></html>")).toContain(PREVIEW_SOURCE.slice(0, 80));
     } finally {
       disposeIframeRuntimeCache();
+    }
+  });
+
+  it("invalidates stale iframe runtime hash, retries transient failures with bounded backoff, and cancels timers on unmount", async () => {
+    disposeRuntimeSlots();
+    const prevAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    const loaded = await Promise.all(iframeRuntimeChunks.map(async chunk => ({
+      ...manifests[chunk.name]!,
+      code: await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8"),
+    })));
+    const realHandler = createClientChunkHandler(loaded);
+
+    try {
+      // 1. Hash drift invalidation: stale cached hash must return "" and trigger refetch.
+      const desktopSlot = getRuntimeSlots().iframeRuntimeSlots.desktop;
+      desktopSlot.code = "/* stale-runtime */";
+      desktopSlot.hash = "stale-hash-v0";
+      expect(getCachedIframeRuntime("desktop")).toBe("");
+
+      let calls = 0;
+      const validRpc = (async (_contract: unknown, input: unknown) => {
+        calls += 1;
+        return realHandler(getClientChunk.input.parse(input));
+      }) as never;
+
+      const fresh = await ensureIframeRuntime("desktop", validRpc);
+      expect(fresh).toBe(RUNTIME_SOURCE);
+      expect(calls).toBe(1);
+      expect(getRuntimeSlots().iframeRuntimeSlots.desktop.hash).toBe(IFRAME_DESKTOP_CHUNK.hash);
+      expect(getCachedIframeRuntime("desktop")).toBe(RUNTIME_SOURCE);
+
+      // 2. Bounded exponential backoff retry in useIframeRuntime: transient failures recover cleanly.
+      disposeRuntimeSlots();
+      vi.useFakeTimers();
+      let transientAttempts = 0;
+      const flakyRpc = (async (_contract: unknown, input: unknown) => {
+        transientAttempts += 1;
+        if (transientAttempts <= 2) throw new Error(`transient-${transientAttempts}`);
+        return realHandler(getClientChunk.input.parse(input));
+      }) as never;
+
+      const observed: string[] = [];
+      function Probe({ rpc }: { rpc: never }) {
+        const code = useIframeRuntime("desktop", rpc);
+        observed.push(code);
+        return null;
+      }
+
+      const renderer = await react.act(async () => create(react.createElement(Probe, { rpc: flakyRpc })));
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(transientAttempts).toBe(1);
+      expect(getIframeRuntimeError("desktop")).toContain("transient-1");
+      expect(getRuntimeSlots().iframeRuntimeSlots.desktop.inflight).toBeNull();
+
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(IFRAME_RUNTIME_RETRY_DELAYS_MS[0]); });
+      expect(transientAttempts).toBe(2);
+      expect(getIframeRuntimeError("desktop")).toContain("transient-2");
+
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(IFRAME_RUNTIME_RETRY_DELAYS_MS[1]); });
+      expect(transientAttempts).toBe(3);
+      expect(getCachedIframeRuntime("desktop")).toBe(RUNTIME_SOURCE);
+      expect(getIframeRuntimeError("desktop")).toBeNull();
+      expect(observed[observed.length - 1]).toBe(RUNTIME_SOURCE);
+
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(transientAttempts).toBe(3);
+      await react.act(async () => renderer.unmount());
+
+      // 3. Persistent failure caps at 3 retries (4 total attempts) and unmount cancels pending timer.
+      disposeRuntimeSlots();
+      let alwaysFailCount = 0;
+      const alwaysFailRpc = (async () => {
+        alwaysFailCount += 1;
+        throw new Error("offline");
+      }) as never;
+
+      const cappedRenderer = await react.act(async () => create(react.createElement(Probe, { rpc: alwaysFailRpc })));
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(alwaysFailCount).toBe(1);
+      for (const delay of IFRAME_RUNTIME_RETRY_DELAYS_MS) {
+        await react.act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+      }
+      expect(alwaysFailCount).toBe(1 + IFRAME_RUNTIME_RETRY_DELAYS_MS.length);
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(alwaysFailCount).toBe(1 + IFRAME_RUNTIME_RETRY_DELAYS_MS.length);
+      await react.act(async () => cappedRenderer.unmount());
+
+      // Unmount cancels scheduled retry timer before it fires.
+      disposeRuntimeSlots();
+      let unmountCount = 0;
+      const unmountRpc = (async () => {
+        unmountCount += 1;
+        throw new Error("offline");
+      }) as never;
+      const unmountRenderer = await react.act(async () => create(react.createElement(Probe, { rpc: unmountRpc })));
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(unmountCount).toBe(1);
+      await react.act(async () => unmountRenderer.unmount());
+      await react.act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(unmountCount).toBe(1);
+
+      // Manual retryIframeRuntime works after failure.
+      await expect(retryIframeRuntime("desktop", validRpc)).resolves.toBe(RUNTIME_SOURCE);
+    } finally {
+      vi.useRealTimers();
+      disposeRuntimeSlots();
+      if (prevAct === undefined) delete (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+      else (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
+  });
+
+  it("disposeRuntimeSlots clears iframeRuntimeSlots, canvasChunkSlot, and workbench unload listeners across reloads", async () => {
+    disposeRuntimeSlots();
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    const activeListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const storageMap = new Map<string, string>();
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener(type: string, fn: (...args: unknown[]) => void) {
+        let set = activeListeners.get(type);
+        if (!set) {
+          set = new Set();
+          activeListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (...args: unknown[]) => void) {
+        activeListeners.get(type)?.delete(fn);
+      },
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => { storageMap.set(k, v); },
+        removeItem: (k: string) => { storageMap.delete(k); },
+      },
+    };
+
+    try {
+      const loaded = await Promise.all(iframeRuntimeChunks.map(async chunk => ({
+        ...manifests[chunk.name]!,
+        code: await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8"),
+      })));
+      const realHandler = createClientChunkHandler(loaded);
+      let rpcCalls = 0;
+      const rpc = (async (_contract: unknown, input: unknown) => {
+        rpcCalls += 1;
+        return realHandler(getClientChunk.input.parse(input));
+      }) as never;
+
+      await ensureIframeRuntime("desktop", rpc);
+      expect(rpcCalls).toBe(1);
+      expect(getCachedIframeRuntime("desktop")).toBe(RUNTIME_SOURCE);
+
+      const slots = getRuntimeSlots();
+      slots.canvasChunkSlot.loaded = { mountCanvas: () => ({}) };
+      slots.canvasChunkSlot.textHash = CANVAS_CHUNK.hash;
+
+      disposeRuntimeSlots();
+      expect(peekRuntimeSlots()).toBeNull();
+      expect(getCachedIframeRuntime("desktop")).toBe("");
+      expect(getRuntimeSlots().canvasChunkSlot.loaded).toBeNull();
+      expect(getRuntimeSlots().canvasChunkSlot.pending).toBeNull();
+      expect(getRuntimeSlots().canvasChunkSlot.textHash).toBeNull();
+
+      // Chunk text cache for iframe-desktop was also evicted by disposeRuntimeSlots().
+      await ensureIframeRuntime("desktop", rpc);
+      expect(rpcCalls).toBe(2);
+
+      // Workbench unload listeners attach once per lifecycle and detach cleanly on every disposeRuntimeSlots().
+      disposeRuntimeSlots();
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        const store = createWorkbenchStore(`host-${cycle}`);
+        store.patch({ view: "tree" });
+        expect(activeListeners.get("pagehide")?.size ?? 0).toBe(1);
+        expect(activeListeners.get("beforeunload")?.size ?? 0).toBe(1);
+        disposeRuntimeSlots();
+        expect(activeListeners.get("pagehide")?.size ?? 0).toBe(0);
+        expect(activeListeners.get("beforeunload")?.size ?? 0).toBe(0);
+      }
+    } finally {
+      disposeCanvasChunkCache();
+      disposeRuntimeSlots();
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWin;
     }
   });
 

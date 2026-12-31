@@ -74,7 +74,8 @@ export interface BuildMobileMoreActionsParams {
   onOpenGateResult(): void;
   onOpenHistory(): void;
   onConfirmApprove(): void;
-  onStartRevision(): void;
+  onSwitchToInReview?(): void;
+  onBackToDraft?(): void;
   onConfirmDiscard(): void;
   onDeliverDemo(): void;
   onDeliver(): void;
@@ -165,8 +166,18 @@ export function buildMobileMoreActions(p: BuildMobileMoreActionsParams): MobileM
     disabled: gateBusy || !hasManifest,
   });
   push(R, "history", t("menuHistory"), "History", p.onOpenHistory);
+  if (!isReadOnly && hasManifest && workflow?.state === "drafting" && p.onSwitchToInReview) {
+    push(R, "to-in-review", t("statusSwitchToInReview"), "CheckCircle2", p.onSwitchToInReview, { disabled: busy });
+  }
+  if (
+    !isReadOnly
+    && hasManifest
+    && (workflow?.state === "in_review" || workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")
+    && p.onBackToDraft
+  ) {
+    push(R, "back-to-draft", t("statusBackToDraft"), "RotateCcw", p.onBackToDraft, { disabled: busy });
+  }
   if (flags.showConfirmDesignInMenu) push(R, "confirm-design", t("actionConfirmDesign"), "Check", p.onConfirmApprove, { disabled: busy });
-  if (flags.showStartRevision) push(R, "start-revision", t("menuStartRevision"), "PenLine", p.onStartRevision, { disabled: busy });
   if (flags.showDiscardRevision) push(R, "discard-revision", t("menuDiscardRevision"), "RotateCcw", p.onConfirmDiscard, { tone: "danger", disabled: busy });
 
   if (p.onOpenEditContent && !isReadOnly && hasManifest && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image") {

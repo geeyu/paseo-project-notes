@@ -11,11 +11,14 @@ import {
   saveArtboardContent,
   saveDesignVersion,
   setPrimaryDesignVersion,
+  submitReview,
   switchDesignVersion,
+  type ArtboardView,
 } from "../../shared/canvas/rpc";
 import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
 import { formatVersionNodeTag } from "../../shared/canvas/workflow-presenter";
 import { sanitizeDisplayTitle } from "../../shared/display-labels";
+import { designLibraryUpdateMetaRpc } from "../../shared/report-rpc";
 import { fontSize, space } from "../kit";
 import { queryKeys, usePluginQueryClient } from "../queries/keys";
 import {
@@ -94,10 +97,14 @@ export interface MobileCanvasPanelProps {
   isArchived?: boolean;
   /** Archives or unarchives the design from the overflow menu. */
   onToggleArchive?(): Promise<void> | void;
+  /** Optional explicit design key for metadata updates when workspaceId is not a `pn:key:*` ref. */
+  designKey?: string;
   /** Optional owning project name displayed as a read-only pill in mobile overview. */
   poolName?: string | null;
   /** Optional linked task titles displayed as read-only pills in mobile overview. */
   taskLabels?: readonly string[];
+  /** Optional explicit flag indicating this design is linked to at least one task (for non-`note-*` keys). */
+  hasLinkedTask?: boolean;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -123,8 +130,10 @@ function MobileCanvasPanelBody({
   onRenameDesign,
   isArchived = false,
   onToggleArchive,
+  designKey,
   poolName,
   taskLabels,
+  hasLinkedTask,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -145,7 +154,7 @@ function MobileCanvasPanelBody({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
-  const [editContentOpen, setEditContentOpen] = useState(false);
+  const [editContentTarget, setEditContentTarget] = useState<ArtboardView | null>(null);
   const [mobileWriteBusy, setMobileWriteBusy] = useState<string | null>(null);
   const mobileWriteLockRef = useRef(false);
   const [immersive, setImmersive] = useState(false);
@@ -223,7 +232,7 @@ function MobileCanvasPanelBody({
     setMenuOpen(false);
     setHistoryOpen(false);
     setAddArtboardOpen(false);
-    setEditContentOpen(false);
+    setEditContentTarget(null);
   }, [activeSlug]);
 
   const effectiveReadOnly = baseReadOnly || viewingVersion !== null;
@@ -276,10 +285,10 @@ function MobileCanvasPanelBody({
 
   const toggleImmersiveFromCanvas = useCallback(() => {
     const a = actionsRef.current;
-    if (annotate || a?.draft || a?.openComment || drawerOpen || menuOpen || a?.commentsOpen || historyOpen || addArtboardOpen || editContentOpen || a?.gateOpen || a?.confirm) return;
+    if (annotate || a?.draft || a?.openComment || drawerOpen || menuOpen || a?.commentsOpen || historyOpen || addArtboardOpen || editContentTarget !== null || a?.gateOpen || a?.confirm) return;
     if (mode?.kind !== "artboard") return;
     setImmersive((prev) => !prev);
-  }, [addArtboardOpen, annotate, drawerOpen, editContentOpen, historyOpen, menuOpen, mode?.kind]);
+  }, [addArtboardOpen, annotate, drawerOpen, editContentTarget, historyOpen, menuOpen, mode?.kind]);
 
   const viewport = useMobileCanvasViewport({
     activeSlug,
@@ -465,8 +474,8 @@ function MobileCanvasPanelBody({
   const mobileMeta = useMemo(() => {
     const explicitPool = sanitizeDisplayTitle(poolName);
     const explicitTasks = (taskLabels ?? []).map((l) => sanitizeDisplayTitle(l)).filter((l): l is string => Boolean(l));
-    if (explicitPool || explicitTasks.length > 0) {
-      return { poolName: explicitPool, taskLabels: explicitTasks, hasLinkedTask: explicitTasks.length > 0 };
+    if (explicitPool && explicitTasks.length > 0) {
+      return { poolName: explicitPool, taskLabels: explicitTasks, hasLinkedTask: true };
     }
     const rawKey = workspaceId.replace(/^pn:(?:key|snap):/, "");
     let entry: { poolId?: string | null; poolName?: string; noteId?: string; noteTitle?: string | null; taskIds?: string[] } | null = null;
@@ -474,19 +483,30 @@ function MobileCanvasPanelBody({
       const hit = cached?.designs?.find((d) => d.key === rawKey && (!activeSlug || d.slug === activeSlug));
       if (hit) { entry = hit; break; }
     }
-    if (!entry) return { poolName: null, taskLabels: [] as string[], hasLinkedTask: false };
+    if (!entry) {
+      return {
+        poolName: explicitPool,
+        taskLabels: explicitTasks,
+        hasLinkedTask: Boolean(hasLinkedTask) || explicitTasks.length > 0,
+      };
+    }
     const tax = queryClient.getQueryData<{ pools?: Array<{ id: string; name: string }> }>(queryKeys.taxonomy(resolvedHostId));
-    const resolvedPool = sanitizeDisplayTitle(entry.poolName) ?? (entry.poolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === entry!.poolId)?.name) : null);
+    const resolvedPool = explicitPool ?? sanitizeDisplayTitle(entry.poolName) ?? (entry.poolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === entry!.poolId)?.name) : null);
     const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
     const ids = [...new Set(rawIds.filter(Boolean))];
     const dash = queryClient.getQueryData<{ boards?: Array<{ items?: Array<{ id?: string; title?: string }> }> }>(queryKeys.dashboard(resolvedHostId));
     const titleById = new Map<string, string>();
     for (const b of dash?.boards ?? []) for (const it of b?.items ?? []) if (it?.id && it.title) titleById.set(it.id, it.title);
-    const resolvedTasks = ids
+    const cachedTasks = ids
       .map((id, idx) => sanitizeDisplayTitle(titleById.get(id)) ?? (idx === 0 ? sanitizeDisplayTitle(entry!.noteTitle) : null) ?? sanitizeDisplayTitle(id))
       .filter((l): l is string => Boolean(l));
-    return { poolName: resolvedPool, taskLabels: resolvedTasks, hasLinkedTask: ids.length > 0 };
-  }, [activeSlug, poolName, queryClient, resolvedHostId, taskLabels, workspaceId]);
+    const resolvedTasks = explicitTasks.length > 0 ? explicitTasks : cachedTasks;
+    return {
+      poolName: resolvedPool,
+      taskLabels: resolvedTasks,
+      hasLinkedTask: Boolean(hasLinkedTask) || resolvedTasks.length > 0 || ids.length > 0,
+    };
+  }, [activeSlug, hasLinkedTask, poolName, queryClient, resolvedHostId, taskLabels, workspaceId]);
 
   function overviewView() {
     if (!current) return null;
@@ -659,8 +679,29 @@ function MobileCanvasPanelBody({
       () => t("editContentSavedToast"),
     ).then((out) => {
       if (!out || activeSlugRef.current !== targetSlug) return;
-      setEditContentOpen(false);
+      setEditContentTarget(null);
     });
+  };
+  const handleSwitchReviewDraft = (target: "in_review" | "drafting") => {
+    if (effectiveReadOnlyRef.current || !workflow) return;
+    const resolvedDesignKey = designKey || workspaceId.replace(/^pn:(?:key|snap):/, "");
+    const label = t(target === "in_review" ? "statusSwitchToInReview" : "statusBackToDraft");
+    void runMobileWrite<boolean>(
+      `state:${target}`,
+      (slug) =>
+        (target === "in_review"
+          ? callRpc(submitReview, { workspaceId, slug }).then((r) => {
+              if (activeSlugRef.current === slug) session.updateWorkflow(r.workflow, slug);
+            })
+          : callRpc(designLibraryUpdateMetaRpc, { key: resolvedDesignKey, slug, lifecycleState: "drafting" }).then(() => {
+              if (activeSlugRef.current === slug) session.updateWorkflow({ ...workflow, state: "drafting" }, slug);
+            })
+        ).then(() => {
+          void queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", resolvedHostId] });
+          return true;
+        }),
+      () => label,
+    );
   };
   const handleToggleArchive = () => {
     if (!onToggleArchive) return;
@@ -699,10 +740,11 @@ function MobileCanvasPanelBody({
         onOpenGateResult: () => act()?.setGateOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onConfirmApprove: () => { act()?.setConfirmError(null); act()?.setConfirm("approve"); },
-        onStartRevision: () => void act()?.runStartRevision(),
+        onSwitchToInReview: !effectiveReadOnly ? () => handleSwitchReviewDraft("in_review") : undefined,
+        onBackToDraft: !effectiveReadOnly ? () => handleSwitchReviewDraft("drafting") : undefined,
         onConfirmDiscard: () => { act()?.setConfirmError(null); act()?.setConfirm("discard"); },
         onOpenAddArtboard: !effectiveReadOnly ? () => setAddArtboardOpen(true) : undefined,
-        onOpenEditContent: !effectiveReadOnly && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image" ? () => setEditContentOpen(true) : undefined,
+        onOpenEditContent: !effectiveReadOnly && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image" ? () => setEditContentTarget({ ...activeBoard }) : undefined,
         onToggleArchive: onToggleArchive ? handleToggleArchive : undefined,
         onDeliverDemo: () => void act()?.publishTarget(true),
         onDeliver: () => void act()?.publishTarget(false),
@@ -931,10 +973,10 @@ function MobileCanvasPanelBody({
             addArtboardBusy={mobileWriteBusy === "add-artboard"}
             onCloseAddArtboard={() => setAddArtboardOpen(false)}
             onSubmitAddArtboard={handleAddArtboard}
-            editContentOpen={editContentOpen}
+            editContentOpen={editContentTarget !== null}
             editContentBusy={mobileWriteBusy === "save-artboard-content"}
-            editContentBoard={activeBoard}
-            onCloseEditContent={() => setEditContentOpen(false)}
+            editContentBoard={editContentTarget}
+            onCloseEditContent={() => setEditContentTarget(null)}
             onSubmitEditContent={handleSaveArtboardContent}
           />
 

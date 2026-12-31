@@ -463,7 +463,14 @@ export function createShareRouter(deps: ShareRouterDeps): ShareRouterController 
       data.statusLabel,
     );
     for (let i = 0; i < statusEls.length; i += 1) {
-      statusEls[i]!.textContent = statusPresentation.label;
+      const el = statusEls[i]!;
+      el.textContent = statusPresentation.label;
+      if (el.classList) {
+        el.classList.remove("success", "warning", "info", "neutral");
+        el.classList.add("badge", statusPresentation.tone);
+      } else {
+        el.className = `badge ${statusPresentation.tone}`;
+      }
     }
 
     if (langToggleBtn) {

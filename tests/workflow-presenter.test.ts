@@ -364,12 +364,14 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
 
     expect(deriveWorkflowMenuFlags({ workflow: wf, isReadOnly: false, starter: false })).toEqual({
       showConfirmDesignInMenu: false,
-      showStartRevision: false,
       showDiscardRevision: true,
     });
     expect(deriveWorkflowMenuFlags({ workflow: makeWorkflow({ state: "drafting" }), isReadOnly: false, starter: true })).toEqual({
       showConfirmDesignInMenu: true,
-      showStartRevision: false,
+      showDiscardRevision: false,
+    });
+    expect(deriveWorkflowMenuFlags({ workflow: makeWorkflow({ state: "approved" }), isReadOnly: false, starter: false })).toEqual({
+      showConfirmDesignInMenu: false,
       showDiscardRevision: false,
     });
 

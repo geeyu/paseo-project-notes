@@ -122,8 +122,7 @@ function edgePair(row: LinkRow, a: string, b: string): [string, string] | null {
 
 function computeCleanupPlan(db: DatabaseSync): PlanResult {
   const tasks = db.prepare("SELECT id, board_id, title, pool_id, repo_id, parent_id, locked_fields_json, snapshot_json, deleted_at FROM tasks ORDER BY board_id ASC, position ASC, id ASC").all() as unknown as TaskRow[];
-  const linkRows = db.prepare("SELECT relation, from_type, from_id, to_type, to_id FROM entity_links WHERE relation IN ('design_task', 'task_design', 'space_task', 'space_project')").all() as unknown as LinkRow[];
-  const designRows = db.prepare("SELECT design_key, slug, note_id FROM design_records WHERE note_id IS NOT NULL AND slug IS NOT NULL AND (archived IS NULL OR archived = 0)").all() as unknown as Array<{ design_key: string; slug: string; note_id: string }>;
+  const linkRows = db.prepare("SELECT relation, from_type, from_id, to_type, to_id FROM entity_links WHERE relation IN ('design_task', 'space_task', 'space_project')").all() as unknown as LinkRow[];
   const workspaceRows = db.prepare("SELECT workspace_id, pool_id FROM workspaces WHERE pool_id IS NOT NULL").all() as unknown as Array<{ workspace_id: string; pool_id: string | null }>;
   const projectRows = db.prepare("SELECT id, repo_ids_json FROM projects").all() as unknown as Array<{ id: string; repo_ids_json: string }>;
 
@@ -139,7 +138,7 @@ function computeCleanupPlan(db: DatabaseSync): PlanResult {
 
   for (const row of workspaceRows) if (isValidPoolId(row.pool_id)) spacePool.set(row.workspace_id, row.pool_id.trim());
   for (const row of linkRows) {
-    if (row.relation === "design_task" || row.relation === "task_design") {
+    if (row.relation === "design_task") {
       const p = edgePair(row, "design", "task");
       if (p) addDesign(p[1], toLinkedDesignIdentity(p[0]));
     } else if (row.relation === "space_task") {
@@ -149,10 +148,6 @@ function computeCleanupPlan(db: DatabaseSync): PlanResult {
       const p = edgePair(row, "space", "project");
       if (p && isValidPoolId(p[1])) spacePool.set(p[0], p[1].trim());
     }
-  }
-  for (const row of designRows) {
-    const key = cleanStr(row.design_key), slug = cleanStr(row.slug), noteId = cleanStr(row.note_id);
-    if (key && slug && noteId) addDesign(noteId, { key, slug });
   }
 
   const hasExplicitInbox = projectRows.some(r => cleanStr(r.id) === INBOX_PROJECT_ID);

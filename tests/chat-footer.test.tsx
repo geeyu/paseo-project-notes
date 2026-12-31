@@ -33,6 +33,7 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
 });
 
 const { ChatNoteFooter, disposeDialogQueryClient } = await import("../client/chat-footer");
+const { mergePrimaryAndWorkspaceNotes } = await import("../client/chat-footer-base");
 const { closeDesignDialog, openLatestDesignDialog, openTaskDialog } = await import("../client/design-popover");
 
 environmentManager.setIsServer(() => false);
@@ -714,6 +715,199 @@ describe("chat footer", () => {
       });
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       expect(countReads()).toBeGreaterThan(baseline);
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("merges wsResult.notes in task-launched Spaces (itemId set) and keeps newly split subtask focused across 250ms stateBus refreshes", async () => {
+    const childId = "00000000-0000-4000-8000-000000000089";
+    const childNote: ChatNote = {
+      projectId: "prj_x",
+      itemId: childId,
+      title: "任务启动态子任务",
+      status: "doing",
+      workType: "requirement",
+    };
+
+    // Pure merge helper deduplicates primary while retaining additional Space-linked notes.
+    expect(mergePrimaryAndWorkspaceNotes(note, [childNote, note], childNote)).toEqual([note, childNote]);
+    expect(mergePrimaryAndWorkspaceNotes(note, undefined, childNote)).toEqual([note, childNote]);
+    expect(mergePrimaryAndWorkspaceNotes(note, [], null)).toEqual([note]);
+
+    vi.useFakeTimers();
+    try {
+      let workspaceNotes: ChatNote[] = [note];
+      const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
+        if (contract.name === "project-notes.task-context") {
+          return { task, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [], summaries: [] };
+        }
+        if (contract.name === "project-notes.workspace-note") {
+          return { note: workspaceNotes[0] ?? null, notes: [...workspaceNotes], spaceDesign: null, spaceDesignCount: 0 };
+        }
+        if (contract.name === "project-notes.design-status") {
+          return { [note.itemId]: null, [childId]: null };
+        }
+        if (contract.name === "project-notes.write") {
+          const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+          const createdItem: BoardItem = {
+            ...task,
+            id: childId,
+            title: fields.title ?? childNote.title,
+            status: fields.status ?? "doing",
+            workType: fields.workType ?? "requirement",
+            parentId: fields.parentId ?? null,
+            poolId: fields.poolId ?? null,
+            revision: 1,
+          };
+          return { compact: true, board: { projectId: "prj_x", revision: 2, items: [createdItem] }, item: createdItem, itemId: childId, replayed: false };
+        }
+        if (contract.name === "project-notes.bind-workspace") {
+          workspaceNotes = [childNote, note];
+          return { launchId: "bind-sub-2", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: childId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
+        }
+        throw new Error(`unexpected ${contract.name}`);
+      });
+      let pushWorkspaceState: ((ev?: Record<string, unknown>) => void) | null = null;
+      const subscribe = vi.fn((contract: { name: string }, _input: unknown, onEvent: (ev?: Record<string, unknown>) => void) => {
+        if (contract.name === watchWorkspaceStateSub.name) pushWorkspaceState = onEvent;
+        return () => { pushWorkspaceState = null; };
+      });
+      const tree = create(createElement(ChatNoteFooter, {
+        agentId: "agent-1",
+        openScreen: vi.fn(),
+        theme,
+        host: { id: "host", label: "Paseo" },
+        layout: { compact: false, platform: "web" },
+        client: { rpc, subscribe },
+        directory: directoryFor("wks_1", note.itemId),
+      } as never));
+      try {
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+        expect(text(tree)).toContain("登录页崩溃");
+
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-add-subtask" }).props.onPress(); });
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("任务启动态子任务"); });
+        await act(async () => { await tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onSubmitEditing(); });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+        expect(text(tree)).toContain("任务启动态子任务");
+        expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher")).toHaveLength(1);
+
+        const wsReadsBeforePush = rpc.mock.calls.filter(([c]) => c.name === "project-notes.workspace-note").length;
+        // Trigger leading + trailing (250ms coalesced) stateBus refresh after subtask bind.
+        await act(async () => {
+          pushWorkspaceState?.({ version: 2, workspaceId: "wks_1", reason: "board", at: "2026-12-31T00:00:00.000Z" });
+          pushWorkspaceState?.({ version: 3, workspaceId: "wks_1", reason: "board", at: "2026-12-31T00:00:00.100Z" });
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(300);
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const wsReadsAfterPush = rpc.mock.calls.filter(([c]) => c.name === "project-notes.workspace-note").length;
+        expect(wsReadsAfterPush).toBeGreaterThan(wsReadsBeforePush);
+        // Active focus stays on the newly created subtask (never snaps back to parent) and switcher stays available.
+        expect(text(tree)).toContain("任务启动态子任务");
+        expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher")).toHaveLength(1);
+
+        // Multi-task switcher cycles cleanly between the new subtask and parent task.
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
+        expect(text(tree)).toContain("登录页崩溃");
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
+        expect(text(tree)).toContain("任务启动态子任务");
+      } finally {
+        await act(async () => { tree.unmount(); });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("guards inline + 拆子任务 submission with synchronous submittingRef against rapid double-click / double-Enter", async () => {
+    const childId = "00000000-0000-4000-8000-000000000090";
+    let releaseWrite!: () => void;
+    let failNext = true;
+    let writeCalls = 0;
+
+    const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
+      if (contract.name === "project-notes.workspace-note") return { note, notes: [note] };
+      if (contract.name === "project-notes.design-status") return { [note.itemId]: null, [childId]: null };
+      if (contract.name === "project-notes.write") {
+        writeCalls += 1;
+        const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+        const createdItem: BoardItem = {
+          ...task,
+          id: childId,
+          title: fields.title ?? "防双击子任务",
+          status: "doing",
+          workType: "requirement",
+          parentId: fields.parentId ?? null,
+          poolId: fields.poolId ?? null,
+          revision: 1,
+        };
+        return new Promise((resolve, reject) => {
+          releaseWrite = () => {
+            if (failNext) reject(new Error("网络超时"));
+            else resolve({ compact: true, board: { projectId: "prj_x", revision: 2, items: [createdItem] }, item: createdItem, itemId: childId, replayed: false });
+          };
+        });
+      }
+      if (contract.name === "project-notes.bind-workspace") {
+        return { launchId: "bind-sub-3", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: childId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-1",
+      openScreen: vi.fn(),
+      theme,
+      host: { id: "host", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      client: { rpc },
+      directory: directoryFor("wks_1"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-add-subtask" }).props.onPress(); });
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("防双击子任务"); });
+
+      // Fire Enter + Submit press synchronously in the same tick before React flushes `subtaskBusy`.
+      const input = tree.root.findByProps({ testID: "chat-footer-subtask-input" });
+      const submitBtn = tree.root.findByProps({ testID: "chat-footer-subtask-submit" });
+      await act(async () => {
+        input.props.onSubmitEditing();
+        submitBtn.props.onPress();
+        await Promise.resolve();
+      });
+      expect(writeCalls).toBe(1);
+
+      // Failure surfaces error and releases submittingRef so the user can retry cleanly.
+      await act(async () => {
+        releaseWrite();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(text(tree)).toContain("网络超时");
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-subtask-input")).toHaveLength(1);
+
+      failNext = false;
+      await act(async () => {
+        tree.root.findByProps({ testID: "chat-footer-subtask-submit" }).props.onPress();
+        await Promise.resolve();
+      });
+      expect(writeCalls).toBe(2);
+      await act(async () => {
+        releaseWrite();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(text(tree)).toContain("防双击子任务");
     } finally {
       await act(async () => { tree.unmount(); });
     }

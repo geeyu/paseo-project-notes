@@ -8,8 +8,6 @@ import {
   listDesigns,
   readDesignMeta,
   REPORT_LIBRARY_KEY,
-  updateDesignKeyMeta,
-  updateDesignMeta,
   type DesignMeta,
 } from "../../design-library";
 import type { LinkStore } from "../../links";
@@ -112,7 +110,7 @@ export async function syncSingleTaskDesignsToPool(
   links: LinkStore,
   taskId: string,
   nextPoolId: string | null,
-  env: Record<string, string | undefined> = process.env,
+  _env: Record<string, string | undefined> = process.env,
 ): Promise<string[]> {
   const linkIndex = await links.snapshotIndex().catch(() => null);
   if (!linkIndex) return [];
@@ -122,7 +120,6 @@ export async function syncSingleTaskDesignsToPool(
     if (peerTasks.some(peer => peer.taskId !== taskId)) continue;
     const parsed = parseDesignRef(link.designId);
     if (!parsed) continue;
-    await updateDesignMeta(parsed.key, parsed.slug, { poolId: nextPoolId }, env).catch(() => undefined);
     await links.setDesignProject(link.designId, nextPoolId).catch(() => undefined);
     updated.push(link.designId);
   }
@@ -179,15 +176,6 @@ export async function checkPoolDeletable(input: PoolDeletableCheckInput): Promis
   }
 
   const candidateDesignRefs = new Set<string>(linkIndex.designsByProject.get(poolId) ?? []);
-  for (const entry of diskDesigns) {
-    if (entry.key === REPORT_LIBRARY_KEY) continue;
-    const ref = designRef(entry.key, entry.slug);
-    if (linkIndex.projectByDesign.has(ref)) continue;
-    const entryMeta = designMeta[ref];
-    const folderPool = designMeta[entry.key]?.poolId;
-    const effectivePool = entryMeta?.poolId !== undefined ? entryMeta.poolId : folderPool;
-    if (effectivePool === poolId) candidateDesignRefs.add(ref);
-  }
 
   let activeDesignCount = 0;
   for (const ref of candidateDesignRefs) {
@@ -227,16 +215,15 @@ export interface CleanupDeletedPoolDataResult {
  * 1. Clears `poolId: null` on remaining non-deleted (`done`) tasks canonically belonging to `poolId`
  *    (covering legacy items where `poolId === undefined && projectId === poolId`). Soft-deleted items
  *    are left untouched to avoid any risk of resurrecting deleted tasks via multi-step restore/update/delete.
- * 2. Removes residual `design_project` and `space_project` edges and clears `poolId: null` in `design-meta.json`.
+ * 2. Removes residual `design_project` and `space_project` edges from SQLite `entity_links`.
  */
 export async function cleanupDeletedPoolData(
   input: CleanupDeletedPoolDataInput,
 ): Promise<CleanupDeletedPoolDataResult> {
-  const { poolId, boards, links, env = process.env } = input;
-  const [snapshots, linkIndex, designMeta] = await Promise.all([
+  const { poolId, boards, links } = input;
+  const [snapshots, linkIndex] = await Promise.all([
     boards.readAll().catch(() => []),
     links.snapshotIndex().catch(() => null),
-    readDesignMeta(env).catch((): Record<string, DesignMeta> => ({})),
   ]);
 
   let clearedTasks = 0;
@@ -259,28 +246,16 @@ export async function cleanupDeletedPoolData(
   }
 
   const affectedSpaces = [...(linkIndex?.spacesByProject.get(poolId) ?? [])];
-  const designRefsToClear = new Set<string>(linkIndex?.designsByProject.get(poolId) ?? []);
-  const folderKeysToClear = new Set<string>();
-  for (const [metaKey, entry] of Object.entries(designMeta)) {
-    if (entry.poolId !== poolId) continue;
-    if (metaKey.includes("/")) designRefsToClear.add(metaKey);
-    else folderKeysToClear.add(metaKey);
-  }
+  const linkedDesignCount = (linkIndex?.designsByProject.get(poolId) ?? []).length;
 
-  await links.unlink({ relation: "design_project", toType: "project", toId: poolId }).catch(() => undefined);
+  const unlinkedDesigns = await links
+    .unlink({ relation: "design_project", toType: "project", toId: poolId })
+    .catch(() => null);
   await links.unlink({ relation: "space_project", toType: "project", toId: poolId }).catch(() => undefined);
 
-  let clearedDesigns = 0;
-  for (const ref of designRefsToClear) {
-    const parsed = parseDesignRef(ref);
-    if (!parsed) continue;
-    await updateDesignMeta(parsed.key, parsed.slug, { poolId: null }, env).catch(() => undefined);
-    clearedDesigns += 1;
-  }
-  for (const folderKey of folderKeysToClear) {
-    await updateDesignKeyMeta(folderKey, { poolId: null }, env).catch(() => undefined);
-    clearedDesigns += 1;
-  }
+  const clearedDesigns = typeof unlinkedDesigns?.removed === "number"
+    ? unlinkedDesigns.removed
+    : linkedDesignCount;
 
   return { clearedTasks, clearedDesigns, affectedSpaces };
 }

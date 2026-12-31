@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { t } from "../../shared/text";
 import { NO_WRAP_LABEL, hoverable, toneColor } from "../kit";
@@ -193,6 +193,7 @@ export function BoundTaskBar({
   const [subtaskTitle, setSubtaskTitle] = useState("");
   const [subtaskBusy, setSubtaskBusy] = useState(false);
   const [subtaskError, setSubtaskError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     setAddingSubtask(false);
@@ -201,7 +202,7 @@ export function BoundTaskBar({
   }, [activeNote.itemId]);
 
   const closeSubtaskInput = () => {
-    if (subtaskBusy) return;
+    if (submittingRef.current || subtaskBusy) return;
     setAddingSubtask(false);
     setSubtaskTitle("");
     setSubtaskError(null);
@@ -209,7 +210,8 @@ export function BoundTaskBar({
 
   const submitSubtask = async () => {
     const trimmed = subtaskTitle.trim();
-    if (!trimmed || subtaskBusy || !onQuickCreateSubtask) return;
+    if (!trimmed || submittingRef.current || subtaskBusy || !onQuickCreateSubtask) return;
+    submittingRef.current = true;
     setSubtaskBusy(true);
     setSubtaskError(null);
     try {
@@ -219,6 +221,7 @@ export function BoundTaskBar({
     } catch (err) {
       setSubtaskError(err instanceof Error && err.message ? err.message : t("board.operationFailed"));
     } finally {
+      submittingRef.current = false;
       setSubtaskBusy(false);
     }
   };

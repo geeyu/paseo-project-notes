@@ -183,17 +183,26 @@ function toPersistedSnapshot(state: WorkbenchState): PersistedWorkbenchState {
 }
 
 const PERSIST_DEBOUNCE_MS = 150;
-const pendingFlushers = new Set<() => void>();
-let unloadListenersAttached = false;
 
 function flushAllPendingPersists(): void {
-  for (const flush of [...pendingFlushers]) flush();
+  const flushers = peekRuntimeSlots()?.workbenchPendingFlushers;
+  if (!flushers) return;
+  for (const flush of [...flushers]) flush();
 }
 
 function ensureUnloadListeners(): void {
-  if (unloadListenersAttached) return;
-  unloadListenersAttached = true;
-  subscribeStorageUnload(flushAllPendingPersists);
+  const slots = getRuntimeSlots();
+  if (slots.workbenchUnloadAttached) return;
+  slots.workbenchUnloadAttached = true;
+  const unsub = subscribeStorageUnload(flushAllPendingPersists);
+  registerRuntimeCleanup("workbench:unload", () => {
+    unsub();
+    const current = peekRuntimeSlots();
+    if (current) {
+      current.workbenchUnloadAttached = false;
+      current.workbenchPendingFlushers.clear();
+    }
+  });
 }
 
 function persistWorkbench(hostId: string, state: WorkbenchState): string | null {
@@ -293,7 +302,7 @@ export function createWorkbenchStore(
       clearTimeout(persistTimer);
       persistTimer = null;
     }
-    pendingFlushers.delete(flushPersist);
+    peekRuntimeSlots()?.workbenchPendingFlushers.delete(flushPersist);
     clearPersistCleanup();
     if (!pendingPersist) return;
     pendingPersist = false;
@@ -307,14 +316,14 @@ export function createWorkbenchStore(
       persistTimer = null;
     }
     pendingPersist = false;
-    pendingFlushers.delete(flushPersist);
+    peekRuntimeSlots()?.workbenchPendingFlushers.delete(flushPersist);
     clearPersistCleanup();
   };
 
   const schedulePersist = () => {
     pendingPersist = true;
     ensureUnloadListeners();
-    pendingFlushers.add(flushPersist);
+    getRuntimeSlots().workbenchPendingFlushers.add(flushPersist);
     if (!unregisterPersistCleanup) {
       unregisterPersistCleanup = registerRuntimeCleanup("workbench:persist", cancelPersist);
     }

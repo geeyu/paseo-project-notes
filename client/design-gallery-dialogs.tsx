@@ -118,7 +118,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blockingDecisionsError, setBlockingDecisionsError] = useState(false);
-  const [pendingDowngrade, setPendingDowngrade] = useState<{ patch: { lifecycleState: "drafting" | "in_review"; archived: false } } | null>(null);
+  const [pendingDowngrade, setPendingDowngrade] = useState<{ patch: { lifecycleState: "drafting" | "in_review" } } | null>(null);
   const designId = `${design.key}/${design.slug}`;
   useEffect(() => {
     setStep(initialStep); setTitle(designDisplayTitle(design)); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setBusy(false); setError(null); setBlockingDecisionsError(false); setPendingDowngrade(null);
@@ -164,6 +164,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     } finally { setBusy(false); }
   };
   const saveRename = () => {
+    if (design.archived) return;
     const next = title.trim();
     if (!next) { setError(t("designLibrary.nameRequired")); return; }
     void runMeta({ title: next }, "designLibrary.renamed");
@@ -232,11 +233,11 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     desc: string;
     tone: "neutral" | "warning" | "success";
     selected: boolean;
-    patch: { lifecycleState: "drafting" | "in_review" | "approved"; archived: false };
+    patch: { lifecycleState: "drafting" | "in_review" | "approved" };
   }> = [
-    { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: currentLifecycle === "drafting", patch: { lifecycleState: "drafting", archived: false } },
-    { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: currentLifecycle === "in_review", patch: { lifecycleState: "in_review", archived: false } },
-    { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: currentLifecycle === "approved", patch: { lifecycleState: "approved", archived: false } },
+    { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: currentLifecycle === "drafting", patch: { lifecycleState: "drafting" } },
+    { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: currentLifecycle === "in_review", patch: { lifecycleState: "in_review" } },
+    { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: currentLifecycle === "approved", patch: { lifecycleState: "approved" } },
   ];
   const archiveToggleLabel = design.archived ? t("designGallery.unarchiveDesign") : t("designGallery.archiveDesign");
   const displayTitle = designDisplayTitle(design);
@@ -282,7 +283,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         </View>
         {row("open", t("designGallery.openCanvas"), "Maximize2", () => { onClose(); onOpenCanvas(design); })}
         {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { resetStatusTransient(); setStep("status"); }, { trailing: currentStatusLabel })}
-        {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(displayTitle); setStep("rename"); })}
+        {!design.archived ? row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(displayTitle); setStep("rename"); }) : null}
         {row("project", t("designGallery.changeProject"), "FolderInput", () => { setError(null); setStep("project"); }, { trailing: projectName })}
         {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setTaskSearch(""); setSelectedTaskIds(initialTaskIds); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
         {row("export", t("designGallery.exportShare"), "Share2", () => { onClose(); onExport(design); })}
@@ -339,6 +340,11 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
             </View>
           </View>
         ) : null}
+        {design.archived ? (
+          <View testID="design-status-archived-hint">
+            <Banner theme={theme} tone="warning" message={t("designGallery.archivedReadOnlyHint")} />
+          </View>
+        ) : null}
         {statusOptions.map(item => {
           const dark = isDarkTheme(theme);
           const tinted = item.tone !== "neutral";
@@ -346,15 +352,17 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
           const activeBorder = tinted ? toneColor(theme, item.tone, "line") : colors.foregroundMuted;
           const activeBg = tinted ? toneColor(theme, item.tone, "soft") : colors.surface2;
           const checkColor = tinted ? toneColor(theme, item.tone, "mark") : colors.foreground;
+          const statusDisabled = busy || Boolean(design.archived);
           const needsDowngradeConfirm =
             (design.lifecycleState === "implementing" || design.lifecycleState === "delivered")
             && (item.patch.lifecycleState === "drafting" || item.patch.lifecycleState === "in_review");
           return <Pressable key={item.key} testID={`design-status-option-${item.key}`} accessibilityRole="button" accessibilityLabel={item.label}
-            accessibilityState={{ selected: item.selected }} disabled={busy}
+            accessibilityState={{ selected: item.selected, disabled: statusDisabled }} disabled={statusDisabled}
             onPress={() => {
+              if (statusDisabled) return;
               if (needsDowngradeConfirm && item.patch.lifecycleState) {
                 setBlockingDecisionsError(false);
-                setPendingDowngrade({ patch: { lifecycleState: item.patch.lifecycleState as "drafting" | "in_review", archived: false } });
+                setPendingDowngrade({ patch: { lifecycleState: item.patch.lifecycleState as "drafting" | "in_review" } });
                 return;
               }
               setPendingDowngrade(null);
@@ -365,8 +373,9 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
               return {
                 flexDirection: "row", alignItems: "center", gap: space.sm + 2, minHeight: 48, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md,
                 borderWidth: hairline,
-                borderColor: item.selected ? activeBorder : hovered ? withAlpha(colors.foreground, dark ? 0.22 : 0.18) : colors.border,
-                backgroundColor: item.selected ? activeBg : pressed || hovered ? colors.surface2 : colors.surface1,
+                opacity: design.archived ? 0.5 : 1,
+                borderColor: item.selected ? activeBorder : hovered && !statusDisabled ? withAlpha(colors.foreground, dark ? 0.22 : 0.18) : colors.border,
+                backgroundColor: item.selected ? activeBg : !statusDisabled && (pressed || hovered) ? colors.surface2 : colors.surface1,
               };
             }}>
             <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: dotColor, opacity: tinted ? 1 : 0.7 }} />
@@ -520,7 +529,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
     const fromTask = defaultNoteId ? tasks.find(task => task.id === defaultNoteId)?.title?.trim() : "";
     return fromTask || "";
   }, [initialTitle, defaultNoteId, tasks]);
-  const [createMode, setCreateMode] = useState<"manual" | "ai">(initialMode ?? "ai");
+  const [createMode, setCreateMode] = useState<"manual" | "ai">(initialMode ?? "manual");
   const [manualTitle, setManualTitle] = useState(prefilledManualTitle);
   const [manualBoardTitle, setManualBoardTitle] = useState("");
   const [manualArchetype, setManualArchetype] = useState<DesignArchetype>("ui");
@@ -543,7 +552,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setCreateMode(initialMode ?? "ai");
+    setCreateMode(initialMode ?? "manual");
     setManualTitle(prefilledManualTitle);
     setManualBoardTitle("");
     setManualArchetype("ui");

@@ -179,7 +179,7 @@ export function handoffPrompt(input: HandoffDesign): string {
       "- 以上确认基线、已拍板决策与画板即为已签字的设计事实源（不再重复追问已拍板项）；按变更规模补齐必要技术契约后进入实施。",
       "- 用代码库自己的组件、样式和数据流实现，按设计的布局、间距、字体和颜色还原。",
       "- 保留每个 data-dc-id 作为元素稳定标识，并接通交互路径；覆盖默认、悬停、聚焦、禁用、空、加载、错误、部分失败、无权限和极端内容等状态。",
-      `- 每个画板实现后在对应视口截图，并调用 design_mutate（op="add_reference"，兼容旧名 design_add_reference；designId "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
+      `- 每个画板实现后在对应视口截图，并调用 design_mutate（op="add_reference"；designId "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
     );
   }
   const guidance = input.skillGuidance?.trim();

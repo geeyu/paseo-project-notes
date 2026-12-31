@@ -1685,7 +1685,25 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       );
       expect((await readWorkflowFromDir(created.directory)).state).toBe("approved");
 
-      // 2. HTML fragment mode wraps in tokens.css document shell
+      // 0. RPC schema rejects path traversal in slug / artboardId via slugSchema
+      expect(
+        saveArtboardContent.input.safeParse({
+          workspaceId: wsId,
+          slug: "../escape",
+          artboardId: "board-1",
+          mode: "blocks",
+        }).success,
+      ).toBe(false);
+      expect(
+        saveArtboardContent.input.safeParse({
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "../escape",
+          mode: "blocks",
+        }).success,
+      ).toBe(false);
+
+      // 2. HTML fragment mode wraps in tokens.css document shell (including fragments mentioning <html> mid-body!)
       const fragRes = (await handlers.get(saveArtboardContent.name)!(
         {
           workspaceId: wsId,
@@ -1693,7 +1711,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
           artboardId: "board-1",
           mode: "html",
           title: "自定义片段页",
-          html: '<section class="card" data-dc-id="custom-frag"><h2>Fragment Body</h2></section>',
+          html: '<section class="card" data-dc-id="custom-frag"><h2>Fragment Body</h2><p>Compare <html> tag inline</p></section>',
         },
         { paseo: {} },
       )) as { artboard: { title: string }; html: string };

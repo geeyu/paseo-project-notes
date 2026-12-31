@@ -14,7 +14,7 @@ import {
 } from "../../shared/canvas/runtime-protocol";
 import { elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { hasWebDocument, hasWebWindow, requestWebAnimationFrame, subscribeWebWindowEvent } from "../platform/capabilities";
-import { buildSrcdoc } from "./runtime";
+import { buildSrcdoc, useDesktopRuntime } from "./runtime";
 import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError, type CallRpc } from "./types";
 import { useDesignSession } from "./use-design-session";
@@ -65,9 +65,10 @@ function CompareArtboardPane({
   const defaultH = artboard?.height && artboard.height > 0 ? artboard.height : boardW <= 520 ? 844 : 800;
   const [measuredH, setMeasuredH] = useState(defaultH);
 
+  const desktopRuntime = useDesktopRuntime();
   const srcDoc = useMemo(
-    () => (artboard?.html ? buildSrcdoc(artboard.html) : null),
-    [artboard?.html],
+    () => (artboard?.html ? buildSrcdoc(artboard.html, undefined, desktopRuntime) : null),
+    [artboard?.html, desktopRuntime],
   );
 
   useEffect(() => {

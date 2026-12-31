@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/schema";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
@@ -25,10 +27,10 @@ import { SpaceBindingService } from "../server/services/space-binding-service";
 import { TaskService } from "../server/services/task-service";
 import { SpaceStore } from "../server/space-store";
 import { spaceKeyFor, spaceKeyForNote } from "../server/spaces";
-import { WorkspaceStateBus } from "../server/state-bus";
+import { createSqliteWalWatcher, WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
-import { openUnifiedDb } from "../server/unified-db";
+import { openUnifiedDb, unifiedDbPath } from "../server/unified-db";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 import { WorkspaceTitleCache } from "../server/workspace-titles";
 import {
@@ -906,6 +908,121 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("broadcasts cross-process WAL commits to ALL stateBus partitions via emitAll and walks ancestor directories on fresh installs", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const { dir, dataRoot, env } = await makeTempEnv();
+    process.env.PASEO_HOME = dir;
+    try {
+      // Part 1: Container WAL watcher broadcasts to both "*" and concrete workspaceId subscribers via emitAll().
+      const fakeServer = {
+        handle() {},
+        on() {},
+        before() {},
+        registerSettings() {
+          return {
+            read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+            subscribe: () => () => {},
+          };
+        },
+        registerProvider() {},
+      } as unknown as PluginServerContext;
+
+      // Ensure DB exists before creating container so walWatcher attaches to dbDir directly.
+      openUnifiedDb(dataRoot, env);
+      const container = createPluginContainer(fakeServer);
+      cleanupCallbacks.push(() => container.dispose());
+
+      const wildcardEvents: string[] = [];
+      const scopedEvents: string[] = [];
+      cleanupCallbacks.push(container.stateBus.subscribe("*", ev => wildcardEvents.push(`${ev.workspaceId}:${ev.reason}`)));
+      cleanupCallbacks.push(container.stateBus.subscribe("ws-concrete-wal", ev => scopedEvents.push(`${ev.workspaceId}:${ev.reason}`)));
+
+      const dbPath = unifiedDbPath(dataRoot, env);
+      const extDb = new DatabaseSync(dbPath, { timeout: 5000 });
+      try {
+        extDb.prepare("INSERT OR REPLACE INTO schema_meta (key, value, updated_at) VALUES (?, ?, ?)").run(
+          "wal_emit_all_probe",
+          "1",
+          new Date().toISOString(),
+        );
+        const deadline = Date.now() + 2500;
+        while ((wildcardEvents.length < 2 || scopedEvents.length < 2) && Date.now() < deadline) {
+          await new Promise<void>(resolve => setTimeout(resolve, 25));
+        }
+        expect(wildcardEvents).toEqual(expect.arrayContaining(["*:board", "*:design"]));
+        expect(scopedEvents).toEqual(expect.arrayContaining(["ws-concrete-wal:board", "ws-concrete-wal:design"]));
+      } finally {
+        extDb.close();
+      }
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+
+    // Part 2: Fresh install where NEITHER dbDir NOR its immediate parent directory exists yet.
+    const freshHome = await mkdtemp(path.join(tmpdir(), "pn-wal-fresh-install-"));
+    cleanupDirs.push(freshHome);
+    const freshDbPath = path.join(freshHome, "plugin-data", "paseo-project-notes", "boards", "boards.sqlite");
+    let readerDb: DatabaseSync | null = null;
+    const notifications: Array<{ next: number; prev: number | null }> = [];
+    const watcher = createSqliteWalWatcher(
+      freshDbPath,
+      () => {
+        if (!existsSync(freshDbPath)) return null;
+        if (!readerDb) {
+          try {
+            readerDb = new DatabaseSync(freshDbPath, { timeout: 2000 });
+          } catch {
+            return null;
+          }
+        }
+        const row = readerDb.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+        return typeof row?.data_version === "number" ? row.data_version : null;
+      },
+      (next, prev) => {
+        notifications.push({ next, prev });
+      },
+      { debounceMs: 40 },
+    );
+
+    let externalWriter: DatabaseSync | null = null;
+    try {
+      // Create nested directories incrementally (neither parent nor dbDir existed at watcher creation).
+      await mkdir(path.join(freshHome, "plugin-data"), { recursive: true });
+      await new Promise<void>(resolve => setTimeout(resolve, 60));
+      await mkdir(path.join(freshHome, "plugin-data", "paseo-project-notes", "boards"), { recursive: true });
+      externalWriter = new DatabaseSync(freshDbPath, { timeout: 5000 });
+      externalWriter.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS probe (k TEXT PRIMARY KEY, v TEXT);");
+      externalWriter.prepare("INSERT OR REPLACE INTO probe (k, v) VALUES ('a', '1')").run();
+
+      const firstDeadline = Date.now() + 2500;
+      while (notifications.length < 1 && Date.now() < firstDeadline) {
+        await new Promise<void>(resolve => setTimeout(resolve, 25));
+      }
+      expect(notifications.length).toBeGreaterThanOrEqual(1);
+
+      // Subsequent external commit is observed via the attached dbDir watcher.
+      const countAfterFirst = notifications.length;
+      externalWriter.prepare("INSERT OR REPLACE INTO probe (k, v) VALUES ('b', '2')").run();
+      const secondDeadline = Date.now() + 2500;
+      while (notifications.length <= countAfterFirst && Date.now() < secondDeadline) {
+        await new Promise<void>(resolve => setTimeout(resolve, 25));
+      }
+      expect(notifications.length).toBeGreaterThan(countAfterFirst);
+
+      // After stop(), no further events fire and all watchers are closed cleanly.
+      watcher.stop();
+      const countAfterStop = notifications.length;
+      externalWriter.prepare("INSERT OR REPLACE INTO probe (k, v) VALUES ('c', '3')").run();
+      await new Promise<void>(resolve => setTimeout(resolve, 120));
+      expect(notifications.length).toBe(countAfterStop);
+    } finally {
+      watcher.stop();
+      externalWriter?.close();
+      (readerDb as DatabaseSync | null)?.close();
     }
   });
 });

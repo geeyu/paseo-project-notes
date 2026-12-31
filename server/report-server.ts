@@ -35,8 +35,10 @@ export {
 
 export {
   ensureHubServer,
+  HUB_BUILD_HASH_ENV,
   HUB_LOCK_FILE,
   rebindHubForConfig,
+  resolveHubBuildHash,
   resolveHubNodeRuntime,
   stopHubProcess,
   tcpAlive,

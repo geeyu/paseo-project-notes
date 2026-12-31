@@ -4,6 +4,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
+import { linkEdgeId, parseDesignRef } from "../shared/links";
+import { INBOX_PROJECT_ID } from "../shared/schema";
 import { SCHEMA_V2_SQL, SQLITE_SCHEMA_VERSION, TASK_SUMMARIES_DDL } from "./db/schema-v2";
 import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, pluginDataRoot } from "./store/schema";
 
@@ -177,7 +179,116 @@ export function initSchemaV2(entry: UnifiedDbEntry): void {
     // Idempotently ensure additive v2 tables (e.g. `task_summaries`) exist on already-initialized databases.
     db.exec(TASK_SUMMARIES_DDL);
   }
+  migrateLegacyDesignRecordLinks(db);
   entry.schemaReady = true;
+}
+
+/**
+ * One-shot idempotent SSOT cutover: backfills any remaining non-null `design_records.{pool_id, note_id}`
+ * into canonical `entity_links` (`design_project` / `design_task`) when the target project/task exists
+ * and no matching edge is present yet, then NULLs out the retired columns on `design_records`.
+ */
+function migrateLegacyDesignRecordLinks(db: DatabaseSync): void {
+  const probeRows = db
+    .prepare(
+      `SELECT 1 FROM design_records
+       WHERE pool_id IS NOT NULL OR note_id IS NOT NULL
+       LIMIT 1`,
+    )
+    .get();
+  if (!probeRows) return;
+
+  withUnifiedTx(db, () => {
+    const rows = db
+      .prepare(
+        `SELECT id, design_key, slug, pool_id, note_id, updated_at
+         FROM design_records
+         WHERE pool_id IS NOT NULL OR note_id IS NOT NULL`,
+      )
+      .all() as Array<{
+        id: string;
+        design_key: string;
+        slug: string | null;
+        pool_id: string | null;
+        note_id: string | null;
+        updated_at: string;
+      }>;
+    if (rows.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const hasProject = db.prepare("SELECT 1 FROM projects WHERE id = ? LIMIT 1");
+    const hasTask = db.prepare("SELECT 1 FROM tasks WHERE id = ? LIMIT 1");
+    const hasDesignProject = db.prepare(
+      "SELECT 1 FROM entity_links WHERE relation = 'design_project' AND from_id = ? LIMIT 1",
+    );
+    const hasDesignTask = db.prepare(
+      "SELECT 1 FROM entity_links WHERE relation = 'design_task' AND from_id = ? AND to_id = ? LIMIT 1",
+    );
+    const insertLink = db.prepare(
+      `INSERT OR IGNORE INTO entity_links
+         (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    );
+
+    let insertedLinks = 0;
+    for (const row of rows) {
+      const parsed = parseDesignRef(row.id);
+      if (!parsed) continue;
+      const designId = `${parsed.key}/${parsed.slug}`;
+      const ts = typeof row.updated_at === "string" && row.updated_at ? row.updated_at : nowIso;
+
+      const rawPoolId = typeof row.pool_id === "string" ? row.pool_id.trim() : "";
+      if (
+        rawPoolId
+        && rawPoolId !== INBOX_PROJECT_ID
+        && hasProject.get(rawPoolId)
+        && !hasDesignProject.get(designId)
+      ) {
+        const res = insertLink.run(
+          linkEdgeId("design_project", designId, rawPoolId),
+          "design_project",
+          "design",
+          designId,
+          "project",
+          rawPoolId,
+          null,
+          ts,
+          ts,
+        );
+        if (Number(res.changes) > 0) insertedLinks += 1;
+      }
+
+      const rawNoteId = typeof row.note_id === "string" ? row.note_id.trim() : "";
+      if (
+        rawNoteId
+        && hasTask.get(rawNoteId)
+        && !hasDesignTask.get(designId, rawNoteId)
+      ) {
+        const res = insertLink.run(
+          linkEdgeId("design_task", designId, rawNoteId),
+          "design_task",
+          "design",
+          designId,
+          "task",
+          rawNoteId,
+          "primary",
+          ts,
+          ts,
+        );
+        if (Number(res.changes) > 0) insertedLinks += 1;
+      }
+    }
+
+    if (insertedLinks > 0) {
+      bumpMetaRevision(db, "links_revision", nowIso);
+    }
+
+    db.prepare(
+      `UPDATE design_records
+       SET pool_id = NULL, note_id = NULL
+       WHERE pool_id IS NOT NULL OR note_id IS NOT NULL`,
+    ).run();
+  });
 }
 
 /**

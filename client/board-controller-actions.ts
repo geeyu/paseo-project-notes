@@ -557,7 +557,7 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
       if (!result) return;
       void invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDashboard: false });
       if (!mounted.current) return;
-      if (next === "done") { toast.show(t("lifecycle.archivedToast"), { variant: "success" }); return; }
+      if (next === "done") { toast.show(t("board.movedStatus", { status: STATUS_LABELS.done }), { variant: "success" }); return; }
       if (item.status === "done") { toast.show(t("lifecycle.restoredToast"), { variant: "success" }); return; }
       if (!boardView && overlayState.primary === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
     });

@@ -1266,4 +1266,18 @@ describe("Notion multi-view workbench", () => {
     expect(phone.findAll(node => is(node, "View") && node.props.testID === "side-peek-panel")).toHaveLength(0);
     expect(phone.findAll(node => (is(node, "SafeAreaView") || is(node, "View")) && node.props.testID === "compact-detail")).toHaveLength(1);
   });
+
+  it("shows truthful status toast without claiming linked sessions were archived when marking a task done", async () => {
+    applyWrites();
+    const root = await mount();
+    await press(root, "上线检查");
+    await press(root, "切换状态：待办");
+    const doneTab = root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
+    await act(async () => doneTab.props.onPress());
+    await advance(0);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { status: "done" } });
+    expect(host.toasts).toContain("已移到已完成");
+    expect(host.toasts.some(msg => msg.includes("关联会话已归档"))).toBe(false);
+  });
 });

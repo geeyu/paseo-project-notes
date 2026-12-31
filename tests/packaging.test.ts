@@ -186,6 +186,7 @@ describe("packaging", () => {
       "shared/canvas/runtime-constants.ts",
       "shared/canvas/themes.ts",
       "shared/canvas/tweaks.ts",
+      "shared/canvas/workflow-presenter.ts",
       "shared/design-share-html.ts",
       "shared/design-share/payload.ts",
       "shared/design-share/styles.ts",

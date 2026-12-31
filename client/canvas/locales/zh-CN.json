@@ -512,6 +512,7 @@
   "editContentHtmlLabel": "HTML 源码（直接编辑）",
   "editContentHtmlPlaceholder": "输入画板完整 HTML 源码…",
   "editContentSavedToast": "画板内容已保存",
+  "actionBusyHint": "当前有其他操作正在进行，请稍候再保存",
   "versionForkShort": "分叉",
   "mobileForkFromLabel": "基于 {{version}} 创建新分支"
 }

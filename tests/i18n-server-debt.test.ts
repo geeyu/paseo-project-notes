@@ -725,21 +725,21 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     };
 
     const en = await runAllScenario("en");
-    const enAction = (id: string) => en.report.actions.find((a) => a.id === id)!;
-    expect(enAction(en.ids.d1a).reason).toBe("All linked tasks completed (latest: “Finalize Payment API”) (also converged 1 open decision)");
-    expect(enAction(en.ids.d1b).reason).toBe("Design has a passing verification report (also converged 2 open decisions)");
-    expect(enAction(en.ids.d2a).reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
-    expect(enAction(en.ids.d2b).reason).toBe("Design is delivered; converging remaining open decisions");
-    expect(enAction(en.ids.d3).reason).toBe("Linked task “Build Cart UI” is in progress");
-    expect(enAction(en.ids.t4).reason).toBe("All linked designs are verified and delivered; automatically closing task");
+    const enAction = (id: string) => en.report.actions.find((a) => a.id === id);
+    // AC-G1 / AC-G4: Reconciler never auto-delivers in_review designs or auto-converges their open decisions.
+    expect(enAction(en.ids.d1a)).toBeUndefined();
+    expect(enAction(en.ids.d1b)).toBeUndefined();
+    expect(en.wf1a.state).toBe("in_review");
+    expect(en.wf1a.delivery).toBeUndefined();
+    expect(en.wf1a.decisions.find((d) => d.id === "d-r1a01")?.status).toBe("open");
+    expect(en.wf1b.state).toBe("in_review");
+    expect(en.wf1b.delivery).toBeUndefined();
+    expect(en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.status).toBe("open");
 
-    expect(en.wf1a.stateHistory?.at(-1)?.reason).toBe("All linked tasks completed (latest: “Finalize Payment API”)");
-    expect(en.wf1a.delivery?.summary).toBe("All linked tasks completed (latest: “Finalize Payment API”)");
-    expect(en.wf1a.decisions.find((d) => d.id === "d-r1a01")?.resolutionNote).toBe("All linked tasks completed (latest: “Finalize Payment API”)");
-
-    expect(en.wf1b.stateHistory?.at(-1)?.reason).toBe("Design has a passing verification report");
-    expect(en.wf1b.delivery?.summary).toBe("Design has a passing verification report");
-    expect(en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.resolutionNote).toBe("Design has a passing verification report");
+    expect(enAction(en.ids.d2a)!.reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
+    expect(enAction(en.ids.d2b)!.reason).toBe("Design is delivered; converging remaining open decisions");
+    expect(enAction(en.ids.d3)!.reason).toBe("Linked task “Build Cart UI” is in progress");
+    expect(enAction(en.ids.t4)!.reason).toBe("All linked designs are verified and delivered; automatically closing task");
 
     expect(en.wf2a.stateHistory?.at(-1)?.reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
     expect(en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote).toBe(
@@ -767,12 +767,6 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
       ...en.wsRep2.actions.map((a) => a.reason),
       ...en.autoDry.actions.map((a) => a.reason),
       ...en.autoApplied.actions.map((a) => a.reason),
-      en.wf1a.stateHistory?.at(-1)?.reason ?? "",
-      en.wf1a.delivery?.summary ?? "",
-      en.wf1a.decisions.find((d) => d.id === "d-r1a01")?.resolutionNote ?? "",
-      en.wf1b.stateHistory?.at(-1)?.reason ?? "",
-      en.wf1b.delivery?.summary ?? "",
-      en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.resolutionNote ?? "",
       en.wf2a.stateHistory?.at(-1)?.reason ?? "",
       en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote ?? "",
       en.wf2b.stateHistory?.at(-1)?.reason ?? "",
@@ -785,16 +779,16 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     }
 
     const zh = await runAllScenario("zh-CN");
-    const zhAction = (id: string) => zh.report.actions.find((a) => a.id === id)!;
-    expect(zhAction(zh.ids.d1a).reason).toBe("关联任务「Finalize Payment API」已全部完成（同时收敛 1 条待拍板决策）");
-    expect(zhAction(zh.ids.d1b).reason).toBe("设计稿已附通过验收的报告（同时收敛 2 条待拍板决策）");
-    expect(zhAction(zh.ids.d2a).reason).toBe("设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策");
-    expect(zhAction(zh.ids.d2b).reason).toBe("设计稿已落地，收敛残留待拍板决策");
-    expect(zhAction(zh.ids.d3).reason).toBe("关联任务「Build Cart UI」正在施工中");
-    expect(zhAction(zh.ids.t4).reason).toBe("关联设计稿已全部验收交付，自动收口任务状态");
+    const zhAction = (id: string) => zh.report.actions.find((a) => a.id === id);
+    expect(zhAction(zh.ids.d1a)).toBeUndefined();
+    expect(zhAction(zh.ids.d1b)).toBeUndefined();
+    expect(zh.wf1a.state).toBe("in_review");
+    expect(zh.wf1b.state).toBe("in_review");
+    expect(zhAction(zh.ids.d2a)!.reason).toBe("设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策");
+    expect(zhAction(zh.ids.d2b)!.reason).toBe("设计稿已落地，收敛残留待拍板决策");
+    expect(zhAction(zh.ids.d3)!.reason).toBe("关联任务「Build Cart UI」正在施工中");
+    expect(zhAction(zh.ids.t4)!.reason).toBe("关联设计稿已全部验收交付，自动收口任务状态");
 
-    expect(zh.wf1a.delivery?.summary).toBe("关联任务「Finalize Payment API」已全部完成");
-    expect(zh.wf1b.delivery?.summary).toBe("设计稿已附通过验收的报告");
     expect(zh.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote).toBe(
       "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策：采纳推荐项「SQLite」",
     );

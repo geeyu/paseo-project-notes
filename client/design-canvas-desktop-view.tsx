@@ -318,7 +318,7 @@ function DesignCanvasDesktopBody({
     <>
       {effectiveAgentId ? <DesktopAgentStatusObserver agentId={effectiveAgentId} onStatus={setAgentStatus} /> : null}
       <DesktopWorkspace
-        key={`${resolvedHostId}:${workspaceId}:${entry.slug}:${desktopRuntime ? "rt" : "boot"}`}
+        key={`${resolvedHostId}:${workspaceId}:${entry.slug}`}
         hostId={resolvedHostId}
         theme={theme}
         workspaceId={workspaceId}

@@ -174,8 +174,7 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     const entryMeta = meta[resolved.designId];
     const folderNoteId = /^note-(.+)$/.exec(resolved.key)?.[1];
     const linkedTasks = linkIndex?.tasksByDesign.get(resolved.designId) ?? [];
-    const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
-    const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(fallbackNoteId ? [fallbackNoteId] : [])])];
+    const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(folderNoteId ? [folderNoteId] : [])])];
     const resolvedTaskItems: BoardItem[] = [];
     if (taskIds.length > 0 && typeof runtime.boards.getItemsByIds === "function") {
       const hitMap = await runtime.boards.getItemsByIds(taskIds, { includeDeleted: true }).catch(() => new Map());
@@ -212,7 +211,7 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
       ...(diff !== undefined ? { diff } : {}),
       ...(include.has("links") ? {
         links: {
-          projectId: linkIndex?.projectByDesign.get(resolved.designId) ?? entryMeta?.poolId ?? fallbackSpaceProject,
+          projectId: linkIndex?.projectByDesign.get(resolved.designId) ?? fallbackSpaceProject,
           taskIds,
           workspaceIds: spaceIds,
         },

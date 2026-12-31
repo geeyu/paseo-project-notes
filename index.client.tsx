@@ -27,7 +27,6 @@ import {
   openTaskDialog as openBootTaskDialog,
 } from "./client/design-popover-bus";
 import { disposeDesignCanvasViewSlots } from "./client/design-canvas-view";
-import { disposeCanvasChunkCache } from "./client/canvas/load-canvas-chunk";
 import { disposeRuntimeSlots } from "./client/runtime-slots";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
@@ -253,47 +252,59 @@ export default function contribute(client: PluginClientContext) {
   own(i18n.localized(() => client.addSlashCommand({ name: "subtask", description: t("boot.subtaskCommandDescription"), argumentHint: t("boot.subtaskCommandArgument"), context: "workspace", async onSubmit(context) {
     const title = context.args.trim().slice(0, 160);
     if (!title) { context.workspaceLayout.open({ panelId: "project-notes" }); return; }
-    const workspaceId = context.workspace.id;
-    const current = await context.rpc(workspaceNoteRpc, { workspaceId }).catch(() => null);
-    const primary = current?.note ?? current?.notes?.[0] ?? null;
-    const projectId = primary?.projectId || INBOX_PROJECT_ID;
-    const parentId = primary?.itemId ?? null;
-    let poolId: string | null = projectId !== INBOX_PROJECT_ID ? projectId : null;
-    let repoId: string | null | undefined;
-    if (primary) {
-      const taskCtx = await context.rpc(readTaskContextRpc, { itemId: primary.itemId }).catch(() => null);
-      if (taskCtx?.task) {
-        poolId = taskCtx.task.poolId ?? (taskCtx.task.projectId !== INBOX_PROJECT_ID ? taskCtx.task.projectId : null);
-        repoId = taskCtx.task.repoId ?? null;
+    try {
+      const workspaceId = context.workspace.id;
+      const current = await context.rpc(workspaceNoteRpc, { workspaceId }).catch(() => null);
+      const primary = current?.note ?? current?.notes?.[0] ?? null;
+      const projectId = primary?.projectId || INBOX_PROJECT_ID;
+      const parentId = primary?.itemId ?? null;
+      let poolId: string | null = projectId !== INBOX_PROJECT_ID ? projectId : null;
+      let repoId: string | null | undefined;
+      if (primary) {
+        const taskCtx = await context.rpc(readTaskContextRpc, { itemId: primary.itemId }).catch(() => null);
+        if (taskCtx?.task) {
+          poolId = taskCtx.task.poolId ?? (taskCtx.task.projectId !== INBOX_PROJECT_ID ? taskCtx.task.projectId : null);
+          repoId = taskCtx.task.repoId ?? null;
+        }
       }
-    }
-    const created = await context.rpc(writeBoardRpc, {
-      projectId,
-      requestId: `slash-subtask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
-      compactResponse: true,
-      operation: {
-        type: "create",
-        fields: {
-          kind: "task",
-          title,
-          body: "",
-          status: "doing",
-          workType: "requirement",
-          priority: "normal",
-          pinned: false,
-          ...(parentId ? { parentId } : {}),
-          poolId,
-          ...(repoId !== undefined ? { repoId } : {}),
+      const created = await context.rpc(writeBoardRpc, {
+        projectId,
+        requestId: `slash-subtask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        compactResponse: true,
+        operation: {
+          type: "create",
+          fields: {
+            kind: "task",
+            title,
+            body: "",
+            status: "doing",
+            workType: "requirement",
+            priority: "normal",
+            pinned: false,
+            ...(parentId ? { parentId } : {}),
+            poolId,
+            ...(repoId !== undefined ? { repoId } : {}),
+          },
         },
-      },
-    });
-    const targetProjectId = created.item?.projectId ?? projectId;
-    await context.rpc(bindWorkspaceRpc, {
-      itemId: created.itemId,
-      sourceProjectId: targetProjectId,
-      workspaceId,
-    });
-    showComposerNotice(context.paseo, t("boot.subtaskCreatedNotice", { title }));
+      });
+      const targetProjectId = created.item?.projectId ?? projectId;
+      await context.rpc(bindWorkspaceRpc, {
+        itemId: created.itemId,
+        sourceProjectId: targetProjectId,
+        workspaceId,
+      });
+      showComposerNotice(
+        context.paseo,
+        parentId
+          ? t("boot.subtaskCreatedNotice", { title })
+          : t("boot.subtaskCreatedRoot", { title }),
+      );
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : t("board.operationFailed");
+      showComposerNotice(context.paseo, t("boot.subtaskCreateFailed", { error: message }));
+    }
   } })));
   own(i18n.localized(() => client.addSlashCommand({ name: "prompt", description: t("boot.promptDescription"), argumentHint: t("boot.promptArgument"), context: "agent", onSubmit(context) {
     context.openScreen({ screenId: "prompts", params: { agentId: context.agent.id, query: context.args.trim().slice(0, 300) } });
@@ -318,7 +329,6 @@ export default function contribute(client: PluginClientContext) {
       () => quickChunk.dispose?.(),
       () => closeDesignDialog?.(),
       () => disposeDesignCanvasViewSlots?.(),
-      () => disposeCanvasChunkCache?.(),
       () => clearCachedChunkTexts(),
       () => resetPromptCache(),
       () => disposeDialogQueryClient(),

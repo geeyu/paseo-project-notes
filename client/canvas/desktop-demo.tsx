@@ -9,7 +9,7 @@ import { getWebDocument, isWeb, subscribeWebWindowEvent } from "../platform/capa
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import { useOptionalCanvasUi } from "./canvas-context";
 import { createPresentationInk, INK_PALETTE, type PresentationInkController, type PresentationInkTool } from "./presentation-ink";
-import { buildSrcdoc } from "./runtime";
+import { buildSrcdoc, useDesktopRuntime } from "./runtime";
 import { WEB_SCROLL_Y } from "./shared-views";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -36,6 +36,7 @@ export interface DesktopDemoProps {
  */
 export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, onCopyDemoLink, onExit }: DesktopDemoProps) {
   const uiCtx = useOptionalCanvasUi();
+  const desktopRuntime = useDesktopRuntime();
   const handleTopEscape = uiCtx?.desktop?.handleTopEscape;
   const { colors } = theme;
   const muted = colors.foregroundMuted;
@@ -265,14 +266,18 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
 
   const srcDoc = useMemo(() => {
     if (!activeBoard?.html) return "";
-    return buildSrcdoc(activeBoard.html, {
-      initialState: sharedStateRef.current,
-      motion: { speed, reduced },
-    });
-    // Intentionally rebuild srcDoc only when switching artboard, HTML updates, or explicit reset.
+    return buildSrcdoc(
+      activeBoard.html,
+      {
+        initialState: sharedStateRef.current,
+        motion: { speed, reduced },
+      },
+      desktopRuntime,
+    );
+    // Intentionally rebuild srcDoc only when switching artboard, HTML updates, explicit reset, or runtime arrival.
     // Live speed/reduced toggles are sent via postMessage to preserve interactive DOM state!
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeBoard?.id, activeBoard?.version, bootNonce]);
+  }, [activeBoard?.id, activeBoard?.version, bootNonce, desktopRuntime]);
 
   const iframeKey = `${activeBoard?.id ?? "none"}:${activeBoard?.version ?? "0"}:${bootNonce}`;
 

@@ -823,20 +823,50 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
     return wrappedByReactHelper ? "<memo/forwardRef>" : null;
   };
 
-  const findFirstOwnReturnLine = (sf: ts.SourceFile, stmt: ts.Statement): number | null => {
+  const findFirstOwnEarlyExit = (
+    sf: ts.SourceFile,
+    stmt: ts.Statement,
+  ): { kind: "return" | "throw"; line: number } | null => {
     if (isNestedScopeBoundary(stmt)) return null;
-    let foundLine: number | null = null;
-    const visit = (node: ts.Node): void => {
-      if (foundLine !== null) return;
+    let found: { kind: "return" | "throw"; line: number } | null = null;
+    const visit = (node: ts.Node, allowThrow: boolean): void => {
+      if (found !== null) return;
       if (isNestedScopeBoundary(node)) return;
       if (ts.isReturnStatement(node)) {
-        foundLine = lineNumberOf(sf, node.getStart(sf));
+        found = { kind: "return", line: lineNumberOf(sf, node.getStart(sf)) };
         return;
       }
-      ts.forEachChild(node, visit);
+      if (allowThrow && ts.isThrowStatement(node)) {
+        found = { kind: "throw", line: lineNumberOf(sf, node.getStart(sf)) };
+        return;
+      }
+      if (ts.isTryStatement(node)) {
+        // A `throw` inside `try { ... } catch { ... }` is caught locally and does not exit the component/hook.
+        visit(node.tryBlock, !node.catchClause && allowThrow);
+        if (node.catchClause) visit(node.catchClause, allowThrow);
+        if (node.finallyBlock) visit(node.finallyBlock, allowThrow);
+        return;
+      }
+      ts.forEachChild(node, child => visit(child, allowThrow));
     };
-    visit(stmt);
-    return foundLine;
+    visit(stmt, true);
+    return found;
+  };
+
+  const describeNonReactScope = (node: ts.Node): string => {
+    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
+      return node.name.text;
+    }
+    if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+      return node.name.text;
+    }
+    if (node.parent && ts.isVariableDeclaration(node.parent) && node.parent.initializer === node && ts.isIdentifier(node.parent.name)) {
+      return node.parent.name.text;
+    }
+    if (node.parent && ts.isPropertyAssignment(node.parent) && node.parent.initializer === node && ts.isIdentifier(node.parent.name)) {
+      return node.parent.name.text;
+    }
+    return "<callback>";
   };
 
   const findRulesOfHooksViolations = (sourceFile: ts.SourceFile, rel: string): string[] => {
@@ -927,26 +957,26 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
       };
 
       if (ts.isBlock(fn.body)) {
-        let earlyReturnLine: number | null = null;
+        let earlyExit: { kind: "return" | "throw"; line: number } | null = null;
         for (const stmt of fn.body.statements) {
-          if (earlyReturnLine !== null) {
-            const reportPostReturnHooks = (node: ts.Node): void => {
+          if (earlyExit !== null) {
+            const reportPostExitHooks = (node: ts.Node): void => {
               if (isNestedScopeBoundary(node)) return;
               const hookName = getDirectHookCallName(node);
               if (hookName) {
                 const line = lineNumberOf(sourceFile, node.getStart(sourceFile));
                 violations.push(
-                  `${rel}:${line} [${fnName}] hook "${hookName}" called after return at line ${earlyReturnLine}`,
+                  `${rel}:${line} [${fnName}] hook "${hookName}" called after ${earlyExit!.kind} at line ${earlyExit!.line}`,
                 );
               }
-              ts.forEachChild(node, reportPostReturnHooks);
+              ts.forEachChild(node, reportPostExitHooks);
             };
-            reportPostReturnHooks(stmt);
+            reportPostExitHooks(stmt);
           }
           scanNode(stmt, null);
-          if (earlyReturnLine === null) {
-            const retLine = findFirstOwnReturnLine(sourceFile, stmt);
-            if (retLine !== null) earlyReturnLine = retLine;
+          if (earlyExit === null) {
+            const exit = findFirstOwnEarlyExit(sourceFile, stmt);
+            if (exit !== null) earlyExit = exit;
           }
         }
       } else {
@@ -954,7 +984,21 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
       }
     };
 
-    const walk = (node: ts.Node): void => {
+    interface EnclosingScope {
+      reactName: string | null;
+      label: string;
+    }
+
+    const walk = (node: ts.Node, scope: EnclosingScope | null): void => {
+      const hookName = getDirectHookCallName(node);
+      if (hookName && (!scope || scope.reactName === null)) {
+        const line = lineNumberOf(sourceFile, node.getStart(sourceFile));
+        const scopeLabel = scope?.label ?? "<module>";
+        violations.push(
+          `${rel}:${line} [${scopeLabel}] bare hook "${hookName}" called inside non-component/non-hook scope`,
+        );
+      }
+
       if (
         ts.isFunctionDeclaration(node)
         || ts.isFunctionExpression(node)
@@ -962,16 +1006,76 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
       ) {
         const name = getReactCallableName(node);
         if (name) checkCallable(node, name);
+        const nextScope: EnclosingScope = {
+          reactName: name,
+          label: name ?? describeNonReactScope(node),
+        };
+        ts.forEachChild(node, child => walk(child, nextScope));
+        return;
       }
-      ts.forEachChild(node, walk);
+
+      if (isNestedScopeBoundary(node)) {
+        const nextScope: EnclosingScope = {
+          reactName: null,
+          label: describeNonReactScope(node),
+        };
+        ts.forEachChild(node, child => walk(child, nextScope));
+        return;
+      }
+
+      ts.forEachChild(node, child => walk(child, scope));
     };
 
-    walk(sourceFile);
+    walk(sourceFile, null);
     return violations;
   };
 
-  const findModuleTopLevelMutableCollections = (sourceFile: ts.SourceFile, rel: string): string[] => {
+  const ARRAY_MUTATOR_METHODS = new Set(["push", "pop", "splice", "shift", "unshift", "sort", "reverse", "fill", "copyWithin"]);
+
+  const getRootIdentifier = (expr: ts.Expression): ts.Identifier | null => {
+    let cur = unwrapExpression(expr);
+    while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+      cur = unwrapExpression(cur.expression);
+    }
+    return ts.isIdentifier(cur) ? cur : null;
+  };
+
+  const isAssignmentOperator = (kind: ts.SyntaxKind): boolean =>
+    kind === ts.SyntaxKind.EqualsToken
+    || kind === ts.SyntaxKind.PlusEqualsToken
+    || kind === ts.SyntaxKind.MinusEqualsToken
+    || kind === ts.SyntaxKind.AsteriskEqualsToken
+    || kind === ts.SyntaxKind.SlashEqualsToken
+    || kind === ts.SyntaxKind.PercentEqualsToken
+    || kind === ts.SyntaxKind.BarBarEqualsToken
+    || kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken
+    || kind === ts.SyntaxKind.QuestionQuestionEqualsToken;
+
+  const isShadowedByInnerBinding = (ident: ts.Identifier, name: string): boolean => {
+    let cur: ts.Node | undefined = ident.parent;
+    while (cur && !ts.isSourceFile(cur)) {
+      if (ts.isFunctionLike(cur)) {
+        for (const param of cur.parameters) {
+          if (ts.isIdentifier(param.name) && param.name.text === name) return true;
+        }
+      }
+      if (ts.isBlock(cur)) {
+        for (const stmt of cur.statements) {
+          if (ts.isVariableStatement(stmt)) {
+            for (const decl of stmt.declarationList.declarations) {
+              if (ts.isIdentifier(decl.name) && decl.name.text === name) return true;
+            }
+          }
+        }
+      }
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  const findModuleTopLevelMutableState = (sourceFile: ts.SourceFile, rel: string): string[] => {
     const violations: string[] = [];
+    const topLevelConstContainers = new Set<string>();
 
     const scanTopLevelNode = (node: ts.Node): void => {
       if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return;
@@ -999,13 +1103,80 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
       if (ts.isFunctionDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
         continue;
       }
+      if (ts.isVariableStatement(stmt)) {
+        const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+        if (!isConst) {
+          const kw = (stmt.declarationList.flags & ts.NodeFlags.Let) !== 0 ? "let" : "var";
+          const line = lineNumberOf(sourceFile, stmt.getStart(sourceFile));
+          const names = stmt.declarationList.declarations.map(d => d.name.getText(sourceFile)).join(", ");
+          const snippet = stmt.getText(sourceFile).replace(/\s+/g, " ").slice(0, 120);
+          violations.push(
+            `${rel}:${line}: module top-level mutable \`${kw} ${names}\` must live in client/runtime-slots.ts -> ${snippet}`,
+          );
+        } else {
+          for (const decl of stmt.declarationList.declarations) {
+            if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+            const init = unwrapExpression(decl.initializer);
+            const isObjectCreate =
+              ts.isCallExpression(init)
+              && ts.isPropertyAccessExpression(init.expression)
+              && ts.isIdentifier(init.expression.expression)
+              && init.expression.expression.text === "Object"
+              && init.expression.name.text === "create";
+            if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || isObjectCreate) {
+              topLevelConstContainers.add(decl.name.text);
+            }
+          }
+        }
+      }
       scanTopLevelNode(stmt);
+    }
+
+    if (topLevelConstContainers.size > 0) {
+      const scanMutations = (node: ts.Node): void => {
+        if (ts.isTypeNode(node)) return;
+        let mutatedTarget: ts.Identifier | null = null;
+        if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+          const lhs = unwrapExpression(node.left);
+          if (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs)) {
+            mutatedTarget = getRootIdentifier(lhs);
+          }
+        } else if (ts.isDeleteExpression(node)) {
+          mutatedTarget = getRootIdentifier(node.expression);
+        } else if (
+          (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+          && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+        ) {
+          const opTarget = unwrapExpression(node.operand);
+          if (ts.isPropertyAccessExpression(opTarget) || ts.isElementAccessExpression(opTarget)) {
+            mutatedTarget = getRootIdentifier(opTarget);
+          }
+        } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+          if (ARRAY_MUTATOR_METHODS.has(node.expression.name.text)) {
+            mutatedTarget = getRootIdentifier(node.expression.expression);
+          }
+        }
+
+        if (
+          mutatedTarget
+          && topLevelConstContainers.has(mutatedTarget.text)
+          && !isShadowedByInnerBinding(mutatedTarget, mutatedTarget.text)
+        ) {
+          const line = lineNumberOf(sourceFile, node.getStart(sourceFile));
+          const snippet = node.getText(sourceFile).replace(/\s+/g, " ").slice(0, 120);
+          violations.push(
+            `${rel}:${line}: module top-level mutable cache "${mutatedTarget.text}" must live in client/runtime-slots.ts -> ${snippet}`,
+          );
+        }
+        ts.forEachChild(node, scanMutations);
+      };
+      scanMutations(sourceFile);
     }
 
     return violations;
   };
 
-  it("Guard 7 (React Rules-of-Hooks AST Static Gate): zero conditional, looped, catch/finally, or post-return hook calls in index.client.tsx and client/", () => {
+  it("Guard 7 (React Rules-of-Hooks AST Static Gate): zero conditional, looped, catch/finally, post-return/throw, or non-component/non-hook callback hook calls in index.client.tsx and client/", () => {
     const indexClientPath = path.join(REPO_ROOT, "index.client.tsx");
     const targetFiles = [
       ...(existsSync(indexClientPath) ? [indexClientPath] : []),
@@ -1022,12 +1193,30 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
     expect(violations).toEqual([]);
   });
 
-  it("Guard 7 (Self-Test): detects post-return and branched/looped/try-catch hook violations without false positives on nested scopes or method calls", () => {
+  it("Guard 7 (Self-Test): detects post-return/throw, branched/looped/try-catch, and non-component/non-hook callback hook violations without false positives", () => {
     const sample = `
       function BadAfterReturn(props: { ready: boolean }) {
         if (!props.ready) return null;
         const [x] = useState(0);
         return x;
+      }
+      function BadAfterThrow(props: { ready: boolean }) {
+        if (!props.ready) throw new Error("missing");
+        const [x] = useState(0);
+        return x;
+      }
+      function BadNestedCallback(props: { items: string[] }) {
+        const onClick = () => {
+          useState(1);
+        };
+        const mapped = props.items.map(item => {
+          const ctx = useContext(Ctx);
+          return [item, ctx];
+        });
+        function helper() {
+          useEffect(() => {}, []);
+        }
+        return [onClick, mapped, helper];
       }
       const useBadBranches = (flag: boolean, items: string[]) => {
         if (flag) { useEffect(() => {}, []); }
@@ -1041,6 +1230,11 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
         return [a, b, c];
       };
       function GoodComponent(props: { ok: boolean }) {
+        try {
+          if (!props.ok) throw new Error("handled");
+        } catch {
+          // caught locally: not an early exit
+        }
         const [v] = useState(0);
         function localHelper() {
           if (!props.ok) return 0;
@@ -1062,6 +1256,10 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
     const hits = findRulesOfHooksViolations(sf, "virtual.tsx");
 
     expect(hits.some(h => h.includes("[BadAfterReturn]") && h.includes(`hook "useState" called after return`))).toBe(true);
+    expect(hits.some(h => h.includes("[BadAfterThrow]") && h.includes(`hook "useState" called after throw`))).toBe(true);
+    expect(hits.some(h => h.includes("[onClick]") && h.includes(`bare hook "useState" called inside non-component/non-hook scope`))).toBe(true);
+    expect(hits.some(h => h.includes("[<callback>]") && h.includes(`bare hook "useContext" called inside non-component/non-hook scope`))).toBe(true);
+    expect(hits.some(h => h.includes("[helper]") && h.includes(`bare hook "useEffect" called inside non-component/non-hook scope`))).toBe(true);
     expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useEffect" inside IfStatement`))).toBe(true);
     expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useMemo" inside ForOfStatement`))).toBe(true);
     expect(hits.some(h => h.includes("[useBadBranches]") && h.includes(`hook "useRef" inside WhileStatement`))).toBe(true);
@@ -1075,40 +1273,72 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
     expect(hits.some(h => h.includes("[GoodComponent]") || h.includes("[Inner]"))).toBe(false);
   });
 
-  it("Guard 8 (Cross-Chunk Singleton Split-Brain Gate): zero module top-level mutable Map/WeakMap/Set declarations in client/queries/*.ts", () => {
-    const queryFiles = CLIENT_FILES.filter(absPath => /^client\/queries\/[^/]+\.tsx?$/.test(toPosixRel(absPath)));
-    expect(queryFiles.length).toBeGreaterThan(0);
+  it("Guard 8 (Cross-Chunk Singleton Split-Brain Gate): zero module top-level mutable collections, let/var state, or non-slot caches in cross-chunk shared state modules", () => {
+    const CROSS_CHUNK_SHARED_STATE_FILES = new Set([
+      "client/workbench-state.ts",
+      "client/canvas/runtime-loader.ts",
+      "client/canvas/load-canvas-chunk.ts",
+      "client/chat-footer/task-bar.tsx",
+      "client/design-popover-bus.ts",
+      "client/design-canvas-view.tsx",
+      "client/platform/key-scope.ts",
+      "client/platform/command-registry.ts",
+      "client/composer-cache.ts",
+      "client/overlay-state.ts",
+    ]);
+
+    const guardedFiles = CLIENT_FILES.filter(absPath => {
+      const rel = toPosixRel(absPath);
+      return /^client\/queries\/[^/]+\.tsx?$/.test(rel) || CROSS_CHUNK_SHARED_STATE_FILES.has(rel);
+    });
+    const guardedRelSet = new Set(guardedFiles.map(toPosixRel));
+    for (const requiredRel of CROSS_CHUNK_SHARED_STATE_FILES) {
+      expect(guardedRelSet.has(requiredRel), `Guard 8 target missing: ${requiredRel}`).toBe(true);
+    }
 
     const violations: string[] = [];
-    for (const absPath of queryFiles) {
+    for (const absPath of guardedFiles) {
       const rel = toPosixRel(absPath);
       const { sourceFile } = parseSource(absPath);
-      violations.push(...findModuleTopLevelMutableCollections(sourceFile, rel));
+      violations.push(...findModuleTopLevelMutableState(sourceFile, rel));
     }
 
     expect(violations).toEqual([]);
 
-    // Self-test: top-level mutable collections are rejected while function-local collections are allowed.
+    // Self-test: top-level mutable collections, let/var caches, and mutated const cache objects are rejected;
+    // read-only constants and function-local collections are allowed.
     const probeSf = ts.createSourceFile(
       "client/queries/probe.ts",
       `
         const badMap = new Map<string, number>();
         const badWeak = new WeakMap<object, string>();
         const badSet = new Set<string>();
+        let badSingleton: string | null = null;
+        const badSlotCache = { desktop: { code: "" } };
+        const badQueue: string[] = [];
+        const READONLY_CONFIG = { retries: 3, list: [1, 2, 3] } as const;
+        export function mutateBad() {
+          badSingleton = "x";
+          badSlotCache.desktop.code = "stale";
+          badQueue.push("item");
+        }
         export function okHelper() {
           const localMap = new Map<string, number>();
           const localSet = new Set<string>();
-          return { localMap, localSet };
+          return { localMap, localSet, READONLY_CONFIG };
         }
       `,
       ts.ScriptTarget.Latest,
       true,
       ts.ScriptKind.TS,
     );
-    const probeHits = findModuleTopLevelMutableCollections(probeSf, "client/queries/probe.ts");
-    expect(probeHits).toHaveLength(3);
+    const probeHits = findModuleTopLevelMutableState(probeSf, "client/queries/probe.ts");
     expect(probeHits.some(h => h.includes("new Map()"))).toBe(true);
     expect(probeHits.some(h => h.includes("new WeakMap()"))).toBe(true);
     expect(probeHits.some(h => h.includes("new Set()"))).toBe(true);
+    expect(probeHits.some(h => h.includes("`let badSingleton`"))).toBe(true);
+    expect(probeHits.some(h => h.includes('mutable cache "badSlotCache"'))).toBe(true);
+    expect(probeHits.some(h => h.includes('mutable cache "badQueue"'))).toBe(true);
+    expect(probeHits.some(h => h.includes("READONLY_CONFIG"))).toBe(false);
   });
 });

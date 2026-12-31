@@ -9,6 +9,7 @@ import {
   setPrimaryDesignVersion,
   switchDesignVersion,
 } from "../shared/canvas/rpc";
+import { sanitizeDisplayTitle } from "../shared/display-labels";
 import { designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { getClientChunk } from "../shared/ui-chunk";
 import { MobileCanvasPanel } from "./canvas/mobile";
@@ -21,6 +22,7 @@ import {
   invalidateDesignSession,
   resolveCanvasHostId,
 } from "./canvas/use-design-session";
+import { queryKeys } from "./queries/keys";
 import {
   canvasWorkspaceId,
   useDesignCanvasHostRpc,
@@ -118,6 +120,33 @@ function DesignCanvasMobileBody({
 
   const isArchived = archivedOverride ?? entry.archived === true;
   const readOnly = entry.live !== true || isArchived;
+  const mobileMeta = useMemo(() => {
+    const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
+    const taskIds = [...new Set(rawIds.filter(Boolean))];
+    const dash = queryClient.getQueryData<{ boards?: Array<{ items?: Array<{ id?: string; title?: string }> }> }>(
+      queryKeys.dashboard(resolvedHostId),
+    );
+    const titleById = new Map<string, string>();
+    for (const b of dash?.boards ?? []) {
+      for (const it of b?.items ?? []) {
+        if (it?.id && it.title) titleById.set(it.id, it.title);
+      }
+    }
+    const tax = queryClient.getQueryData<{ pools?: Array<{ id: string; name: string }> }>(
+      queryKeys.taxonomy(resolvedHostId),
+    );
+    const poolName =
+      sanitizeDisplayTitle(entry.poolName)
+      ?? (entry.poolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === entry.poolId)?.name) : null);
+    const taskLabels = taskIds
+      .map((id, idx) =>
+        sanitizeDisplayTitle(titleById.get(id))
+        ?? (idx === 0 ? sanitizeDisplayTitle(entry.noteTitle) : null)
+        ?? sanitizeDisplayTitle(id),
+      )
+      .filter((label): label is string => Boolean(label));
+    return { poolName, taskLabels, hasLinkedTask: taskIds.length > 0 };
+  }, [entry.noteId, entry.noteTitle, entry.poolId, entry.poolName, entry.taskIds, queryClient, resolvedHostId]);
   const onToggleArchive = entry.live === true
     ? () => {
         const next = !isArchived;
@@ -138,6 +167,10 @@ function DesignCanvasMobileBody({
       readOnly={readOnly}
       isArchived={isArchived}
       onToggleArchive={onToggleArchive}
+      designKey={effectiveDesignKey}
+      poolName={mobileMeta.poolName}
+      taskLabels={mobileMeta.taskLabels}
+      hasLinkedTask={mobileMeta.hasLinkedTask}
       agentId={effectiveAgentId}
       sendDisabledReason={isArchived ? translate("overviewArchived") : effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent}

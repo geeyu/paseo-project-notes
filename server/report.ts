@@ -4,6 +4,7 @@ import {
   ensureHubServer,
   readReportServerState,
   readShareConfig,
+  resolveHubBuildHash,
   selectReportHost,
   stopHubProcess,
   verifyReportServer,
@@ -52,7 +53,16 @@ export async function reviveServingHub(options: { root?: string; cliPath?: strin
   if (serving.length === 0) return false;
   const existing = await readReportServerState(root);
   const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-  if (existing && existingBind && await verifyReportServer(existing.host, existing.port, 500, { bindHost: existingBind, expectedPid: existing.pid }).catch(() => false)) {
+  const expectedBuildHash = resolveHubBuildHash(options.cliPath);
+  if (
+    existing
+    && existingBind
+    && await verifyReportServer(existing.host, existing.port, 500, {
+      bindHost: existingBind,
+      expectedPid: existing.pid,
+      expectedBuildHash,
+    }).catch(() => false)
+  ) {
     return true;
   }
   const savedConfig = await readShareConfig(root);

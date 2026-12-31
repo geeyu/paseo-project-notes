@@ -77,6 +77,7 @@ const handlers: Record<string, (input: unknown) => unknown> = {
 
 const { saveArtboardContent } = await import("../shared/canvas/rpc");
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
+const { MobileEditContentDialog } = await import("../client/canvas/mobile-dialogs");
 const { MobileCommentDialog, MobilePendingCommentsSheet } = await import("../client/canvas/mobile-comment-dialogs");
 const { MobileReport } = await import("../client/canvas/mobile-report");
 const { disposePluginQueryClient } = await import("../client/queries/keys");
@@ -183,7 +184,8 @@ describe("native mobile canvas viewer", () => {
       expect(host.sent).toHaveLength(1);
       expect(host.sent[0]).toContain("新设计稿");
       expect(host.sent[0]).toContain("result-page");
-      expect(host.sent[0]).toContain("design_submit_review");
+      expect(host.sent[0]).toContain('action="submit_review"');
+      expect(host.sent[0]).not.toContain("design_submit_review");
       const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
       await act(async () => { more.props.onPress(); });
       expect(labels(renderer)).toContain("actionConfirmDesign");
@@ -1024,8 +1026,118 @@ describe("native mobile canvas viewer", () => {
       expect(labels(approvedRenderer)).toContain("actionShare");
       expect(labels(approvedRenderer)).not.toContain("actionStartImplementation");
       await act(async () => approvedRenderer.unmount());
+
+      // 4. Standalone approved design with linked taskLabels or hasLinkedTask -> primary CTA is actionStartImplementation
+      const linkedTaskRenderer = await mount({
+        workspaceId: "pn:key:dsn-linked1",
+        agentId: null,
+        sendDisabledReason: "noAgent",
+        poolName: "核心体验",
+        taskLabels: ["登录页改版"],
+      });
+      expect(labels(linkedTaskRenderer)).toContain("actionStartImplementation");
+      await act(async () => linkedTaskRenderer.unmount());
     } finally {
       handlers["project-notes.canvas.get_design"] = originalGet;
+    }
+  });
+
+  it("supports statusSwitchToInReview and statusBackToDraft in mobile overflow menu, omits legacy menuStartRevision, and keeps edit-content draft across background refresh", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    let currentWorkflow = { ...DESIGN.workflow, state: "drafting" as "drafting" | "in_review" | "approved", activeBaseline: null as string | null };
+    let currentHtml = "<main><h1>初版画板</h1><section><h2>旧标题</h2><p>旧正文</p></section></main>";
+    handlers["project-notes.canvas.get_design"] = () => ({
+      ...DESIGN,
+      comments: [],
+      workflow: currentWorkflow,
+      artboards: [{ ...DESIGN.artboards[0]!, html: currentHtml }],
+    });
+    handlers["project-notes.canvas.submit_review"] = () => {
+      currentWorkflow = { ...currentWorkflow, state: "in_review" };
+      return { workflow: currentWorkflow };
+    };
+    handlers["project-notes.design-library.update-meta"] = (input) => {
+      const req = input as { lifecycleState?: "drafting" | "in_review" | "approved" };
+      if (req.lifecycleState) currentWorkflow = { ...currentWorkflow, state: req.lifecycleState };
+      return { key: "dsn-mobile-state", slug: "result-page", ...req };
+    };
+    try {
+      // 1. drafting -> in_review -> drafting in mobile overflow menu
+      const renderer = await mount({ workspaceId: "pn:key:dsn-mobile-state" });
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(renderer)).toContain("statusSwitchToInReview");
+      expect(labels(renderer)).not.toContain("statusBackToDraft");
+      expect(labels(renderer)).not.toContain("menuStartRevision");
+      await act(async () => { await renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "statusSwitchToInReview").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.some(c => c.name === "project-notes.canvas.submit_review")).toBe(true);
+
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(renderer)).toContain("statusBackToDraft");
+      expect(labels(renderer)).not.toContain("statusSwitchToInReview");
+      await act(async () => { await renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "statusBackToDraft").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.design-library.update-meta")?.input).toMatchObject({
+        key: "dsn-mobile-state",
+        slug: "result-page",
+        lifecycleState: "drafting",
+      });
+
+      // 2. Snapshot edited artboard on open so background refresh never wipes user's in-progress draft
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "editArtboardContent").props.onPress(); });
+      const titleInput = renderer.root.find(n => n.props?.testID === "mobile-edit-content-title");
+      await act(async () => { titleInput.props.onChangeText("用户正在输入的草稿标题"); });
+      // Also verify MobileEditContentDialog itself retains draft when parent re-renders with updated artboard.html
+      let dialogRenderer!: ReactTestRenderer;
+      await act(async () => {
+        dialogRenderer = create(createElement(MobileEditContentDialog, {
+          open: true,
+          theme,
+          t,
+          busy: false,
+          artboard: { id: "default", title: "初版画板", html: currentHtml },
+          onClose: vi.fn(),
+          onSubmit: vi.fn(),
+        }));
+      });
+      await act(async () => {
+        dialogRenderer.root.find(n => n.props?.testID === "mobile-edit-content-title").props.onChangeText("本地未保存草稿");
+      });
+      currentHtml = "<main><h1>后台刷新后的标题</h1><section><h2>新区块</h2><p>新正文</p></section></main>";
+      await act(async () => {
+        dialogRenderer.update(createElement(MobileEditContentDialog, {
+          open: true,
+          theme,
+          t,
+          busy: false,
+          artboard: { id: "default", title: "后台刷新后的标题", html: currentHtml },
+          onClose: vi.fn(),
+          onSubmit: vi.fn(),
+        }));
+      });
+      expect(dialogRenderer.root.find(n => n.props?.testID === "mobile-edit-content-title").props.value).toBe("本地未保存草稿");
+      await act(async () => dialogRenderer.unmount());
+      expect(renderer.root.find(n => n.props?.testID === "mobile-edit-content-title").props.value).toBe("用户正在输入的草稿标题");
+      await act(async () => renderer.unmount());
+
+      // 3. Approved design omits legacy menuStartRevision and offers statusBackToDraft; readOnly/archived hides both
+      currentWorkflow = { ...currentWorkflow, state: "approved", activeBaseline: "v1.0" };
+      const approvedRenderer = await mount({ workspaceId: "pn:key:dsn-mobile-state" });
+      await act(async () => { approvedRenderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(approvedRenderer)).toContain("statusBackToDraft");
+      expect(labels(approvedRenderer)).not.toContain("menuStartRevision");
+      await act(async () => approvedRenderer.unmount());
+
+      const archivedRenderer = await mount({ workspaceId: "pn:key:dsn-mobile-state", readOnly: true, isArchived: true });
+      await act(async () => { archivedRenderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(archivedRenderer)).not.toContain("statusBackToDraft");
+      expect(labels(archivedRenderer)).not.toContain("statusSwitchToInReview");
+      await act(async () => archivedRenderer.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers["project-notes.canvas.submit_review"];
+      delete handlers["project-notes.design-library.update-meta"];
     }
   });
 });

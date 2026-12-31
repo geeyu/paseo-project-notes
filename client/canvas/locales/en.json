@@ -512,6 +512,7 @@
   "editContentHtmlLabel": "HTML source (direct edit)",
   "editContentHtmlPlaceholder": "Enter artboard HTML source…",
   "editContentSavedToast": "Artboard content saved",
+  "actionBusyHint": "Another action is in progress. Please wait before saving.",
   "versionForkShort": "Fork",
   "mobileForkFromLabel": "Fork new branch from {{version}}"
 }

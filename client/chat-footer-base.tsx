@@ -189,6 +189,28 @@ const EMPTY_FOOTER_DATA: FooterQueryData = {
   inlineDesign: UNRESOLVED_INLINE_DESIGN,
 };
 
+/**
+ * Merges the agent's primary task with all active tasks linked to the same Space
+ * (deduplicating by `itemId` while keeping `primary` first), so newly split subtasks
+ * and `/subtask` tasks survive subsequent workspace refreshes.
+ */
+export function mergePrimaryAndWorkspaceNotes(
+  primary: FooterNote,
+  wsNotes: readonly FooterNote[] | undefined,
+  wsPrimary: FooterNote | null | undefined,
+): FooterNote[] {
+  const candidates = wsNotes?.length ? wsNotes : (wsPrimary ? [wsPrimary] : []);
+  const seen = new Set<string>([primary.itemId]);
+  const merged: FooterNote[] = [primary];
+  for (const candidate of candidates) {
+    if (!seen.has(candidate.itemId)) {
+      seen.add(candidate.itemId);
+      merged.push(candidate);
+    }
+  }
+  return merged;
+}
+
 async function fetchWorkspaceFooterData(
   client: PluginClientContext,
   workspaceId: string,
@@ -232,9 +254,10 @@ async function fetchWorkspaceFooterData(
       const nextSpaceDesign = wsResult?.spaceDesign ?? null;
       const nextSpaceDesignCount = wsResult?.spaceDesignCount ?? (nextSpaceDesign ? 1 : 0);
       const merged = mergeTaskAndSpaceDesigns(ctx.linkedDesigns, nextSpaceDesign, nextSpaceDesignCount);
+      const mergedNotes = mergePrimaryAndWorkspaceNotes(primary, wsResult?.notes, wsResult?.note);
       return {
         note: primary,
-        notes: [primary],
+        notes: mergedNotes,
         activePoolId: found.poolId ?? (found.projectId !== INBOX_PROJECT_ID ? found.projectId : null),
         spaceDesign: nextSpaceDesign,
         spaceDesignCount: nextSpaceDesignCount,
@@ -606,6 +629,7 @@ function ChatNoteFooterInner({
           status: "doing",
           workType: "requirement",
         };
+    await queryClient.cancelQueries({ queryKey: footerQueryKey, exact: true });
     queryClient.setQueryData<FooterQueryData>(footerQueryKey, current => {
       const base = current ?? EMPTY_FOOTER_DATA;
       const nextNotes = [createdNote, ...base.notes.filter(n => n.itemId !== createdNote.itemId)];
@@ -617,7 +641,9 @@ function ChatNoteFooterInner({
         inlineDesign: UNRESOLVED_INLINE_DESIGN,
       };
     });
-    setSelectedNoteId(createdNote.itemId);
+    if (footerKeyRef.current === footerQueryKey) {
+      setSelectedNoteId(createdNote.itemId);
+    }
     void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, parent.itemId) });
   }, [agentId, client, footerData.activePoolId, footerQueryKey, hostId, queryClient, workspaceId]);
 

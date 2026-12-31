@@ -71,6 +71,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 
 const { DesignCanvasView } = await import("../client/design-canvas-view-impl");
 const { DesignCardMenu } = await import("../client/design-gallery-dialogs");
+const { DesktopEditContentModal } = await import("../client/canvas/desktop-modals");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#111111"])) } as never;
 const entry: DesignLibraryEntryView = {
@@ -220,11 +221,16 @@ describe("desktop three-column design workspace", () => {
     const decisionCall = host.calls.find(call => call.name === "project-notes.canvas.resolve_decision")!;
     expect(decisionCall.input).toMatchObject({ decisionId: "d-aaaa", chosenOptionId: "first" });
 
-    // Low-frequency revision action lives in the top-right more menu.
-    host.handlers.set("project-notes.canvas.start_revision", async () => ({ workflow: { ...workflowBase, state: "revising", workingVersion: "v1.2" } }));
+    // Legacy start-revision ("发起修订") is removed from the 3-state More menu; approved designs return via "退回草稿".
+    host.handlers.set("project-notes.design-library.update-meta", async (input) => ({
+      key: entry.key,
+      slug: entry.slug,
+      ...(input as object),
+    }));
     await press(renderer, "更多操作");
-    await press(renderer, "发起修订");
-    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.start_revision"));
+    expect(labels(renderer)).not.toContain("发起修订");
+    await press(renderer, "退回草稿");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.design-library.update-meta" && (call.input as { lifecycleState?: string }).lifecycleState === "drafting"));
     await act(async () => renderer.unmount());
   });
 
@@ -1722,7 +1728,7 @@ describe("Slice C regressions (topbar currentVersionId + dirty, compare routing,
     await act(async () => { draftOpt.props.onPress(); });
     expect(host.calls.some(c => c.name === "project-notes.design-library.update-meta")).toBe(false);
     expect(renderer.root.findAll(n => n.props?.testID === "design-status-downgrade-confirm")).toHaveLength(1);
-    expect(allText(renderer)).toContain("该设计稿已进入研发/交付阶段，确认退回？");
+    expect(allText(renderer)).toContain("该设计稿已定版，确认退回？");
 
     // Clicking approved when BLOCKING_DECISIONS_OPEN occurs displays friendly guidance + opens canvas
     const approveOpt = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-approved");
@@ -2173,9 +2179,18 @@ describe("Batch 1D P0 fixes (move edit mode, standalone safe CTA, 3-state conver
         { createNodeMock: () => ({}) },
       ),
     );
-    // Main menu exposes independent unarchive row.
+    // Main menu exposes independent unarchive row and hides rename for archived designs.
     expect(labels(renderer)).toContain("取消归档");
+    expect(labels(renderer)).not.toContain("重命名");
     await press(renderer, "调整状态");
+    // Archived designs show read-only hint and disable all 3 core status options without mutating.
+    expect(renderer.root.findAll(n => n.props?.testID === "design-status-archived-hint")).toHaveLength(1);
+    for (const key of ["drafting", "in_review", "approved"] as const) {
+      const opt = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === `design-status-option-${key}`);
+      expect(opt.props.disabled).toBe(true);
+      await act(async () => { opt.props.onPress(); });
+    }
+    expect(host.calls.some(c => c.name === "project-notes.design-library.update-meta")).toBe(false);
     const switchNode = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "design-status-option-archived");
     expect(switchNode.props.accessibilityRole).toBe("switch");
     expect(switchNode.props.accessibilityState).toEqual({ checked: true });
@@ -2185,6 +2200,30 @@ describe("Batch 1D P0 fixes (move edit mode, standalone safe CTA, 3-state conver
       slug: entry.slug,
       archived: false,
     });
+    await act(async () => renderer.unmount());
+  });
+
+  it("DesktopEditContentModal disables save and displays actionBusyHint when another action is busy", async () => {
+    const onSubmit = vi.fn(async () => undefined);
+    const renderer = await act(async () =>
+      create(
+        createElement(DesktopEditContentModal, {
+          theme,
+          t: (key: string) => (key === "actionBusyHint" ? "当前有其他操作正在进行，请稍候再保存" : key),
+          open: true,
+          busy: false,
+          actionBusy: "export",
+          artboard: { id: "main", title: "主画板", html: "<main><h1>主画板</h1></main>" },
+          onClose: vi.fn(),
+          onSubmit,
+        }),
+      ),
+    );
+    expect(allText(renderer)).toContain("当前有其他操作正在进行，请稍候再保存");
+    const submitBtn = renderer.root.find(n => is(n, "Pressable") && n.props?.testID === "edit-content-submit");
+    expect(submitBtn.props.disabled).toBe(true);
+    await act(async () => { submitBtn.props.onPress(); });
+    expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => renderer.unmount());
   });
 });

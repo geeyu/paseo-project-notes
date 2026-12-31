@@ -718,7 +718,7 @@ export function saveArtboardContent(
         if (!rawHtml.trim()) {
           throw new Error("HTML content must not be empty");
         }
-        nextHtml = /<html[\s>]/i.test(rawHtml)
+        nextHtml = /^\s*(?:<!doctype\s+html\b[^>]*>\s*)?<html[\s>]/i.test(rawHtml)
           ? rawHtml
           : wrapHtmlFragmentDocument(rawTitle ?? current.title, rawHtml);
       }

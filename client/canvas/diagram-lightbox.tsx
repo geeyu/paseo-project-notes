@@ -13,7 +13,7 @@ import { backdropColor, elevationStyle, fontSize, radius, toneColor } from "../k
 import { hasWebDocument, hasWebWindow, isWeb, subscribeWebWindowEvent } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import type { ArtboardItem, PresentTranslate } from "./present-slide";
-import { buildSrcdoc } from "./runtime";
+import { buildSrcdoc, useDesktopRuntime } from "./runtime";
 
 export interface DiagramLightboxSlide {
   artboard: ArtboardItem;
@@ -132,9 +132,10 @@ export function DiagramLightbox({
     [],
   );
 
+  const desktopRuntime = useDesktopRuntime();
   const srcDoc = useMemo(
-    () => (artboard?.html ? buildSrcdoc(artboard.html) : null),
-    [artboard?.html],
+    () => (artboard?.html ? buildSrcdoc(artboard.html, undefined, desktopRuntime) : null),
+    [artboard?.html, desktopRuntime],
   );
 
   const computeFitZoom = useCallback(

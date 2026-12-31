@@ -201,12 +201,11 @@ function noteIdFromDesignKey(key: string | null): string | null {
   return key?.startsWith("note-") ? key.slice("note-".length) : null;
 }
 
-/** Resolves task ids linked to a design: links.json -> design-meta.json -> legacy note-<itemId> key. */
+/** Resolves task ids linked to a design: entity_links (`design_task`) -> legacy `note-<itemId>` key. */
 async function resolveLinkedTaskIds(
   key: string | null,
   slug: string,
   links?: Pick<LinkStore, "snapshotIndex">,
-  env?: Record<string, string | undefined>,
 ): Promise<string[]> {
   if (!key) return [];
   const ref = designRef(key, slug);
@@ -218,9 +217,6 @@ async function resolveLinkedTaskIds(
       return [...new Set(ordered.map((entry) => entry.taskId))];
     }
   }
-  const meta = await readDesignMeta(env).catch(() => ({} as Record<string, { noteId?: string | null }>));
-  const metaNoteId = meta[ref]?.noteId?.trim();
-  if (metaNoteId) return [metaNoteId];
   const fallback = noteIdFromDesignKey(key);
   return fallback ? [fallback] : [];
 }
@@ -601,7 +597,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         isDirty = true;
       }
     }
-    const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links, options.env);
+    const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links);
     const devAgents = (await resolveDevAgentsForTasks(itemIds, paseo, launchRecords, options.listActiveAgentIds)).map((agent) => ({
       agentId: agent.agentId,
       title: sanitizeDisplayTitle(agent.title) ?? (t("boot.unnamedAgent") || "Session agent"),
@@ -981,7 +977,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     const key = libraryKeyFor(root, workspaceId);
-    const itemIds = await resolveLinkedTaskIds(key, slug, options.links, options.env);
+    const itemIds = await resolveLinkedTaskIds(key, slug, options.links);
     const lockFile = externalLockFile(designDir(root, slug, key ?? undefined, options.env), "revision-sync", options.env);
     const result = await withPathLock(lockFile, async () => {
       const [workflow, read] = await Promise.all([

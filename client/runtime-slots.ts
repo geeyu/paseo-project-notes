@@ -18,16 +18,38 @@ export interface SpaceDialogOwner {
   token: symbol;
 }
 
+export type IframeRuntimeKind = "desktop" | "preview";
+
+export interface IframeRuntimeSlot {
+  code: string | null;
+  hash: string | null;
+  inflight: Promise<string> | null;
+  listeners: Set<() => void>;
+  generation: number;
+  lastError: string | null;
+}
+
+export interface CanvasChunkRuntimeSlot {
+  loaded: unknown | null;
+  pending: Promise<unknown> | null;
+  textHash: string | null;
+  generation: number;
+}
+
 export interface PaseoProjectNotesRuntimeSlots {
   ownMutationRequestsByHost: Map<string, Map<string, number>>;
   sharedImperativeSubs: WeakMap<object, Map<string, unknown>>;
   hostCoordinators: WeakMap<object, Map<string, unknown>>;
   workbenchStoresByHost: Map<string, unknown>;
   workbenchContext: Context<unknown> | null;
+  workbenchPendingFlushers: Set<() => void>;
+  workbenchUnloadAttached: boolean;
   workspaceFooters: Map<string, symbol[]>;
   spaceDialogOwner: SpaceDialogOwner | null;
   ownerVersion: number;
   ownerListeners: Set<() => void>;
+  iframeRuntimeSlots: Record<IframeRuntimeKind, IframeRuntimeSlot>;
+  canvasChunkSlot: CanvasChunkRuntimeSlot;
 }
 
 interface RuntimeCleanupEntry {
@@ -44,6 +66,51 @@ type GlobalWithRuntimeSlots = typeof globalThis & {
   [RUNTIME_SLOTS_KEY]?: RuntimeSlotsContainer;
 };
 
+function isValidIframeRuntimeSlot(candidate: unknown): candidate is IframeRuntimeSlot {
+  if (!candidate || typeof candidate !== "object") return false;
+  const slot = candidate as Partial<IframeRuntimeSlot>;
+  return (slot.code === null || typeof slot.code === "string")
+    && (slot.hash === null || typeof slot.hash === "string")
+    && slot.listeners instanceof Set
+    && typeof slot.generation === "number"
+    && (slot.lastError === null || typeof slot.lastError === "string");
+}
+
+function isValidIframeRuntimeSlots(candidate: unknown): candidate is Record<IframeRuntimeKind, IframeRuntimeSlot> {
+  if (!candidate || typeof candidate !== "object") return false;
+  const slots = candidate as Partial<Record<IframeRuntimeKind, unknown>>;
+  return isValidIframeRuntimeSlot(slots.desktop) && isValidIframeRuntimeSlot(slots.preview);
+}
+
+function isValidCanvasChunkSlot(candidate: unknown): candidate is CanvasChunkRuntimeSlot {
+  if (!candidate || typeof candidate !== "object") return false;
+  const slot = candidate as Partial<CanvasChunkRuntimeSlot>;
+  return (slot.textHash === null || typeof slot.textHash === "string")
+    && typeof slot.generation === "number"
+    && "loaded" in slot
+    && "pending" in slot;
+}
+
+function createIframeRuntimeSlot(): IframeRuntimeSlot {
+  return {
+    code: null,
+    hash: null,
+    inflight: null,
+    listeners: new Set(),
+    generation: 0,
+    lastError: null,
+  };
+}
+
+function createCanvasChunkSlot(): CanvasChunkRuntimeSlot {
+  return {
+    loaded: null,
+    pending: null,
+    textHash: null,
+    generation: 0,
+  };
+}
+
 function isValidContainer(candidate: unknown): candidate is RuntimeSlotsContainer {
   if (!candidate || typeof candidate !== "object") return false;
   const record = candidate as Partial<RuntimeSlotsContainer>;
@@ -51,8 +118,12 @@ function isValidContainer(candidate: unknown): candidate is RuntimeSlotsContaine
     && record.sharedImperativeSubs instanceof WeakMap
     && record.hostCoordinators instanceof WeakMap
     && record.workbenchStoresByHost instanceof Map
+    && record.workbenchPendingFlushers instanceof Set
+    && typeof record.workbenchUnloadAttached === "boolean"
     && record.workspaceFooters instanceof Map
     && record.ownerListeners instanceof Set
+    && isValidIframeRuntimeSlots(record.iframeRuntimeSlots)
+    && isValidCanvasChunkSlot(record.canvasChunkSlot)
     && record[CLEANUPS_SYM] instanceof Map
     && record[WORKBENCH_CANCELERS_SYM] instanceof WeakMap;
 }
@@ -64,10 +135,17 @@ function createRuntimeSlotsContainer(): RuntimeSlotsContainer {
     hostCoordinators: new WeakMap(),
     workbenchStoresByHost: new Map(),
     workbenchContext: null,
+    workbenchPendingFlushers: new Set(),
+    workbenchUnloadAttached: false,
     workspaceFooters: new Map(),
     spaceDialogOwner: null,
     ownerVersion: 0,
     ownerListeners: new Set(),
+    iframeRuntimeSlots: {
+      desktop: createIframeRuntimeSlot(),
+      preview: createIframeRuntimeSlot(),
+    },
+    canvasChunkSlot: createCanvasChunkSlot(),
     [CLEANUPS_SYM]: new Map(),
     [WORKBENCH_CANCELERS_SYM]: new WeakMap(),
   };
@@ -166,10 +244,39 @@ export function disposeRuntimeSlots(): void {
   container.hostCoordinators = new WeakMap();
   container.workbenchStoresByHost.clear();
   container.workbenchContext = null;
+  container.workbenchPendingFlushers.clear();
+  container.workbenchUnloadAttached = false;
   container.workspaceFooters.clear();
   container.spaceDialogOwner = null;
   container.ownerVersion = 0;
   container.ownerListeners.clear();
+
+  for (const kind of ["desktop", "preview"] as const) {
+    const slot = container.iframeRuntimeSlots[kind];
+    slot.generation += 1;
+    const hadCode = typeof slot.code === "string" && slot.code.length > 0;
+    slot.code = null;
+    slot.hash = null;
+    slot.inflight = null;
+    slot.lastError = null;
+    const listeners = [...slot.listeners];
+    slot.listeners.clear();
+    if (hadCode) {
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch {
+          // Ignore subscriber errors during unload.
+        }
+      }
+    }
+  }
+
+  container.canvasChunkSlot.generation += 1;
+  container.canvasChunkSlot.loaded = null;
+  container.canvasChunkSlot.pending = null;
+  container.canvasChunkSlot.textHash = null;
+
   container[CLEANUPS_SYM].clear();
   container[WORKBENCH_CANCELERS_SYM] = new WeakMap();
 

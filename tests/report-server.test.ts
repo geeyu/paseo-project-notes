@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderDesignShareDocument } from "../shared/design-share/template";
 import { renderReportIndexHtml, type ExportSnapshot } from "../shared/report";
+import { reviveServingHub } from "../server/report";
 import { updateExportRecord, upsertExportRecord } from "../server/report/export-store";
 import {
   clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, desiredHubBindHost, ensureHubServer, findFreeReportPort,
@@ -880,6 +881,84 @@ describe("E2E-Alpha regressions: share HTML CSS scoping & resolveHubNodeRuntime 
       if (freshPid && freshPid !== process.pid) {
         try { process.kill(freshPid, "SIGTERM"); } catch { /* already gone */ }
       }
+    }
+  });
+
+  it("reviveServingHub verifies expectedBuildHash and triggers hot-restart when a running hub has a stale hash", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-revive-hash-"));
+    directories.push(root);
+    const cliFile = path.join(root, "new-notes.mjs");
+    await writeFile(cliFile, "// new bundle v2\n", "utf8");
+    const expectedHash = resolveHubBuildHash(cliFile);
+
+    await upsertExportRecord(
+      {
+        id: "exp-revive-1",
+        dir: path.join(root, "exports", "exp-revive-1"),
+        title: "Revive Check",
+        scope: "board",
+        createdAt: "2026-12-30T00:00:00.000Z",
+        snapshotAt: "2026-12-30T00:00:00.000Z",
+        shareId: "c".repeat(32),
+        host: "127.0.0.1",
+        port: 18799,
+        status: "serving",
+      },
+      { root },
+    );
+
+    // 1. Live hub answering with stale hash -> reviveServingHub MUST NOT reuse it and MUST call ensureHub.
+    const staleHub = await createReportHubServer({ root, host: "127.0.0.1", port: 0, buildHash: "stale-hash-0000" });
+    try {
+      await writeReportServerState(root, {
+        pid: process.pid,
+        host: "127.0.0.1",
+        bindHost: "127.0.0.1",
+        port: staleHub.port,
+        startedAt: new Date().toISOString(),
+      });
+      const ensureSpy = vi.fn(async () => ({ host: "127.0.0.1", bindHost: "127.0.0.1", port: staleHub.port, reused: false }));
+      const revived = await reviveServingHub({ root, cliPath: cliFile, ensureHub: ensureSpy });
+      expect(revived).toBe(true);
+      expect(ensureSpy).toHaveBeenCalledTimes(1);
+      expect(ensureSpy).toHaveBeenCalledWith(expect.objectContaining({ root, cliPath: cliFile }));
+    } finally {
+      await staleHub.close();
+    }
+
+    // 2. Live hub answering with matching expectedBuildHash -> reviveServingHub reuses it without invoking ensureHub.
+    const freshHub = await createReportHubServer({ root, host: "127.0.0.1", port: 0, buildHash: expectedHash });
+    try {
+      await writeReportServerState(root, {
+        pid: process.pid,
+        host: "127.0.0.1",
+        bindHost: "127.0.0.1",
+        port: freshHub.port,
+        startedAt: new Date().toISOString(),
+      });
+      const ensureSpy = vi.fn(async () => ({ host: "127.0.0.1", bindHost: "127.0.0.1", port: freshHub.port, reused: false }));
+      const revived = await reviveServingHub({ root, cliPath: cliFile, ensureHub: ensureSpy });
+      expect(revived).toBe(true);
+      expect(ensureSpy).not.toHaveBeenCalled();
+    } finally {
+      await freshHub.close();
+    }
+
+    // 3. ensureHubServer without explicit cliPath stays hash-consistent even when process.argv[1] is not notes.mjs.
+    const defaultHub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
+    try {
+      await writeReportServerState(root, {
+        pid: process.pid,
+        host: "127.0.0.1",
+        bindHost: "127.0.0.1",
+        port: defaultHub.port,
+        startedAt: new Date().toISOString(),
+      });
+      await expect(
+        ensureHubServer({ root, host: "127.0.0.1", port: defaultHub.port }),
+      ).resolves.toMatchObject({ host: "127.0.0.1", port: defaultHub.port, reused: true });
+    } finally {
+      await defaultHub.close();
     }
   });
 });

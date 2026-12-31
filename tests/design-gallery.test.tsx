@@ -349,7 +349,7 @@ describe("DesignCardMenu", () => {
     await act(async () => { approveOpt.props.onPress(); });
     expect(host.calls).toEqual([{
       name: "project-notes.design-library.update-meta",
-      input: { key: "note-task-1", slug: "home", lifecycleState: "approved", archived: false },
+      input: { key: "note-task-1", slug: "home", lifecycleState: "approved" },
     }]);
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
@@ -368,6 +368,22 @@ describe("DesignCardMenu", () => {
       input: { key: "note-task-1", slug: "home", archived: true },
     }]);
     await act(async () => direct.unmount());
+
+    // Archived designs hide Rename in the main menu and keep status options read-only until unarchived.
+    host.calls.length = 0;
+    const archivedMenu = await render(createElement(DesignCardMenu, {
+      theme, design: design({ lifecycleState: "approved", archived: true }), pools: [], tasks: [], poolNameOf,
+      onClose, onOpenCanvas: () => undefined, onExport: () => undefined,
+    }));
+    expect(labels(archivedMenu)).not.toContain("重命名");
+    await press(archivedMenu, "调整状态");
+    expect(archivedMenu.root.findAll(node => node.props?.testID === "design-status-archived-hint")).toHaveLength(1);
+    expect(JSON.stringify(archivedMenu.toJSON())).toContain("已归档为只读");
+    const draftOpt = archivedMenu.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-status-option-drafting")[0]!;
+    expect(draftOpt.props.disabled).toBe(true);
+    await act(async () => { draftOpt.props.onPress(); });
+    expect(host.calls).toHaveLength(0);
+    await act(async () => archivedMenu.unmount());
   });
 
   it("supports multi-select task linking without a 30-item truncation cap", async () => {
@@ -426,6 +442,7 @@ describe("NewDesignDialog", () => {
       { id: "prj_web", name: "Web 应用", repoIds: ["prj_web"], color: "blue", order: 0, createdAt: "" },
     ] as never, tasks: [{ id: "task-1", projectId: "prj_web", kind: "task", title: "核心接口重构", body: "", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "", deletedAt: null }] as never,
     openAgent, onClose }));
+    await press(renderer, "AI 辅助起稿");
     const brief = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "你想让 Agent 设计什么？")[0]!;
     await act(async () => { brief.props.onChangeText("设计错题本导出 PDF 的手机端流程"); });
     const submit = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "让 Agent 开始设计")[0]!;
@@ -451,6 +468,7 @@ describe("NewDesignDialog", () => {
     }));
     host.handlers.set("project-notes.design-library.start-design", async () => ({ agentId: "agent-2", workspaceId: "wks-2" }));
     const renderer = await render(createElement(NewDesignDialog, { theme, open: true, defaultPoolId: null, pools: [], tasks: [], openAgent: vi.fn(), onClose }));
+    await press(renderer, "AI 辅助起稿");
     const brief = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "你想让 Agent 设计什么？")[0]!;
     await act(async () => { brief.props.onChangeText("设计移动端首页"); });
     const tree = () => JSON.stringify(renderer.toJSON());
@@ -498,8 +516,7 @@ describe("NewDesignDialog", () => {
       onCreatedDesign,
       onClose,
     }));
-    // Switch to manual blank canvas mode in one click.
-    await press(renderer, "手动创建空白画板");
+    // Manual blank canvas mode is active by default without switching tabs.
     const titleInput = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "设计稿标题")[0]!;
     const boardInput = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "初始画板名称（可选）")[0]!;
     await act(async () => { titleInput.props.onChangeText("手动架构草图"); });

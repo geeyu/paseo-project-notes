@@ -149,7 +149,11 @@ export function SpaceDetailView({
   }, [effectivePoolId, pools, entry?.poolId, entry?.poolName]);
   const requiresDoneConfirm = shouldConfirmMarkDone({
     activeSpaceCount: entry && !entry.archived ? 1 : 0,
-    hasRunningAgent: entry?.agentStatus === "running" || entry?.agentStatus === "initializing" || entry?.agentStatus === "waiting",
+    hasRunningAgent: Boolean(
+      entry
+      && !entry.archived
+      && (entry.agentStatus === "running" || entry.agentStatus === "initializing" || entry.agentStatus === "waiting"),
+    ),
   });
 
   const mergedDesigns = useMemo<MergedSpaceDesign[]>(() => {

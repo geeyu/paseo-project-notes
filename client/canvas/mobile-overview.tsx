@@ -2,10 +2,9 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { ArtboardChangeKind, RevisionChangeItem } from "../../shared/canvas/design";
+import type { ArtboardChangeKind } from "../../shared/canvas/design";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import {
-  changeKindKey,
   changeMarkKey,
   groupArtboardsByStage,
   latestReconcilerTransition,
@@ -67,8 +66,6 @@ export function MobileOverview({
   onOpenArtboard,
   onOpenStage,
   onOpenReport,
-  onOpenCompare,
-  onOpenChanges,
   onResolveDecision,
   onReopenDecision,
   onUndoReconcile,
@@ -126,42 +123,6 @@ export function MobileOverview({
           ? accentText
           : colors.foregroundMuted
     : colors.foregroundMuted;
-
-  const pendingTargetLabel = (change: RevisionChangeItem): string => {
-    if (change.artboardId) {
-      const artboard = view.artboards.find((candidate) => candidate.id === change.artboardId);
-      return artboard?.title ?? change.artboardId;
-    }
-    if (change.stageId) {
-      const stage = stages.find((candidate) => candidate.id === change.stageId);
-      return stage?.title ?? change.stageId;
-    }
-    return t("overviewOverallChange");
-  };
-
-  const openPendingChange = (change: RevisionChangeItem) => {
-    if (change.artboardId && view.artboards.some((artboard) => artboard.id === change.artboardId)) {
-      onOpenArtboard(change.artboardId);
-    } else if (change.stageId) {
-      onOpenStage(change.stageId);
-    } else if (view.artboards[0]) {
-      onOpenArtboard(view.artboards[0].id);
-    }
-  };
-
-  const handleViewChanges = () => {
-    if (onOpenCompare) {
-      onOpenCompare(baseline ?? undefined);
-      return;
-    }
-    if (onOpenChanges) {
-      onOpenChanges();
-      return;
-    }
-    const firstChange = pending[0];
-    if (firstChange) openPendingChange(firstChange);
-    else if (view.artboards[0]) onOpenArtboard(view.artboards[0].id);
-  };
 
   const stageRow = (title: string, boards: ArtboardView[], key: string, onOpen: () => void, stageId?: string) => {
     // Rows stay single-layer: the section itself has no card border, so nothing nests.
@@ -279,54 +240,6 @@ export function MobileOverview({
             <Text style={muted}>
               {t("overviewAutoReconciled", { reason: autoAudit.evidence?.quote || autoAudit.reason })}
             </Text>
-          ) : null}
-          {workflow.state === "revising" && pending.length > 0 ? (
-            <View style={{ gap: 6, marginTop: space.xs }}>
-              {pending.map((change, index) => (
-                <Pressable
-                  key={`${change.artboardId ?? change.stageId ?? "all"}-${index}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={pendingTargetLabel(change)}
-                  onPress={() => openPendingChange(change)}
-                  style={({ pressed }) => ({
-                    minHeight: 44,
-                    justifyContent: "center",
-                    paddingHorizontal: space.sm,
-                    borderRadius: radius.sm,
-                    backgroundColor: pressed ? colors.surface1 : "transparent",
-                    gap: space.xxs,
-                  })}
-                >
-                  <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-                    {`${t(changeKindKey(change.kind))} · ${pendingTargetLabel(change)}`}
-                  </Text>
-                  <Text numberOfLines={2} style={muted}>
-                    {change.summary}
-                  </Text>
-                </Pressable>
-              ))}
-              <Pressable
-                testID="mobile-overview-view-changes"
-                accessibilityRole="button"
-                accessibilityLabel={t("viewChanges")}
-                onPress={handleViewChanges}
-                style={({ pressed }) => ({
-                  minHeight: 44,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  alignSelf: "flex-start",
-                  gap: space.xs,
-                  paddingHorizontal: space.sm,
-                  borderRadius: radius.sm,
-                  backgroundColor: pressed ? colors.surface1 : "transparent",
-                })}
-              >
-                <Text style={{ color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>
-                  {t("viewChanges")}
-                </Text>
-                <Icon name="ChevronRight" size={14} color={accentMark} />
-              </Pressable>
-            </View>
           ) : null}
         </View>
       ) : null}

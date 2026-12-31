@@ -143,7 +143,6 @@ export interface ConfirmPresentation {
 
 export interface WorkflowMenuFlags {
   showConfirmDesignInMenu: boolean;
-  showStartRevision: boolean;
   showDiscardRevision: boolean;
 }
 
@@ -446,12 +445,10 @@ export function deriveWorkflowMenuFlags(input: {
 }): WorkflowMenuFlags {
   const { workflow, isReadOnly, starter } = input;
   if (isReadOnly || !workflow) {
-    return { showConfirmDesignInMenu: false, showStartRevision: false, showDiscardRevision: false };
+    return { showConfirmDesignInMenu: false, showDiscardRevision: false };
   }
   return {
     showConfirmDesignInMenu: workflow.state === "drafting" && starter,
-    showStartRevision:
-      workflow.state === "approved" || workflow.state === "implementing" || workflow.state === "delivered",
     showDiscardRevision: workflow.state === "revising",
   };
 }

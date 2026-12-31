@@ -600,9 +600,9 @@ export async function updateDesignFolder(
 
 /** Per-design local UI override metadata (`archived`, `dismissedNeedsYouAt`) persisted in SQLite `design_records`. */
 export interface DesignMeta {
-  /** @deprecated Legacy read-only fallback; canonical design-project ownership lives in SQLite `entity_links`. */
+  /** @deprecated Retired; never populated by `readDesignMeta()`. Canonical design-project ownership lives solely in SQLite `entity_links`. */
   poolId?: string | null;
-  /** @deprecated Legacy read-only fallback; canonical design-task links live in SQLite `entity_links`. */
+  /** @deprecated Retired; never populated by `readDesignMeta()`. Canonical design-task links live solely in SQLite `entity_links`. */
   noteId?: string | null;
   archived?: boolean;
   dismissedNeedsYouAt?: string | null;
@@ -618,30 +618,17 @@ interface DesignRecordRow {
   id: string;
   design_key: string;
   slug: string | null;
-  pool_id: string | null;
-  note_id: string | null;
   archived: number | null;
   dismissed_needs_you_at: string | null;
   updated_at: string;
 }
 
-/** Read-only decoder for legacy `pool_id` / `note_id` columns on older databases (never writes tri-state `""`). */
-function decodeLegacyOptionalText(raw: string | null, max: number): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  return trimmed ? trimmed.slice(0, max) : undefined;
-}
-
 function rowToDesignMeta(row: DesignRecordRow): DesignMeta {
-  const poolId = decodeLegacyOptionalText(row.pool_id, 512);
-  const noteId = decodeLegacyOptionalText(row.note_id, 160);
   const archived = row.archived === 1 ? true : row.archived === 0 ? false : undefined;
   const dismissedNeedsYouAt = typeof row.dismissed_needs_you_at === "string" && row.dismissed_needs_you_at.trim()
     ? row.dismissed_needs_you_at.trim()
     : undefined;
   return {
-    ...(poolId !== undefined ? { poolId } : {}),
-    ...(noteId !== undefined ? { noteId } : {}),
     ...(archived !== undefined ? { archived } : {}),
     ...(dismissedNeedsYouAt !== undefined ? { dismissedNeedsYouAt } : {}),
     ...(typeof row.updated_at === "string" && row.updated_at ? { updatedAt: row.updated_at } : {}),
@@ -655,7 +642,7 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
     const db = openUnifiedDb(root, env);
     const rows = db
       .prepare(
-        `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, updated_at
+        `SELECT id, design_key, slug, archived, dismissed_needs_you_at, updated_at
          FROM design_records`,
       )
       .all() as unknown as DesignRecordRow[];
@@ -729,8 +716,6 @@ export function updateDesignMetaInTx(
       id,
       design_key: key,
       slug,
-      pool_id: null,
-      note_id: null,
       archived,
       dismissed_needs_you_at: dismissedNeedsYouAt,
       updated_at: updatedAt,

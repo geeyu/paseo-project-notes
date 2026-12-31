@@ -132,6 +132,8 @@
     "subtaskCommandDescription": "在当前任务下快速新建子任务并切换焦点",
     "subtaskCommandArgument": "子任务标题",
     "subtaskCreatedNotice": "已创建子任务：{{title}}",
+    "subtaskCreatedRoot": "已创建并绑定任务：{{title}}",
+    "subtaskCreateFailed": "创建任务失败：{{error}}",
     "summaryUnavailable": "生成摘要未启用：{{error}}"
   },
   "ui": {
@@ -899,9 +901,6 @@
     "gateReportTitleFailed": "设计体检报告（{{count}} 错误）"
   },
   "reconciler": {
-    "allLinkedTasksDoneReason": "关联任务「{{title}}」已全部完成",
-    "verifiedReportReason": "设计稿已附通过验收的报告",
-    "reasonWithConvergedDecisions": "{{reason}}（同时收敛 {{count}} 条待拍板决策）",
     "convergeDeliveredReason": "设计稿已落地，收敛残留待拍板决策",
     "convergeApprovedReason": "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策",
     "convergeResolutionAdoptedRecommended": "{{reason}}：采纳推荐项「{{label}}」",
@@ -916,7 +915,6 @@
     "blockedDoneTestRegression": "检测到测试被删除或新增跳过标记（{{detail}}），已拦截自动完成并保持进行中"
   },
   "lifecycle": {
-    "archivedToast": "已完成，关联会话已归档",
     "restoredToast": "已恢复，关联会话正在还原"
   },
   "workType": {
@@ -1060,6 +1058,7 @@
     "changeStatus": "调整状态",
     "changeStatusCard": "调整状态：{{title}}",
     "changeStatusHint": "仅调整状态标签，不触发实施、同步或启动 AI。",
+    "archivedReadOnlyHint": "已归档为只读，请先关闭下方归档开关再修改状态",
     "statusDraftingDesc": "探索与起草中的设计稿",
     "statusInReviewDesc": "已出稿，等待审阅与拍板",
     "statusApprovedDesc": "已定稿，准备进入代码施工",
@@ -1451,7 +1450,7 @@
     "branchBadge": "{{branches}} 分支",
     "linkDesignNoMatch": "没有匹配的设计稿",
     "clearSearch": "清除搜索",
-    "confirmDowngradeDelivered": "该设计稿已进入研发/交付阶段，确认退回？",
+    "confirmDowngradeDelivered": "该设计稿已定版，确认退回？",
     "blockingDecisionsHint": "存在待拍板决策，请打开画板拍板后再确认",
     "openCanvasToResolve": "打开画板拍板",
     "canvasEditModeHint": "编辑模式 · 双击改字 / 拖拽或方向键微调"

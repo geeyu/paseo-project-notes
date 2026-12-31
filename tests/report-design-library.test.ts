@@ -22,11 +22,15 @@ import {
   updateDesignKeyMeta,
   updateDesignMeta,
 } from "../server/design-library";
+import { AdminService } from "../server/admin-service";
+import { checkPoolDeletable, cleanupDeletedPoolData } from "../server/admin/board-ops";
 import { buildDesignLibraryView } from "../server/design-library-view";
 import { approveDesign, readWorkflow } from "../server/canvas/workflow-store";
 import { LinkStore } from "../server/links";
 import { buildExport } from "../server/report";
-import { closeUnifiedDb } from "../server/unified-db";
+import { BoardStore } from "../server/store";
+import { TaxonomyStore } from "../server/taxonomy";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 
 const directories: string[] = [];
 
@@ -629,6 +633,54 @@ describe("design library hardening", () => {
         links,
       });
       expect(view.designs.find(item => item.slug === "fresh")).toMatchObject({ key: "dsn-poolkey", poolId: "pool-design", poolName: "设计池" });
+
+      // Even if legacy design_records.{pool_id, note_id} columns are forcibly populated in SQLite on an open DB,
+      // readDesignMeta, DesignCatalogProjection, AdminService.get, checkPoolDeletable, and cleanupDeletedPoolData all ignore them.
+      const dataRoot = path.join(root, "plugin-data", "paseo-project-notes");
+      const boards = new BoardStore(path.join(dataRoot, "boards"));
+      const taxonomy = new TaxonomyStore(dataRoot);
+      const admin = new AdminService({ env, boards, taxonomy, links });
+      try {
+        const ghostRef = designRef("dsn-ghostcol", "solo");
+        const ghostDir = path.join(root, "plugin-data", "paseo-project-notes", "designs", "dsn-ghostcol", "solo");
+        await mkdir(ghostDir, { recursive: true });
+        await writeFile(path.join(ghostDir, "design.json"), JSON.stringify({ version: 1, title: "僵尸列隔离", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 390 }] }), "utf8");
+        await writeFile(path.join(ghostDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
+
+        const db = openUnifiedDb(dataRoot, env);
+        db.prepare(
+          `INSERT OR REPLACE INTO design_records (id, design_key, slug, pool_id, note_id, archived, updated_at)
+           VALUES (?, 'dsn-ghostcol', 'solo', 'pool-ghost', '11111111-1111-4111-8111-111111111111', 0, ?)`,
+        ).run(ghostRef, "2026-12-30T00:00:00.000Z");
+
+        expect((await readDesignMeta(env))[ghostRef]?.poolId).toBeUndefined();
+        expect((await readDesignMeta(env))[ghostRef]?.noteId).toBeUndefined();
+
+        const viewWithGhost = await buildDesignLibraryView({
+          readBoards: async () => [],
+          readLaunchRecords: async () => ({ records: [] }),
+          readPools: async () => [{ id: "pool-ghost", name: "僵尸池" }],
+          links,
+        });
+        const ghostEntry = viewWithGhost.designs.find(item => item.slug === "solo");
+        expect(ghostEntry?.poolId).toBeNull();
+        expect(ghostEntry?.noteId).toBeUndefined();
+
+        const detail = (await admin.get({ entity: "design", id: ghostRef })) as {
+          links?: { projectId: string | null; taskIds: string[] };
+        };
+        expect(detail.links?.projectId).toBeNull();
+        expect(detail.links?.taskIds).toEqual([]);
+
+        const deletable = await checkPoolDeletable({ poolId: "pool-ghost", boards, links, env });
+        expect(deletable.deletable).toBe(true);
+        expect(deletable.activeDesignCount).toBe(0);
+
+        const cleaned = await cleanupDeletedPoolData({ poolId: "pool-ghost", boards, links, env });
+        expect(cleaned.clearedDesigns).toBe(0);
+      } finally {
+        boards.close();
+      }
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }

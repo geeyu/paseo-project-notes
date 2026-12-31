@@ -6,7 +6,7 @@ import { designRef } from "../shared/links";
 import { DesignStatusService } from "../server/design-status";
 import { designLibraryRoot, readDesignMeta, updateDesignMeta } from "../server/design-library";
 import { LinkStore } from "../server/links";
-import { closeUnifiedDb } from "../server/unified-db";
+import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -170,6 +170,12 @@ describe("design status", () => {
 
       // Legacy updateDesignMeta ignores noteId and never writes design_records.note_id.
       await updateDesignMeta(dsnKey, "checkout", { noteId: itemId }, env);
+      expect((await readDesignMeta(env))[ref]?.noteId).toBeUndefined();
+      expect(await service.status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
+
+      // Even if a raw legacy design_records.note_id column is populated directly in SQLite, both readDesignMeta and DesignStatusService ignore it.
+      const db = openUnifiedDb(join(root, "plugin-data", "paseo-project-notes"), env);
+      db.prepare("UPDATE design_records SET note_id = ? WHERE id = ?").run(itemId, ref);
       expect((await readDesignMeta(env))[ref]?.noteId).toBeUndefined();
       expect(await service.status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
 

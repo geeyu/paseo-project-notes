@@ -19,6 +19,9 @@ const host = vi.hoisted(() => ({
   mobileProps: null as null | {
     workspaceId: string;
     initialSlug: string | null;
+    poolName?: string | null;
+    taskLabels?: readonly string[];
+    hasLinkedTask?: boolean;
     rpc: (contract: PluginRpcContract, input: unknown) => Promise<unknown>;
     onStartImplementation?: (input: { title: string; prompt: string }) => Promise<"agent" | "chat">;
   },
@@ -425,13 +428,23 @@ describe("DesignCanvasView implementation handoff", () => {
       replayed: false,
     }));
     const client = createTrackedQueryClient();
-    const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId, noteRepoId: "repo-1" };
+    const local: DesignLibraryEntryView = {
+      ...entry,
+      poolName: "核心平台",
+      noteTitle: task.title,
+      taskIds: [task.id],
+      noteProjectId: task.projectId,
+      noteRepoId: "repo-1",
+    };
     await renderTracked(createElement(QueryClientProvider, { client },
       createElement(DesignCanvasMobileView, { theme, entry: local, openAgent: host.openAgent! } as never)));
     expect(host.api).toBeNull();
     expect(host.mobileProps).not.toBeNull();
     expect(host.mobileProps?.workspaceId).toBe(`pn:key:${local.key}`);
     expect(host.mobileProps?.initialSlug).toBe("home");
+    expect(host.mobileProps?.poolName).toBe("核心平台");
+    expect(host.mobileProps?.taskLabels).toEqual(["登录页改版"]);
+    expect(host.mobileProps?.hasLinkedTask).toBe(true);
     let via: "agent" | "chat" = "chat";
     await act(async () => {
       via = await host.mobileProps!.onStartImplementation!({ title: "首页", prompt: "实现首页" });

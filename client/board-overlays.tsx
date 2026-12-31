@@ -421,7 +421,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
       ) : null}
       {designCreateOverlay !== null ? (() => {
         const prefillTask = designCreateOverlay.prefill?.defaultNoteId
-          ? activeWorkItems.find(item => item.id === designCreateOverlay.prefill?.defaultNoteId) ?? null
+          ? allItems.find(item => item.id === designCreateOverlay.prefill?.defaultNoteId) ?? null
           : null;
         return (
           <NewDesignDialog
@@ -429,6 +429,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
             hostId={hostId}
             open={true}
             compact={compact}
+            initialMode="manual"
             defaultPoolId={designCreateOverlay.prefill?.defaultPoolId !== undefined ? designCreateOverlay.prefill.defaultPoolId : filters.poolId}
             defaultNoteId={designCreateOverlay.prefill?.defaultNoteId ?? null}
             initialTitle={prefillTask?.title}

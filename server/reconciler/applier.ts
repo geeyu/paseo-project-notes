@@ -236,15 +236,17 @@ export class PlanApplier {
         const res = await canvasStore.reconcileDesignWorkflow(
           design.dir, design.slug,
           {
-            ...(targetState ? { targetState } : {}), actor: "reconciler", reason: upd.reason, evidence,
-            ...(targetState === "delivered" ? { delivery: { ...(probe.git?.headCommit ? { commit: probe.git.headCommit } : {}), ...(probe.git?.branch ? { branch: probe.git.branch } : {}), summary: upd.reason } } : {}),
+            ...(targetState ? { targetState } : {}),
+            actor: "reconciler",
+            reason: upd.reason,
+            evidence,
             decisionUpdates: decisionUpdates.map(du => ({
-              decisionId: du.decisionId, status: du.status === "converged" ? "resolved" : du.status,
+              decisionId: du.decisionId,
+              status: du.status === "converged" ? "resolved" : du.status,
               ...(du.chosenOptionId !== undefined ? { chosenOptionId: du.chosenOptionId } : {}),
               resolutionNote: du.resolutionNote,
               ...(du.evidenceQuote ? { evidence: { ...evidence, quote: du.evidenceQuote } } : {}),
             })),
-            convergeRemainingOpen: Boolean(upd.convergeRemainingOpen && targetState === "delivered"),
           },
           nowIso, design.key, this.env(),
         ).catch(() => null);

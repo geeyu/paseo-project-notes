@@ -312,6 +312,24 @@ export async function resolveHubNodeRuntime(
   return { command: execPath, env: { ...env, ELECTRON_RUN_AS_NODE: "1" } };
 }
 
+function resolveHubCliScript(cliPath?: string): string | undefined {
+  if (cliPath) return cliPath;
+  const bundled = defaultBundledCliPath();
+  if (bundled) return bundled;
+  return process.argv[1];
+}
+
+function resolveExpectedHubBuildHash(
+  options: Pick<EnsureHubOptions, "cliPath" | "buildHash">,
+  script: string | undefined,
+): string {
+  if (options.buildHash) return options.buildHash;
+  if (options.cliPath) return resolveHubBuildHash(script);
+  const fromEnv = process.env[HUB_BUILD_HASH_ENV]?.trim();
+  if (fromEnv) return fromEnv;
+  return resolveHubBuildHash(script);
+}
+
 /** Assumes the caller already holds `HUB_LOCK_FILE` for `root`. */
 async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubStatus> {
   const root = path.resolve(options.root);
@@ -321,9 +339,12 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
   const port = options.port === undefined ? undefined : validatePort(options.port);
   const waitMs = options.waitMs ?? 8000;
 
+  const script = resolveHubCliScript(options.cliPath);
+  const expectedBuildHash = resolveExpectedHubBuildHash(options, script);
+  const spawnBuildHash = expectedBuildHash;
+
   const existing = await readReportServerState(root);
   const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-  const expectedBuildHash = options.buildHash ?? resolveHubBuildHash(options.cliPath);
   if (
     existing
     && existing.host === host
@@ -337,9 +358,7 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
   ) {
     return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
   }
-  const script = options.cliPath ?? process.argv[1];
   if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error(t("serverReport.cliEntryMissing"));
-  const spawnBuildHash = options.buildHash ?? resolveHubBuildHash(script);
   if (existing) await stopHubProcess(root).catch(() => undefined);
   await mkdir(root, { recursive: true });
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
@@ -395,7 +414,8 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   const allowAllInterfaces = options.allowAllInterfaces === true;
   const desiredBind = desiredHubBindHost(host, allowAllInterfaces);
   const port = options.port === undefined ? undefined : validatePort(options.port);
-  const expectedBuildHash = options.buildHash ?? resolveHubBuildHash(options.cliPath);
+  const script = resolveHubCliScript(options.cliPath);
+  const expectedBuildHash = resolveExpectedHubBuildHash(options, script);
   const sfKey = `${root}\0${host}\0${desiredBind}\0${port ?? ""}\0${expectedBuildHash}`;
   const inflight = ensureInFlight.get(sfKey);
   if (inflight) return inflight;

@@ -110,7 +110,8 @@ const { buildMobileMoreActions } = await import("../client/canvas/mobile-chrome"
 const { PageCanvas } = await import("../client/canvas/mobile-page-canvas");
 const { MarkdownTable } = await import("../client/canvas/markdown");
 const sharedViews = await import("../client/canvas/shared-views");
-const { formatShareDate, LABELS_ZH } = await import("../shared/design-share/payload");
+const { formatShareDate, LABELS_EN, LABELS_ZH, statusOf } = await import("../shared/design-share/payload");
+const { createShareRouter } = await import("../client/canvas/share-runtime/router");
 const { sendAgentQueued } = await import("../client/design-canvas-view-impl");
 
 environmentManager.setIsServer(() => false);
@@ -1597,7 +1598,6 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
       onOpenGateResult,
       onOpenHistory: () => undefined,
       onConfirmApprove: () => undefined,
-      onStartRevision: () => undefined,
       onConfirmDiscard: () => undefined,
       onDeliverDemo: () => undefined,
       onDeliver: () => undefined,
@@ -1875,5 +1875,116 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
     expect(versionCalls).toBe(2);
 
     await act(async () => renderer.unmount());
+  });
+
+  it("converges offline share SSR statusOf() and router applyLangDom() to 3 states with synced badge tone classes", () => {
+    const baseDesign: ReportDesign = {
+      key: "dsn-share-3state",
+      slug: "checkout",
+      title: "Checkout",
+      snapshotPath: "designs/checkout",
+      exportPath: "designs/checkout",
+      artboards: [{ id: "home", title: "Home", file: "home.html", relPath: "designs/checkout/home.html", width: 1440 }],
+    };
+    const makeDesign = (state: "drafting" | "in_review" | "approved" | "implementing" | "delivered" | "revising"): ReportDesign => ({
+      ...baseDesign,
+      workflow: { state, activeBaseline: "v1.0", workingVersion: "v1.1", decisions: [] },
+    });
+
+    expect(statusOf(makeDesign("delivered"), LABELS_ZH)).toEqual({ label: "已确认 v1.0", tone: "success" });
+    expect(statusOf(makeDesign("implementing"), LABELS_ZH)).toEqual({ label: "已确认 v1.0", tone: "success" });
+    expect(statusOf(makeDesign("revising"), LABELS_ZH)).toEqual({ label: "草稿", tone: "neutral" });
+    expect(statusOf(makeDesign("in_review"), LABELS_EN)).toEqual({ label: "In review", tone: "warning" });
+
+    const implDesign = makeDesign("implementing");
+    const snap: ExportSnapshot = {
+      version: 1,
+      id: "exp-3state",
+      scope: "design",
+      title: "Checkout",
+      generatedAt: "2026-12-30T00:00:00.000Z",
+      snapshotAt: "2026-12-30T00:00:00.000Z",
+      include: { notes: false, designs: true, comments: false, spacePages: false, launches: false },
+      notes: [],
+      designs: [implDesign],
+    };
+    const htmlZh = renderDesignShareHtml(snap, implDesign, { lang: "zh-CN" });
+    expect(htmlZh).toContain('<span id="status-badge" class="badge success" data-status-badge>已确认 v1.0</span>');
+    expect(htmlZh).not.toContain("class=\"badge info\"");
+    expect(htmlZh).not.toContain(">施工中");
+
+    // Verify share-runtime router applyLangDom syncs both label text AND badge tone classes on language toggle.
+    const makeBadgeEl = (initialClasses: string[]) => {
+      const cls = new Set(initialClasses);
+      return {
+        textContent: "",
+        className: initialClasses.join(" "),
+        classList: {
+          add: (...items: string[]) => { for (const c of items) cls.add(c); },
+          remove: (...items: string[]) => { for (const c of items) cls.delete(c); },
+          toggle: (c: string, force?: boolean) => { if (force === undefined ? !cls.has(c) : force) cls.add(c); else cls.delete(c); },
+          has: (c: string) => cls.has(c),
+          toArray: () => [...cls],
+        },
+        getAttribute: () => null,
+        setAttribute: () => undefined,
+      };
+    };
+    const staleBadge = makeBadgeEl(["badge", "info", "extra-cls"]);
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    const prevLoc = (globalThis as Record<string, unknown>).location;
+    try {
+      const fakeWindow: Record<string, unknown> = {
+        addEventListener: () => undefined,
+        localStorage: { getItem: () => null, setItem: () => undefined },
+      };
+      fakeWindow.self = fakeWindow;
+      fakeWindow.top = fakeWindow;
+      (globalThis as Record<string, unknown>).window = fakeWindow;
+      (globalThis as Record<string, unknown>).location = { protocol: "file:", href: "file:///share/index.html", hash: "", search: "", pathname: "/share/index.html", origin: "null" };
+      (globalThis as Record<string, unknown>).document = {
+        documentElement: { lang: "zh-CN", classList: { add: () => undefined } },
+        body: { setAttribute: () => undefined },
+        getElementById: () => null,
+        querySelectorAll: (sel: string) => (sel === "[data-status-badge]" ? [staleBadge] : []),
+      };
+
+      const router = createShareRouter({
+        data: {
+          title: "Checkout",
+          lang: "zh-CN",
+          statusState: "implementing",
+          statusVersion: "v1.0",
+          statusLabel: "已确认 v1.0",
+          statusTone: "success",
+          labels: { "zh-CN": LABELS_ZH, en: LABELS_EN },
+          boards: [],
+          reports: [],
+        },
+        boards: [],
+        reports: [],
+        connections: [],
+        state: { view: "overview", boardId: null, reportId: null, zoom: "fit" },
+        onBeforeShowView: () => undefined,
+        onSelectOverview: () => undefined,
+        onSelectDeck: () => undefined,
+        onSelectBoard: () => undefined,
+        onSelectDemo: () => undefined,
+        onSelectSpatial: () => undefined,
+        onSelectReport: () => undefined,
+        onLangApplied: () => undefined,
+      });
+      router.setLang("en", false);
+      expect(staleBadge.textContent).toBe("Approved v1.0");
+      expect(staleBadge.classList.has("badge")).toBe(true);
+      expect(staleBadge.classList.has("success")).toBe(true);
+      expect(staleBadge.classList.has("info")).toBe(false);
+      expect(staleBadge.classList.has("extra-cls")).toBe(true);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window; else (globalThis as Record<string, unknown>).window = prevWin;
+      if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document; else (globalThis as Record<string, unknown>).document = prevDoc;
+      if (prevLoc === undefined) delete (globalThis as Record<string, unknown>).location; else (globalThis as Record<string, unknown>).location = prevLoc;
+    }
   });
 });

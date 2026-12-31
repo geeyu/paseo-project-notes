@@ -241,8 +241,7 @@ export function resolveDesignOwnership(args: {
 
   const primaryLinkTask =
     linkedTaskEdges.find(edge => edge.role === "primary")?.taskId ?? linkedTaskEdges[0]?.taskId;
-  const fallbackNoteId = entryMeta?.noteId ?? folderNoteId;
-  const noteId = primaryLinkTask ?? fallbackNoteId;
+  const noteId = primaryLinkTask ?? folderNoteId;
   const taskIds = [...new Set([...linkedTaskEdges.map(edge => edge.taskId), ...(noteId ? [noteId] : [])])];
 
   const linkedTasks: BoardItem[] = [];
@@ -456,14 +455,6 @@ export class DesignCatalogProjection {
         for (const linked of linkIndex.designsByTask.get(tid) ?? []) {
           const parsed = parseDesignRef(linked.designId);
           if (parsed) candidateKeys.add(parsed.key);
-        }
-      }
-      if (candidateTaskIds.size > 0) {
-        for (const [metaKey, metaEntry] of Object.entries(designMetas)) {
-          if (metaEntry.noteId && candidateTaskIds.has(metaEntry.noteId)) {
-            const key = metaKey.split("/")[0];
-            if (key) candidateKeys.add(key);
-          }
         }
       }
       const keysToScan = existingRootKeys

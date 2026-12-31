@@ -623,22 +623,38 @@ describe("scripts/migrate-v1-to-v2", () => {
     expect(queuedRun.bound).toBe(1);
     expect(JSON.parse(queuedRun.queued_input_json)).toMatchObject({ prompt: "等待槽位启动" });
 
-    // Verify every v2 store reads migrated data cleanly
+    // Verify initSchemaV2 cleared retired design_records.{pool_id, note_id} while preserving local UI overrides
+    const rawDesignRows = db
+      .prepare("SELECT id, pool_id, note_id, archived, dismissed_needs_you_at FROM design_records ORDER BY id ASC")
+      .all() as Array<{
+        id: string;
+        pool_id: string | null;
+        note_id: string | null;
+        archived: number | null;
+        dismissed_needs_you_at: string | null;
+      }>;
+    expect(rawDesignRows.every(r => r.pool_id === null && r.note_id === null)).toBe(true);
+
+    // Verify every v2 store reads migrated data cleanly (entity_links is sole ownership SSOT; design_records holds local UI overrides only)
     const designMeta = await readDesignMeta(env);
-    expect(designMeta["dsn-1/home"]).toMatchObject({ poolId: "pool:design", noteId: "11111111-1111-4111-8111-111111111111", archived: false });
+    expect(designMeta["dsn-1/home"]).toMatchObject({ archived: false });
+    expect(designMeta["dsn-1/home"]?.poolId).toBeUndefined();
+    expect(designMeta["dsn-1/home"]?.noteId).toBeUndefined();
     expect(designMeta["dsn-2/unbound"]).toMatchObject({ dismissedNeedsYouAt: "2026-06-01T06:30:00.000Z" });
     expect(designMeta["dsn-2/unbound"]?.poolId).toBeUndefined();
     expect(designMeta["dsn-2/unbound"]?.noteId).toBeUndefined();
     expect(designMeta["dsn-3/only-archived"]).toMatchObject({ archived: true });
     expect(designMeta["dsn-3/only-archived"]?.poolId).toBeUndefined();
     expect(designMeta["dsn-3/only-archived"]?.noteId).toBeUndefined();
-    expect(designMeta["ws-key"]).toMatchObject({ poolId: "pool:core" });
+    expect(designMeta["ws-key"]?.poolId).toBeUndefined();
+    expect(designMeta["ws-key"]?.noteId).toBeUndefined();
 
     // Verify deleteDesignMeta + updateDesignMeta round-trip on v2 DB
     expect(await deleteDesignMeta("dsn-3", "only-archived", env)).toBe(true);
     expect((await readDesignMeta(env))["dsn-3/only-archived"]).toBeUndefined();
     await updateDesignMeta("dsn-1", "home", { archived: true }, env);
-    expect((await readDesignMeta(env))["dsn-1/home"]).toMatchObject({ poolId: "pool:design", archived: true });
+    expect((await readDesignMeta(env))["dsn-1/home"]).toMatchObject({ archived: true });
+    expect((await readDesignMeta(env))["dsn-1/home"]?.poolId).toBeUndefined();
 
     const folders = await readDesignFolders(env);
     expect(folders["dsn-1"]).toMatchObject({ title: "首页设计", note: "主流程原型" });
@@ -986,5 +1002,71 @@ describe("scripts/migrate-v1-to-v2", () => {
 
     const v2 = openUnifiedDb(dstRoot, { PASEO_HOME: dstHome });
     expect(v2.prepare("SELECT title FROM tasks WHERE id = ?").get(walTaskId)).toEqual({ title: "WAL 未刷盘任务" });
+  });
+
+  it("initSchemaV2 idempotently backfills legacy design_records.{pool_id, note_id} into entity_links for existing targets and NULLs retired columns", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "pn-migrate-design-ssot-"));
+    dirs.push(home);
+    const root = path.join(home, "plugin-data", "paseo-project-notes");
+    const env = { PASEO_HOME: home };
+    const now = "2026-06-01T10:00:00.000Z";
+    const taskId = "88888888-8888-4888-8888-888888888888";
+
+    // Seed an existing v2 DB with valid project & task, one existing design_project edge, and legacy design_records rows.
+    const db = openUnifiedDb(root, env);
+    db.prepare("INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, 1, 'tok', 64, ?)").run("__inbox__", now);
+    db.prepare(
+      `INSERT INTO projects (id, name, color, sort_order, repo_ids_json, created_at, updated_at)
+       VALUES (?, ?, 'blue', 0, '[]', ?, ?), (?, ?, 'green', 1, '[]', ?, ?)`,
+    ).run("pool:valid", "Valid Pool", now, now, "pool:existing", "Existing Pool", now, now);
+    db.prepare(
+      `INSERT INTO tasks (id, board_id, position, kind, title, body, status, work_type, priority, pinned, revision, created_at, updated_at)
+       VALUES (?, '__inbox__', 0, 'task', 'Valid Task', '', 'doing', 'requirement', 'normal', 0, 1, ?, ?)`,
+    ).run(taskId, now, now);
+    db.prepare(
+      `INSERT INTO entity_links (id, relation, from_type, from_id, to_type, to_id, created_at, updated_at)
+       VALUES (?, 'design_project', 'design', 'dsn-existing/a', 'project', 'pool:existing', ?, ?)`,
+    ).run("design_project:dsn-existing/a->pool:existing", now, now);
+
+    const insertRec = db.prepare(
+      `INSERT INTO design_records (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertRec.run("dsn-legacy/a", "dsn-legacy", "a", "pool:valid", taskId, 1, "2026-06-01T09:00:00.000Z", now);
+    insertRec.run("dsn-existing/a", "dsn-existing", "a", "pool:valid", null, 0, null, now);
+    insertRec.run("dsn-dangling/a", "dsn-dangling", "a", "pool:missing", "99999999-9999-4999-8999-999999999999", 0, null, now);
+    insertRec.run("ws-folder-only", "ws-folder-only", null, "pool:valid", null, null, null, now);
+
+    // Close and reopen via openUnifiedDb so initSchemaV2 executes the one-shot backfill & NULL-out.
+    closeUnifiedDb(root, env);
+    const reopened = openUnifiedDb(root, env);
+
+    const linkIdx = await new LinkStore({ file: path.join(root, "links.json"), env }).snapshotIndex();
+    // Missing edges for existing targets were backfilled into entity_links.
+    expect(linkIdx.projectByDesign.get("dsn-legacy/a")).toBe("pool:valid");
+    expect(linkIdx.tasksByDesign.get("dsn-legacy/a")?.map(t => t.taskId)).toEqual([taskId]);
+    // Pre-existing design_project edge was NOT overwritten.
+    expect(linkIdx.projectByDesign.get("dsn-existing/a")).toBe("pool:existing");
+    // Missing targets & folder-only keys created zero dangling edges.
+    expect(linkIdx.projectByDesign.get("dsn-dangling/a")).toBeUndefined();
+    expect(linkIdx.tasksByDesign.get("dsn-dangling/a")).toBeUndefined();
+    expect(linkIdx.projectByDesign.get("ws-folder-only")).toBeUndefined();
+
+    // Every design_records row has pool_id = NULL and note_id = NULL while preserving local UI overrides.
+    const leftNonNull = reopened
+      .prepare("SELECT COUNT(*) AS cnt FROM design_records WHERE pool_id IS NOT NULL OR note_id IS NOT NULL")
+      .get() as { cnt: number };
+    expect(leftNonNull.cnt).toBe(0);
+    const meta = await readDesignMeta(env);
+    expect(meta["dsn-legacy/a"]).toMatchObject({ archived: true, dismissedNeedsYouAt: "2026-06-01T09:00:00.000Z" });
+    expect(meta["dsn-legacy/a"]?.poolId).toBeUndefined();
+    expect(meta["dsn-legacy/a"]?.noteId).toBeUndefined();
+
+    // Second reopen is strictly idempotent.
+    const revBefore = reopened.prepare("SELECT value FROM schema_meta WHERE key = 'links_revision'").get() as { value: string };
+    closeUnifiedDb(root, env);
+    const reopenedAgain = openUnifiedDb(root, env);
+    const revAfter = reopenedAgain.prepare("SELECT value FROM schema_meta WHERE key = 'links_revision'").get() as { value: string };
+    expect(revAfter.value).toBe(revBefore.value);
   });
 });

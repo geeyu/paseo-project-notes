@@ -224,7 +224,6 @@ export class EvidenceCollector {
       if (!direct && !cwdMatch) continue;
       if (!direct && cwdMatch) {
         const owners = new Set<string>((linkIndex.tasksByDesign.get(ref) ?? []).map(t => t.taskId));
-        if (meta[ref]?.noteId) owners.add(meta[ref]!.noteId!);
         if ([...owners].some(id => !taskIdSet.has(id))) continue;
       }
       const dir = path.join(root, entry.key, entry.slug), state = await readDesignState(dir).catch(() => null);

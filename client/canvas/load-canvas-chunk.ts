@@ -3,6 +3,13 @@ import { getClientChunk } from "../../shared/ui-chunk";
 import { CANVAS_CHUNK } from "../../shared/generated/canvas-chunk-manifest";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "../chunk-runtime";
 import { currentTextSource } from "../i18n-client";
+import {
+  getRuntimeSlots,
+  peekRuntimeSlots,
+  registerRuntimeCleanup,
+  runRuntimeCleanups,
+  type CanvasChunkRuntimeSlot,
+} from "../runtime-slots";
 import type { CallRpc } from "./types";
 import type { CanvasOptions, CanvasHandle } from "./canvas";
 
@@ -16,18 +23,17 @@ export const CANVAS_CHUNK_SEAM = "__paseoCanvasChunkV1";
 type Seam = CanvasChunkModule | (() => Promise<CanvasChunkModule>);
 interface GlobalWithSeam { [CANVAS_CHUNK_SEAM]?: Seam }
 
-let loaded: CanvasChunkModule | null = null;
-let pending: Promise<CanvasChunkModule> | null = null;
-let textHash: string | null = null;
-let cacheGeneration = 0;
-
 /** Clears the cached desktop canvas chunk module and its fetched source text (called on plugin unload). */
 export function disposeCanvasChunkCache(): void {
-  cacheGeneration += 1;
-  if (textHash) deleteCachedChunkText(textHash);
-  loaded = null;
-  pending = null;
-  textHash = null;
+  runRuntimeCleanups("canvas-chunk:text");
+  deleteCachedChunkText(CANVAS_CHUNK.name);
+  const slot = peekRuntimeSlots()?.canvasChunkSlot;
+  if (!slot) return;
+  slot.generation += 1;
+  if (slot.textHash) deleteCachedChunkText(slot.textHash);
+  slot.loaded = null;
+  slot.pending = null;
+  slot.textHash = null;
 }
 
 function mismatch(): Error {
@@ -38,9 +44,19 @@ function seam(): Seam | undefined {
   return (globalThis as unknown as GlobalWithSeam)[CANVAS_CHUNK_SEAM];
 }
 
-async function fetchFromRpc(callRpc: CallRpc, generation: number): Promise<CanvasChunkModule> {
+async function fetchFromRpc(
+  callRpc: CallRpc,
+  slot: CanvasChunkRuntimeSlot,
+  generation: number,
+): Promise<CanvasChunkModule> {
   const fetched = await fetchChunkText(callRpc, getClientChunk, CANVAS_CHUNK, mismatch);
-  if (generation === cacheGeneration) textHash = fetched.hash;
+  if (peekRuntimeSlots()?.canvasChunkSlot === slot && generation === slot.generation) {
+    slot.textHash = fetched.hash;
+    registerRuntimeCleanup("canvas-chunk:text", () => {
+      deleteCachedChunkText(CANVAS_CHUNK.name);
+      deleteCachedChunkText(fetched.hash);
+    });
+  }
   const chunk = evalChunkFactory(
     fetched.code,
     CANVAS_CHUNK,
@@ -52,23 +68,38 @@ async function fetchFromRpc(callRpc: CallRpc, generation: number): Promise<Canva
   return { mountCanvas: surfaces.mountCanvas as CanvasChunkModule["mountCanvas"] };
 }
 
-/** Loads the desktop canvas chunk once, caching the resolved module; a failed fetch can be retried. */
+/** Loads the desktop canvas chunk once across chunks via `runtime-slots.ts`; a failed fetch or hash change can be retried. */
 export async function loadCanvasChunk(callRpc: CallRpc): Promise<CanvasChunkModule> {
   const injected = seam();
   if (injected) return typeof injected === "function" ? injected() : injected;
-  if (loaded) return loaded;
-  if (pending) return pending;
-  const generation = cacheGeneration;
-  pending = fetchFromRpc(callRpc, generation).then(module => {
-    if (generation === cacheGeneration) loaded = module;
+  const slot = getRuntimeSlots().canvasChunkSlot;
+  if (slot.loaded && slot.textHash === CANVAS_CHUNK.hash) {
+    return slot.loaded as CanvasChunkModule;
+  }
+  if (slot.loaded && slot.textHash !== CANVAS_CHUNK.hash) {
+    if (slot.textHash) deleteCachedChunkText(slot.textHash);
+    deleteCachedChunkText(CANVAS_CHUNK.name);
+    slot.generation += 1;
+    slot.loaded = null;
+    slot.pending = null;
+    slot.textHash = null;
+  }
+  if (slot.pending) return slot.pending as Promise<CanvasChunkModule>;
+  const generation = slot.generation;
+  const request = fetchFromRpc(callRpc, slot, generation).then(module => {
+    if (peekRuntimeSlots()?.canvasChunkSlot === slot && generation === slot.generation) {
+      slot.loaded = module;
+      slot.pending = null;
+    }
     return module;
   }).catch(error => {
-    if (generation === cacheGeneration) {
-      if (textHash) deleteCachedChunkText(textHash);
-      textHash = null;
-      pending = null;
+    if (peekRuntimeSlots()?.canvasChunkSlot === slot && generation === slot.generation) {
+      if (slot.textHash) deleteCachedChunkText(slot.textHash);
+      slot.textHash = null;
+      slot.pending = null;
     }
     throw error;
   });
-  return pending;
+  slot.pending = request;
+  return request;
 }

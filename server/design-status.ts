@@ -141,8 +141,7 @@ export class DesignStatusService {
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
     const root = this.root();
-    const [meta, linkIndex, existingRootKeys] = await Promise.all([
-      readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>)),
+    const [linkIndex, existingRootKeys] = await Promise.all([
       this.links.snapshotIndex().catch(() => null),
       listCachedDesignRootKeysForRoot(root).catch(() => null),
     ]);
@@ -164,11 +163,6 @@ export class DesignStatusService {
         }
         linkedRefsByTask.set(id, set);
       }
-    }
-    for (const [metaKey, entry] of Object.entries(meta)) {
-      const key = metaKey.split("/")[0]!;
-      const noteId = entry.noteId !== undefined ? entry.noteId : (/^note-(.+)$/.exec(key)?.[1] ?? null);
-      if (noteId && requested.has(noteId)) addKeyIfPresent(key);
     }
     if (keys.size === 0) return result;
     const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
@@ -202,8 +196,6 @@ export class DesignStatusService {
     const belongsToTask = (entry: { key: string; slug: string }, taskId: string): boolean => {
       const ref = designRef(entry.key, entry.slug);
       if (linkedRefsByTask.get(taskId)?.has(ref)) return true;
-      const explicit = meta[ref]?.noteId;
-      if (explicit !== undefined) return explicit === taskId;
       return (/^note-(.+)$/.exec(entry.key)?.[1] ?? null) === taskId;
     };
     let launchRecordsPromise: Promise<{ records: LaunchAgentRecordLite[]; byItem: Map<string, LaunchAgentRecordLite[]> }> | null = null;
