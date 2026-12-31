@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TaskSnapshot, TaskSummaryEntry } from "../../shared/board";
 import { sanitizeUserFacingSummary } from "../../shared/schema";
@@ -266,16 +266,19 @@ export function TaskSnapshotCard({
     [snapshot, entries],
   );
 
-  const resetSignature = `${entries.map(e => `${e.id}:${e.summary.length}`).join("|")}:${branch}:${headCommit}`;
+  const resetKey = `${entries.map(e => `${e.id}:${e.summary.length}`).join("|")}:${branch}:${headCommit}:${compact ? 1 : 0}`;
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [measuredOverflow, setMeasuredOverflow] = useState<Record<string, boolean>>({});
+  const prevResetKeyRef = useRef(resetKey);
 
   useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return;
+    prevResetKeyRef.current = resetKey;
     setShowAllHistory(false);
     setExpandedIds({});
     setMeasuredOverflow({});
-  }, [resetSignature, compact]);
+  }, [resetKey]);
 
   if (entries.length === 0 && !branch && !headCommit) return null;
 
@@ -391,6 +394,7 @@ export function TaskSnapshotCard({
                     <Text
                       testID="ai-summary-measure-probe"
                       accessible={false}
+                      accessibilityElementsHidden
                       importantForAccessibility="no"
                       pointerEvents="none"
                       onTextLayout={e => handleSummaryMeasureLayout(entry.id, e)}

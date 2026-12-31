@@ -548,4 +548,43 @@ describe("chat footer", () => {
       await act(async () => { treeTarget.unmount(); treeOther.unmount(); });
     }
   });
+
+  it("maintains stable hook order when directory.ready() transitions false -> true -> false (workspaceId null <-> string)", async () => {
+    let isReady = false;
+    let currentWs: string | null = null;
+    let version = 0;
+    const listeners = new Set<(changed: ReadonlySet<string> | null) => void>();
+    const directory: AgentDirectory = {
+      ready: () => isReady,
+      get: () => (isReady && currentWs ? { id: "agent-1", workspaceId: currentWs, itemId: null, status: "idle" } as never : undefined),
+      list: () => [],
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      version: () => version,
+      dispose: () => undefined,
+    };
+    const emitDir = () => {
+      version += 1;
+      for (const listener of [...listeners]) listener(null);
+    };
+
+    const { tree } = mount({ directory, note });
+    try {
+      // Cold start: directory not ready yet -> workspaceId is null -> renders null cleanly.
+      expect(tree.toJSON()).toBeNull();
+
+      // Directory becomes ready -> workspaceId becomes "wks_1" -> must NOT throw Rules-of-Hooks error.
+      isReady = true;
+      currentWs = "wks_1";
+      await act(async () => { emitDir(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(text(tree)).toContain("登录页崩溃");
+
+      // Agent archived / removed -> workspaceId returns to null -> must NOT throw Rules-of-Hooks error.
+      currentWs = null;
+      await act(async () => { emitDir(); });
+      expect(tree.toJSON()).toBeNull();
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
 });

@@ -547,6 +547,44 @@ function ChatNoteFooterInner({
       return null;
     }
   }, [client, workspaceId]);
+  const fallbackMerged = useMemo(() => {
+    if (inlineCoversActiveNote) return null;
+    if (!designStatus && !spaceDesign) {
+      return { status: null as DesignStatus | null, count: 0, hasStandaloneSpace: false };
+    }
+    if (!designStatus) {
+      return {
+        status: designStatusFromSpaceSummary(spaceDesign!),
+        count: Math.max(1, spaceDesignCount || 0),
+        hasStandaloneSpace: true,
+      };
+    }
+    if (!spaceDesign) {
+      return {
+        status: designStatus,
+        count: designStatus.designs?.length || 1,
+        hasStandaloneSpace: false,
+      };
+    }
+    const taskRefs = new Set<string>();
+    if (designStatus.key && designStatus.slug) taskRefs.add(`${designStatus.key}/${designStatus.slug}`);
+    for (const d of designStatus.designs ?? []) {
+      const entryKey = (d as { key?: string | null }).key ?? designStatus.key;
+      if (entryKey && d.slug) taskRefs.add(`${entryKey}/${d.slug}`);
+      else if (d.slug) taskRefs.add(d.slug);
+    }
+    const spaceRef = `${spaceDesign.key}/${spaceDesign.slug}`;
+    const spaceMatched = taskRefs.has(spaceRef) || taskRefs.has(spaceDesign.slug);
+    const taskCount = designStatus.designs?.length || 1;
+    const safeSpaceCount = Math.max(1, spaceDesignCount || 0);
+    const mergedCount = spaceMatched ? Math.max(taskCount, safeSpaceCount) : Math.max(taskCount + 1, safeSpaceCount);
+    return {
+      status: designStatus,
+      count: mergedCount,
+      hasStandaloneSpace: !spaceMatched || safeSpaceCount > taskCount,
+    };
+  }, [inlineCoversActiveNote, designStatus, spaceDesign, spaceDesignCount]);
+
   const compact = layout.compact === true;
   if (!workspaceId) return null;
 
@@ -628,44 +666,6 @@ function ChatNoteFooterInner({
     if (picker) setPicker(false);
     if (dialog) closeDesignDialog();
   };
-
-  const fallbackMerged = useMemo(() => {
-    if (inlineCoversActiveNote) return null;
-    if (!designStatus && !spaceDesign) {
-      return { status: null as DesignStatus | null, count: 0, hasStandaloneSpace: false };
-    }
-    if (!designStatus) {
-      return {
-        status: designStatusFromSpaceSummary(spaceDesign!),
-        count: Math.max(1, spaceDesignCount || 0),
-        hasStandaloneSpace: true,
-      };
-    }
-    if (!spaceDesign) {
-      return {
-        status: designStatus,
-        count: designStatus.designs?.length || 1,
-        hasStandaloneSpace: false,
-      };
-    }
-    const taskRefs = new Set<string>();
-    if (designStatus.key && designStatus.slug) taskRefs.add(`${designStatus.key}/${designStatus.slug}`);
-    for (const d of designStatus.designs ?? []) {
-      const entryKey = (d as { key?: string | null }).key ?? designStatus.key;
-      if (entryKey && d.slug) taskRefs.add(`${entryKey}/${d.slug}`);
-      else if (d.slug) taskRefs.add(d.slug);
-    }
-    const spaceRef = `${spaceDesign.key}/${spaceDesign.slug}`;
-    const spaceMatched = taskRefs.has(spaceRef) || taskRefs.has(spaceDesign.slug);
-    const taskCount = designStatus.designs?.length || 1;
-    const safeSpaceCount = Math.max(1, spaceDesignCount || 0);
-    const mergedCount = spaceMatched ? Math.max(taskCount, safeSpaceCount) : Math.max(taskCount + 1, safeSpaceCount);
-    return {
-      status: designStatus,
-      count: mergedCount,
-      hasStandaloneSpace: !spaceMatched || safeSpaceCount > taskCount,
-    };
-  }, [inlineCoversActiveNote, designStatus, spaceDesign, spaceDesignCount]);
 
   const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (fallbackMerged?.status ?? null);
   const effectiveDesignCount = inlineCoversActiveNote ? inlineDesign.count : (fallbackMerged?.count ?? 0);
