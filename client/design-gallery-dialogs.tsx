@@ -18,6 +18,7 @@ import type { Pool } from "../shared/taxonomy";
 import { AdaptiveModal, Banner, Button, EmptyState, NO_WRAP_LABEL, ProjectMark, SearchField, TextField, aria, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { agentDisplayName, agentMetaLine } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
+import { formatDesignVersionStats } from "./design-gallery";
 import { OverlayModalShell } from "./design-modal-shell";
 import { isWeb } from "./platform/capabilities";
 import type { ZIndexLayer } from "./platform/overlay-portal";
@@ -243,6 +244,9 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
     : step === "project" ? t("designGallery.changeProject") : step === "task" ? t("designGallery.linkTask")
       : step === "delete" ? t("designGallery.deleteTitle") : displayTitle;
   const projectName = sanitizeDisplayTitle(poolNameOf(design)) ?? t("designGallery.unassigned");
+  const versionSummary = formatDesignVersionStats(design);
+  const currentVersionTag = design.currentVersionId ?? design.primaryVersionId ?? design.activeBaseline ?? "";
+  const versionMetaLine = [currentVersionTag, versionSummary].filter(Boolean).join(" · ");
   const taskTitle = initialTaskIds.length > 1
     ? t("vNext.designLinksMultiHint", { count: initialTaskIds.length })
     : sanitizeDisplayTitle(design.noteTitle) ?? (initialTaskIds.length === 1 ? t("designGallery.linkedTask") : "");
@@ -263,10 +267,18 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
       {backBar}
       {error ? <View style={{ paddingHorizontal: space.sm, paddingBottom: space.xs }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
       {step === "menu" ? <>
-        <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: 4 }}>
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
             {t("designGallery.menuSubtitle", { project: projectName, task: taskTitle || t("designGallery.noTaskHint") })}
           </Text>
+          {versionMetaLine ? (
+            <View testID="design-menu-version-stats" style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+              <Icon name="GitBranch" size={iconSize.sm} color={colors.foregroundMuted} />
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+                {versionMetaLine}
+              </Text>
+            </View>
+          ) : null}
         </View>
         {row("open", t("designGallery.openCanvas"), "Maximize2", () => { onClose(); onOpenCanvas(design); })}
         {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { resetStatusTransient(); setStep("status"); }, { trailing: currentStatusLabel })}

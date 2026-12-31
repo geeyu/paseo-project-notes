@@ -25,6 +25,7 @@ import {
   renameDesign,
   resolveDecision,
   runDesignGate,
+  saveArtboardContent,
   saveDesignVersion,
   setPrimaryDesignVersion,
   startRevision,
@@ -58,7 +59,6 @@ import {
   restoreDesignSnapshot,
   saveVersionNode,
   setPrimaryVersionNode,
-  snapshotDesign,
   switchVersionNode,
   trashLibraryDesign,
   updateDesignMetaInTx,
@@ -68,6 +68,7 @@ import {
   fingerprintDesignWorkingTreeCached,
   resolveSafeSubdir,
   resolveVersionNodeContentFingerprint,
+  restoreVersionSnapshotUnlocked,
 } from "../design-library/version-tree";
 import {
   ITEM_LABEL,
@@ -88,6 +89,7 @@ import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
 import { designDir, designKeyFor, designRoot } from "./paths";
+import { saveArtboardContent as saveArtboardContentPage } from "./page-ops";
 import * as store from "./store";
 import { watchVersions } from "./watcher";
 import { workspaceRoot } from "./workspace";
@@ -777,7 +779,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       await enqueueUnifiedDbWrite(dbPath, async () => {
         const db = openUnifiedDb(dataRoot, options.env);
         withUnifiedTx(db, () => {
-          updateDesignMetaInTx(db, key, result.slug, { archived: false, workflowState: "drafting" });
+          updateDesignMetaInTx(db, key, result.slug, { archived: false });
         });
       }).catch(() => undefined);
     }
@@ -891,16 +893,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       slug,
       { ...(note ? { note } : {}), ...(acceptRecommendedDefaults !== undefined ? { acceptRecommendedDefaults } : {}), requestId, ...(syncedAgentId ? { syncedAgentId } : {}) },
       new Date(now()).toISOString(),
-      async (version) => {
-        const snapshot = await snapshotDesign({
-          key,
-          slug,
-          sourceDir: designDir(root, slug, undefined, options.env),
-          title: read.manifest!.title,
-          version,
-        }, { env: options.env });
-        return { commit: snapshot.commit };
-      },
+      undefined,
       undefined,
       options.env,
     );
@@ -921,13 +914,19 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     await assertDesignNotArchived(root, workspaceId, slug);
     const key = libraryKeyFor(root, workspaceId);
     if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDiscard"));
+    const dir = designDir(root, slug, undefined, options.env);
     const workflow = await store.discardRevision(
       root,
       slug,
       { ...(requestId ? { requestId } : {}) },
       new Date(now()).toISOString(),
       async (version) => {
-        await restoreDesignSnapshot({ key, slug, version, targetDir: designDir(root, slug, undefined, options.env) }, { env: options.env });
+        const snapshotDir = await resolveVersionSnapshotDir(dir, version);
+        if (snapshotDir) {
+          await restoreVersionSnapshotUnlocked(dir, version);
+        } else {
+          await restoreDesignSnapshot({ key, slug, version, targetDir: dir }, { env: options.env });
+        }
       },
       undefined,
       options.env,
@@ -1059,7 +1058,6 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       env: options.env,
       designKey: libraryKeyFor(root, workspaceId),
       slug,
-      upsertDbState: true,
     });
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
@@ -1079,7 +1077,6 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       env: options.env,
       designKey: libraryKeyFor(root, workspaceId),
       slug,
-      upsertDbState: true,
     });
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { versionNode: result.versionNode, workflow: result.workflow };
@@ -1095,7 +1092,6 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       env: options.env,
       designKey: libraryKeyFor(root, workspaceId),
       slug,
-      upsertDbState: true,
     });
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
@@ -1167,6 +1163,27 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const version = await store.designVersion(root, slug, undefined, options.env);
     await emitDesignChanged(root, workspaceId, slug, paseo);
     return { removedId, remainingCount, version };
+  });
+
+  server.handle(saveArtboardContent, async ({ workspaceId, slug, artboardId, mode, title, subtitle, blocks, html }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    await assertDesignNotArchived(root, workspaceId, slug);
+    const result = await saveArtboardContentPage(
+      root,
+      slug,
+      {
+        artboardId,
+        mode,
+        ...(title !== undefined ? { title } : {}),
+        ...(subtitle !== undefined ? { subtitle } : {}),
+        ...(blocks !== undefined ? { blocks } : {}),
+        ...(html !== undefined ? { html } : {}),
+      },
+      undefined,
+      options.env,
+    );
+    await emitDesignChanged(root, workspaceId, slug, paseo);
+    return result;
   });
 
   return resetGuided;

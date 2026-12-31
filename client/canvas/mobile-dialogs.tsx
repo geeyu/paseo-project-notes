@@ -136,9 +136,12 @@ export function MobileHistoryDialog({
   onSelectVersion, onSaveVersion, onForkVersion, onSwitchVersion, onSetPrimaryVersion, onClose,
 }: MobileHistoryDialogProps) {
   const { colors: c } = theme;
+  const [saveNote, setSaveNote] = useState("");
   const [forkOpen, setForkOpen] = useState(false);
+  const [forkFromId, setForkFromId] = useState<string | null>(null);
   const [branchName, setBranchName] = useState("");
-  useEffect(() => { if (!open) { setForkOpen(false); setBranchName(""); } }, [open]);
+  const [roundsOpen, setRoundsOpen] = useState(false);
+  useEffect(() => { if (!open) { setSaveNote(""); setForkOpen(false); setForkFromId(null); setBranchName(""); setRoundsOpen(false); } }, [open]);
 
   const vt = useMemo(() => deriveVersionTree(workflow), [workflow]);
   const treeRows = useMemo(() => flattenVersionTreeRows(vt.versions), [vt.versions]);
@@ -156,12 +159,21 @@ export function MobileHistoryDialog({
   const [okT, okS] = tn(theme, "success");
   const [wnT, wnS, wnL] = tn(theme, "warning");
 
+  const activeForkFromId = forkFromId ?? vt.currentVersionId ?? "";
+  const activeForkFromLabel = activeForkFromId
+    ? (vt.versions.find((n) => n.id === activeForkFromId)?.label ?? activeForkFromId)
+    : "";
   const choose = (v: string | null) => { if (onSelectVersion) { onSelectVersion(v); onClose(); } };
+  const submitSave = () => {
+    if (!onSaveVersion || saveDisabled) return;
+    const clean = saveNote.trim() || undefined;
+    void Promise.resolve(onSaveVersion(clean)).then((ok) => { if (ok !== false) setSaveNote(""); });
+  };
   const submitFork = () => {
     const clean = branchName.trim();
     if (!onForkVersion || !clean || busy) return;
-    void Promise.resolve(onForkVersion(vt.currentVersionId ?? "", clean)).then((ok) => {
-      if (ok !== false) { setBranchName(""); setForkOpen(false); onClose(); }
+    void Promise.resolve(onForkVersion(activeForkFromId, clean)).then((ok) => {
+      if (ok !== false) { setBranchName(""); setForkFromId(null); setForkOpen(false); onClose(); }
     });
   };
   const pill = (bg: string, color: string, label: string, bdr = false) => (
@@ -180,34 +192,50 @@ export function MobileHistoryDialog({
     <MobileOverlay open={open} theme={theme} title={t(hasVersions ? "mobileVersionTreeTitle" : "historyTitle")} closeLabel={t("close")} onClose={onClose} placement="sheet" zIndex={50}>
       {!isReadOnly && (onSaveVersion || onForkVersion) ? (
         <View style={{ gap: space.xs }}>
+          {onSaveVersion ? (
+            <TextInput
+              testID="mobile-version-note-input"
+              accessibilityLabel={t("versionSavePrompt")}
+              placeholder={t("versionSavePrompt")}
+              placeholderTextColor={c.foregroundMuted}
+              value={saveNote}
+              editable={!saveDisabled}
+              onChangeText={setSaveNote}
+              onSubmitEditing={submitSave}
+              style={{ minHeight: 40, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }}
+            />
+          ) : null}
           <View style={{ flexDirection: "row", gap: space.xs }}>
             {onSaveVersion ? btn(
               t("saveVersionQuick"),
-              () => { if (!saveDisabled) void onSaveVersion(); },
+              submitSave,
               { ...actBtn, flex: 1, paddingHorizontal: space.sm, ...ROW, gap: 6, borderWidth: 1, borderColor: isDirty ? wnL : acL, backgroundColor: isDirty ? wnS : acS, opacity: saveDisabled ? 0.5 : 1 },
               txt(isDirty ? `${t("saveVersionQuick")} · ${t("versionDirty")}` : t("saveVersionQuick"), isDirty ? wnT : acT, fontSize.small, "600", undefined, 1),
               { testID: "mobile-version-save-btn", disabled: saveDisabled },
             ) : null}
             {onForkVersion ? btn(
               t("mobileNewBranch"),
-              () => setForkOpen((v) => !v),
+              () => { setForkFromId(null); setForkOpen((v) => !v); },
               { ...actBtn, borderWidth: 1, borderColor: forkOpen ? acL : c.border, backgroundColor: forkOpen ? acS : c.surface1, opacity: busy ? 0.5 : 1 },
               txt(t("mobileNewBranch"), forkOpen ? acT : c.foreground, fontSize.small, "600"),
               { testID: "mobile-version-fork-toggle", disabled: busy },
             ) : null}
           </View>
           {forkOpen && onForkVersion ? (
-            <View testID="mobile-version-fork-form" style={{ ...ROW, gap: space.xs }}>
-              <TextInput testID="mobile-version-branch-input" accessibilityLabel={t("mobileBranchPlaceholder")} placeholder={t("mobileBranchPlaceholder")} placeholderTextColor={c.foregroundMuted}
-                value={branchName} editable={!busy} onChangeText={setBranchName} onSubmitEditing={submitFork}
-                style={{ flex: 1, minWidth: 0, minHeight: 40, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }} />
-              {btn(
-                t("versionForkSubmit"),
-                submitFork,
-                { ...actBtn, backgroundColor: c.accent, opacity: busy || !branchName.trim() ? 0.5 : 1 },
-                txt(t("versionForkSubmit"), c.accentForeground, fontSize.small, "600"),
-                { testID: "mobile-version-branch-submit", disabled: busy || !branchName.trim() },
-              )}
+            <View testID="mobile-version-fork-form" style={{ gap: space.xxs }}>
+              {activeForkFromLabel ? txt(t("mobileForkFromLabel", { version: activeForkFromLabel }), acT, fontSize.meta, "600") : null}
+              <View style={{ ...ROW, gap: space.xs }}>
+                <TextInput testID="mobile-version-branch-input" accessibilityLabel={t("mobileBranchPlaceholder")} placeholder={t("mobileBranchPlaceholder")} placeholderTextColor={c.foregroundMuted}
+                  value={branchName} editable={!busy} onChangeText={setBranchName} onSubmitEditing={submitFork}
+                  style={{ flex: 1, minWidth: 0, minHeight: 40, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }} />
+                {btn(
+                  t("versionForkSubmit"),
+                  submitFork,
+                  { ...actBtn, backgroundColor: c.accent, opacity: busy || !branchName.trim() ? 0.5 : 1 },
+                  txt(t("versionForkSubmit"), c.accentForeground, fontSize.small, "600"),
+                  { testID: "mobile-version-branch-submit", disabled: busy || !branchName.trim() },
+                )}
+              </View>
             </View>
           ) : null}
         </View>
@@ -235,7 +263,8 @@ export function MobileHistoryDialog({
                   const viewing = viewingVersion === node.id || viewingVersion === node.label;
                   const ts = Date.parse(node.createdAt);
                   const meta = [Number.isFinite(ts) ? formatShortTime(ts) : "", node.fingerprint ? node.fingerprint.slice(0, 7) : ""].filter(Boolean).join(" · ");
-                  const showActs = !isReadOnly && ((!isCur && Boolean(onSwitchVersion)) || (!isPri && Boolean(onSetPrimaryVersion)));
+                  const showActs = !isReadOnly && (Boolean(onForkVersion) || (!isCur && Boolean(onSwitchVersion)) || (!isPri && Boolean(onSetPrimaryVersion)));
+                  const isForkingNode = forkOpen && forkFromId === node.id;
                   const header = (
                     <>
                       <View style={{ ...ROW_W, gap: 6 }}>
@@ -269,6 +298,16 @@ export function MobileHistoryDialog({
                             txt(t("switchToWorking"), c.foreground, fontSize.meta, "600"),
                             { testID: `mobile-version-switch-${node.id}`, disabled: busy },
                           ) : null}
+                          {onForkVersion ? btn(
+                            `${t("versionFork")} ${node.label}`,
+                            () => {
+                              if (isForkingNode) { setForkOpen(false); setForkFromId(null); }
+                              else { setForkFromId(node.id); setForkOpen(true); setBranchName(""); }
+                            },
+                            { ...chip, ...(isForkingNode ? { borderColor: acL, backgroundColor: acS } : {}) },
+                            txt(t("versionForkShort"), isForkingNode ? acT : c.foreground, fontSize.meta, "600"),
+                            { testID: `mobile-version-fork-${node.id}`, disabled: busy },
+                          ) : null}
                           {!isPri && onSetPrimaryVersion ? btn(
                             `${t("versionSetPrimary")} ${node.label}`,
                             () => void onSetPrimaryVersion(node.id),
@@ -301,8 +340,17 @@ export function MobileHistoryDialog({
 
             {rounds.length > 0 ? (
               <View style={{ gap: 6, marginTop: hasPrimaryList ? space.xs : 0 }}>
-                {txt(t("mobileHistoryRevisions"), c.foregroundMuted, fontSize.meta, "600")}
-                {rounds.map((r) => {
+                {btn(
+                  `${t("mobileHistoryRevisions")} (${rounds.length})`,
+                  () => setRoundsOpen((v) => !v),
+                  { ...ROW, justifyContent: "space-between", minHeight: 36, paddingHorizontal: space.xs },
+                  <>
+                    {txt(`${t("mobileHistoryRevisions")} (${rounds.length})`, c.foregroundMuted, fontSize.meta, "600")}
+                    {txt(roundsOpen ? "▾" : "▸", c.foregroundMuted, fontSize.meta, "600")}
+                  </>,
+                  { testID: "mobile-history-revisions-toggle" },
+                )}
+                {roundsOpen ? rounds.map((r) => {
                   const sid = r.snapshot?.id ?? null;
                   const viewing = Boolean(sid && viewingVersion === sid);
                   const tl = formatShortTime(r.at);
@@ -322,7 +370,7 @@ export function MobileHistoryDialog({
                   return sid && onSelectVersion
                     ? btn(t("desktopRevisionOption", { round: r.round, time: tl }), () => choose(viewing ? null : sid), ({ pressed }) => card(viewing, pressed), body, { key: r.id, selected: viewing })
                     : <View key={r.id} style={card(false)}>{body}</View>;
-                })}
+                }) : null}
               </View>
             ) : null}
           </>
@@ -377,6 +425,176 @@ export function MobileAddArtboardDialog({ open, theme, t, busy, onClose, onSubmi
           })}
         </View>
       </View>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileEditContentInput {
+  artboardId: string;
+  mode: "blocks" | "html";
+  title?: string;
+  subtitle?: string;
+  blocks?: Array<{ heading: string; body: string }>;
+  html?: string;
+}
+
+function stripMobileHtml(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function parseMobileArtboardHtml(fallbackTitle: string, html: string | null | undefined) {
+  const s = (html ?? "").replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, "");
+  const h1 = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(s);
+  const title = fallbackTitle.trim() || (h1 ? stripMobileHtml(h1[1]!) : "");
+  const sub = /<[^>]*data-dc-id=["'](?:board-subtitle|board-description|subtitle)["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i.exec(s);
+  const subtitle = sub ? stripMobileHtml(sub[1]!) : "";
+  const blocks: Array<{ heading: string; body: string }> = [];
+  const secRe = /<(?:section|article)\b[^>]*>([\s\S]*?)<\/(?:section|article)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = secRe.exec(s)) !== null && blocks.length < 12) {
+    const hm = /<h[2-4]\b[^>]*>([\s\S]*?)<\/h[2-4]>/i.exec(m[1]!);
+    const heading = hm ? stripMobileHtml(hm[1]!) : "";
+    const body = stripMobileHtml(hm ? m[1]!.slice(hm.index + hm[0].length) : m[1]!);
+    if (heading || body) blocks.push({ heading, body });
+  }
+  if (!blocks.length) {
+    const bodyText = stripMobileHtml(/<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(s)?.[1] ?? s)
+      .split("\n").map((l) => l.trim()).filter((l) => l && l !== title && l !== subtitle).join("\n");
+    blocks.push({ heading: "", body: bodyText });
+  }
+  return { title, subtitle, blocks };
+}
+
+export interface MobileEditContentDialogProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  busy: boolean;
+  artboard: Pick<ArtboardView, "id" | "title" | "html"> | null;
+  onClose(): void;
+  onSubmit(input: MobileEditContentInput): Promise<void> | void;
+}
+
+export function MobileEditContentDialog({ open, theme, t, busy, artboard, onClose, onSubmit }: MobileEditContentDialogProps) {
+  const { colors: c } = theme;
+  const [mode, setMode] = useState<"blocks" | "html">("blocks");
+  const [title, setTitle] = useState("");
+  const [subtitle, setSubtitle] = useState("");
+  const [blocks, setBlocks] = useState<Array<{ heading: string; body: string }>>([{ heading: "", body: "" }]);
+  const [html, setHtml] = useState("");
+  useEffect(() => {
+    if (!open || !artboard) return;
+    const parsed = parseMobileArtboardHtml(artboard.title, artboard.html);
+    setMode("blocks");
+    setTitle(parsed.title);
+    setSubtitle(parsed.subtitle);
+    setBlocks(parsed.blocks);
+    setHtml(artboard.html ?? "");
+  }, [open, artboard?.id, artboard?.title, artboard?.html]);
+
+  const [acT, acS, acL] = tn(theme, "accent");
+  const inp = { minHeight: 42, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 };
+  const canSave = Boolean(artboard) && (mode === "html" ? Boolean(html.trim()) : Boolean(title.trim()));
+  const submit = () => {
+    if (!artboard || !canSave || busy) return;
+    const cleanTitle = title.trim();
+    const cleanSub = subtitle.trim();
+    void onSubmit(
+      mode === "html"
+        ? { artboardId: artboard.id, mode: "html", ...(cleanTitle ? { title: cleanTitle } : {}), html }
+        : {
+            artboardId: artboard.id,
+            mode: "blocks",
+            title: cleanTitle,
+            ...(cleanSub ? { subtitle: cleanSub } : {}),
+            blocks: blocks.map((b) => ({ heading: b.heading.trim(), body: b.body.trim() })).filter((b) => b.heading || b.body),
+          },
+    );
+  };
+
+  return (
+    <MobileOverlay
+      open={open && Boolean(artboard)}
+      theme={theme}
+      title={t("editArtboardContent")}
+      closeLabel={t("close")}
+      dismissible={!busy}
+      onClose={onClose}
+      placement="sheet"
+      zIndex={55}
+      footer={
+        <>
+          {btn(t("cancel"), onClose, { ...BTN, borderWidth: 1, borderColor: c.border }, txt(t("cancel"), c.foregroundMuted), { disabled: busy })}
+          {btn(t("save"), submit, { ...BTN, backgroundColor: c.accent, opacity: busy || !canSave ? 0.5 : 1 }, txt(t("save"), c.accentForeground, fontSize.small, "600"), { testID: "mobile-edit-content-submit", disabled: busy || !canSave })}
+        </>
+      }
+    >
+      <View style={{ flexDirection: "row", gap: space.xs }}>
+        {([
+          ["blocks", "mobile-edit-content-tab-blocks", t("editContentTabBlocks")],
+          ["html", "mobile-edit-content-tab-html", t("editContentTabHtml")],
+        ] as const).map(([id, testID, label]) => {
+          const on = mode === id;
+          return btn(
+            label,
+            () => setMode(id),
+            { flex: 1, minHeight: 38, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1 },
+            txt(label, on ? acT : c.foreground, fontSize.small, on ? "600" : "500"),
+            { key: id, testID, disabled: busy, selected: on },
+          );
+        })}
+      </View>
+      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+        <TextInput testID="mobile-edit-content-title" accessibilityLabel={t("editContentTitleLabel")} placeholder={t("addArtboardTitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
+          value={title} editable={!busy} onChangeText={setTitle} style={inp} />
+        {mode === "blocks" ? (
+          <>
+            <TextInput testID="mobile-edit-content-subtitle" accessibilityLabel={t("editContentSubtitleLabel")} placeholder={t("editContentSubtitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
+              value={subtitle} editable={!busy} onChangeText={setSubtitle} style={inp} />
+            {blocks.map((b, i) => (
+              <View key={i} style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
+                <View style={{ ...ROW, gap: space.xs }}>
+                  <TextInput testID={`mobile-edit-content-block-heading-${i}`} accessibilityLabel={`${t("editContentBlockHeadingPlaceholder")} ${i + 1}`} placeholder={t("editContentBlockHeadingPlaceholder")} placeholderTextColor={c.foregroundMuted}
+                    value={b.heading} editable={!busy} onChangeText={(heading) => setBlocks((p) => p.map((x, j) => (j === i ? { ...x, heading } : x)))} style={{ ...inp, flex: 1, minWidth: 0 }} />
+                  {blocks.length > 1 ? btn(
+                    t("editContentRemoveBlock"),
+                    () => setBlocks((p) => p.filter((_, j) => j !== i)),
+                    { minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: c.border },
+                    txt("×", c.statusDanger, fontSize.title, "600"),
+                    { testID: `mobile-edit-content-block-remove-${i}`, disabled: busy },
+                  ) : null}
+                </View>
+                <TextInput testID={`mobile-edit-content-block-body-${i}`} accessibilityLabel={`${t("editContentBlockBodyPlaceholder")} ${i + 1}`} placeholder={t("editContentBlockBodyPlaceholder")} placeholderTextColor={c.foregroundMuted}
+                  value={b.body} editable={!busy} multiline onChangeText={(body) => setBlocks((p) => p.map((x, j) => (j === i ? { ...x, body } : x)))}
+                  style={{ ...inp, minHeight: 72, paddingVertical: space.xs, textAlignVertical: "top" }} />
+              </View>
+            ))}
+            {btn(
+              t("editContentAddBlock"),
+              () => setBlocks((p) => [...p, { heading: "", body: "" }]),
+              { minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: acL, backgroundColor: acS },
+              txt(t("editContentAddBlock"), acT, fontSize.small, "600"),
+              { testID: "mobile-edit-content-add-block", disabled: busy },
+            )}
+          </>
+        ) : (
+          <TextInput testID="mobile-edit-content-html" accessibilityLabel={t("editContentHtmlLabel")} placeholder={t("editContentHtmlPlaceholder")} placeholderTextColor={c.foregroundMuted}
+            value={html} editable={!busy} multiline onChangeText={setHtml}
+            style={{ ...inp, minHeight: 180, paddingVertical: space.sm, textAlignVertical: "top", fontFamily: "monospace" as never }} />
+        )}
+      </ScrollView>
     </MobileOverlay>
   );
 }

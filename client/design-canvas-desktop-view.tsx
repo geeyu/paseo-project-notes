@@ -37,6 +37,7 @@ import {
   moveElement,
   publishDesign,
   renameDesign,
+  saveArtboardContent,
   saveDesignVersion,
   saveTweaks,
   setPrimaryDesignVersion,
@@ -46,8 +47,9 @@ import {
   type DesignView,
 } from "../shared/canvas/rpc";
 import { currentLanguage } from "../shared/i18n";
+import { designLibraryUpdateMetaRpc } from "../shared/report-rpc";
+import { readTaxonomyRpc } from "../shared/taxonomy";
 import { getClientChunk } from "../shared/ui-chunk";
-import { canvasReadPoolsRpc, canvasUpdateDesignMetaRpc } from "./canvas/desktop-meta-rpc";
 import {
   canvasWorkspaceId,
   sendAgentQueued,
@@ -78,8 +80,9 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   const callAddManualArtboard = useRpc(addManualArtboard);
   const callUpdateManualArtboard = useRpc(updateManualArtboard);
   const callDeleteManualArtboard = useRpc(deleteManualArtboard);
-  const callUpdateMeta = useRpc(canvasUpdateDesignMetaRpc);
-  const callReadPools = useRpc(canvasReadPoolsRpc);
+  const callSaveArtboardContent = useRpc(saveArtboardContent);
+  const callUpdateMeta = useRpc(designLibraryUpdateMetaRpc);
+  const callReadPools = useRpc(readTaxonomyRpc);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
     () => [
       [getClientChunk, callGetClientChunk],
@@ -93,10 +96,11 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
       [addManualArtboard, callAddManualArtboard],
       [updateManualArtboard, callUpdateManualArtboard],
       [deleteManualArtboard, callDeleteManualArtboard],
-      [canvasUpdateDesignMetaRpc, callUpdateMeta],
-      [canvasReadPoolsRpc, callReadPools],
+      [saveArtboardContent, callSaveArtboardContent],
+      [designLibraryUpdateMetaRpc, callUpdateMeta],
+      [readTaxonomyRpc, callReadPools],
     ],
-    [callGetClientChunk, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callUpdateMeta, callReadPools],
+    [callGetClientChunk, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callSaveArtboardContent, callUpdateMeta, callReadPools],
   );
   const callRpc = useDesignCanvasHostRpc(extra);
   return <DesignCanvasDesktopBody {...props} callRpc={callRpc} />;

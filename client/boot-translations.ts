@@ -76,19 +76,15 @@ export const BOOT_RESOURCES = {
       switchDesign: "Switch design",
     },
     designs: {
-      cardActiveBaseline: "Official: {{version}}",
+      cardActiveBaseline: "Approved {{version}}",
       cardArtboards_one: "{{count}} artboard",
       cardArtboards_other: "{{count}} artboards",
       cardDecisions: "{{count}} open decisions",
-      cardWorkingVersion: "Working {{version}}",
+      cardWorkingVersion: "Current {{version}}",
       pillApproved: "Design confirmed {{version}}",
-      pillDelivered: "Delivered",
       pillDrafting: "Design draft",
-      pillImplementing: "Implementing",
       pillInReview: "Design to confirm",
       pillInReviewDecisions: "Design to confirm · {{count}} decisions",
-      pillNeedsSync: "To sync {{version}}",
-      pillRevising: "Revising {{version}}",
       viewCanvas: "View canvas",
     },
     detail: {
@@ -204,18 +200,14 @@ export const BOOT_RESOURCES = {
       switchDesign: "切换设计", // i18n-ignore
     },
     designs: {
-      cardActiveBaseline: "正式版：{{version}}", // i18n-ignore
+      cardActiveBaseline: "已定版 {{version}}", // i18n-ignore
       cardArtboards: "{{count}} 张画板", // i18n-ignore
       cardDecisions: "{{count}} 项待拍板", // i18n-ignore
-      cardWorkingVersion: "工作版 {{version}}", // i18n-ignore
+      cardWorkingVersion: "当前版 {{version}}", // i18n-ignore
       pillApproved: "设计已确认 {{version}}", // i18n-ignore
-      pillDelivered: "已落地", // i18n-ignore
       pillDrafting: "设计草稿", // i18n-ignore
-      pillImplementing: "施工中", // i18n-ignore
       pillInReview: "设计待确认", // i18n-ignore
       pillInReviewDecisions: "设计待确认 · {{count}} 待拍板", // i18n-ignore
-      pillNeedsSync: "待同步 {{version}}", // i18n-ignore
-      pillRevising: "修订中 {{version}}", // i18n-ignore
       viewCanvas: "查看画布", // i18n-ignore
     },
     detail: {

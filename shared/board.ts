@@ -10,12 +10,12 @@ export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo",
     ...(kind === "task" ? { poolId: filing.poolId ?? null, workType: filing.workType ?? "requirement" } : {}) };
 }
 
-export const projectsRpc = defineRpc({
+export const projectsRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.projects",
   input: z.object({}),
   output: z.object({ projects: z.array(projectSchema) }),
-});
-export const readDashboardRpc = defineRpc({
+}))();
+export const readDashboardRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.dashboard",
   input: z.object({
     revision: z.string().max(128).optional(),
@@ -24,8 +24,8 @@ export const readDashboardRpc = defineRpc({
     includeTrash: z.boolean().optional(),
   }),
   output: dashboardUpdateSchema,
-});
-export const writeBoardRpc = defineRpc({
+}))();
+export const writeBoardRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.write",
   input: writeBoardInputSchema,
   output: z.object({
@@ -38,8 +38,8 @@ export const writeBoardRpc = defineRpc({
     boardRevision: z.number().int().nonnegative().optional(),
     dashboardRevision: z.string().optional(),
   }),
-});
-export const searchItemsRpc = defineRpc({
+}))();
+export const searchItemsRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.search",
   input: z.object({
     query: z.string().min(1).max(200),
@@ -47,10 +47,10 @@ export const searchItemsRpc = defineRpc({
     limit: z.number().int().min(1).max(200).optional(),
   }),
   output: z.object({ ids: z.array(z.string()) }),
-});
+}))();
 
 /** Focused single-task context read (~5 KB) for Side Peek and ChatFooter without fetching the full multi-board dashboard. */
-export const readTaskContextRpc = defineRpc({
+export const readTaskContextRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.task-context",
   input: z.object({
     itemId: z.string().min(8).max(64),
@@ -87,31 +87,31 @@ export const readTaskContextRpc = defineRpc({
     /** Chronological (newest-first) concise AI/session summaries attached under this task node. */
     summaries: z.array(taskSummaryEntrySchema).optional(),
   }),
-});
+}))();
 
 /** Stores one pasted image and returns the reference a body embeds. Idempotent: the file name is the content hash. */
-export const uploadMediaRpc = defineRpc({
+export const uploadMediaRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.media.upload",
   input: mediaUploadInputSchema,
   output: z.object({ ref: mediaRefSchema }),
-});
+}))();
 
 /** Stores an image the desktop file picker chose, by its on-disk path: the bytes never travel through the client. */
-export const uploadMediaPathRpc = defineRpc({
+export const uploadMediaPathRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.media.upload-path",
   input: z.object({ path: z.string().min(1).max(4096) }),
   output: z.object({ ref: mediaRefSchema }),
-});
+}))();
 /** Resolves body image references to data URLs, so clients render them without reaching the host's filesystem. */
-export const readMediaRpc = defineRpc({
+export const readMediaRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.media.read",
   input: z.object({ refs: z.array(mediaRefSchema).max(MEDIA_REFS_PER_REQUEST) }),
   output: z.object({ images: z.array(z.object({ ref: mediaRefSchema, dataUrl: z.string(), width: z.number().int().nonnegative(), height: z.number().int().nonnegative() })) }),
-});
+}))();
 
 /** Full historical bodies are requested only when the detail view opens them. */
-export const readHistoryRpc = defineRpc({
+export const readHistoryRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.history",
   input: z.object({ projectId: z.string().min(1).max(512), itemId: z.string().uuid() }),
   output: z.object({ versions: z.array(noteVersionSchema), missing: z.boolean().default(false), missingCount: z.number().int().nonnegative().default(0), itemRevision: z.number().int().positive() }),
-});
+}))();

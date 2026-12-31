@@ -19,19 +19,19 @@ import { statusSchema } from "./schema";
  * Zero HTML rendering or Node dependencies so client chunks stay decoupled from `design-share-html.ts`.
  */
 
-export const reportScopeSchema = z.enum(["board", "design", "pool", "tasks"]);
+export const reportScopeSchema = /* @__PURE__ */ (() => z.enum(["board", "design", "pool", "tasks"]))();
 export type ReportScope = z.infer<typeof reportScopeSchema>;
 
-export const reportIncludeSchema = z.object({
+export const reportIncludeSchema = /* @__PURE__ */ (() => z.object({
   notes: z.boolean().default(true),
   designs: z.boolean().default(true),
   comments: z.boolean().default(true),
   spacePages: z.boolean().default(false),
   launches: z.boolean().default(false),
-});
+}))();
 export type ReportInclude = z.infer<typeof reportIncludeSchema>;
 
-export const reportExportRequestSchema = z.object({
+export const reportExportRequestSchema = /* @__PURE__ */ (() => z.object({
   scope: reportScopeSchema,
   /** Project id or name when exporting one board; omitted for every board. */
   boardPath: z.string().min(1).max(1024).optional(),
@@ -47,14 +47,14 @@ export const reportExportRequestSchema = z.object({
   itemIds: z.array(z.string().min(1).max(200)).max(2000).optional(),
   title: z.string().trim().min(1).max(200).optional(),
   include: reportIncludeSchema.default({ notes: true, designs: true, comments: true, spacePages: false, launches: false }),
-});
+}))();
 export type ReportExportRequest = z.output<typeof reportExportRequestSchema>;
 export type ReportExportRequestInput = z.input<typeof reportExportRequestSchema>;
 
-export const reportStatusSchema = z.enum(["exported", "serving", "stopped"]);
+export const reportStatusSchema = /* @__PURE__ */ (() => z.enum(["exported", "serving", "stopped"]))();
 export type ReportStatus = z.infer<typeof reportStatusSchema>;
 
-export const exportRecordSchema = z.object({
+export const exportRecordSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   url: z.string().min(1).max(2048).optional(),
   dir: z.string().min(1).max(4096),
@@ -73,10 +73,10 @@ export const exportRecordSchema = z.object({
   poolName: z.string().max(200).optional(),
   itemIds: z.array(z.string().max(200)).max(2000).optional(),
   include: reportIncludeSchema.optional(),
-});
+}))();
 export type ExportRecord = z.infer<typeof exportRecordSchema>;
 
-export const reportCommentSchema = z.object({
+export const reportCommentSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(160),
   number: z.number().int().optional(),
   body: z.string().max(32_000),
@@ -86,10 +86,10 @@ export const reportCommentSchema = z.object({
   resolvedAt: z.string().nullable().optional(),
   resolution: z.string().max(8000).optional(),
   artboardId: z.string().max(128).optional(),
-});
+}))();
 export type ReportComment = z.infer<typeof reportCommentSchema>;
 
-export const reportNoteSchema = z.object({
+export const reportNoteSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(160),
   projectId: z.string().max(512),
   projectName: z.string().max(200).nullable().optional(),
@@ -112,10 +112,10 @@ export const reportNoteSchema = z.object({
   deletedAt: z.string().nullable().optional(),
   revision: z.number().int().optional(),
   comments: z.array(reportCommentSchema).optional(),
-});
+}))();
 export type ReportNote = z.infer<typeof reportNoteSchema>;
 
-export const reportArtboardSchema = z.object({
+export const reportArtboardSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   file: z.string().min(1).max(512),
@@ -129,19 +129,19 @@ export const reportArtboardSchema = z.object({
   note: z.string().max(4000).optional(),
   x: z.number().int().optional(),
   y: z.number().int().optional(),
-});
+}))();
 export type ReportArtboard = z.infer<typeof reportArtboardSchema>;
 
-export const reportStageSchema = z.object({
+export const reportStageSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   kind: z.string().max(40).optional(),
   summary: z.string().max(1000).optional(),
   order: z.number().int().optional(),
-});
+}))();
 export type ReportStage = z.infer<typeof reportStageSchema>;
 
-export const reportOverviewSchema = z.object({
+export const reportOverviewSchema = /* @__PURE__ */ (() => z.object({
   goal: z.string().max(1000).optional(),
   summary: z.string().max(1000).optional(),
   audience: z.string().max(400).optional(),
@@ -149,18 +149,18 @@ export const reportOverviewSchema = z.object({
   outOfScope: z.array(z.string().max(240)).max(20).optional(),
   goals: z.array(z.string().max(240)).max(20).optional(),
   nonGoals: z.array(z.string().max(240)).max(20).optional(),
-});
+}))();
 export type ReportOverview = z.infer<typeof reportOverviewSchema>;
 
-export const reportDecisionOptionSchema = z.object({
+export const reportDecisionOptionSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   label: z.string().min(1).max(120),
   description: z.string().max(600).optional(),
   recommended: z.boolean().optional(),
-});
+}))();
 export type ReportDecisionOption = z.infer<typeof reportDecisionOptionSchema>;
 
-export const reportDecisionSchema = z.object({
+export const reportDecisionSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   context: z.string().max(2000).optional(),
@@ -173,10 +173,10 @@ export const reportDecisionSchema = z.object({
   resolutionNote: z.string().max(2000).optional(),
   actor: stateActorSchema.optional(),
   evidence: stateEvidenceSchema.optional(),
-});
+}))();
 export type ReportDecision = z.infer<typeof reportDecisionSchema>;
 
-export const reportWorkflowSchema = z.object({
+export const reportWorkflowSchema = /* @__PURE__ */ (() => z.object({
   state: designLifecycleStateSchema,
   activeBaseline: z.string().nullable().optional(),
   workingVersion: z.string().max(40).optional(),
@@ -186,10 +186,10 @@ export const reportWorkflowSchema = z.object({
   lastActor: stateActorSchema.optional(),
   delivery: designDeliverySchema.nullable().optional(),
   decisions: z.array(reportDecisionSchema).default([]),
-});
+}))();
 export type ReportWorkflow = z.infer<typeof reportWorkflowSchema>;
 
-export const reportAttachedReportSchema = z.object({
+export const reportAttachedReportSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   kind: attachedReportKindSchema,
@@ -197,10 +197,10 @@ export const reportAttachedReportSchema = z.object({
   file: z.string().min(1).max(512),
   summary: z.string().max(500).optional(),
   content: z.string(),
-});
+}))();
 export type ReportAttachedReport = z.infer<typeof reportAttachedReportSchema>;
 
-export const reportDesignSchema = z.object({
+export const reportDesignSchema = /* @__PURE__ */ (() => z.object({
   key: z.string().min(1).max(128),
   slug: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
@@ -219,30 +219,30 @@ export const reportDesignSchema = z.object({
   exportPath: z.string().max(1024).nullable().optional(),
   lastCommit: z.string().nullable().optional(),
   comments: z.array(reportCommentSchema).optional(),
-});
+}))();
 export type ReportDesign = z.infer<typeof reportDesignSchema>;
 
-export const reportSpacePageSchema = z.object({
+export const reportSpacePageSchema = /* @__PURE__ */ (() => z.object({
   spaceId: z.string().max(200),
   spaceTitle: z.string().max(300).optional(),
   pageId: z.string().max(200),
   title: z.string().max(300),
   stage: z.string().max(120).optional(),
   status: z.string().max(120).optional(),
-});
+}))();
 export type ReportSpacePage = z.infer<typeof reportSpacePageSchema>;
 
-export const reportLaunchSchema = z.object({
+export const reportLaunchSchema = /* @__PURE__ */ (() => z.object({
   launchId: z.string().max(200),
   projectId: z.string().max(512).optional(),
   itemId: z.string().max(200).optional(),
   stage: z.string().max(120).optional(),
   status: z.string().max(120).optional(),
   createdAt: z.string().max(60).optional(),
-});
+}))();
 export type ReportLaunch = z.infer<typeof reportLaunchSchema>;
 
-export const exportSnapshotSchema = z.object({
+export const exportSnapshotSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1),
   id: z.string(),
   title: z.string(),
@@ -254,11 +254,11 @@ export const exportSnapshotSchema = z.object({
   designs: z.array(reportDesignSchema),
   spacePages: z.array(reportSpacePageSchema).optional(),
   launches: z.array(reportLaunchSchema).optional(),
-});
+}))();
 export type ExportSnapshot = z.infer<typeof exportSnapshotSchema>;
 
 /** One design snapshot in the library, enriched with the task it belongs to when a board still knows that note. */
-export const designArtboardRefSchema = z.object({
+export const designArtboardRefSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   file: z.string().min(1).max(512),
@@ -266,20 +266,20 @@ export const designArtboardRefSchema = z.object({
   height: z.number().int().positive().optional(),
   /** Variants of one screen share a group and sit side by side in one row. */
   group: z.string().max(200).optional(),
-});
+}))();
 export type DesignArtboardRef = z.infer<typeof designArtboardRefSchema>;
 
-export const designCoverArtboardSchema = z.object({
+export const designCoverArtboardSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   file: z.string().min(1).max(512),
   kind: z.enum(["html", "image"]).optional(),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
-});
+}))();
 export type DesignCoverArtboard = z.infer<typeof designCoverArtboardSchema>;
 
-export const designLibraryEntrySchema = z.object({
+export const designLibraryEntrySchema = /* @__PURE__ */ (() => z.object({
   key: z.string().min(1).max(128),
   /** "report" for a report in the separate report library; absent for a design. */
   kind: z.enum(["design", "report"]).optional(),
@@ -345,29 +345,29 @@ export const designLibraryEntrySchema = z.object({
   branchCount: z.number().int().nonnegative().optional(),
   currentVersionId: z.string().max(64).nullable().optional(),
   primaryVersionId: z.string().max(64).nullable().optional(),
-});
+}))();
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
 
 /** One attached report from any design, for the library's "报告与导出" tab. */
-export const attachedReportSummarySchema = attachedReportMetaSchema.extend({
+export const attachedReportSummarySchema = /* @__PURE__ */ (() => attachedReportMetaSchema.extend({
   designKey: z.string().min(1).max(128),
   designSlug: z.string().min(1).max(128),
   designTitle: z.string().min(1).max(200),
   noteId: z.string().max(160).optional(),
   poolId: z.string().max(512).nullable().optional(),
-});
+}))();
 export type AttachedReportSummary = z.infer<typeof attachedReportSummarySchema>;
 
-export const designLibraryFolderEntrySchema = z.object({
+export const designLibraryFolderEntrySchema = /* @__PURE__ */ (() => z.object({
   key: z.string().min(1).max(200),
   title: z.string().max(120).optional(),
   note: z.string().max(2000).optional(),
   updatedAt: z.string().optional(),
-});
+}))();
 export type DesignLibraryFolderEntry = z.infer<typeof designLibraryFolderEntrySchema>;
 
 /** The export scope the panel picks from: one board, one design snapshot, or the whole pool including archived notes. */
-export const reportExportScopeInputSchema = z.object({
+export const reportExportScopeInputSchema = /* @__PURE__ */ (() => z.object({
   kind: reportScopeSchema,
   boardPath: z.string().min(1).max(1024).optional(),
   /** Pool id when kind is "pool". */
@@ -376,48 +376,48 @@ export const reportExportScopeInputSchema = z.object({
   slug: z.string().min(1).max(128).optional(),
   /** Note ids when kind is "tasks". */
   itemIds: z.array(z.string().min(1).max(200)).max(2000).optional(),
-});
+}))();
 export type ReportExportScopeInput = z.infer<typeof reportExportScopeInputSchema>;
 
 /** Inclusion checklist as the panel sends it; omitted flags take the export defaults. */
-export const reportIncludeInputSchema = z.object({
+export const reportIncludeInputSchema = /* @__PURE__ */ (() => z.object({
   notes: z.boolean().optional(),
   designs: z.boolean().optional(),
   comments: z.boolean().optional(),
   spacePages: z.boolean().optional(),
   launches: z.boolean().optional(),
-});
+}))();
 export type ReportIncludeInput = z.infer<typeof reportIncludeInputSchema>;
 
 /** How the bundle is shared: the built-in LAN server, an offline folder, or a configured remote server. */
-export const reportShareModeSchema = z.enum(["lan", "static", "remote"]);
+export const reportShareModeSchema = /* @__PURE__ */ (() => z.enum(["lan", "static", "remote"]))();
 export type ReportShareMode = z.infer<typeof reportShareModeSchema>;
 
 /** Which address share links point at: physical LAN, loopback, or a person-configured origin. */
-export const shareHostModeSchema = z.enum(["lan", "local", "custom"]);
+export const shareHostModeSchema = /* @__PURE__ */ (() => z.enum(["lan", "local", "custom"]))();
 export type ShareHostMode = z.infer<typeof shareHostModeSchema>;
 
-export const shareHostConfigSchema = z.object({
+export const shareHostConfigSchema = /* @__PURE__ */ (() => z.object({
   mode: shareHostModeSchema,
   /** Bare IP/host (`100.64.0.10`, `100.64.0.10:18788`) or origin (`https://share.example.com`). */
   customOrigin: z.string().trim().max(500).refine(value => value === "" || !/[\s\u0000-\u001f]/.test(value), "customOrigin 不能包含空白字符").optional(), // i18n-ignore
   /** Listen on every interface instead of only the selected LAN address; opt-in, default false. */
   allowAllInterfaces: z.boolean().optional(),
-});
+}))();
 export type ShareHostConfig = z.infer<typeof shareHostConfigSchema>;
 
 export function defaultShareHostConfig(): ShareHostConfig {
   return { mode: "lan" };
 }
 
-export const shareHostCandidateSchema = z.object({
+export const shareHostCandidateSchema = /* @__PURE__ */ (() => z.object({
   address: z.string().min(1).max(64),
   kind: z.enum(["lan", "virtual", "local"]),
   label: z.string().min(1).max(120),
-});
+}))();
 export type ShareHostCandidate = z.infer<typeof shareHostCandidateSchema>;
 
-const FORBIDDEN_SHARE_HOSTS = new Set(["", "0.0.0.0", "::", "::0", "::1", "localhost", "app", "file", "null", "undefined"]);
+const FORBIDDEN_SHARE_HOSTS = /* @__PURE__ */ new Set(["", "0.0.0.0", "::", "::0", "::1", "localhost", "app", "file", "null", "undefined"]);
 
 export function isShareHostUsable(host: string): boolean {
   const value = host.trim().toLowerCase();
@@ -485,7 +485,7 @@ export function formatShareUrl(rawUrl: string, config: ShareHostConfig | undefin
   return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}${sharePath(url)}`;
 }
 
-export const reportExportRpcInputSchema = z.object({
+export const reportExportRpcInputSchema = /* @__PURE__ */ (() => z.object({
   scope: reportExportScopeInputSchema,
   title: z.string().trim().min(1).max(200).optional(),
   include: reportIncludeInputSchema.optional(),
@@ -493,10 +493,10 @@ export const reportExportRpcInputSchema = z.object({
   mode: reportShareModeSchema.optional(),
   /** Bind 127.0.0.1 only, for people who do not want the bundle reachable on the LAN. */
   local: z.boolean().optional(),
-});
+}))();
 export type ReportExportRpcInput = z.infer<typeof reportExportRpcInputSchema>;
 
-export const reportExportRpcOutputSchema = z.object({
+export const reportExportRpcOutputSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(128),
   url: z.string().min(1).max(2048),
   title: z.string().min(1).max(200),
@@ -507,7 +507,7 @@ export const reportExportRpcOutputSchema = z.object({
   host: z.string(),
   port: z.number().int().min(0).max(65535),
   status: reportStatusSchema,
-});
+}))();
 export type ReportExportResult = z.infer<typeof reportExportRpcOutputSchema>;
 
 export function defaultReportInclude(): ReportInclude {
@@ -621,7 +621,7 @@ export function precheckReportExport(draft: {
 
 const DESIGN_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-export const designLibraryUpdateMetaInputSchema = z.object({
+export const designLibraryUpdateMetaInputSchema = /* @__PURE__ */ (() => z.object({
   key: z.string().min(1).max(128).regex(DESIGN_PATH_SEGMENT_RE, "Invalid design library key"),
   slug: z.string().min(1).max(128).regex(DESIGN_PATH_SEGMENT_RE, "Invalid design slug"),
   poolId: z.string().max(512).nullable().optional(),
@@ -630,8 +630,8 @@ export const designLibraryUpdateMetaInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   lifecycleState: designLifecycleStateSchema.optional(),
   archived: z.boolean().nullable().optional(),
-});
-export const designLibraryUpdateMetaOutputSchema = z.object({
+}))();
+export const designLibraryUpdateMetaOutputSchema = /* @__PURE__ */ (() => z.object({
   key: z.string(),
   slug: z.string(),
   title: z.string().optional(),
@@ -641,8 +641,8 @@ export const designLibraryUpdateMetaOutputSchema = z.object({
   lifecycleState: designLifecycleStateSchema.optional(),
   archived: z.boolean().optional(),
   updatedAt: z.string().optional(),
-});
-export const designLibraryStartDesignInputSchema = z.object({
+}))();
+export const designLibraryStartDesignInputSchema = /* @__PURE__ */ (() => z.object({
   brief: z.string().trim().min(1).max(4000),
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
@@ -654,25 +654,25 @@ export const designLibraryStartDesignInputSchema = z.object({
   theme: uiTokenThemeSchema.optional(),
   /** `"none"` creates a repo-less pure-drawing workspace without requiring a Git repository. */
   repoMode: z.enum(["auto", "none"]).optional(),
-});
-export const designLibraryStartDesignOutputSchema = z.object({
+}))();
+export const designLibraryStartDesignOutputSchema = /* @__PURE__ */ (() => z.object({
   agentId: z.string().nullable(),
   workspaceId: z.string().nullable(),
   noteId: z.string().optional(),
-});
+}))();
 
 /** Zero-AI manual creation of a standalone or task-linked editable design canvas with initial v1 version node. */
-export const designLibraryCreateBlankInputSchema = z.object({
+export const designLibraryCreateBlankInputSchema = /* @__PURE__ */ (() => z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(4000).optional(),
   archetype: designArchetypeSchema.default("ui"),
   poolId: z.string().max(512).nullable().optional(),
   taskIds: z.array(z.string().max(160)).max(50).optional(),
   initialArtboardTitle: z.string().trim().min(1).max(120).optional(),
-});
+}))();
 export type DesignLibraryCreateBlankInput = z.infer<typeof designLibraryCreateBlankInputSchema>;
 
-export const designLibraryCreateBlankOutputSchema = z.object({
+export const designLibraryCreateBlankOutputSchema = /* @__PURE__ */ (() => z.object({
   key: z.string(),
   slug: z.string(),
   title: z.string(),
@@ -680,5 +680,5 @@ export const designLibraryCreateBlankOutputSchema = z.object({
   poolId: z.string().max(512).nullable(),
   taskIds: z.array(z.string().max(160)),
   versionId: z.string(),
-});
+}))();
 export type DesignLibraryCreateBlankOutput = z.infer<typeof designLibraryCreateBlankOutputSchema>;

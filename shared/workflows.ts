@@ -85,7 +85,7 @@ export const workflowIssueSchema = z.object({
 });
 export type WorkflowIssue = z.infer<typeof workflowIssueSchema>;
 
-export const workflowsReadRpc = defineRpc({
+export const workflowsReadRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.workflows.read",
   input: z.object({}),
   output: z.object({
@@ -94,7 +94,7 @@ export const workflowsReadRpc = defineRpc({
     defaults: workflowsConfigSchema,
     issues: z.array(workflowIssueSchema),
   }),
-});
+}))();
 export interface WorkflowRead { revision: number; config: WorkflowConfig; defaults: WorkflowConfig }
 
 export class WorkflowError extends Error {

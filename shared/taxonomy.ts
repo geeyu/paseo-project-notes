@@ -14,16 +14,16 @@ export {
   type TaxonomyOperation,
 } from "./taxonomy-schema";
 
-export const readTaxonomyRpc = defineRpc({
+export const readTaxonomyRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.taxonomy.read",
   input: z.object({}),
   output: taxonomySchema,
-});
-export const writeTaxonomyRpc = defineRpc({
+}))();
+export const writeTaxonomyRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.taxonomy.write",
   input: z.object({
     expectedRevision: z.number().int().nonnegative(),
     operation: taxonomyOperationSchema,
   }),
   output: taxonomySchema,
-});
+}))();

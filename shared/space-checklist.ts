@@ -8,7 +8,7 @@ export * from "./space-checklist-schema";
  * Paseo RPC contracts for Space Context Views, Global Space Inbox, and Project Action Cards.
  */
 
-export const spaceSetProjectRpc = defineRpc({
+export const spaceSetProjectRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.space.set-project",
   input: z.object({
     workspaceId: z.string().min(1).max(512),
@@ -21,9 +21,9 @@ export const spaceSetProjectRpc = defineRpc({
     poolId: z.string().nullable(),
     migratedTasks: z.number().int().nonnegative().optional(),
   }),
-});
+}))();
 
-export const spaceResolveProjectActionRpc = defineRpc({
+export const spaceResolveProjectActionRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.space.resolve-project-action",
   input: z.object({
     workspaceId: z.string().min(1).max(512),
@@ -42,9 +42,9 @@ export const spaceResolveProjectActionRpc = defineRpc({
     createdPool: z.boolean(),
     migratedTasks: z.number().int().nonnegative(),
   }),
-});
+}))();
 
-export const spaceInboxRpc = defineRpc({
+export const spaceInboxRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.space.inbox",
   input: z.object({
     poolId: z.string().max(512).nullable().optional(),
@@ -53,15 +53,15 @@ export const spaceInboxRpc = defineRpc({
     includeBody: z.boolean().optional(),
   }),
   output: spaceInboxSnapshotSchema,
-});
+}))();
 
-export const spaceTotalsRpc = defineRpc({
+export const spaceTotalsRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.space-totals",
   input: z.object({}),
   output: spaceTotalsSchema,
-});
+}))();
 
-export const spaceDismissNeedsYouRpc = defineRpc({
+export const spaceDismissNeedsYouRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.space.dismiss-needs-you",
   input: z.object({
     designRefs: z.array(z.string().min(1).max(320)).min(1).max(100),
@@ -71,4 +71,4 @@ export const spaceDismissNeedsYouRpc = defineRpc({
     ok: z.literal(true),
     dismissedCount: z.number().int().nonnegative(),
   }),
-});
+}))();

@@ -283,6 +283,106 @@ describe("Architecture Hard-Law Automated Guards", { timeout: 20_000 }, () => {
     expect(formatted).toEqual([]);
   });
 
+  it("Guard 1c (Vertical Subdomain Boundaries): client/canvas/* never imports PM/board UI; server/canvas/* never imports board store operations or reconciler", () => {
+    const violations: string[] = [];
+
+    const forbiddenClientCanvasPrefixes = [
+      "client/board",
+      "client/space-cockpit",
+      "client/design-gallery",
+      "client/chat-footer",
+    ];
+    const forbiddenClientCanvasExact = new Set(["client/detail.tsx"]);
+    // `server/store.ts` currently re-exports pure path/ID helpers (`PLUGIN_ID`, `pluginDataRoot`)
+    // used by canvas adapters. Permit only those constant/path bindings and type-only imports from
+    // `server/store.ts`, while banning `BoardStore` runtime imports, wildcard/default/dynamic
+    // imports of `server/store.ts`, all `server/store/*`, and all `server/reconciler*`.
+    const ALLOWED_SERVER_STORE_CONSTANTS = new Set(["PLUGIN_ID", "pluginDataRoot"]);
+
+    for (const absPath of CLIENT_FILES) {
+      const rel = toPosixRel(absPath);
+      if (!rel.startsWith("client/canvas/")) continue;
+      for (const edge of extractModuleEdges(absPath, KNOWN_FILE_SET)) {
+        const target = edge.resolvedRel;
+        if (!target) continue;
+        if (
+          forbiddenClientCanvasExact.has(target)
+          || forbiddenClientCanvasPrefixes.some(prefix => target.startsWith(prefix))
+        ) {
+          violations.push(`${rel}:${edge.line} imports forbidden PM/board UI module "${target}"`);
+        }
+      }
+    }
+
+    for (const absPath of SERVER_FILES) {
+      const rel = toPosixRel(absPath);
+      if (!rel.startsWith("server/canvas/")) continue;
+      const { sourceFile } = parseSource(absPath);
+
+      for (const edge of extractModuleEdges(absPath, KNOWN_FILE_SET)) {
+        const target = edge.resolvedRel;
+        if (!target) continue;
+        if (
+          target.startsWith("server/store/")
+          || target === "server/reconciler.ts"
+          || target.startsWith("server/reconciler/")
+        ) {
+          violations.push(`${rel}:${edge.line} imports forbidden PM/reconciler module "${target}"`);
+        }
+      }
+
+      const visit = (node: ts.Node): void => {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+          const resolved = resolveRelativeModule(absPath, node.moduleSpecifier.text, KNOWN_FILE_SET);
+          if (resolved === "server/store.ts") {
+            const clause = node.importClause;
+            if (!clause) {
+              violations.push(`${rel}:${lineNumberOf(sourceFile, node.getStart(sourceFile))} side-effect import of "server/store.ts"`);
+            } else if (!clause.isTypeOnly) {
+              if (clause.name) {
+                violations.push(`${rel}:${lineNumberOf(sourceFile, node.getStart(sourceFile))} default import from "server/store.ts"`);
+              }
+              if (clause.namedBindings) {
+                if (ts.isNamespaceImport(clause.namedBindings)) {
+                  violations.push(`${rel}:${lineNumberOf(sourceFile, node.getStart(sourceFile))} namespace import from "server/store.ts"`);
+                } else {
+                  for (const elem of clause.namedBindings.elements) {
+                    if (elem.isTypeOnly) continue;
+                    const importedName = elem.propertyName?.text ?? elem.name.text;
+                    if (!ALLOWED_SERVER_STORE_CONSTANTS.has(importedName)) {
+                      violations.push(
+                        `${rel}:${lineNumberOf(sourceFile, elem.getStart(sourceFile))} imports forbidden runtime symbol "${importedName}" from "server/store.ts"`,
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+          const resolved = resolveRelativeModule(absPath, node.moduleSpecifier.text, KNOWN_FILE_SET);
+          if (resolved === "server/store.ts" && !node.isTypeOnly) {
+            violations.push(`${rel}:${lineNumberOf(sourceFile, node.getStart(sourceFile))} re-exports runtime symbols from "server/store.ts"`);
+          }
+        } else if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteral(node.arguments[0]!)) {
+          const isDynamicImport =
+            node.expression.kind === ts.SyntaxKind.ImportKeyword
+            || (ts.isIdentifier(node.expression) && node.expression.text === "require");
+          if (isDynamicImport) {
+            const resolved = resolveRelativeModule(absPath, node.arguments[0]!.text, KNOWN_FILE_SET);
+            if (resolved === "server/store.ts") {
+              violations.push(`${rel}:${lineNumberOf(sourceFile, node.getStart(sourceFile))} dynamically imports "server/store.ts"`);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+    }
+
+    expect(violations).toEqual([]);
+  });
+
   it("Guard 2 (Single Source of Truth): zero legacy dual-write/blob references in server/ and client/ code", () => {
     const forbiddenSymbols = [
       "state_documents",

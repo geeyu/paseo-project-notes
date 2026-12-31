@@ -438,7 +438,7 @@ describe("Agent 12-tool contract, links query, dsn-* dev-agent sync, CLI & MCP",
     }
   });
 
-  it("bridges dsn-* designs to linked task dev agents in getDesign / syncRevisionToDev and resolves dsn-* in legacy tools", async () => {
+  it("bridges dsn-* designs to linked task dev agents in getDesign / syncRevisionToDev and resolves dsn-* safely via modern pm_get", async () => {
     const prevHome = process.env.PASEO_HOME;
     const home = await makeTemp("pn-dsn-sync-");
     process.env.PASEO_HOME = home;
@@ -509,16 +509,20 @@ describe("Agent 12-tool contract, links query, dsn-* dev-agent sync, CLI & MCP",
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("agent-dev-dsn:设计稿");
 
-      // Legacy tools.ts resolveContext also locates the dsn-* design by unique slug or <key>/<slug>
-      const legacyTools = createDesignTools();
-      const readTool = legacyTools.find((t) => t.name === "design_read")!;
-      const readBySlug = await readTool.execute({ slug: "dsn-bridge" }, { agent: { id: "ag-1", cwd: home, workspaceId: null }, paseo: {} } as never);
+      // Legacy createDesignTools() aliases are retired; modern pm_get locates dsn-* by unique slug or <key>/<slug> with traversal protection.
+      expect(createDesignTools()).toEqual([]);
+      const adminTools = createAdminTools({ boards: service.boards, links });
+      const getTool = adminTools.find((t) => t.name === "pm_get")!;
+      const readBySlug = await getTool.execute({ entity: "design", id: "dsn-bridge" }, { agent: { id: "ag-1", cwd: home, workspaceId: null }, paseo: {} } as never);
       expect(readBySlug.isError).toBeFalsy();
       expect(readBySlug.text).toContain("DSN Bridge");
 
-      const readByRef = await readTool.execute({ slug: created.designId }, { agent: { id: "ag-1", cwd: home, workspaceId: null }, paseo: {} } as never);
+      const readByRef = await getTool.execute({ entity: "design", id: created.designId }, { agent: { id: "ag-1", cwd: home, workspaceId: null }, paseo: {} } as never);
       expect(readByRef.isError).toBeFalsy();
       expect(readByRef.text).toContain("DSN Bridge");
+
+      const traversalAttempt = await getTool.execute({ entity: "design", id: "../escape" }, { agent: { id: "ag-1", cwd: home, workspaceId: null }, paseo: {} } as never);
+      expect(traversalAttempt.isError).toBe(true);
 
       service.boards.close();
     } finally {

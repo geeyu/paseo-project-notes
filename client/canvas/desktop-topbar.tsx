@@ -7,7 +7,6 @@ import { needsMacTrafficLightPadding } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import { useCanvasSession, useCanvasUi } from "./canvas-context";
 import { CanvasConfirmBody, CanvasCountBadge, WEB_SCROLL_Y } from "./shared-views";
-import { formatShortTime } from "./use-design-workflow";
 
 export type { DesktopMoreItem } from "./canvas-context";
 const ABS_FILL = { position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0 };
@@ -40,8 +39,8 @@ export function DesktopTopbar() {
   const session = useCanvasSession();
   const ui = useCanvasUi().desktop!;
   const {
-    theme, t, title, statusLabel, statusTone, workflow, versionNodes, currentVersionId,
-    manifest, view, displayedView, isReadOnly, openComments, snapshotRounds,
+    theme, t, title, statusLabel, statusTone, workflow, versionNodes, currentVersionId, primaryVersionId,
+    manifest, view, displayedView, isReadOnly, openComments,
     primaryAction: primary, actionBusy, actionError, gateResult, saveVersion, switchVersion,
   } = session;
   const {
@@ -93,10 +92,20 @@ export function DesktopTopbar() {
   const div = <View style={{ height: 1, backgroundColor: colors.border, marginVertical: space.xs, marginHorizontal: 6 }} />;
   const noticePill = (label: string, onPress: () => void, opts?: { color?: string; accent?: boolean }) =>
     tBtn(label, onPress, chip(opts?.accent, { paddingHorizontal: space.sm }), sl(label, opts?.color ?? accentText), { key: label });
+  const curTreeNode = hasTree
+    ? versionNodes!.find((n) => n.id === currentVersionId) ?? versionNodes![versionNodes!.length - 1]
+    : null;
+  const liveVersionLabel = curTreeNode ? formatVersionNodeTag(curTreeNode) : workflow?.workingVersion ?? "";
   const versionItems = workflow
     ? hasTree
-      ? [...versionNodes!].reverse().map((n) => ({ id: n.id, version: n.label, text: formatVersionNodeTag(n), tree: true }))
-      : [...workflow.baselines].reverse().map((b) => ({ id: b.version, version: b.version, text: t("desktopBaselineOption", { version: b.version }), tree: false }))
+      ? [...versionNodes!].reverse().map((n) => ({
+          id: n.id, version: n.label, text: formatVersionNodeTag(n), tree: true,
+          isPrimary: n.id === primaryVersionId, approved: n.approved,
+        }))
+      : [...workflow.baselines].reverse().map((b) => ({
+          id: b.version, version: b.version, text: b.version, tree: false,
+          isPrimary: b.version === workflow.activeBaseline, approved: true,
+        }))
     : [];
 
   return (
@@ -145,11 +154,19 @@ export function DesktopTopbar() {
                     </>
                   ) : null}
                   {tBtn(
-                    t("desktopBaselineWorkingOption", { version: workflow.workingVersion }),
+                    t("desktopBaselineWorkingOption", { version: liveVersionLabel }),
                     () => onSelectBaseline(null),
                     { paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: radius.sm, backgroundColor: baselineVersion === null ? colors.surface2 : "transparent" },
-                    <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: baselineVersion === null ? "600" : "400" }}>{t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}</Text>,
+                    <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: baselineVersion === null ? "600" : "400" }}>{t("desktopBaselineWorkingOption", { version: liveVersionLabel })}</Text>,
                   )}
+                  {versionItems.length > 0 ? (
+                    <>
+                      {div}
+                      <Text style={{ paddingHorizontal: 10, paddingVertical: space.xxs, color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                        {t("versionTreeTitle", { count: versionItems.length })}
+                      </Text>
+                    </>
+                  ) : null}
                   {versionItems.map((item) => {
                     const isCur = item.tree && item.id === currentVersionId;
                     return (
@@ -161,6 +178,7 @@ export function DesktopTopbar() {
                           <>
                             <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: baselineVersion === item.id || isCur ? "600" : "400" }}>{item.text}</Text>
                             {isCur ? <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: radius.full, backgroundColor: accentSoft }}>{sl(t("versionCurrentBadge"), accentText)}</View> : null}
+                            {item.isPrimary ? <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: radius.full, backgroundColor: toneColor(theme, "success", "soft") }}>{sl(t("versionPrimaryBadge"), toneColor(theme, "success", "text"))}</View> : null}
                           </>,
                         )}
                         {item.tree && !isReadOnly && switchVersion && !isCur
@@ -170,17 +188,6 @@ export function DesktopTopbar() {
                       </View>
                     );
                   })}
-                  {snapshotRounds.length > 0 ? (
-                    <>
-                      {div}
-                      <Text style={{ paddingHorizontal: 10, paddingVertical: space.xxs, color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("desktopBaselineRevisionsHeading")}</Text>
-                      {snapshotRounds.slice(0, 6).map((round) => {
-                        const snapId = round.snapshot!.id;
-                        const label = t("desktopRevisionOption", { round: round.round, time: formatShortTime(round.at) });
-                        return tBtn(label, () => onSelectBaseline(snapId, true), { paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: radius.sm, backgroundColor: baselineVersion === snapId ? colors.surface2 : "transparent" }, <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: baselineVersion === snapId ? "600" : "400" }}>{label}</Text>, { key: snapId });
-                      })}
-                    </>
-                  ) : null}
                 </View>
               ) : null}
             </View>

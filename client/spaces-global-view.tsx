@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { resolvePoolDisplayName, resolveSpaceDisplayTitle, sanitizeDesignLabel } from "../shared/display-labels";
 import { reconcileNowRpc } from "../shared/reconcile";
+import { sanitizeUserFacingSummary } from "../shared/schema";
 import type { NeedsYouItem, SpaceInboxDesign, SpaceInboxEntry, SpaceInboxSnapshot, SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -39,6 +40,8 @@ import {
   type Tone,
 } from "./kit";
 import { isWeb, webHoverProps } from "./platform/capabilities";
+import { buildDesignTitleMap } from "./primitives/task-detail-shared";
+import { cleanSummaryDisplay } from "./primitives/task-snapshot-card";
 import { StatusGlyph } from "./primitives/task-status";
 import { invalidateProjectNotesQueries } from "./queries/keys";
 import { NeedsYouStrip } from "./ui";
@@ -105,13 +108,28 @@ function spaceStatusLabel(entry: SpaceInboxEntry): string {
   return t("launchStatus.idle");
 }
 
+function cleanSpaceSummaryCandidate(
+  raw: string | null | undefined,
+  designTitles: ReadonlyMap<string, string>,
+): string | null {
+  const cleaned = cleanSummaryDisplay(raw, designTitles);
+  return sanitizeUserFacingSummary(cleaned);
+}
+
 function latestSpaceSummary(entry: SpaceInboxEntry): { text: string; isFallback: boolean } {
+  const designTitles = buildDesignTitleMap(entry.linkedDesigns);
   const byRecency = (a: SpaceInboxTask, b: SpaceInboxTask) => (b.updatedAt || "").localeCompare(a.updatedAt || "");
-  const activeSummary = entry.linkedTasks.filter(task => task.status !== "done" && task.autoSummary?.trim()).sort(byRecency)[0]?.autoSummary?.trim();
-  if (activeSummary) return { text: activeSummary, isFallback: false };
-  const anySummary = entry.linkedTasks.filter(task => task.autoSummary?.trim()).sort(byRecency)[0]?.autoSummary?.trim();
-  if (anySummary) return { text: anySummary, isFallback: false };
-  const digest = entry.summaryDigest?.text?.trim();
+  const activeCandidates = entry.linkedTasks.filter(task => task.status !== "done" && task.autoSummary?.trim()).sort(byRecency);
+  for (const task of activeCandidates) {
+    const clean = cleanSpaceSummaryCandidate(task.autoSummary, designTitles);
+    if (clean) return { text: clean, isFallback: false };
+  }
+  const allCandidates = entry.linkedTasks.filter(task => task.autoSummary?.trim()).sort(byRecency);
+  for (const task of allCandidates) {
+    const clean = cleanSpaceSummaryCandidate(task.autoSummary, designTitles);
+    if (clean) return { text: clean, isFallback: false };
+  }
+  const digest = cleanSpaceSummaryCandidate(entry.summaryDigest?.text, designTitles);
   if (digest) return { text: digest, isFallback: false };
   return { text: t("cockpit.inboxNoSummary"), isFallback: true };
 }
@@ -156,7 +174,7 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
   const title = useMemo(() => spaceDisplayTitle(entry), [entry.title, entry.linkedTasks, entry.archived]);
   const indicatorTone = spaceIndicatorTone(entry);
   const statusText = spaceStatusLabel(entry);
-  const summary = useMemo(() => latestSpaceSummary(entry), [entry.linkedTasks, entry.summaryDigest]);
+  const summary = useMemo(() => latestSpaceSummary(entry), [entry.linkedTasks, entry.linkedDesigns, entry.summaryDigest]);
   const isArchived = entry.archived === true;
   const hasAttention = entry.attention === "error" || entry.attention === "permission";
 
@@ -247,6 +265,7 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
 
       {/* Latest AI summary */}
       <View
+        testID={`space-card-summary-${entry.workspaceId}`}
         style={{
           flexDirection: "row",
           alignItems: "flex-start",
@@ -263,11 +282,34 @@ const SpaceGlobalCard = memo(function SpaceGlobalCard({
           borderColor: dark ? withAlpha(colors.foreground, 0.06) : withAlpha(colors.border, 0.8),
         }}
       >
-        <Icon
-          name="Sparkles"
-          size={iconSize.sm}
-          color={summary.isFallback ? colors.foregroundMuted : toneColor(theme, "accent", "mark")}
-        />
+        {summary.isFallback ? (
+          <Icon
+            name="Sparkles"
+            size={iconSize.sm}
+            color={colors.foregroundMuted}
+          />
+        ) : (
+          <View
+            testID="ai-summary-badge"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              flexShrink: 0,
+              gap: 3,
+              minHeight: 20,
+              paddingHorizontal: 6,
+              borderRadius: radius.full,
+              borderWidth: hairline,
+              borderColor: toneColor(theme, "accent", "line"),
+              backgroundColor: toneColor(theme, "accent", "soft"),
+            }}
+          >
+            <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
+            <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 15 }}>
+              {t("vNext.aiSummaryBadge")}
+            </Text>
+          </View>
+        )}
         <Text
           numberOfLines={2}
           style={{

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { statusSchema, taskSnapshotSchema, workTypeSchema } from "./schema";
+import { statusSchema, taskSnapshotSchema, workTypeSchema, type TaskStatus } from "./schema";
 
 /**
  * Pure Zod schemas & helpers for Space Context Views, Global Space Inbox, Side Peek, and Interactive Timeline Cards.
@@ -21,10 +21,11 @@ export const WORKSPACE_META_KEYS = {
 
 export const AGENT_META_KEYS = {
   NEEDS_YOU: "project-notes.needsYou",
-  LAST_DIGEST_TURN: "project-notes.lastDigestTurnId",
 } as const;
 
-/** Paseo timeline renderer `kind` MUST strictly match `/^[a-z][a-z0-9-]*$/` (no dots or uppercase). */
+/**
+ * @deprecated Removed timeline kind; retained temporarily only because `tests/space-checklist-and-autoflow.test.ts` still imports it.
+ */
 export const TURN_DIGEST_TIMELINE_KIND = "turn-digest" as const;
 /** Interactive 1-click timeline card for tiered auto-project creation/binding/switching. */
 export const PROJECT_ACTION_TIMELINE_KIND = "project-action" as const;
@@ -151,32 +152,33 @@ export const spaceTotalsSchema = z.object({
 });
 export type SpaceTotals = z.infer<typeof spaceTotalsSchema>;
 
-export const turnDigestTimelineSchema = z.object({
-  turnId: z.string().max(160),
-  summary: z.string().max(400),
-  headCommit: z.string().max(64).optional(),
-  /** Legacy fields tolerated on historical timeline rows. */
-  checklistDoneCount: z.number().int().nonnegative().optional().default(0),
-  checklistOpenCount: z.number().int().nonnegative().optional().default(0),
-  taskTransitions: z.array(z.object({
-    projectId: z.string(),
-    itemId: z.string(),
-    title: z.string(),
-    from: statusSchema,
-    to: statusSchema,
-    undoable: z.boolean().default(true),
-  })).max(20).default([]),
-  designTransitions: z.array(z.object({
-    workspaceId: z.string(),
-    slug: z.string(),
-    title: z.string(),
-    from: z.string(),
-    to: z.string(),
-    undoable: z.boolean().default(true),
-  })).max(20).default([]),
-  at: z.string(),
-});
-export type TurnDigestTimelineData = z.infer<typeof turnDigestTimelineSchema>;
+/**
+ * @deprecated Runtime `turnDigestTimelineSchema` removed (timeline spam retired); pure type kept for `server/reconciler/types.ts`.
+ */
+export interface TurnDigestTimelineData {
+  turnId: string;
+  summary: string;
+  headCommit?: string;
+  checklistDoneCount: number;
+  checklistOpenCount: number;
+  taskTransitions: Array<{
+    projectId: string;
+    itemId: string;
+    title: string;
+    from: TaskStatus;
+    to: TaskStatus;
+    undoable: boolean;
+  }>;
+  designTransitions: Array<{
+    workspaceId: string;
+    slug: string;
+    title: string;
+    from: string;
+    to: string;
+    undoable: boolean;
+  }>;
+  at: string;
+}
 
 /** Interactive timeline card for tiered auto-project creation, binding, and mid-session switching. */
 export const projectActionTimelineSchema = z.object({

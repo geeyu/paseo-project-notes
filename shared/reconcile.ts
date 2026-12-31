@@ -8,7 +8,7 @@ export {
   type WorkspaceStateEvent,
 } from "./workspace-state-sub";
 
-export const reconcileActionItemSchema = z.object({
+export const reconcileActionItemSchema = /* @__PURE__ */ (() => z.object({
   entity: z.enum(["task", "design", "decision"]),
   id: z.string().max(260),
   title: z.string().max(200),
@@ -17,10 +17,10 @@ export const reconcileActionItemSchema = z.object({
   to: z.string().max(80).optional(),
   reason: z.string().max(500),
   applied: z.boolean(),
-});
+}))();
 export type ReconcileActionItem = z.infer<typeof reconcileActionItemSchema>;
 
-export const reconcileNowRpc = defineRpc({
+export const reconcileNowRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.reconcile-now",
   input: z.object({
     scope: z.enum(["workspace", "all"]).default("all"),
@@ -40,26 +40,26 @@ export const reconcileNowRpc = defineRpc({
     actions: z.array(reconcileActionItemSchema),
     ranAt: z.string(),
   }),
-});
+}))();
 export type ReconcileReport = z.infer<typeof reconcileNowRpc.output>;
 
-export const undoReconcileDesignInputSchema = z.object({
+export const undoReconcileDesignInputSchema = /* @__PURE__ */ (() => z.object({
   workspaceId: z.string().min(1).max(512),
   slug: slugSchema,
   /** Also reopen decisions that were automatically converged during the undone transition. */
   reopenDecisions: z.boolean().default(true),
-});
+}))();
 
-export const undoReconcileDesignRpc = defineRpc({
+export const undoReconcileDesignRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.undo_reconcile",
   input: undoReconcileDesignInputSchema,
   output: z.object({
     restoredState: designLifecycleStateSchema,
     reopenedDecisions: z.number().int().nonnegative(),
   }),
-});
+}))();
 
-export const reopenDecisionRpc = defineRpc({
+export const reopenDecisionRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.reopen_decision",
   input: z.object({
     workspaceId: z.string().min(1).max(512),
@@ -70,9 +70,9 @@ export const reopenDecisionRpc = defineRpc({
     decisionId: z.string(),
     status: z.literal("open"),
   }),
-});
+}))();
 
-export const undoTaskTransitionRpc = defineRpc({
+export const undoTaskTransitionRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.task.undo-auto-transition",
   input: z.object({
     projectId: z.string().min(1).max(512),
@@ -82,4 +82,4 @@ export const undoTaskTransitionRpc = defineRpc({
     ok: z.literal(true),
     restoredStatus: z.enum(["inbox", "todo", "doing", "done"]),
   }),
-});
+}))();

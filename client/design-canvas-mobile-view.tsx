@@ -4,12 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addManualArtboard,
   forkDesignVersion,
+  saveArtboardContent,
   saveDesignVersion,
   setPrimaryDesignVersion,
   switchDesignVersion,
 } from "../shared/canvas/rpc";
+import { designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { getClientChunk } from "../shared/ui-chunk";
-import { canvasUpdateDesignMetaRpc } from "./canvas/desktop-meta-rpc";
 import { MobileCanvasPanel } from "./canvas/mobile";
 import { usePreviewRuntime } from "./canvas/preview";
 import { useCanvasTranslate } from "./canvas/translations";
@@ -44,8 +45,9 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
   const c2 = useRpc(switchDesignVersion);
   const c3 = useRpc(setPrimaryDesignVersion);
   const c4 = useRpc(addManualArtboard);
-  const c5 = useRpc(canvasUpdateDesignMetaRpc);
+  const c5 = useRpc(designLibraryUpdateMetaRpc);
   const c6 = useRpc(getClientChunk);
+  const c7 = useRpc(saveArtboardContent);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
     () => [
       [saveDesignVersion, c0],
@@ -53,10 +55,11 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
       [switchDesignVersion, c2],
       [setPrimaryDesignVersion, c3],
       [addManualArtboard, c4],
-      [canvasUpdateDesignMetaRpc, c5],
+      [designLibraryUpdateMetaRpc, c5],
       [getClientChunk, c6],
+      [saveArtboardContent, c7],
     ],
-    [c0, c1, c2, c3, c4, c5, c6],
+    [c0, c1, c2, c3, c4, c5, c6, c7],
   );
   return <DesignCanvasMobileBody {...props} callRpc={useDesignCanvasHostRpc(extra)} />;
 }
@@ -118,7 +121,7 @@ function DesignCanvasMobileBody({
   const onToggleArchive = entry.live === true
     ? () => {
         const next = !isArchived;
-        return mobileRpc(canvasUpdateDesignMetaRpc, { key: effectiveDesignKey, slug: entry.slug, archived: next }).then(() => {
+        return mobileRpc(designLibraryUpdateMetaRpc, { key: effectiveDesignKey, slug: entry.slug, archived: next }).then(() => {
           setArchivedOverride(next);
           return invalidateDesignSession(queryClient, resolvedHostId, workspaceId, entry.slug, { includeLibrary: true });
         });

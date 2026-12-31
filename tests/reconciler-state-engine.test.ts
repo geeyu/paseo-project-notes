@@ -1419,7 +1419,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(syncReport.changedCount).toBe(1);
     expect((await boards.getItem(autoTask.itemId))?.item.poolId).toBe(poolB.id);
     expect((await links.snapshotIndex()).projectByDesign.get(design.designId)).toBe(poolB.id);
-    expect((await readDesignMeta(env))[design.designId]?.poolId).toBe(poolB.id);
+    expect((await readDesignMeta(env))[design.designId]?.poolId).toBeUndefined();
 
     // 3. ReconcileRule[] pipeline composes stages cleanly and enforces TASK_TRANSITION_TABLE on taskDeliveredCompletionRule.
     expect(createDefaultWorkspaceReconcileRules().map(r => r.id)).toEqual([

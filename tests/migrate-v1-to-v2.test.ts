@@ -626,7 +626,9 @@ describe("scripts/migrate-v1-to-v2", () => {
     // Verify every v2 store reads migrated data cleanly
     const designMeta = await readDesignMeta(env);
     expect(designMeta["dsn-1/home"]).toMatchObject({ poolId: "pool:design", noteId: "11111111-1111-4111-8111-111111111111", archived: false });
-    expect(designMeta["dsn-2/unbound"]).toMatchObject({ poolId: null, noteId: null, dismissedNeedsYouAt: "2026-06-01T06:30:00.000Z" });
+    expect(designMeta["dsn-2/unbound"]).toMatchObject({ dismissedNeedsYouAt: "2026-06-01T06:30:00.000Z" });
+    expect(designMeta["dsn-2/unbound"]?.poolId).toBeUndefined();
+    expect(designMeta["dsn-2/unbound"]?.noteId).toBeUndefined();
     expect(designMeta["dsn-3/only-archived"]).toMatchObject({ archived: true });
     expect(designMeta["dsn-3/only-archived"]?.poolId).toBeUndefined();
     expect(designMeta["dsn-3/only-archived"]?.noteId).toBeUndefined();

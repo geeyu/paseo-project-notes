@@ -1,8 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginWorkspaceLayout } from "@getpaseo/plugin/client";
-import * as paseoUi from "@getpaseo/plugin/client/ui";
-import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { t as translateKey } from "../shared/i18n";
@@ -15,6 +14,7 @@ import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tre
 import { designStatusBadge } from "./design";
 import { isWeb } from "./platform/capabilities";
 import {
+  ActionMenu,
   Badge,
   Button,
   IconButton,
@@ -29,11 +29,11 @@ import {
   radius,
   space,
   toneColor,
+  type MenuAction,
   type Tone,
 } from "./kit";
-import { openTaskCommitDiff } from "./primitives/host-bridge";
 import { ReparentPicker, type NoteItem } from "./primitives/reparent-picker";
-import { TaskSnapshotCard, cleanSummaryDisplay } from "./primitives/task-snapshot-card";
+import { cleanSummaryDisplay } from "./primitives/task-snapshot-card";
 import { StatusGlyph, nextTaskStatus, statusLabel } from "./primitives/task-status";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { WORK_TYPE_LABELS, WORK_TYPE_TONES, excerpt } from "./ui";
@@ -47,12 +47,6 @@ type MergedSpaceDesign = SpaceInboxDesign & {
   updatedAt?: string;
   artboardCount?: number;
 };
-
-function safeUi<K extends keyof typeof paseoUi>(k: K): (typeof paseoUi)[K] | undefined {
-  try { return paseoUi[k]; } catch { return undefined; }
-}
-
-const HostMarkdown = safeUi("Markdown") as ComponentType<paseoUi.MarkdownProps> | undefined;
 
 export function lifecycleBadge(input: { lifecycleState?: string | null; openDecisions?: number; needsDevSync?: boolean; activeBaseline?: string | null; workingVersion?: string | null }): { label: string; tone: Tone } {
   const validStates = new Set(["drafting", "in_review", "approved", "implementing", "delivered", "revising"]);
@@ -111,13 +105,12 @@ export interface SpaceDetailViewProps {
  * Current Space body: project affiliation picker, linked designs section, and infinite-depth WorkNode task tree.
  */
 export function SpaceDetailView({
-  theme, compact, hostId, workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
-  busyIds, poolBusy, undoneTasks, wsLayout, onSelectPool, onOrganize, onCreateTask, onAddSubtask, onSpinoffTask,
+  theme, compact, hostId: _hostId, workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
+  busyIds, poolBusy, undoneTasks, wsLayout: _wsLayout, onSelectPool, onOrganize, onCreateTask, onAddSubtask, onSpinoffTask,
   onCycleTaskStatus, onReparentTask, onUndoTask, onOpenTaskDetail, onEditTask, onOpenDesign,
   onRequestReparent,
 }: SpaceDetailViewProps) {
   const { colors } = theme;
-  const toast = useToast();
   const controlHeight = compact ? control.compactSm : control.sm;
   const controlSlopV = Math.max(6, Math.ceil((44 - controlHeight) / 2));
   const controlSlop = { top: controlSlopV, bottom: controlSlopV, left: 6, right: 6 };
@@ -128,8 +121,8 @@ export function SpaceDetailView({
 
   const [poolMenuOpen, setPoolMenuOpen] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
-  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
+  const [menuTask, setMenuTask] = useState<SpaceInboxTask | null>(null);
   const [reparentTask, setReparentTask] = useState<SpaceInboxTask | null>(null);
   const [pendingDoneTaskId, setPendingDoneTaskId] = useState<string | null>(null);
   const scrollRef = useRef<{ scrollTo?: (options: { y: number; animated?: boolean }) => void } | null>(null);
@@ -140,8 +133,8 @@ export function SpaceDetailView({
 
   useEffect(() => {
     setPoolMenuOpen(false);
-    setExpandedTaskId(null);
     setHighlightedTaskId(null);
+    setMenuTask(null);
     setReparentTask(null);
     setPendingDoneTaskId(null);
     taskNodeYRef.current.clear();
@@ -260,7 +253,6 @@ export function SpaceDetailView({
       cur = taskById.get(cur)?.parentId ?? null;
     }
     if (toExpand.size > 0) setCollapsedIds(prev => { const next = new Set(prev); for (const id of toExpand) next.delete(id); return next; });
-    setExpandedTaskId(taskId);
     setHighlightedTaskId(taskId);
     if (toExpand.size > 0 || !scrollToTask(taskId)) {
       pendingScrollTaskIdRef.current = taskId;
@@ -269,13 +261,24 @@ export function SpaceDetailView({
     }
   };
 
-  const openCommitDiff = (sha: string) => {
-    openTaskCommitDiff(sha, {
-      wsLayout,
-      toast,
-      copiedMessage: short => `${t("board.copied")} ${short}`,
-    });
-  };
+  const menuTaskActions = useMemo<MenuAction[]>(() => {
+    if (!menuTask) return [];
+    const task = menuTask;
+    const taskBusy = busyIds.has(task.itemId);
+    const canUndo = Boolean(task.hasUndo) && !undoneTasks[undoMarkerKey(task)];
+    const canPromote = promoteParentById.has(task.itemId);
+    const demoteTarget = prevSiblingById.get(task.itemId) ?? null;
+    return [
+      { key: "open", label: t("library.openTask"), icon: "Maximize2", onPress: () => onOpenTaskDetail(task) },
+      { key: "subtask", label: t("cockpit.addSubtask"), icon: "Plus", disabled: taskBusy, onPress: () => onAddSubtask(workspaceId, task, effectivePoolId) },
+      { key: "spinoff", label: t("cockpit.spinoffToSpace"), icon: "ArrowUpRight", disabled: taskBusy, onPress: () => onSpinoffTask(task, effectivePoolId) },
+      ...(onEditTask ? [{ key: "edit", label: t("peek.editTaskTitle"), icon: "Pencil", disabled: taskBusy, onPress: () => onEditTask(task) }] : []),
+      ...(canPromote ? [{ key: "promote", label: t("cockpit.promoteLevel"), icon: "ArrowLeftToLine", disabled: taskBusy, onPress: () => { void onReparentTask(task, promoteParentById.get(task.itemId) ?? null); } }] : []),
+      ...(demoteTarget ? [{ key: "demote", label: t("cockpit.demoteLevel"), icon: "ArrowRightToLine", disabled: taskBusy, onPress: () => { void onReparentTask(task, demoteTarget); } }] : []),
+      { key: "reparent", label: translateKey("reparent.action"), icon: "GitBranch", disabled: taskBusy, onPress: () => { if (onRequestReparent) onRequestReparent(task); else setReparentTask(task); } },
+      ...(canUndo ? [{ key: "undo", label: t("cockpit.undoTransition"), icon: "RotateCcw", disabled: taskBusy, onPress: () => onUndoTask(task) }] : []),
+    ];
+  }, [menuTask, busyIds, undoneTasks, promoteParentById, prevSiblingById, onOpenTaskDetail, onAddSubtask, workspaceId, effectivePoolId, onSpinoffTask, onEditTask, onReparentTask, onRequestReparent, onUndoTask]);
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
@@ -500,17 +503,16 @@ export function SpaceDetailView({
                 const visualDepth = Math.min(node.depth, 5);
                 const indentPx = visualDepth * (compact ? 10 : 14);
                 const isCollapsed = collapsedIds.has(task.itemId);
-                const isExpanded = expandedTaskId === task.itemId;
                 const isHighlighted = highlightedTaskId === task.itemId;
                 const taskBusy = busyIds.has(task.itemId);
                 const canUndo = Boolean(task.hasUndo) && !undoneTasks[undoMarkerKey(task)];
-                const canPromote = promoteParentById.has(task.itemId);
-                const demoteTarget = prevSiblingById.get(task.itemId) ?? null;
                 const chevronBox = compact ? 24 : 20;
                 const statusBox = compact ? 30 : 24;
                 const statusSlop = Math.max(8, Math.ceil((44 - statusBox) / 2));
                 const nextStatus = nextTaskStatus(task.status);
                 const confirmingDone = pendingDoneTaskId === task.itemId && nextStatus === "done";
+                const cleanAuto = sanitizeUserFacingSummary(cleanSummaryDisplay(task.autoSummary, designTitlesMap)) ?? "";
+                const bodyPreview = task.status === "done" ? "" : excerpt(task.body);
 
                 return (
                   <View
@@ -539,7 +541,7 @@ export function SpaceDetailView({
                         }}
                       />
                     )) : null}
-                    <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: isHighlighted ? toneColor(theme, "accent", "line") : isExpanded ? colors.accent : colors.border, backgroundColor: isHighlighted ? toneColor(theme, "accent", "soft") : colors.surface1, overflow: "hidden", minWidth: 0 }}>
+                    <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: isHighlighted ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: isHighlighted ? toneColor(theme, "accent", "soft") : colors.surface1, overflow: "hidden", minWidth: 0 }}>
                       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: compact ? 4 : 6, paddingHorizontal: space.sm, paddingVertical: space.sm, minWidth: 0 }}>
                         {node.children.length > 0 ? (
                           <Pressable
@@ -575,51 +577,55 @@ export function SpaceDetailView({
 
                         <View style={{ flex: 1, minWidth: 0, gap: 5, paddingTop: compact ? 4 : 2 }}>
                           <Pressable
+                            testID={`cockpit-open-task-${task.itemId}`}
                             accessibilityRole="button"
                             accessibilityLabel={task.title}
-                            accessibilityState={{ expanded: isExpanded }}
-                            onPress={() => { setExpandedTaskId(prev => (prev === task.itemId ? null : task.itemId)); if (highlightedTaskId === task.itemId) setHighlightedTaskId(null); }}
-                            style={{ width: "100%", alignSelf: "stretch", alignItems: "stretch", minWidth: 0, gap: 5 }}
+                            onPress={() => {
+                              if (highlightedTaskId === task.itemId) setHighlightedTaskId(null);
+                              onOpenTaskDetail(task);
+                            }}
+                            style={state => ({
+                              width: "100%",
+                              alignSelf: "stretch",
+                              alignItems: "stretch",
+                              minWidth: 0,
+                              gap: 5,
+                              opacity: hoverable(state).pressed ? 0.8 : 1,
+                            })}
                           >
                             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 5, rowGap: 4, width: "100%", minWidth: 0 }}>
                               <Badge theme={theme} label={WORK_TYPE_LABELS[task.workType ?? "requirement"]} tone={WORK_TYPE_TONES[task.workType ?? "requirement"]} />
-                              <Text numberOfLines={isExpanded ? 6 : 2} style={{ flexGrow: 1, flexShrink: 1, minWidth: 100, color: task.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "600", lineHeight: 19, textAlign: "left" }}>
+                              <Text numberOfLines={2} style={{ flexGrow: 1, flexShrink: 1, minWidth: 100, color: task.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "600", lineHeight: 19, textAlign: "left" }}>
                                 {task.title}
                               </Text>
                               {node.rollup.totalDescendants > 0 ? (
                                 <Badge theme={theme} tone={node.rollup.progressPct === 100 ? "success" : "info"} label={t("cockpit.rollupProgress", { done: node.rollup.doneDescendants, total: node.rollup.totalDescendants, pct: node.rollup.progressPct })} />
                               ) : null}
                             </View>
-                            {(() => {
-                              if (isExpanded) return null;
-                              const cleanAuto = sanitizeUserFacingSummary(cleanSummaryDisplay(task.autoSummary, designTitlesMap)) ?? "";
-                              const bodyPreview = task.status === "done" ? "" : excerpt(task.body);
-                              if (!bodyPreview && !cleanAuto) return null;
-                              return (
-                                <View style={{ gap: 3, width: "100%", minWidth: 0 }}>
-                                  {bodyPreview ? (
-                                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17, textAlign: "left" }}>
-                                      {bodyPreview}
+                            {bodyPreview || cleanAuto ? (
+                              <View style={{ gap: 3, width: "100%", minWidth: 0 }}>
+                                {bodyPreview ? (
+                                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17, textAlign: "left" }}>
+                                    {bodyPreview}
+                                  </Text>
+                                ) : null}
+                                {cleanAuto ? (
+                                  <View testID={`cockpit-ai-summary-${task.itemId}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 5, width: "100%", minWidth: 0, paddingHorizontal: 7, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: toneColor(theme, "accent", "soft") }}>
+                                    <Icon name="Sparkles" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
+                                    <Text testID="ai-summary-badge" style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 17 }}>
+                                      {t("vNext.aiSummaryBadge")}
                                     </Text>
-                                  ) : null}
-                                  {cleanAuto ? (
-                                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 5, width: "100%", minWidth: 0, paddingHorizontal: 7, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: toneColor(theme, "accent", "soft") }}>
-                                      <Icon name="Sparkles" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
-                                      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600", lineHeight: 17 }}>
-                                        {t("vNext.aiSummaryBadge")}
-                                      </Text>
-                                      <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17, textAlign: "left" }}>
-                                        {cleanAuto}
-                                      </Text>
-                                    </View>
-                                  ) : null}
-                                </View>
-                              );
-                            })()}
+                                    <Text numberOfLines={2} style={{ flex: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17, textAlign: "left" }}>
+                                      {cleanAuto}
+                                    </Text>
+                                  </View>
+                                ) : null}
+                              </View>
+                            ) : null}
                           </Pressable>
 
-                          {task.designRefs.length > 0 ? (
-                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                          {task.designRefs.length > 0 || canUndo ? (
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
                               {task.designRefs.map(ref => {
                                 const info = designTitleByRef.get(ref);
                                 const [keyPart, slugPart] = ref.includes("/") ? ref.split("/", 2) : [undefined, ref];
@@ -667,8 +673,45 @@ export function SpaceDetailView({
                                   </Pressable>
                                 );
                               })}
+                              {canUndo ? (
+                                <Button
+                                  testID={`cockpit-undo-task-${task.itemId}`}
+                                  theme={theme}
+                                  size="sm"
+                                  compact={compact}
+                                  icon="RotateCcw"
+                                  label={t("cockpit.undoTransition")}
+                                  variant="secondary"
+                                  tone="warning"
+                                  disabled={taskBusy}
+                                  onPress={() => onUndoTask(task)}
+                                />
+                              ) : null}
                             </View>
                           ) : null}
+                        </View>
+
+                        <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 2 }}>
+                          <IconButton
+                            testID={`cockpit-add-subtask-${task.itemId}`}
+                            theme={theme}
+                            size="sm"
+                            compact={compact}
+                            icon="Plus"
+                            label={t("cockpit.addSubtask")}
+                            disabled={taskBusy}
+                            onPress={() => onAddSubtask(workspaceId, task, effectivePoolId)}
+                          />
+                          <IconButton
+                            testID={`cockpit-task-more-${task.itemId}`}
+                            theme={theme}
+                            size="sm"
+                            compact={compact}
+                            icon="Ellipsis"
+                            label={t("ui.moreTitle", { title: task.title })}
+                            disabled={taskBusy}
+                            onPress={() => setMenuTask(task)}
+                          />
                         </View>
                       </View>
 
@@ -719,50 +762,6 @@ export function SpaceDetailView({
                           </View>
                         </View>
                       ) : null}
-
-                      {isExpanded ? (
-                        <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
-                          {task.body?.trim() ? (
-                            <View style={{ gap: 4 }}>
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                                <Icon name="FileText" size={iconSize.sm} color={colors.foregroundMuted} />
-                                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-                                  {t("vNext.bodySectionTitle")}
-                                </Text>
-                              </View>
-                              {typeof HostMarkdown === "function" ? createElement(HostMarkdown, null, task.body.trim().slice(0, 1200)) : (
-                                <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
-                                  {task.body.trim()}
-                                </Text>
-                              )}
-                            </View>
-                          ) : null}
-                          <TaskSnapshotCard
-                            snapshot={task.snapshot}
-                            autoSummary={task.autoSummary}
-                            designTitles={designTitlesMap}
-                            theme={theme}
-                            compact={compact}
-                            showHeader={false}
-                            commitActionMode={wsLayout ? "diff" : "copy"}
-                            onOpenCommit={openCommitDiff}
-                          />
-                          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6, paddingTop: 2 }}>
-                            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                              <Button testID={`cockpit-open-task-${task.itemId}`} theme={theme} size="sm" compact={compact} icon="Maximize2" label={t("library.openTask")} variant="secondary" onPress={() => onOpenTaskDetail(task)} />
-                              <Button theme={theme} size="sm" compact={compact} icon="Plus" label={t("cockpit.addSubtask")} variant="secondary" disabled={taskBusy} onPress={() => onAddSubtask(workspaceId, task, effectivePoolId)} />
-                              <Button theme={theme} size="sm" compact={compact} icon="ArrowUpRight" label={t("cockpit.spinoffToSpace")} variant="ghost" tone="info" disabled={taskBusy} onPress={() => onSpinoffTask(task, effectivePoolId)} />
-                              {canUndo ? <Button theme={theme} size="sm" compact={compact} icon="RotateCcw" label={t("cockpit.undoTransition")} variant="secondary" tone="warning" disabled={taskBusy} onPress={() => onUndoTask(task)} /> : null}
-                            </View>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                              {onEditTask ? <IconButton testID={`cockpit-edit-task-${task.itemId}`} theme={theme} size="sm" compact={compact} icon="Pencil" label={t("peek.editTaskTitle")} disabled={taskBusy} onPress={() => onEditTask(task)} /> : null}
-                              {canPromote ? <IconButton theme={theme} size="sm" compact={compact} icon="ArrowLeftToLine" label={t("cockpit.promoteLevel")} disabled={taskBusy} onPress={() => { void onReparentTask(task, promoteParentById.get(task.itemId) ?? null); }} /> : null}
-                              {demoteTarget ? <IconButton theme={theme} size="sm" compact={compact} icon="ArrowRightToLine" label={t("cockpit.demoteLevel")} disabled={taskBusy} onPress={() => { void onReparentTask(task, demoteTarget); }} /> : null}
-                              <IconButton theme={theme} size="sm" compact={compact} icon="GitBranch" label={translateKey("reparent.action")} disabled={taskBusy} onPress={() => { if (onRequestReparent) onRequestReparent(task); else setReparentTask(task); }} />
-                            </View>
-                          </View>
-                        </View>
-                      ) : null}
                     </View>
                   </View>
                 );
@@ -771,6 +770,14 @@ export function SpaceDetailView({
           )}
         </View>
       </ScrollView>
+
+      <ActionMenu
+        theme={theme}
+        title={menuTask?.title ?? ""}
+        open={menuTask !== null}
+        onClose={() => setMenuTask(null)}
+        actions={menuTaskActions}
+      />
 
       {!onRequestReparent && reparentTask ? (
         <ReparentPicker

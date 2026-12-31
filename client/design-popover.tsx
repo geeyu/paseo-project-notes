@@ -31,15 +31,15 @@ import {
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import {
-  AdaptiveModal, Badge, Banner, Button, IconButton, NO_WRAP_LABEL, Skeleton, Spacer, TextField,
-  cardElevation, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor, type Tone,
+  AdaptiveModal, Badge, Banner, Button, IconButton, Skeleton, Spacer, TextField,
+  control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor,
 } from "./kit";
 import { getTaskMutationService, nextMutationRequestId, writeBoardExecutorFromCallRpc } from "./mutations/task-mutation-service";
 import { isSingleLayerModal } from "./platform/capabilities";
 import { DesignLinkPickerModal, unlinkDesignFromTask } from "./primitives/design-link-picker";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import {
-  TaskActivityFoldFrame, TaskBodySection, TaskImagePreviewModal, TaskLinkedDesignsSection,
+  TaskActivityFoldFrame, TaskBodySection, TaskImagePreviewModal, TaskLinkedDesignCardList, TaskLinkedDesignsSection,
   TaskMovePoolModal, TaskNewDesignModal, buildDesignTitleMap, changeParentLabel, createSubtaskFields,
 } from "./primitives/task-detail-shared";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
@@ -331,70 +331,6 @@ type TaskDialogContextData = {
 
 const ACTIVE_AGENT_STATUSES = new Set(["running", "initializing", "waiting"]);
 const isSpaceRunning = (sp: TaskDialogLinkedSpace) => !sp.archived && Boolean(sp.agentStatus && ACTIVE_AGENT_STATUSES.has(sp.agentStatus));
-
-function designBadgeForLinked(d: TaskDialogLinkedDesign): { label: string; tone: Tone } | null {
-  const s = d.lifecycleState;
-  if (!s) return null;
-  if ((s === "approved" || s === "implementing") && d.needsDevSync) return { label: t("designs.pillNeedsSync", { version: d.activeBaseline ?? d.workingVersion ?? "" }), tone: "info" };
-  if (s === "in_review") return { label: (d.openDecisions ?? 0) > 0 ? t("designs.pillInReviewDecisions", { count: d.openDecisions! }) : t("designs.pillInReview"), tone: "warning" };
-  if (s === "revising") return { label: t("designs.pillRevising", { version: d.workingVersion ?? "" }), tone: "info" };
-  if (s === "delivered") return { label: t("designs.pillDelivered"), tone: "success" };
-  if (s === "implementing") return { label: t("designs.pillImplementing"), tone: "accent" };
-  if (s === "approved") return { label: t("designs.pillApproved", { version: d.activeBaseline ?? d.workingVersion ?? "" }), tone: "success" };
-  return { label: t("designs.pillDrafting"), tone: "neutral" };
-}
-
-function TaskDialogDesignRow({
-  theme, design, compact, canUnlink, disabled, onOpen, onUnlink,
-}: {
-  theme: PluginTheme; design: TaskDialogLinkedDesign; compact: boolean; canUnlink: boolean; disabled: boolean;
-  onOpen(): void; onUnlink(): void;
-}) {
-  const { colors } = theme;
-  const label = sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("boot.designLabel"));
-  const badge = designBadgeForLinked(design);
-  const versionText = design.activeBaseline
-    ? t("designs.cardActiveBaseline", { version: design.activeBaseline })
-    : design.workingVersion ? t("designs.cardWorkingVersion", { version: design.workingVersion }) : null;
-  const stats = [
-    design.artboardCount && design.artboardCount > 0 ? t("designs.cardArtboards", { count: design.artboardCount }) : null,
-    versionText,
-    design.openDecisions && design.openDecisions > 0 ? t("designs.cardDecisions", { count: design.openDecisions }) : null,
-  ].filter((entry): entry is string => entry !== null);
-  const badgeColor = badge && badge.tone !== "neutral" ? toneColor(theme, badge.tone, "text") : colors.foregroundMuted;
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-      <View style={[{ flex: 1, minWidth: 0, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
-        <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={compact ? { top: 4, bottom: 4 } : undefined} onPress={onOpen}
-          style={state => ({ width: "100%", gap: space.xs + 2, padding: space.md, minHeight: compact ? 48 : 44, backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent" })}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{label}</Text>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}>
-              <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>{t("designs.viewCanvas")}</Text>
-              <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
-            </View>
-          </View>
-          {badge || stats.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-              {badge ? (
-                <View style={{
-                  flexShrink: 0, minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: radius.full, borderWidth: hairline,
-                  borderColor: badge.tone === "neutral" ? colors.border : toneColor(theme, badge.tone, "line"),
-                  backgroundColor: badge.tone === "neutral" ? colors.surface2 : toneColor(theme, badge.tone, "soft"),
-                }}>
-                  <Text style={{ ...NO_WRAP_LABEL, color: badgeColor, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>{badge.label}</Text>
-                </View>
-              ) : null}
-              {stats.length > 0 ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
-            </View>
-          ) : null}
-        </Pressable>
-      </View>
-      {canUnlink ? <IconButton testID={`task-dialog-unlink-design-${design.slug}`} theme={theme} icon="Unlink" size="sm" compact={compact} label={t("vNext.unlinkDesign")} disabled={disabled} onPress={onUnlink} /> : null}
-    </View>
-  );
-}
 
 /** Thin floating modal shell backed by `OverlayModalShell` and the single unified task primitives (`d-unifysheet = unify-all`). */
 export function TaskDialog(props: TaskDialogProps) {
@@ -759,7 +695,7 @@ function TaskDialogBody({
             canMove={canMovePool} metaTestID="task-dialog-meta" bordered showTrashedBanner={trashed}
             onSelectAncestor={navigateToTask} onChangeStatus={!trashed ? onPressStatus : undefined}
             onOpenMove={canMovePool ? () => setMoveOpen(true) : undefined}
-            onOpenReparent={!trashed && isWorkNode ? () => setReparentOpen(true) : undefined}
+            onOpenReparent={!trashed && isWorkNode && ancestors.length > 0 ? () => setReparentOpen(true) : undefined}
             onUndoAutoTransition={!trashed ? () => { void handleUndoAutoTransition(); } : undefined}
           />
 
@@ -799,20 +735,30 @@ function TaskDialogBody({
               sectionTestID="task-dialog-designs" linkTestID="task-dialog-link-design-btn" newTestID="task-dialog-new-design-btn" gap={space.xs + 2}
               onLinkExisting={() => setLinkDesignOpen(true)} onNewDesign={() => setNewDesignOpen(true)}
             >
-              {linkedDesigns.length > 0 ? (
-                <View style={{ gap: space.xs + 2 }}>
-                  {linkedDesigns.map(design => {
-                    const ref = `${design.key}/${design.slug}`;
-                    return (
-                      <TaskDialogDesignRow
-                        key={ref} theme={theme} design={design} compact={singleLayer} canUnlink={canCreateDesign} disabled={busy || unlinkingRef === ref}
-                        onOpen={() => { if (onOpenDesign) onOpenDesign(design); else openDesignDialog(item.id, currentAgentId ?? undefined, { slug: design.slug, key: design.key }); }}
-                        onUnlink={() => { void handleUnlinkDesign(design); }}
-                      />
-                    );
-                  })}
-                </View>
-              ) : null}
+              <TaskLinkedDesignCardList
+                theme={theme}
+                designs={linkedDesigns}
+                compact={singleLayer}
+                canUnlink={canCreateDesign}
+                busy={busy}
+                unlinkingRef={unlinkingRef}
+                unlinkTestIdPrefix="task-dialog-unlink-design"
+                useTitleAsOpenLabel
+                onOpenDesign={design => {
+                  const target = {
+                    key: design.key ?? "",
+                    slug: design.slug ?? "",
+                    title: design.title ?? "",
+                  };
+                  if (onOpenDesign) onOpenDesign(target);
+                  else openDesignDialog(item.id, currentAgentId ?? undefined, { slug: target.slug, key: target.key });
+                }}
+                onUnlinkDesign={design => {
+                  if (design.key && design.slug) {
+                    void handleUnlinkDesign({ key: design.key, slug: design.slug, title: design.title ?? "" });
+                  }
+                }}
+              />
             </TaskLinkedDesignsSection>
           ) : null}
 

@@ -373,6 +373,7 @@ describe("NotesSurface actions", () => {
     await press(root, "关闭");
 
     // 3) Bulk bar 标记完成 requires confirmation, then commits on confirm.
+    await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "选择：上线检查");
     await press(root, "标记完成");
@@ -445,6 +446,7 @@ describe("NotesSurface actions", () => {
     expect(host.toasts).toEqual(["已移入回收站"]);
     expect(pressables(root, "移入回收站")).toHaveLength(0);
     expect(pressables(root, "上线检查")).toHaveLength(0);
+    await press(root, "更多操作");
     await press(root, "已完成");
     await pressPrefix(root, "回收站");
     await press(root, "恢复：上线检查");
@@ -455,6 +457,7 @@ describe("NotesSurface actions", () => {
 
   it("selects tasks and moves them to a pool in one pass", async () => {
     applyWrites(); const root = await mount();
+    await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
@@ -472,12 +475,14 @@ describe("NotesSurface actions", () => {
     serverBoard = { projectId: "prj_git", revision: 1, items: [taskItem, { ...taskItem, id: secondId, title: "子任务检查" }] };
     serverRevision = "rev-1";
     const root = await mount();
+    await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
     // Switching 看板 → 大纲树 exits multi-select instead of carrying stale selection across views.
     await press(root, "大纲树");
     expect(texts(root)).not.toContain("已选 1");
+    await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "选择：子任务检查");
     const bar = () => root.findAll(node => is(node, "ScrollView") && node.props.horizontal === true)
@@ -514,7 +519,7 @@ describe("NotesSurface actions", () => {
     applyWrites();
     const root = await mount();
     await press(root, "上线检查"); await press(root, "更多"); await press(root, "移入回收站");
-    await press(root, "已完成"); await pressPrefix(root, "回收站");
+    await press(root, "更多操作"); await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "彻底删除");
     expect(writes()).toHaveLength(1);
     await press(root, "确认彻底删除"); await advance(0);
@@ -524,7 +529,7 @@ describe("NotesSurface actions", () => {
     await act(async () => { archiveModal.props.onOpenChange(false); });
     serverBoard = { ...board(4), items: [{ ...board(4).items[0]!, deletedAt: now }] }; serverRevision = "rev-4";
     await advance(8_000);
-    await press(root, "已完成"); await pressPrefix(root, "回收站");
+    await press(root, "更多操作"); await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
     expect(writes()).toHaveLength(2);
     await press(root, "确认彻底删除"); await advance(0);
@@ -536,7 +541,7 @@ describe("NotesSurface actions", () => {
     const visible = { ...board(3).items[0]!, title: "匹配条目", deletedAt: now };
     serverBoard = { ...board(3), items: [visible, { ...visible, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "隐藏条目" }] };
     applyWrites(); const root = await mount();
-    await press(root, "已完成"); await pressPrefix(root, "回收站");
+    await press(root, "更多操作"); await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
     expect(texts(root).some(text => text.includes("全部 2 条记录（含搜索未显示的）"))).toBe(true);
     expect(writes()).toHaveLength(0);
@@ -645,11 +650,12 @@ describe("NotesSurface actions", () => {
     await act(async () => { modal.props.onOpenChange(false); });
     await press(root, "关闭");
 
-    // Standalone Prompt Library routes via host openScreen({ screenId: "prompts" }) without bloating ui-chunk.
+    // Standalone Prompt Library routes via host openScreen({ screenId: "prompts" }) from desktop More menu without bloating ui-chunk.
     const openScreen = vi.fn();
     await act(async () => renderer.unmount());
     const routedRoot = await mount(false, { openScreen });
-    await press(routedRoot, "指令库");
+    await press(routedRoot, "更多操作");
+    await pressPrefix(routedRoot, "指令库");
     await advance(0);
     expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
   });
@@ -808,19 +814,19 @@ describe("desktop primary actions", () => {
     expect(chooseIcon).toContain("Bot");
   });
 
-  it("exposes multi-select in the desktop toolbar and keeps only global tools in the desktop more menu", async () => {
+  it("keeps low-frequency archive, prompt library, and multi-select inside the desktop more menu while keeping the toolbar lean", async () => {
     const root = await mount();
-    expect(pressables(root, "多选")).toHaveLength(1);
+    expect(pressables(root, "多选")).toHaveLength(0);
+    await press(root, "更多操作");
+    const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
+    const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(menuLabels).toEqual(["已完成", "回收站", "指令库 (0)", "项目管理", "多选", "分享管理", "使用引导"]);
+    expect(texts(menuNode).join("\n")).not.toContain("视图类型");
+    expect(texts(menuNode).join("\n")).toContain("归档");
     await press(root, "多选");
     expect(texts(root)).toContain("已选 0");
     await press(root, "取消选择");
     expect(texts(root)).not.toContain("已选 0");
-    await press(root, "更多操作");
-    const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
-    const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(menuLabels).toEqual(["项目管理", "分享管理", "回收站", "使用引导"]);
-    expect(texts(menuNode).join("\n")).not.toContain("视图类型");
-    expect(texts(menuNode).join("\n")).not.toContain("归档");
   });
 
   it("guards the n shortcut against dialogs/editable/terminal targets and uses the latest active view", async () => {
@@ -930,7 +936,9 @@ describe("minimal settings and filter entry points", () => {
     expect(pressables(desktop, "看板")).toHaveLength(2); // top 4-view switcher + board layout toggle
     expect(pressables(desktop, "收集箱")).toHaveLength(1);
     expect(pressables(desktop, "设计")).toHaveLength(1);
-    expect(desktop.find(node => is(node, "Pressable") && node.props.testID === "prompt-library-button")).toBeDefined();
+    expect(desktop.findAll(node => is(node, "Pressable") && node.props.testID === "prompt-library-button")).toHaveLength(0);
+    await press(desktop, "更多操作");
+    expect(desktop.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("指令库"))).toHaveLength(1);
     await act(async () => renderer.unmount());
 
     const root = await mount(true);
@@ -1137,7 +1145,8 @@ describe("Notion multi-view workbench", () => {
     await advance(0);
     expect(root.findAll(node => node.props.testID === "board-layout-toggle")).toHaveLength(1);
 
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "prompt-library-button").props.onPress());
+    await press(root, "更多操作");
+    await pressPrefix(root, "指令库");
     expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
   });
 

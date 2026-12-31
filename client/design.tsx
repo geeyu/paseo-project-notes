@@ -71,13 +71,23 @@ export interface DesignBadge {
   tone: Tone;
 }
 
+export type DesignCardStatus = Omit<DesignStatus, "branch" | "commit" | "updatedAt" | "lifecycleState"> & {
+  branch?: string | null;
+  commit?: string | null;
+  updatedAt?: string | null;
+  lifecycleState?: string | null;
+  artboardCount?: number;
+};
+
 /**
  * One signal for a design's business state, converged onto the 3 canonical states:
  * in_review (with optional open decision count) → approved → drafting.
  * Legacy 6-state values (`revising` / `implementing` / `delivered`) and `needsDevSync` map compatibly.
  * Legacy designs without a workflow fall back to null so callers show branch/commit.
  */
-export function designStatusBadge(status?: DesignStatus | null): DesignBadge | null {
+export function designStatusBadge(
+  status?: Partial<Pick<DesignCardStatus, "lifecycleState" | "openDecisions" | "activeBaseline" | "workingVersion" | "branch" | "commit" | "updatedAt" | "needsDevSync">> | null,
+): DesignBadge | null {
   if (!status?.lifecycleState) return null;
   const coreState = normalizeCoreDesignState(status.lifecycleState);
   if (coreState === "in_review") {
@@ -94,7 +104,7 @@ export function designStatusBadge(status?: DesignStatus | null): DesignBadge | n
 }
 
 /** The legacy branch · commit label for a design without workflow state. */
-export function designLegacyLabel(status: DesignStatus): string {
+export function designLegacyLabel(status: Pick<DesignCardStatus, "branch" | "commit">): string {
   return t("designs.line", { branch: status.branch ?? t("designs.unknownBranch"), commit: status.commit ? status.commit.slice(0, 7) : t("designs.unknownCommit") });
 }
 
@@ -147,10 +157,12 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
     onPress={event => { event?.stopPropagation?.(); onOpen(); }} style={state => [frame, hoverable(state).pressed ? { opacity: 0.7 } : null]}>{content}</Pressable>;
 }
 
-/** A task's design as one compact, whole-card clickable row in the detail's 设计稿 tab. */
-export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
+/** A task's design as one compact, whole-card clickable row shared across NoteDetail and TaskDialog. */
+export function DesignListCard({ theme, status, compact = false, openLabel, onOpen, onOpenReport }: {
   theme: PluginTheme;
-  status?: DesignStatus | null;
+  status?: DesignCardStatus | null;
+  compact?: boolean;
+  openLabel?: (title: string) => string;
   onOpen?: (slug?: string | null, designKey?: string | null) => void;
   onOpenReport?: (reportId: string, slug?: string | null, designKey?: string | null) => void;
 }) {
@@ -158,27 +170,31 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
   if (!status) return null;
   const slug = status.slug ?? null;
   const designKey = status.key ?? null;
-  const badge = designStatusBadge(status) ?? { label: designLegacyLabel(status), tone: "info" as Tone };
+  const hasLegacyRef = Boolean(status.branch || status.commit);
+  const badge = designStatusBadge(status) ?? (hasLegacyRef ? { label: designLegacyLabel(status), tone: "info" as Tone } : null);
   const title = sanitizeDesignLabel({ title: status.title, slug: status.slug, key: status.key }, t("designs.cardUntitled"));
-  const artboards = (status.stageArtboards ?? []).reduce((sum, stage) => sum + stage.artboards.length, 0);
-  const baseline = status.activeBaseline
+  const stageArtboards = (status.stageArtboards ?? []).reduce((sum, stage) => sum + stage.artboards.length, 0);
+  const artboards = stageArtboards > 0 ? stageArtboards : (status.artboardCount ?? 0);
+  const versionText = status.activeBaseline
     ? t("designs.cardActiveBaseline", { version: status.activeBaseline })
     : status.workingVersion ? t("designs.cardWorkingVersion", { version: status.workingVersion }) : null;
-  const working = status.activeBaseline && status.workingVersion && status.workingVersion !== status.activeBaseline
-    ? t("designs.cardWorkingVersion", { version: status.workingVersion }) : null;
   const stats = [
     artboards > 0 ? t("designs.cardArtboards", { count: artboards }) : null,
-    baseline,
-    working,
+    versionText,
     (status.openDecisions ?? 0) > 0 ? t("designs.cardDecisions", { count: status.openDecisions ?? 0 }) : null,
     (status.openComments ?? 0) > 0 ? t("designs.cardComments", { count: status.openComments ?? 0 }) : null,
   ].filter((text): text is string => text !== null);
-  const color = pillColor(theme, badge.tone);
+  const color = badge ? pillColor(theme, badge.tone) : colors.foregroundMuted;
   return <View style={[{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug, designKey)}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={openLabel ? openLabel(title) : t("designs.open", { detail: title })}
+      disabled={!onOpen}
+      hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
+      onPress={() => onOpen?.(slug, designKey)}
       style={state => {
         const { pressed, hovered } = hoverable(state);
-        return { width: "100%", gap: space.xs + 2, padding: space.md, backgroundColor: pressed || hovered ? colors.surface2 : "transparent" };
+        return { width: "100%", gap: space.xs + 2, padding: space.md, minHeight: compact ? 48 : 44, backgroundColor: pressed || hovered ? colors.surface2 : "transparent" };
       }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Icon name="Palette" size={iconSize.lg} color={toneColor(theme, "accent", "mark")} />
@@ -192,12 +208,16 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
           <Icon name="ChevronRight" size={iconSize.md} color={colors.foregroundMuted} />
         )}
       </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-        <View style={{ flexShrink: 0, minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
-          <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>{badge.label}</Text>
+      {badge || stats.length > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+          {badge ? (
+            <View style={{ flexShrink: 0, minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
+              <Text style={{ ...NO_WRAP_LABEL, color, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 16 }}>{badge.label}</Text>
+            </View>
+          ) : null}
+          {stats.length ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
         </View>
-        {stats.length ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
-      </View>
+      ) : null}
     </Pressable>
     {status.reports?.length ? <View style={{ borderTopWidth: hairline, borderTopColor: colors.border }}>
       {status.reports.map(report => {

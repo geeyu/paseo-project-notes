@@ -99,7 +99,7 @@ describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
     expect(buttons()).toEqual(expect.arrayContaining([
-      "Outline", "Board", "Inbox", "Designs", "Spaces", "Prompt library",
+      "Outline", "Board", "Inbox", "Designs", "Spaces",
       "List", "New session",
       "New task", "More actions", "All projects 1",
       "Requirement", "Bug", "Chore", "Important", "Include subtasks",

@@ -29,12 +29,16 @@ import {
 } from "../shared/canvas/rpc";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import contribute from "../index.server";
+import { createAdminTools } from "../server/admin-tools";
 import { registerHandlers } from "../server/canvas/handlers";
 import * as store from "../server/canvas/store";
 import { createDesignTools } from "../server/canvas/tools";
 import { captureRevisionSnapshot, DesignLibrary, designLibraryRoot, listDesignTrash, listRevisionSnapshots, needsDevSyncFor, resolveRevisionSnapshotDir, restoreDesignSnapshot } from "../server/design-library";
 import { DesignStatusService } from "../server/design-status";
 import { designDir, designRoot } from "../server/canvas/paths";
+import { LinkStore } from "../server/links";
+import { BoardStore } from "../server/store";
+import { closeUnifiedDb } from "../server/unified-db";
 const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title></head><body><main data-dc-id="main"><h1 data-dc-id="title">首页标题</h1></main></body></html>`;
 const PAGE2 = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>流程</title></head><body><main data-dc-id="flow"><h1 data-dc-id="flow-title">主流程</h1></main></body></html>`;
 
@@ -425,76 +429,97 @@ describe("workflow store state machine", () => {
 });
 
 describe("agent narrow tools", () => {
-  it("exposes the narrow design tools and never exposes approve or duplicate design_create", () => {
-    const tools = createDesignTools(() => 1_700_000_000_000);
+  it("retires legacy createDesignTools() aliases and exposes canonical design tools without approve", () => {
+    expect(createDesignTools(() => 1_700_000_000_000)).toEqual([]);
+    const tools = createAdminTools({ now: () => 1_700_000_000_000 });
     const names = tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["design_add_decision", "design_record_change", "design_submit_review", "design_add_report"]));
+    expect(names).toEqual(expect.arrayContaining(["design_create", "design_mutate", "design_check", "design_transition", "design_share"]));
     expect(names.some((name) => /approve/i.test(name))).toBe(false);
-    expect(names).not.toContain("design_create");
-    expect(names).not.toContain("design_check");
+    expect(names).not.toContain("design_submit_review");
+    expect(names).not.toContain("design_add_decision");
   });
 
   it("records decisions, changes, review submission and reports within permissions", async () => {
-    const root = await tempDir();
-    await seedDesign(root);
-    const tools = createDesignTools(() => 1_700_000_000_000);
-    const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;
-    const context = { agent: { id: "agent-design", cwd: root, workspaceId: null }, paseo: {} } as never;
+    const prevHome = process.env.PASEO_HOME;
+    const home = await tempDir("pn-agent-tools-");
+    process.env.PASEO_HOME = home;
+    const dataRoot = path.join(home, "plugin-data", "paseo-project-notes");
+    await mkdir(dataRoot, { recursive: true });
+    const boards = new BoardStore(path.join(dataRoot, "boards"));
+    const links = new LinkStore({ file: path.join(dataRoot, "links.json") });
+    try {
+      const designKey = "dsn-wfperm01";
+      const root = `pn:key:${designKey}`;
+      await seedDesign(root, "checkout", manifestOf(), designKey);
+      const tools = createAdminTools({ boards, links, now: () => 1_700_000_000_000 });
+      const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;
+      const context = { agent: { id: "agent-design", cwd: home, workspaceId: null }, paseo: {} } as never;
+      const designId = `${designKey}/checkout`;
 
-    const added = await tool("design_add_decision").execute({
-      slug: "checkout",
-      id: "d-agent001",
-      title: "是否保留快速结算",
-      options: [
-        { label: "保留", recommended: true },
-        { label: "移除" },
-      ],
-    }, context);
-    expect(added.isError).toBeFalsy();
-    expect(added.structuredContent).toMatchObject({ decision: { id: "d-agent001", status: "open", options: [{ id: "option-1", recommended: true }, { id: "option-2" }] } });
+      const added = await tool("design_mutate").execute({
+        op: "add_decision",
+        designId,
+        id: "d-agent001",
+        title: "是否保留快速结算",
+        options: [
+          { label: "保留", recommended: true },
+          { label: "移除" },
+        ],
+      }, context);
+      expect(added.isError).toBeFalsy();
+      expect(added.structuredContent).toMatchObject({ decision: { id: "d-agent001", status: "open", options: [{ id: "option-1", recommended: true }, { id: "option-2" }] } });
 
-    await store.resolveDecision(root, "checkout", { decisionId: "d-agent001", chosenOptionId: "option-1" }, "2026-12-19T00:00:00.000Z");
-    const overwrite = await tool("design_add_decision").execute({
-      slug: "checkout",
-      id: "d-agent001",
-      title: "被覆盖",
-      options: [{ label: "x" }],
-    }, context);
-    expect(overwrite.isError).toBe(true);
-    expect(overwrite.text).toContain("DECISION_RESOLVED");
+      await store.resolveDecision(root, "checkout", { decisionId: "d-agent001", chosenOptionId: "option-1" }, "2026-12-19T00:00:00.000Z", designKey);
+      const overwrite = await tool("design_mutate").execute({
+        op: "add_decision",
+        designId,
+        id: "d-agent001",
+        title: "被覆盖",
+        options: [{ label: "x" }],
+      }, context);
+      expect(overwrite.isError).toBe(true);
+      expect(overwrite.text).toContain("DECISION_RESOLVED");
 
-    const submit = await tool("design_submit_review").execute({ slug: "checkout" }, context);
-    expect(submit.isError).toBeFalsy();
-    expect((await store.readWorkflow(root, "checkout")).state).toBe("in_review");
+      const submit = await tool("design_transition").execute({ designId, action: "submit_review" }, context);
+      expect(submit.isError).toBeFalsy();
+      expect((await store.readWorkflow(root, "checkout", designKey)).state).toBe("in_review");
 
-    await store.approveDesign(root, "checkout", { requestId: "r-tool" }, "2026-12-19T01:00:00.000Z", async () => ({ commit: "1111111aaaa" }));
-    const change = await tool("design_record_change").execute({ slug: "checkout", artboardId: "home", kind: "modified", summary: "调整间距" }, context);
-    expect(change.isError).toBeFalsy();
-    expect((await store.readWorkflow(root, "checkout"))).toMatchObject({ state: "revising", workingVersion: "v1.1" });
+      await store.approveDesign(root, "checkout", { requestId: "r-tool" }, "2026-12-19T01:00:00.000Z", async () => ({ commit: "1111111aaaa" }), designKey);
+      const change = await tool("design_mutate").execute({ op: "record_change", designId, artboardId: "home", kind: "modified", summary: "调整间距" }, context);
+      expect(change.isError).toBeFalsy();
+      expect((await store.readWorkflow(root, "checkout", designKey))).toMatchObject({ state: "revising", workingVersion: "v1.1" });
 
-    const report = await tool("design_add_report").execute({
-      slug: "checkout",
-      title: "评审结论",
-      kind: "review",
-      format: "markdown",
-      content: "# 评审\n\n通过",
-    }, context);
-    expect(report.isError).toBeFalsy();
-    expect(report.structuredContent).toMatchObject({ report: { baselineVersion: "v1.0", kind: "review", format: "markdown" } });
-    const saved = await store.readReports(root, "checkout");
-    expect(saved.reports).toHaveLength(1);
-    const reportFile = await readFile(path.join(designDir(root, "checkout"), saved.reports[0]!.file), "utf8");
-    expect(reportFile).toContain("通过");
+      const report = await tool("design_mutate").execute({
+        op: "add_report",
+        designId,
+        title: "评审结论",
+        kind: "review",
+        format: "markdown",
+        content: "# 评审\n\n通过",
+      }, context);
+      expect(report.isError).toBeFalsy();
+      expect(report.structuredContent).toMatchObject({ report: { baselineVersion: "v1.0", kind: "review", format: "markdown" } });
+      const saved = await store.readReports(root, "checkout", designKey);
+      expect(saved.reports).toHaveLength(1);
+      const reportFile = await readFile(path.join(designDir(root, "checkout", designKey), saved.reports[0]!.file), "utf8");
+      expect(reportFile).toContain("通过");
 
-    const badReport = await tool("design_add_report").execute({
-      slug: "checkout",
-      title: "越界",
-      kind: "note",
-      format: "markdown",
-      fileName: "../escape.md",
-      content: "x",
-    }, context);
-    expect(badReport.isError).toBe(true);
+      const badReport = await tool("design_mutate").execute({
+        op: "add_report",
+        designId,
+        title: "越界",
+        kind: "note",
+        format: "markdown",
+        fileName: "../escape.md",
+        content: "x",
+      }, context);
+      expect(badReport.isError).toBe(true);
+    } finally {
+      boards.close();
+      closeUnifiedDb(dataRoot);
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
   });
 });
 
@@ -922,96 +947,114 @@ describe("design status and design library enrichment", () => {
   });
 
   it("captures per-round revision snapshots on resolve/review, prunes old snapshots, and serves them read-only via getDesign", async () => {
-    const root = await tempDir("pn-revisions-");
-    const dir = await seedDesign(root, "checkout");
-    const anchor = {
-      artboardId: "home",
-      dcId: "title",
-      path: "body > main > h1",
-      tag: "h1",
-      text: "首页标题",
-      html: "<h1>首页标题</h1>",
-      rect: { x: 0, y: 0, width: 120, height: 32 },
-    };
+    const prevHome = process.env.PASEO_HOME;
+    const home = await tempDir("pn-revisions-");
+    process.env.PASEO_HOME = home;
+    const dataRoot = path.join(home, "plugin-data", "paseo-project-notes");
+    await mkdir(dataRoot, { recursive: true });
+    const boards = new BoardStore(path.join(dataRoot, "boards"));
+    const links = new LinkStore({ file: path.join(dataRoot, "links.json") });
+    try {
+      const root = path.join(home, "workspace");
+      await mkdir(root, { recursive: true });
+      const dir = await seedDesign(root, "checkout");
+      const anchor = {
+        artboardId: "home",
+        dcId: "title",
+        path: "body > main > h1",
+        tag: "h1",
+        text: "首页标题",
+        html: "<h1>首页标题</h1>",
+        rect: { x: 0, y: 0, width: 120, height: 32 },
+      };
 
-    const t1 = Date.parse("2026-12-22T09:00:00.000Z");
-    const t2 = Date.parse("2026-12-22T09:10:00.000Z");
-    const c1 = await store.addComment(root, "checkout", "把标题改成「第一轮新版」", anchor, t1);
-    const c2 = await store.addComment(root, "checkout", "把标题改成「第二轮终版」", anchor, t2);
+      const t1 = Date.parse("2026-12-22T09:00:00.000Z");
+      const t2 = Date.parse("2026-12-22T09:10:00.000Z");
+      const c1 = await store.addComment(root, "checkout", "把标题改成「第一轮新版」", anchor, t1);
+      const c2 = await store.addComment(root, "checkout", "把标题改成「第二轮终版」", anchor, t2);
 
-    // Round 1 edit + resolve via design_resolve_comments tool automatically captures a snapshot.
-    await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", "第一轮新版"));
-    let clock = t1 + 30_000;
-    const tools = createDesignTools(() => clock);
-    const resolveTool = tools.find((tool) => tool.name === "design_resolve_comments")!;
-    const submitTool = tools.find((tool) => tool.name === "design_submit_review")!;
-    const toolCtx = { agent: { id: "agent-1", cwd: root }, paseo: {} } as never;
+      // Round 1 edit + resolve via modern design_mutate(resolve_comments) automatically captures a snapshot.
+      await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", "第一轮新版"));
+      let clock = t1 + 30_000;
+      const tools = createAdminTools({ boards, links, now: () => clock });
+      const mutateTool = tools.find((tool) => tool.name === "design_mutate")!;
+      const transitionTool = tools.find((tool) => tool.name === "design_transition")!;
+      const toolCtx = { agent: { id: "agent-1", cwd: root, workspaceId: null }, paseo: {} } as never;
 
-    const versionBeforeSnapshot = await store.designVersion(root, "checkout");
-    const r1Res = await resolveTool.execute({ slug: "checkout", resolutions: [{ comment: c1.number, note: "标题已改为第一轮新版" }] }, toolCtx);
-    const rev1Id = (r1Res.structuredContent as { revisionId?: string }).revisionId!;
-    expect(rev1Id).toMatch(/^r-\d{8}-\d{6}-[a-f0-9]{4}$/);
+      const versionBeforeSnapshot = await store.designVersion(root, "checkout");
+      const r1Res = await mutateTool.execute({ op: "resolve_comments", designId: "checkout", resolutions: [{ comment: c1.number, note: "标题已改为第一轮新版" }] }, toolCtx);
+      expect(r1Res.isError).toBeFalsy();
+      const rev1Id = (r1Res.structuredContent as { revisionId?: string }).revisionId!;
+      expect(rev1Id).toMatch(/^r-\d{8}-\d{6}-[a-f0-9]{4}$/);
 
-    // Subsequent submitReview without HTML edits deduplicates and does not create a duplicate revision folder.
-    clock += 10_000;
-    await submitTool.execute({ slug: "checkout" }, toolCtx);
-    expect((await listRevisionSnapshots(dir)).map((r) => r.id)).toEqual([rev1Id]);
+      // Subsequent submitReview without HTML edits deduplicates and does not create a duplicate revision folder.
+      clock += 10_000;
+      const reviewRes = await transitionTool.execute({ designId: "checkout", action: "submit_review" }, toolCtx);
+      expect(reviewRes.isError).toBeFalsy();
+      expect((await listRevisionSnapshots(dir)).map((r) => r.id)).toEqual([rev1Id]);
 
-    // Revisions directory is excluded from designVersion hashing and zip export.
-    const versionAfterSnap = await store.designVersion(root, "checkout");
-    expect(versionAfterSnap).not.toBe(versionBeforeSnapshot); // comments.json & workflow.json changed, but re-snapshotting same files must not change version:
-    await captureRevisionSnapshot(dir, { trigger: "manual", now: clock + 20_000 });
-    expect(await store.designVersion(root, "checkout")).toBe(versionAfterSnap);
+      // Revisions directory is excluded from designVersion hashing and zip export.
+      const versionAfterSnap = await store.designVersion(root, "checkout");
+      expect(versionAfterSnap).not.toBe(versionBeforeSnapshot); // comments.json & workflow.json changed, but re-snapshotting same files must not change version:
+      await captureRevisionSnapshot(dir, { trigger: "manual", now: clock + 20_000 });
+      expect(await store.designVersion(root, "checkout")).toBe(versionAfterSnap);
 
-    // Round 2 edit + resolve captures a second distinct snapshot.
-    await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", "第二轮终版"));
-    clock = t2 + 30_000;
-    const r2Res = await resolveTool.execute({ slug: "checkout", resolutions: [{ comment: c2.number, note: "标题已改为第二轮终版" }] }, toolCtx);
-    const rev2Id = (r2Res.structuredContent as { revisionId?: string }).revisionId!;
-    expect(rev2Id).not.toBe(rev1Id);
+      // Round 2 edit + resolve captures a second distinct snapshot.
+      await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", "第二轮终版"));
+      clock = t2 + 30_000;
+      const r2Res = await mutateTool.execute({ op: "resolve_comments", designId: "checkout", resolutions: [{ comment: c2.number, note: "标题已改为第二轮终版" }] }, toolCtx);
+      expect(r2Res.isError).toBeFalsy();
+      const rev2Id = (r2Res.structuredContent as { revisionId?: string }).revisionId!;
+      expect(rev2Id).not.toBe(rev1Id);
 
-    // Path traversal is rejected strictly.
-    expect(await resolveRevisionSnapshotDir(dir, "../baselines")).toBeNull();
-    expect(await resolveRevisionSnapshotDir(dir, rev1Id)).toBe(path.join(dir, "revisions", rev1Id));
+      // Path traversal is rejected strictly.
+      expect(await resolveRevisionSnapshotDir(dir, "../baselines")).toBeNull();
+      expect(await resolveRevisionSnapshotDir(dir, rev1Id)).toBe(path.join(dir, "revisions", rev1Id));
 
-    // getDesign({ baselineVersion: rev1Id }) returns the historical round-1 HTML while live view returns round-2 HTML.
-    const rpcHandlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
-    const mockServer = {
-      handle: (contract: { name: string }, handler: (input: unknown, context: unknown) => Promise<unknown>) => {
-        rpcHandlers.set(contract.name, handler);
-      },
-    };
-    const mockPaseo = { workspaces: { ref: () => ({ refresh: async () => undefined, directory: root }) } };
-    registerHandlers(mockServer as never, () => clock);
-    const getHandler = rpcHandlers.get(getDesign.name)!;
+      // getDesign({ baselineVersion: rev1Id }) returns the historical round-1 HTML while live view returns round-2 HTML.
+      const rpcHandlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
+      const mockServer = {
+        handle: (contract: { name: string }, handler: (input: unknown, context: unknown) => Promise<unknown>) => {
+          rpcHandlers.set(contract.name, handler);
+        },
+      };
+      const mockPaseo = { workspaces: { ref: () => ({ refresh: async () => undefined, directory: root }) } };
+      registerHandlers(mockServer as never, () => clock);
+      const getHandler = rpcHandlers.get(getDesign.name)!;
 
-    const liveView = (await getHandler({ workspaceId: "wks-1", slug: "checkout" }, { paseo: mockPaseo })) as {
-      artboards: Array<{ id: string; html: string | null }>;
-      comments: Array<{ status: string; number: number; resolution?: string; resolvedAt?: number; createdAt: number; id: string; body: string; anchor: typeof anchor }>;
-      revisions: Array<{ id: string; commentNumbers: number[]; createdAt: string; commit: string; trigger: "resolve" | "review" | "manual" }>;
-    };
-    expect(liveView.artboards[0]!.html).toContain("第二轮终版");
-    expect(liveView.revisions.map((r) => r.id)).toContain(rev1Id);
-    expect(liveView.revisions.map((r) => r.id)).toContain(rev2Id);
+      const liveView = (await getHandler({ workspaceId: "wks-1", slug: "checkout" }, { paseo: mockPaseo })) as {
+        artboards: Array<{ id: string; html: string | null }>;
+        comments: Array<{ status: string; number: number; resolution?: string; resolvedAt?: number; createdAt: number; id: string; body: string; anchor: typeof anchor }>;
+        revisions: Array<{ id: string; commentNumbers: number[]; createdAt: string; commit: string; trigger: "resolve" | "review" | "manual" }>;
+      };
+      expect(liveView.artboards[0]!.html).toContain("第二轮终版");
+      expect(liveView.revisions.map((r) => r.id)).toContain(rev1Id);
+      expect(liveView.revisions.map((r) => r.id)).toContain(rev2Id);
 
-    const rev1View = (await getHandler({ workspaceId: "wks-1", slug: "checkout", baselineVersion: rev1Id }, { paseo: mockPaseo })) as {
-      artboards: Array<{ id: string; html: string | null }>;
-    };
-    expect(rev1View.artboards[0]!.html).toContain("第一轮新版");
-    expect(rev1View.artboards[0]!.html).not.toContain("第二轮终版");
+      const rev1View = (await getHandler({ workspaceId: "wks-1", slug: "checkout", baselineVersion: rev1Id }, { paseo: mockPaseo })) as {
+        artboards: Array<{ id: string; html: string | null }>;
+      };
+      expect(rev1View.artboards[0]!.html).toContain("第一轮新版");
+      expect(rev1View.artboards[0]!.html).not.toContain("第二轮终版");
 
-    // groupRevisionRounds groups resolved comments with their backing snapshots, newest first.
-    const rounds = groupRevisionRounds(liveView.comments as never, liveView.revisions);
-    expect(rounds[0]!.snapshot?.id).toBe(rev2Id);
-    expect(rounds[0]!.comments.map((c) => c.number)).toEqual([2]);
-    const round1 = rounds.find((r) => r.snapshot?.id === rev1Id)!;
-    expect(round1.comments.map((c) => c.number)).toEqual([1]);
+      // groupRevisionRounds groups resolved comments with their backing snapshots, newest first.
+      const rounds = groupRevisionRounds(liveView.comments as never, liveView.revisions);
+      expect(rounds[0]!.snapshot?.id).toBe(rev2Id);
+      expect(rounds[0]!.comments.map((c) => c.number)).toEqual([2]);
+      const round1 = rounds.find((r) => r.snapshot?.id === rev1Id)!;
+      expect(round1.comments.map((c) => c.number)).toEqual([1]);
 
-    // Pruning respects maxKeep.
-    for (let i = 0; i < 4; i += 1) {
-      await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", `第${i + 3}轮`));
-      await captureRevisionSnapshot(dir, { trigger: "manual", now: clock + (i + 1) * 60_000, maxKeep: 3 });
+      // Pruning respects maxKeep.
+      for (let i = 0; i < 4; i += 1) {
+        await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", `第${i + 3}轮`));
+        await captureRevisionSnapshot(dir, { trigger: "manual", now: clock + (i + 1) * 60_000, maxKeep: 3 });
+      }
+      expect(await listRevisionSnapshots(dir)).toHaveLength(3);
+    } finally {
+      boards.close();
+      closeUnifiedDb(dataRoot);
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
     }
-    expect(await listRevisionSnapshots(dir)).toHaveLength(3);
   });
 });

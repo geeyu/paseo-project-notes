@@ -41,6 +41,8 @@ export interface MobileOverviewProps {
   view: DesignView;
   readOnly: boolean;
   readOnlyReason?: string | null;
+  poolName?: string | null;
+  taskLabels?: readonly string[];
   t: Translate;
   onOpenArtboard(id: string): void;
   onOpenStage(stageId: string): void;
@@ -59,6 +61,8 @@ export function MobileOverview({
   view,
   readOnly,
   readOnlyReason,
+  poolName,
+  taskLabels,
   t,
   onOpenArtboard,
   onOpenStage,
@@ -216,6 +220,22 @@ export function MobileOverview({
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 96 }}>
+      {poolName || (taskLabels && taskLabels.length > 0) ? (
+        <View testID="mobile-overview-meta-pills" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {poolName ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+              <Icon name="Folder" size={12} color={colors.foregroundMuted} />
+              <Text numberOfLines={1} style={{ maxWidth: 160, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{poolName}</Text>
+            </View>
+          ) : null}
+          {(taskLabels ?? []).map((label, idx) => (
+            <View key={`${label}-${idx}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border }}>
+              <Icon name="Link" size={12} color={accentMark} />
+              <Text numberOfLines={1} style={{ maxWidth: 180, color: colors.foreground, fontSize: fontSize.meta }}>{label}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
       {bannerModel ? (
         <View
           style={{

@@ -3,8 +3,8 @@ import type { PluginChatFooterItemProps, PluginClientContext } from "@getpaseo/p
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { View } from "react-native";
-import { readDashboardRpc, readTaskContextRpc } from "../shared/board";
-import { designStatusRpc, workspaceNoteRpc, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
+import { INBOX_PROJECT_ID, readDashboardRpc, readTaskContextRpc, writeBoardRpc } from "../shared/board";
+import { bindWorkspaceRpc, designStatusRpc, workspaceNoteRpc, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
 import type { AgentDirectory } from "./agent-directory";
 import type { CallRpc } from "./canvas/types";
 import type { BindPickerProps } from "./chat-footer/bind-modal";
@@ -26,7 +26,7 @@ import {
 } from "./design-popover-bus";
 import type { DesignDialogProps, TaskDialogProps } from "./design-popover";
 import { useI18n } from "./i18n-client";
-import { space } from "./kit";
+import { space } from "./tokens";
 import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
 import { resolveHostId } from "./primitives/host-bridge";
 import {
@@ -149,6 +149,13 @@ export function mergeTaskAndSpaceDesigns(
   };
 }
 
+const IGNORED_FOOTER_PUSH_REASONS = new Set<string>([
+  "prompt",
+  "design:comment",
+  "design:tweak",
+  "attention",
+]);
+
 interface InlineDesignState {
   resolved: boolean;
   itemId: string | null;
@@ -160,6 +167,7 @@ interface InlineDesignState {
 interface FooterQueryData {
   note: FooterNote | null;
   notes: FooterNote[];
+  activePoolId?: string | null;
   spaceDesign: SpaceDesignSummary | null;
   spaceDesignCount: number;
   inlineDesign: InlineDesignState;
@@ -227,6 +235,7 @@ async function fetchWorkspaceFooterData(
       return {
         note: primary,
         notes: [primary],
+        activePoolId: found.poolId ?? (found.projectId !== INBOX_PROJECT_ID ? found.projectId : null),
         spaceDesign: nextSpaceDesign,
         spaceDesignCount: nextSpaceDesignCount,
         inlineDesign: {
@@ -251,6 +260,7 @@ async function fetchWorkspaceFooterData(
         return {
           note: primary,
           notes: [primary],
+          activePoolId: found.poolId ?? (found.projectId !== INBOX_PROJECT_ID ? found.projectId : null),
           spaceDesign: null,
           spaceDesignCount: 0,
           inlineDesign: UNRESOLVED_INLINE_DESIGN,
@@ -529,8 +539,13 @@ function ChatNoteFooterInner({
       client.subscribe as unknown as ImperativeSubscribe,
       hostId,
       workspaceId,
-      () => {
-        if (active) scheduleRefresh(false);
+      ev => {
+        if (!active) return;
+        const reason = typeof (ev as { reason?: unknown } | undefined)?.reason === "string"
+          ? ((ev as { reason: string }).reason).trim()
+          : "";
+        if (reason && IGNORED_FOOTER_PUSH_REASONS.has(reason)) return;
+        scheduleRefresh(false);
       },
     );
     return () => {
@@ -538,6 +553,73 @@ function ChatNoteFooterInner({
       unsub();
     };
   }, [client, hostId, workspaceId, scheduleRefresh]);
+
+  const handleQuickCreateSubtask = useCallback(async (rawTitle: string) => {
+    const title = rawTitle.trim().slice(0, 160);
+    const parent = activeNoteRef.current;
+    if (!title || !workspaceId || !parent) return;
+    const projectId = parent.projectId || INBOX_PROJECT_ID;
+    const cachedCtx = queryClient.getQueryData<{ task?: { poolId?: string | null; repoId?: string | null; projectId?: string } | null }>(
+      queryKeys.taskContext(hostId, parent.itemId),
+    );
+    const resolvedPoolId =
+      cachedCtx?.task?.poolId !== undefined
+        ? cachedCtx.task.poolId
+        : footerData.activePoolId !== undefined
+          ? footerData.activePoolId
+          : (projectId !== INBOX_PROJECT_ID ? projectId : null);
+    const resolvedRepoId = cachedCtx?.task?.repoId;
+    const requestId = `footer-subtask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const created = await client.rpc(writeBoardRpc, {
+      projectId,
+      requestId,
+      compactResponse: true,
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title,
+          body: "",
+          status: "doing",
+          workType: "requirement",
+          priority: "normal",
+          pinned: false,
+          parentId: parent.itemId,
+          poolId: resolvedPoolId,
+          ...(resolvedRepoId !== undefined ? { repoId: resolvedRepoId } : {}),
+        },
+      },
+    });
+    const targetProjectId = created.item?.projectId ?? projectId;
+    await client.rpc(bindWorkspaceRpc, {
+      itemId: created.itemId,
+      sourceProjectId: targetProjectId,
+      workspaceId,
+      ...(agentId ? { agentId } : {}),
+    });
+    const createdNote: FooterNote = created.item
+      ? chatNote(created.item)
+      : {
+          projectId: targetProjectId,
+          itemId: created.itemId,
+          title,
+          status: "doing",
+          workType: "requirement",
+        };
+    queryClient.setQueryData<FooterQueryData>(footerQueryKey, current => {
+      const base = current ?? EMPTY_FOOTER_DATA;
+      const nextNotes = [createdNote, ...base.notes.filter(n => n.itemId !== createdNote.itemId)];
+      return {
+        ...base,
+        note: createdNote,
+        notes: nextNotes,
+        activePoolId: created.item?.poolId ?? resolvedPoolId,
+        inlineDesign: UNRESOLVED_INLINE_DESIGN,
+      };
+    });
+    setSelectedNoteId(createdNote.itemId);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, parent.itemId) });
+  }, [agentId, client, footerData.activePoolId, footerQueryKey, hostId, queryClient, workspaceId]);
 
   const wsLayout = useMemo(() => {
     if (!workspaceId || typeof client.workspaceLayout !== "function") return null;
@@ -690,6 +772,7 @@ function ChatNoteFooterInner({
             extraNotesCount={Math.max(0, notes.length - 1)}
             designPill={designPill}
             onOpenTask={target => openTaskDialog(target.itemId, agentId)}
+            onQuickCreateSubtask={handleQuickCreateSubtask}
             onCycleNextNote={() => {
               if (notes.length < 2) return;
               const idx = notes.findIndex(n => n.itemId === activeNote.itemId);

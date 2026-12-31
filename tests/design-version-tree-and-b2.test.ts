@@ -2,13 +2,16 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addComment,
   addManualArtboard,
+  approveDesign as approveDesignRpc,
   deleteComment,
   deleteManualArtboard,
+  discardRevision as discardRevisionRpc,
   editText,
   exportDesign,
   forkDesignVersion,
@@ -17,18 +20,22 @@ import {
   moveArtboard,
   moveElement,
   runDesignGate,
+  saveArtboardContent,
   saveDesignVersion,
   saveTweaks,
   setPrimaryDesignVersion,
+  startRevision as startRevisionRpc,
   switchDesignVersion,
   syncRevisionToDev,
   updateComment,
   updateManualArtboard,
 } from "../shared/canvas/rpc";
+import { deriveVersionTree } from "../shared/canvas/design";
 import { designStatusSchema } from "../shared/launch";
 import { INBOX_PROJECT_ID } from "../shared/schema";
 import { AdminService, getAdminSchemaManifest } from "../server/admin-service";
 import { computeDesignDiffForDir } from "../server/canvas/baseline-diff";
+import { checkPages } from "../server/canvas/check";
 import { registerHandlers } from "../server/canvas/handlers";
 import { statKey } from "../server/canvas/store-core";
 import { createDesignTools } from "../server/canvas/tools";
@@ -70,10 +77,10 @@ import { LinkStore } from "../server/links";
 import { resolveEffectiveDesignArchived } from "../server/projections/design-catalog-projection";
 import { createRuntimeConfig } from "../server/runtime-config";
 import { DesignWorkflowService } from "../server/services/design-workflow-service";
-import { WorkspaceStateBus } from "../server/state-bus";
+import { createSqliteWalWatcher, WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore, pluginDataRoot } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
-import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
+import { closeUnifiedDb, openUnifiedDb, unifiedDbPath } from "../server/unified-db";
 
 const execFileAsync = promisify(execFile);
 
@@ -329,7 +336,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         { env, links },
       );
 
-      // Verify single-tx SQLite persistence of entity_links & design_records.
+      // Verify single-tx SQLite persistence of entity_links (SSOT) & design_records (local UI overrides only).
       const idx = await links.snapshotIndex();
       const ref = `${created.key}/${created.slug}`;
       expect(idx.projectByDesign.get(ref)).toBe("pool:arch");
@@ -338,7 +345,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         "22222222-2222-4222-8222-222222222222",
       ]);
       const metas = await readDesignMeta(env);
-      expect(metas[ref]?.poolId).toBe("pool:arch");
+      expect(metas[ref]?.poolId).toBeUndefined();
       expect(metas[ref]?.archived).toBe(false);
 
       // Register canvas RPC handlers and exercise addManualArtboard + version RPCs + getDesign(versionId).
@@ -666,19 +673,21 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       await expect(admin.mutateDesign({ op: "fork_version", designId: ref, branch: "agent-bypass" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
       await expect(admin.mutateDesign({ op: "switch_version", designId: ref, versionId: "v1" })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
 
-      // A-P0-1b: User fork/switch from approved -> drafting records stateHistory AND mirrors to SQLite design_records.workflow_state!
-      const userSwitched = await switchVersionNode(dir, "v1", { createdBy: "user", env, designKey: created.key, slug: created.slug, upsertDbState: true });
+      // A-P0-1b: User fork/switch from approved -> drafting records stateHistory in workflow.json (sole SSOT, zero DB workflow_state mirroring)
+      const userSwitched = await switchVersionNode(dir, "v1", { createdBy: "user", env, designKey: created.key, slug: created.slug });
       expect(userSwitched.workflow.state).toBe("drafting");
       expect(userSwitched.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
-      const metasAfterSwitch = await readDesignMeta(env);
-      expect(metasAfterSwitch[ref]?.workflowState).toBe("drafting");
+      expect((await readWorkflowFromDir(dir)).state).toBe("drafting");
+      const dbAfterSwitch = openUnifiedDb(dataRoot, env);
+      const rawSwitchRow = dbAfterSwitch.prepare("SELECT workflow_state FROM design_records WHERE id = ?").get(ref) as { workflow_state: string | null } | undefined;
+      expect(rawSwitchRow?.workflow_state ?? null).toBeNull();
 
-      // Approve again, then user fork -> drafting also updates stateHistory & SQLite!
+      // Approve again, then user fork -> drafting also updates workflow.json stateHistory without mirroring to DB!
       await workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "approved" });
-      const userForked = await forkVersionNode(dir, { branch: "user-alt", createdBy: "user", env, designKey: created.key, slug: created.slug, upsertDbState: true });
+      const userForked = await forkVersionNode(dir, { branch: "user-alt", createdBy: "user", env, designKey: created.key, slug: created.slug });
       expect(userForked.workflow.state).toBe("drafting");
       expect(userForked.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
-      expect((await readDesignMeta(env))[ref]?.workflowState).toBe("drafting");
+      expect((await readWorkflowFromDir(dir)).state).toBe("drafting");
 
       // A-P0-1c: Agent is also blocked on userLockedState === true (even when drafting!)
       await workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "drafting" });
@@ -938,9 +947,9 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         await rm(path.join(dOrphan.directory, "workflow.json"), { recursive: true, force: true });
       }
 
-      // A-P1-4a: createLibraryDesign & importDesign both upsert SQLite design_records (zero doctor orphan drift)
+      // A-P1-4a: createLibraryDesign & importDesign both upsert SQLite design_records (zero doctor orphan drift, no workflow_state mirror)
       const libCreated = await createLibraryDesign("ws-sync1234", "Lib Sync", env);
-      expect((await readDesignMeta(env))[`${libCreated.key}/${libCreated.slug}`]).toMatchObject({ archived: false, workflowState: "drafting" });
+      expect((await readDesignMeta(env))[`${libCreated.key}/${libCreated.slug}`]).toMatchObject({ archived: false });
 
       const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
       const server = {
@@ -951,7 +960,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       registerHandlers(server as never, () => 1_700_000_000_000, { links, env });
       const exported = (await handlers.get(exportDesign.name)!({ workspaceId: `pn:key:${libCreated.key}`, slug: libCreated.slug }, { paseo: {} })) as { base64: string };
       const imported = (await handlers.get(importDesign.name)!({ workspaceId: `pn:key:${libCreated.key}`, base64: exported.base64 }, { paseo: {} })) as { slug: string };
-      expect((await readDesignMeta(env))[`${libCreated.key}/${imported.slug}`]).toMatchObject({ archived: false, workflowState: "drafting" });
+      expect((await readDesignMeta(env))[`${libCreated.key}/${imported.slug}`]).toMatchObject({ archived: false });
 
       // A-P1-3: `notes design create` without --project/--task triggers AC-G2 Space auto-binding
       const pool = (await admin.mutateProject({ action: "create", name: "CLI Pool", color: "green", repoIds: [] })) as { project: { id: string } };
@@ -973,9 +982,9 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       expect(cliCreated.links.projectId).toBe(poolId);
       expect(cliCreated.links.taskIds).toEqual([cliDoingTask.task!.id]);
 
-      // A-P1-2: updateMeta normalizes INBOX_PROJECT_ID -> null; TaskService & SpaceBindingService keep design_records.pool_id in lockstep with entity_links(design_project)
-      await workflowSvc.updateMeta({ key: libCreated.key, slug: libCreated.slug, poolId: INBOX_PROJECT_ID });
-      expect((await readDesignMeta(env))[`${libCreated.key}/${libCreated.slug}`]?.poolId).toBeNull();
+      // A-P1-2: entity_links(design_project) is sole SSOT; updateMeta normalizes INBOX_PROJECT_ID -> null without writing design_records.pool_id
+      const inboxCleared = await workflowSvc.updateMeta({ key: libCreated.key, slug: libCreated.slug, poolId: INBOX_PROJECT_ID });
+      expect(inboxCleared.poolId).toBeNull();
       expect((await links.snapshotIndex()).projectByDesign.get(`${libCreated.key}/${libCreated.slug}`)).toBeUndefined();
 
       const pool2 = (await admin.mutateProject({ action: "create", name: "CLI Pool 2", color: "blue", repoIds: [] })) as { project: { id: string } };
@@ -988,36 +997,40 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         projectId: poolId,
         linkDesignIds: [dSyncRef],
       });
-      expect((await readDesignMeta(env))[dSyncRef]?.poolId).toBe(poolId);
       expect((await links.snapshotIndex()).projectByDesign.get(dSyncRef)).toBe(poolId);
 
-      // Moving task to pool2 updates BOTH design_records.pool_id and entity_links(design_project) atomically!
+      // Moving task to pool2 updates entity_links(design_project) atomically without ghost-writing design_records.pool_id!
       await admin.mutateTask({ action: "update", id: linkedTask.task!.id, projectId: pool2Id });
-      expect((await readDesignMeta(env))[dSyncRef]?.poolId).toBe(pool2Id);
       expect((await links.snapshotIndex()).projectByDesign.get(dSyncRef)).toBe(pool2Id);
+      const rawSyncRow = openUnifiedDb(dataRoot, env)
+        .prepare("SELECT pool_id, note_id, workflow_state FROM design_records WHERE id = ?")
+        .get(dSyncRef) as { pool_id: string | null; note_id: string | null; workflow_state: string | null } | undefined;
+      expect(rawSyncRow?.pool_id ?? null).toBeNull();
+      expect(rawSyncRow?.note_id ?? null).toBeNull();
+      expect(rawSyncRow?.workflow_state ?? null).toBeNull();
 
-      // SpaceBindingService sync_space_to_task also aligns design_project & design_records.pool_id!
+      // SpaceBindingService sync_space_to_task aligns entity_links(design_project)!
       const dSpaceSync = await createBlankDesignInLibrary({ title: "Space Sync Design", archetype: "ui" }, { env, links });
       const dSpaceRef = `${dSpaceSync.key}/${dSpaceSync.slug}`;
       await links.bindDesignToSpace(dSpaceRef, "wks_space_sync_pool");
       await admin.mutateLink({ action: "sync_space_to_task", workspaceId: "wks_space_sync_pool", taskId: linkedTask.task!.id });
-      expect((await readDesignMeta(env))[dSpaceRef]?.poolId).toBe(pool2Id);
       expect((await links.snapshotIndex()).projectByDesign.get(dSpaceRef)).toBe(pool2Id);
 
-      // SpaceBindingService unlink removes design_project & clears design_records.pool_id atomically!
+      // SpaceBindingService unlink removes entity_links(design_project) cleanly!
       await admin.mutateLink({ action: "unlink", relation: "design_project", fromType: "design", fromId: dSpaceRef });
-      expect((await readDesignMeta(env))[dSpaceRef]?.poolId).toBeNull();
       expect((await links.snapshotIndex()).projectByDesign.get(dSpaceRef)).toBeUndefined();
 
-      // A-P1-4b: runDataDoctor catches all 4 new drift classes cleanly
+      // A-P1-4b: runDataDoctor catches all 4 SSOT drift classes cleanly (9/9 pass when clean)
       const cleanDoctor = runDataDoctor(env);
       expect(cleanDoctor.passed).toBe(true);
+      expect(cleanDoctor.summary).toEqual({ pass: 9, warn: 0, fail: 0 });
 
       const db = openUnifiedDb(dataRoot, env);
-      // 1) workflow.json vs design_records.workflow_state drift
-      db.prepare("UPDATE design_records SET workflow_state = 'delivered' WHERE id = ?").run(`${libCreated.key}/${libCreated.slug}`);
-      // 2) design_records.pool_id vs entity_links(design_project) drift
-      db.prepare("UPDATE design_records SET pool_id = ? WHERE id = ?").run(poolId, `${libCreated.key}/${imported.slug}`);
+      // 1) Invalid disk workflow.json schema (SSOT check)
+      const badWfPath = path.join(designLibraryRoot(env), libCreated.key, libCreated.slug, "workflow.json");
+      await writeFile(badWfPath, JSON.stringify({ version: 1, state: "bogus_state" }), "utf8");
+      // 2) Invalid entity_links(design_project) referencing deleted project pool
+      db.prepare("INSERT INTO entity_links (id, relation, from_type, from_id, to_type, to_id, created_at, updated_at) VALUES (?, 'design_project', 'design', ?, 'project', 'pool:missing-proj', ?, ?)").run(`design_project:${libCreated.key}/${imported.slug}->pool:missing-proj`, `${libCreated.key}/${imported.slug}`, "2026-12-30T00:00:00.000Z", "2026-12-30T00:00:00.000Z");
       // 3) dangling entity_links(to_type="project")
       db.prepare("INSERT INTO entity_links (id, relation, from_type, from_id, to_type, to_id, created_at, updated_at) VALUES (?, 'space_project', 'space', 'wks_ghost', 'project', 'pool:deleted', ?, ?)").run("space_project:wks_ghost->pool:deleted", "2026-12-30T00:00:00.000Z", "2026-12-30T00:00:00.000Z");
       // 4) dangling tasks.pool_id
@@ -1030,27 +1043,22 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       expect(driftDoctor.checks.find(c => c.id === "entity-links-integrity")?.status).toBe("fail");
       expect(driftDoctor.checks.find(c => c.id === "task-pool-integrity")?.status).toBe("fail");
 
-      // A-P1-8a: design_add_reference blocks sensitive paths & symlink to sensitive paths
-      const tools = createDesignTools();
-      const addRefTool = tools.find(t => t.name === "design_add_reference")!;
+      // A-P1-8a: legacy 9 aliases are retired (`createDesignTools()` returns []) and modern `design_mutate(op="add_reference")` blocks sensitive paths & symlinks
+      expect(createDesignTools()).toEqual([]);
       const secretEnvPath = path.join(home, ".env.png");
       await writeFile(secretEnvPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]));
-      const envRes = await addRefTool.execute(
-        { slug: `${d1.key}/${d1.slug}`, title: "Secret", source: secretEnvPath },
-        { agent: { id: "agt_1", workspaceId: null, cwd: home }, paseo: {} } as never,
-      );
-      expect(envRes.isError).toBe(true);
+      await expect(
+        admin.mutateDesign({ op: "add_reference", designId: `${d1.key}/${d1.slug}`, title: "Secret", source: secretEnvPath }),
+      ).rejects.toThrow();
       const sshDir = path.join(home, ".ssh");
       await mkdir(sshDir, { recursive: true });
       const sshTarget = path.join(sshDir, "id_rsa");
       await writeFile(sshTarget, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]));
       const symlinkImg = path.join(home, "innocent.png");
       await symlink(sshTarget, symlinkImg);
-      const symRes = await addRefTool.execute(
-        { slug: `${d1.key}/${d1.slug}`, title: "Symlink Secret", source: symlinkImg },
-        { agent: { id: "agt_1", workspaceId: null, cwd: home }, paseo: {} } as never,
-      );
-      expect(symRes.isError).toBe(true);
+      await expect(
+        admin.mutateDesign({ op: "add_reference", designId: `${d1.key}/${d1.slug}`, title: "Symlink Secret", source: symlinkImg }),
+      ).rejects.toThrow();
 
       // A-P1-8b: Human-authored task body protected from silent agent overwrite (unless force=true or empty body)
       const humanTask = await boards.write(
@@ -1307,24 +1315,10 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         workflowSvc.updateMeta({ key: created.key, slug: created.slug, title: "Sneaky Rename" }),
       ).rejects.toThrow(/DESIGN_ARCHIVED/);
 
-      // Legacy canvas tools: read-only design_read SUCCEEDS on archived design while write tools block!
-      process.env.PASEO_HOME = home;
-      const legacyTools = createDesignTools();
-      const readTool = legacyTools.find(t => t.name === "design_read")!;
-      const readRes = await readTool.execute(
-        { slug: `${created.key}/${created.slug}` },
-        { agent: { id: "agt_r3", workspaceId: null, cwd: home }, paseo: {} } as never,
-      );
-      expect(readRes.isError).not.toBe(true);
-      const submitReviewTool = legacyTools.find(t => t.name === "design_submit_review")!;
-      const legacyRes = await submitReviewTool.execute(
-        { slug: `${created.key}/${created.slug}` },
-        { agent: { id: "agt_r3", workspaceId: null, cwd: home }, paseo: {} } as never,
-      );
-      expect(legacyRes.isError).toBe(true);
-      expect(legacyRes.text).toMatch(/DESIGN_ARCHIVED/);
-      // Restore wrong host home to keep testing options.env isolation
-      process.env.PASEO_HOME = path.join(home, "wrong-host-home");
+      // Modern read-only pm_get(design) SUCCEEDS on archived design while legacy aliases are retired
+      expect(createDesignTools()).toEqual([]);
+      const readDetail = await admin.get({ entity: "design", id: `${created.key}/${created.slug}` });
+      expect(readDetail).toBeTruthy();
 
       // P1-5: export + importDesign under isolated options.env must never write to wrong-host-home
       const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
@@ -1630,6 +1624,290 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Batch-2 P1: saveArtboardContent supports blocks & html modes, enforces archive guard, passes design_check, and preserves approved state while surfacing isDirty", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-b2-save-content-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const stateBus = new WorkspaceStateBus();
+      const emittedReasons: string[] = [];
+      stateBus.subscribe("*", (event) => { emittedReasons.push(event.reason); });
+      const workflowSvc = new DesignWorkflowService({ links, stateBus, rootDir: dataRoot, env });
+
+      const created = await createBlankDesignInLibrary({ title: "Editable Doc", archetype: "spec" }, { env, links });
+      const wsId = `pn:key:${created.key}`;
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => { handlers.set(contract.name, fn); } } as never,
+        () => 1_700_000_000_000,
+        { links, stateBus, env },
+      );
+
+      // 1. Blocks mode: semantic escaped HTML, tokens.css, data-dc-id anchors, 390px reflow, title sync, 0 design_check errors
+      const blocksRes = (await handlers.get(saveArtboardContent.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          mode: "blocks",
+          title: "支付网关方案 <v2>",
+          subtitle: "覆盖同步回调 & 幂等重试",
+          blocks: [
+            { heading: "核心边界", body: "仅处理 <script>alert(1)</script> 之外的纯文本\n\n支持双端自适应。" },
+            { heading: "失败降级", body: "超时自动进入补偿队列。" },
+          ],
+        },
+        { paseo: {} },
+      )) as { artboard: { id: string; title: string; file: string }; html: string };
+
+      expect(blocksRes.artboard.title).toBe("支付网关方案 <v2>");
+      expect(blocksRes.html).toContain('href="tokens.css"');
+      expect(blocksRes.html).toContain('data-dc-id="board-title"');
+      expect(blocksRes.html).toContain('data-dc-id="board-description"');
+      expect(blocksRes.html).toContain('data-dc-id="block-1"');
+      expect(blocksRes.html).toContain('data-dc-id="block-2"');
+      expect(blocksRes.html).toContain("@media (max-width: 820px)");
+      expect(blocksRes.html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+      expect(blocksRes.html).not.toContain("<script>alert(1)</script>");
+      expect(emittedReasons).toContain("design");
+
+      const findings = checkPages([{ file: blocksRes.artboard.file, html: blocksRes.html, reflow: true }], { archetype: "spec" });
+      expect(findings.filter((f) => f.level === "error")).toEqual([]);
+
+      // Approve design, then edit via saveArtboardContent -> keeps approved state (no silent downgrade) and surfaces isDirty=true!
+      await handlers.get(approveDesignRpc.name)!(
+        { workspaceId: wsId, slug: created.slug, requestId: "req-approve-save-content" },
+        { paseo: {} },
+      );
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("approved");
+
+      // 2. HTML fragment mode wraps in tokens.css document shell
+      const fragRes = (await handlers.get(saveArtboardContent.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          mode: "html",
+          title: "自定义片段页",
+          html: '<section class="card" data-dc-id="custom-frag"><h2>Fragment Body</h2></section>',
+        },
+        { paseo: {} },
+      )) as { artboard: { title: string }; html: string };
+      expect(fragRes.artboard.title).toBe("自定义片段页");
+      expect(fragRes.html).toContain("<!doctype html>");
+      expect(fragRes.html).toContain('href="tokens.css"');
+      expect(fragRes.html).toContain('data-dc-id="custom-frag"');
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("approved");
+      const dirtyView = (await handlers.get(getDesign.name)!({ workspaceId: wsId, slug: created.slug }, { paseo: {} })) as { isDirty: boolean };
+      expect(dirtyView.isDirty).toBe(true);
+
+      // 3. Full HTML document mode preserves user HTML verbatim; empty HTML is rejected
+      const fullDoc = "<!doctype html>\n<html><head><title>Custom Full</title></head><body><main><h1>Verbatim</h1></main></body></html>";
+      const fullRes = (await handlers.get(saveArtboardContent.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1", mode: "html", html: fullDoc },
+        { paseo: {} },
+      )) as { html: string };
+      expect(fullRes.html).toBe(fullDoc);
+      expect(await readFile(path.join(created.directory, "board-1.html"), "utf8")).toBe(fullDoc);
+
+      await expect(
+        handlers.get(saveArtboardContent.name)!(
+          { workspaceId: wsId, slug: created.slug, artboardId: "board-1", mode: "html", html: "   \n  " },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow(/empty/i);
+
+      // 4. Archived design rejects saveArtboardContent with DESIGN_ARCHIVED
+      await workflowSvc.updateMeta({ key: created.key, slug: created.slug, archived: true });
+      await expect(
+        handlers.get(saveArtboardContent.name)!(
+          { workspaceId: wsId, slug: created.slug, artboardId: "board-1", mode: "blocks", title: "Blocked" },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow("DESIGN_ARCHIVED");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Batch-2 P1: approving writes solely to versions/ without duplicating baselines/, while keeping legacy baselines/ read-only compatible", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-b2-versions-only-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const created = await createBlankDesignInLibrary({ title: "Versions Only Approval", archetype: "ui" }, { env, links });
+      const wsId = `pn:key:${created.key}`;
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => { handlers.set(contract.name, fn); } } as never,
+        () => 1_700_000_000_000,
+        { links, env },
+      );
+
+      // 1. Approve via RPC -> writes approved node under versions/<id>/ and NEVER creates baselines/ on disk
+      const approvedRpc = (await handlers.get(approveDesignRpc.name)!(
+        { workspaceId: wsId, slug: created.slug, note: "First lock", requestId: "req-vonly-1" },
+        { paseo: {} },
+      )) as { workflow: { activeBaseline: string; primaryVersionId: string; versions: Array<{ id: string; approved: boolean; snapshotRef: string }> } };
+
+      expect(approvedRpc.workflow.activeBaseline).toBe("v1.0");
+      expect(approvedRpc.workflow.primaryVersionId).toBeTruthy();
+      const approvedNode = approvedRpc.workflow.versions.find((v) => v.id === approvedRpc.workflow.primaryVersionId);
+      expect(approvedNode?.approved).toBe(true);
+      expect(approvedNode?.snapshotRef).toMatch(/^versions\//);
+      expect(await stat(path.join(created.directory, "baselines")).catch(() => null)).toBeNull();
+      expect((await stat(path.join(created.directory, approvedNode!.snapshotRef, "board-1.html"))).isFile()).toBe(true);
+
+      // 2. Also verify saveVersionNode({ approved: true }) does not create baselines/ either
+      const boardFile = path.join(created.directory, "board-1.html");
+      const v1Html = await readFile(boardFile, "utf8");
+      await writeFile(boardFile, v1Html.replace("Versions Only Approval", "V1.1 Copy"), "utf8");
+      const approvedViaSave = await saveVersionNode(created.directory, { approved: true, note: "Second lock", env });
+      expect(approvedViaSave.versionNode.approved).toBe(true);
+      expect(approvedViaSave.workflow.activeBaseline).toBe("v1.1");
+      expect(approvedViaSave.workflow.primaryVersionId).toBe(approvedViaSave.versionNode.id);
+      expect(await stat(path.join(created.directory, "baselines")).catch(() => null)).toBeNull();
+
+      // 3. Reading baselineVersion, computing diff from baseline, and discarding revision all resolve through versions/!
+      const baselineView = (await handlers.get(getDesign.name)!(
+        { workspaceId: wsId, slug: created.slug, baselineVersion: "v1.0" },
+        { paseo: {} },
+      )) as { artboards: Array<{ html: string }> };
+      expect(baselineView.artboards[0]?.html).toContain("Versions Only Approval");
+
+      const diffRes = await computeDesignDiffForDir(created.directory, {
+        activeBaseline: "v1.0",
+        availableBaselines: ["v1.0", "v1.1"],
+        availableRevisions: [],
+        diffFrom: "v1.0",
+        diffTo: "working",
+      });
+      expect(diffRes.available).toBe(true);
+      if (diffRes.available) {
+        expect(diffRes.unchanged).toBe(false);
+        expect(diffRes.modifiedFiles.some((f) => f.file === "board-1.html")).toBe(true);
+      }
+
+      // Start revision, dirty board-1.html, then discardRevision RPC -> restores v1.1 from versions/!
+      await handlers.get(startRevisionRpc.name)!({ workspaceId: wsId, slug: created.slug, reason: "Experiment" }, { paseo: {} });
+      await writeFile(boardFile, "<!doctype html><html><body><h1>Temporary Revision</h1></body></html>", "utf8");
+      await handlers.get(discardRevisionRpc.name)!(
+        { workspaceId: wsId, slug: created.slug, confirm: true, requestId: "req-discard-vonly" },
+        { paseo: {} },
+      );
+      expect(await readFile(boardFile, "utf8")).toContain("V1.1 Copy");
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("approved");
+
+      // 4. Legacy design with ONLY baselines/v1.0/ on disk (no versions/) stays 100% read-only compatible
+      const legacyKey = "dsn-legcompat";
+      const legacySlug = "old-baseline-only";
+      const legacyDir = path.join(designLibraryRoot(env), legacyKey, legacySlug);
+      await mkdir(path.join(legacyDir, "baselines", "v1.0"), { recursive: true });
+      const legacyManifest = JSON.stringify({
+        version: 1,
+        title: "Old Baseline Only",
+        kind: "prototype",
+        artboards: [{ id: "main", title: "Main", file: "main.html", width: 1200 }],
+      }, null, 2);
+      const legacyHtml = "<!doctype html><html><head><title>Legacy V1</title></head><body><h1>Legacy Snap</h1></body></html>";
+      const legacyWf = {
+        version: 1 as const,
+        state: "approved" as const,
+        activeBaseline: "v1.0",
+        workingVersion: "v1.0",
+        pendingChanges: [],
+        baselines: [{ version: "v1.0", commit: "abcdef123456", approvedAt: "2026-12-20T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
+        decisions: [],
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      };
+      await writeFile(path.join(legacyDir, "design.json"), legacyManifest, "utf8");
+      await writeFile(path.join(legacyDir, "main.html"), legacyHtml, "utf8");
+      await writeFile(path.join(legacyDir, "workflow.json"), JSON.stringify(legacyWf, null, 2), "utf8");
+      await writeFile(path.join(legacyDir, "baselines", "v1.0", "design.json"), legacyManifest, "utf8");
+      await writeFile(path.join(legacyDir, "baselines", "v1.0", "main.html"), legacyHtml, "utf8");
+
+      const derived = deriveVersionTree(legacyWf);
+      expect(derived.versions).toHaveLength(1);
+      expect(derived.versions[0]?.snapshotRef).toBe("baselines/v1.0");
+      expect(await resolveVersionSnapshotDir(legacyDir, "v1.0")).toBe(path.join(legacyDir, "baselines", "v1.0"));
+      const legacyView = (await handlers.get(getDesign.name)!(
+        { workspaceId: `pn:key:${legacyKey}`, slug: legacySlug, versionId: "v1.0" },
+        { paseo: {} },
+      )) as { artboards: Array<{ html: string }> };
+      expect(legacyView.artboards[0]?.html).toContain("Legacy Snap");
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Batch-2 P1: createSqliteWalWatcher ignores same-connection writes and emits board/design on external PRAGMA data_version commit", async () => {
+    const { dataRoot, env } = await makeIsolatedEnv("pn-b2-wal-bridge-");
+    const db = openUnifiedDb(dataRoot, env);
+    const dbPath = unifiedDbPath(dataRoot, env);
+    const stateBus = new WorkspaceStateBus();
+    const received: Array<{ workspaceId: string; reason: string }> = [];
+    stateBus.subscribe("*", (event) => {
+      received.push({ workspaceId: event.workspaceId, reason: event.reason });
+    });
+
+    const getDataVersion = (): number | null => {
+      const row = db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+      return typeof row?.data_version === "number" ? row.data_version : null;
+    };
+
+    const watcher = createSqliteWalWatcher(
+      dbPath,
+      getDataVersion,
+      () => {
+        stateBus.emit("*", "board");
+        stateBus.emit("*", "design");
+      },
+      { debounceMs: 40 },
+    );
+
+    const externalDb = new DatabaseSync(dbPath, { timeout: 5000 });
+    try {
+      // 1. Same-process / same-connection write MUST NOT bump PRAGMA data_version or emit false events
+      db.prepare("INSERT OR REPLACE INTO schema_meta (key, value, updated_at) VALUES (?, ?, ?)").run(
+        "in_process_probe",
+        "1",
+        new Date().toISOString(),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+      expect(received).toEqual([]);
+
+      // 2. External connection commit (simulating CLI / Stdio MCP process) bumps PRAGMA data_version -> emits board + design!
+      externalDb.prepare("INSERT OR REPLACE INTO schema_meta (key, value, updated_at) VALUES (?, ?, ?)").run(
+        "external_cli_probe",
+        "2",
+        new Date().toISOString(),
+      );
+      const deadline = Date.now() + 2000;
+      while (received.length < 2 && Date.now() < deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+      expect(received.map((e) => e.reason)).toEqual(["board", "design"]);
+
+      // 3. After stop(), further external commits emit nothing (watcher closed cleanly)
+      watcher.stop();
+      const countBefore = received.length;
+      externalDb.prepare("INSERT OR REPLACE INTO schema_meta (key, value, updated_at) VALUES (?, ?, ?)").run(
+        "after_stop_probe",
+        "3",
+        new Date().toISOString(),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+      expect(received.length).toBe(countBefore);
+    } finally {
+      watcher.stop();
+      externalDb.close();
     }
   });
 });

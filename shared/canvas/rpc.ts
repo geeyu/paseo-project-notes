@@ -38,7 +38,7 @@ export const designSummarySchema = z.object({
 });
 export type DesignSummary = z.infer<typeof designSummarySchema>;
 
-export const listDesigns = defineRpc({
+export const listDesigns = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.list_designs",
   input: workspaceInput,
   output: z.object({
@@ -101,7 +101,7 @@ export const designViewSchema = z.object({
 });
 export type DesignView = z.infer<typeof designViewSchema>;
 
-export const getDesign = defineRpc({
+export const getDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.get_design",
   input: designInput.extend({
     baselineVersion: z.string().min(1).max(32).optional(),
@@ -112,7 +112,7 @@ export const getDesign = defineRpc({
 });
 
 /** Cheap enough to poll: the same version `get_design` returns, without reading the pages. */
-export const getDesignVersion = defineRpc({
+export const getDesignVersion = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.get_design_version",
   input: designInput,
   output: z.object({ version: z.string() }),
@@ -125,20 +125,20 @@ const versionEventSchema = z.discriminatedUnion("type", [
 ]);
 
 /** Pushes one design's version whenever its files change; the same version `get_design` returns. */
-export const watchDesign = defineSubscription({
+export const watchDesign = /* @__PURE__ */ defineSubscription({
   name: "project-notes.canvas.watch_design",
   // Without a slug it watches the workspace's whole design folder, for panels that have none yet.
   input: z.object({ workspaceId: z.string().min(1), slug: slugSchema.optional() }),
   event: versionEventSchema,
 });
 
-export const addComment = defineRpc({
+export const addComment = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.add_comment",
   input: designInput.extend({ body: z.string().trim().min(1).max(4000), anchor: anchorSchema }),
   output: z.object({ comment: commentSchema }),
 });
 
-export const updateComment = defineRpc({
+export const updateComment = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.update_comment",
   input: designInput.extend({
     id: z.string(),
@@ -148,21 +148,21 @@ export const updateComment = defineRpc({
   output: z.object({ comment: commentSchema }),
 });
 
-export const deleteComment = defineRpc({
+export const deleteComment = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.delete_comment",
   input: designInput.extend({ id: z.string() }),
   output: z.object({}),
 });
 
 /** Marks comments as handed to the agent, after the message carrying them went out. */
-export const markCommentsSent = defineRpc({
+export const markCommentsSent = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.mark_comments_sent",
   input: designInput.extend({ ids: z.array(z.string()).min(1) }),
   output: z.object({}),
 });
 
 /** Writes a dragged element's new position into its page, if the page is still the one the canvas showed. */
-export const moveElement = defineRpc({
+export const moveElement = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.move_element",
   input: designInput.extend({
     artboardId: slugSchema,
@@ -175,7 +175,7 @@ export const moveElement = defineRpc({
 });
 
 /** Remembers where an artboard was dragged; null puts it back in the automatic layout. */
-export const moveArtboard = defineRpc({
+export const moveArtboard = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.move_artboard",
   input: designInput.extend({
     artboardId: slugSchema,
@@ -185,21 +185,21 @@ export const moveArtboard = defineRpc({
 });
 
 /** Renames a design: its title in design.json, not its folder. */
-export const renameDesign = defineRpc({
+export const renameDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.rename_design",
   input: designInput.extend({ title: z.string().trim().min(1).max(200) }),
   output: z.object({ title: z.string() }),
 });
 
 /** Moves a design to design/.trash/, from where it can be moved back by hand. */
-export const deleteDesign = defineRpc({
+export const deleteDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.delete_design",
   input: designInput,
   output: z.object({ trashedTo: z.string() }),
 });
 
 /** Replaces one text node's text in its page, if the page is still the one the canvas showed. */
-export const editText = defineRpc({
+export const editText = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.edit_text",
   input: designInput.extend({
     artboardId: slugSchema,
@@ -212,7 +212,7 @@ export const editText = defineRpc({
 });
 
 /** Saves tweak values and regenerates tweaks.css. */
-export const saveTweaks = defineRpc({
+export const saveTweaks = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.save_tweaks",
   input: designInput.extend({
     values: z.record(z.string(), tweakValueSchema),
@@ -225,14 +225,14 @@ export const saveTweaks = defineRpc({
 });
 
 /** The design as a zip to share: its folder, laid out as under design/. */
-export const exportDesign = defineRpc({
+export const exportDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.export_design",
   input: designInput,
   output: z.object({ fileName: z.string(), base64: z.string() }),
 });
 
 /** Unpacks an exported design into the workspace's design/ folder, under a free name. */
-export const importDesign = defineRpc({
+export const importDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.import_design",
   input: workspaceInput.extend({ base64: z.string().min(1).max(40_000_000) }),
   output: z.object({
@@ -281,14 +281,14 @@ export const publishedReportSchema = z.object({
 export type PublishedReport = z.infer<typeof publishedReportSchema>;
 
 /** Publishes the design through the built-in share server, creating a snapshot and shareable read-only page. */
-export const publishDesign = defineRpc({
+export const publishDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.publish_design",
   input: designInput.extend({ title: z.string().trim().min(1).max(200).optional() }),
   output: publishedReportSchema,
 });
 
 /** The message that hands the design to an agent implementing it in the app; nothing is sent. */
-export const handoffDesign = defineRpc({
+export const handoffDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.handoff_design",
   input: designInput.extend({ reportUrl: z.string().max(2000).optional() }),
   output: z.object({ prompt: z.string() }),
@@ -297,14 +297,14 @@ export const handoffDesign = defineRpc({
 // ---- Design workflow actions ------------------------------------------------------------
 
 /** Agent/user marks a finished draft ready for the person to review. */
-export const submitReview = defineRpc({
+export const submitReview = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.submit_review",
   input: designInput,
   output: z.object({ workflow: designWorkflowFileSchema }),
 });
 
 /** User confirms the design, snapshots it into the design library and locks a baseline. */
-export const approveDesign = defineRpc({
+export const approveDesign = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.approve_design",
   input: designInput.extend({
     note: z.string().max(1000).optional(),
@@ -321,21 +321,21 @@ export const approveDesign = defineRpc({
 });
 
 /** User starts a revision on a confirmed design; the existing baseline stays intact. */
-export const startRevision = defineRpc({
+export const startRevision = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.start_revision",
   input: designInput.extend({ reason: z.string().max(1000).optional() }),
   output: z.object({ workflow: designWorkflowFileSchema }),
 });
 
 /** User discards an unconfirmed revision, restoring the active baseline snapshot. */
-export const discardRevision = defineRpc({
+export const discardRevision = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.discard_revision",
   input: designInput.extend({ confirm: z.literal(true), requestId: z.string().min(1).max(160).optional() }),
   output: z.object({ workflow: designWorkflowFileSchema }),
 });
 
 /** User resolves (or re-resolves) a design decision. */
-export const resolveDecision = defineRpc({
+export const resolveDecision = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.resolve_decision",
   input: designInput.extend({
     decisionId: z.string().min(1).max(64),
@@ -346,7 +346,7 @@ export const resolveDecision = defineRpc({
 });
 
 /** User sends a baseline's change summary to an active implementation agent. */
-export const syncRevisionToDev = defineRpc({
+export const syncRevisionToDev = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.sync_revision_to_dev",
   input: designInput.extend({
     baselineVersion: z.string().min(1).max(32),
@@ -361,7 +361,7 @@ export const syncRevisionToDev = defineRpc({
 });
 
 /** Reads one attached report's content on demand. */
-export const getReport = defineRpc({
+export const getReport = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.get_report",
   input: designInput.extend({ reportId: z.string().min(1).max(64) }),
   output: z.object({
@@ -407,7 +407,7 @@ export const runDesignGateOutputSchema = z.object({
 export type RunDesignGateOutput = z.infer<typeof runDesignGateOutputSchema>;
 
 /** Runs built-in AST/APCA/OKLCH quality gate (+ optional external ui-gate) and optionally attaches a report. */
-export const runDesignGate = defineRpc({
+export const runDesignGate = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.run_gate",
   input: designInput.extend({
     includeExternalUiGate: z.boolean().optional(),
@@ -419,7 +419,7 @@ export const runDesignGate = defineRpc({
 // ---- Design version & fork tree RPCs + manual artboard creation ------------------------
 
 /** Captures current working design into an immutable version node under `versions/<id>/` (linear advance on current branch). */
-export const saveDesignVersion = defineRpc({
+export const saveDesignVersion = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.save_version",
   input: designInput.extend({
     label: z.string().trim().min(1).max(80).optional(),
@@ -434,7 +434,7 @@ export const saveDesignVersion = defineRpc({
 });
 
 /** Forks a new branch version node from any existing version node (or current working state) and checks it out. */
-export const forkDesignVersion = defineRpc({
+export const forkDesignVersion = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.fork_version",
   input: designInput.extend({
     fromVersionId: designVersionIdSchema.optional(),
@@ -449,7 +449,7 @@ export const forkDesignVersion = defineRpc({
 });
 
 /** Checks out any version node in the version tree into the live working directory (auto-protecting unsaved edits first). */
-export const switchDesignVersion = defineRpc({
+export const switchDesignVersion = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.switch_version",
   input: designInput.extend({
     versionId: designVersionIdSchema,
@@ -462,7 +462,7 @@ export const switchDesignVersion = defineRpc({
 });
 
 /** Designates any version node in the tree as the design's primary version. */
-export const setPrimaryDesignVersion = defineRpc({
+export const setPrimaryDesignVersion = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.set_primary_version",
   input: designInput.extend({
     versionId: designVersionIdSchema,
@@ -474,7 +474,7 @@ export const setPrimaryDesignVersion = defineRpc({
 });
 
 /** Manually appends a new editable artboard to an existing design without requiring an AI agent. */
-export const addManualArtboard = defineRpc({
+export const addManualArtboard = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.add_manual_artboard",
   input: designInput.extend({
     title: z.string().trim().min(1).max(120),
@@ -489,7 +489,7 @@ export const addManualArtboard = defineRpc({
 });
 
 /** Manually updates an existing artboard's title, viewport width, or group. */
-export const updateManualArtboard = defineRpc({
+export const updateManualArtboard = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.update_manual_artboard",
   input: designInput.extend({
     artboardId: slugSchema,
@@ -504,7 +504,7 @@ export const updateManualArtboard = defineRpc({
 });
 
 /** Manually removes an artboard from the working draft (refusing to delete the last remaining artboard). */
-export const deleteManualArtboard = defineRpc({
+export const deleteManualArtboard = /* @__PURE__ */ defineRpc({
   name: "project-notes.canvas.delete_manual_artboard",
   input: designInput.extend({
     artboardId: slugSchema,
@@ -514,4 +514,20 @@ export const deleteManualArtboard = defineRpc({
     remainingCount: z.number().int().nonnegative(),
     version: z.string(),
   }),
+});
+
+/** Manually saves structured block content or raw HTML for an HTML artboard. */
+export const saveArtboardContent = /* @__PURE__ */ defineRpc({
+  name: "project-notes.canvas.save_artboard_content",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    slug: z.string().min(1),
+    artboardId: z.string().min(1),
+    mode: z.enum(["blocks", "html"]),
+    title: z.string().trim().min(1).max(160).optional(),
+    subtitle: z.string().max(1000).optional(),
+    blocks: z.array(z.object({ heading: z.string().max(160), body: z.string().max(4000) })).max(20).optional(),
+    html: z.string().max(250_000).optional(),
+  }),
+  output: z.object({ artboard: artboardSchema, html: z.string() }),
 });

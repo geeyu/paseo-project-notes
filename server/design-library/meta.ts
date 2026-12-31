@@ -598,13 +598,14 @@ export async function updateDesignFolder(
   });
 }
 
-/** Per-design ownership & manual archive metadata (project pool, task binding, archive override), keyed `${key}/${slug}`. */
+/** Per-design local UI override metadata (`archived`, `dismissedNeedsYouAt`) persisted in SQLite `design_records`. */
 export interface DesignMeta {
+  /** @deprecated Legacy read-only fallback; canonical design-project ownership lives in SQLite `entity_links`. */
   poolId?: string | null;
+  /** @deprecated Legacy read-only fallback; canonical design-task links live in SQLite `entity_links`. */
   noteId?: string | null;
   archived?: boolean;
   dismissedNeedsYouAt?: string | null;
-  workflowState?: DesignWorkflowFile["state"];
   updatedAt?: string;
 }
 
@@ -621,59 +622,28 @@ interface DesignRecordRow {
   note_id: string | null;
   archived: number | null;
   dismissed_needs_you_at: string | null;
-  workflow_state: string | null;
   updated_at: string;
 }
 
-const VALID_WORKFLOW_STATES = new Set<DesignWorkflowFile["state"]>([
-  "drafting",
-  "in_review",
-  "approved",
-  "implementing",
-  "delivered",
-  "revising",
-]);
-
-/**
- * Encoding for nullable ownership columns (`pool_id`, `note_id`) in `design_records`:
- * - `NULL` => unset (`undefined`), so callers fall back to folder/note inheritance
- * - `""`   => explicitly unbound (`null`), preventing inherited fallbacks
- * - non-empty string => explicit binding
- */
-function decodeOptionalNullableText(raw: string | null, max: number): string | null | undefined {
-  if (raw === null) return undefined;
-  if (raw === "") return null;
+/** Read-only decoder for legacy `pool_id` / `note_id` columns on older databases (never writes tri-state `""`). */
+function decodeLegacyOptionalText(raw: string | null, max: number): string | undefined {
+  if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
-  return trimmed ? trimmed.slice(0, max) : null;
-}
-
-function encodeOptionalNullableText(
-  patchValue: string | null | undefined,
-  existingRaw: string | null,
-  max: number,
-): string | null {
-  if (patchValue === undefined) return existingRaw;
-  if (patchValue === null) return "";
-  const trimmed = patchValue.trim();
-  return trimmed ? trimmed.slice(0, max) : "";
+  return trimmed ? trimmed.slice(0, max) : undefined;
 }
 
 function rowToDesignMeta(row: DesignRecordRow): DesignMeta {
-  const poolId = decodeOptionalNullableText(row.pool_id, 512);
-  const noteId = decodeOptionalNullableText(row.note_id, 160);
+  const poolId = decodeLegacyOptionalText(row.pool_id, 512);
+  const noteId = decodeLegacyOptionalText(row.note_id, 160);
   const archived = row.archived === 1 ? true : row.archived === 0 ? false : undefined;
   const dismissedNeedsYouAt = typeof row.dismissed_needs_you_at === "string" && row.dismissed_needs_you_at.trim()
     ? row.dismissed_needs_you_at.trim()
-    : undefined;
-  const workflowState = typeof row.workflow_state === "string" && VALID_WORKFLOW_STATES.has(row.workflow_state as DesignWorkflowFile["state"])
-    ? (row.workflow_state as DesignWorkflowFile["state"])
     : undefined;
   return {
     ...(poolId !== undefined ? { poolId } : {}),
     ...(noteId !== undefined ? { noteId } : {}),
     ...(archived !== undefined ? { archived } : {}),
     ...(dismissedNeedsYouAt !== undefined ? { dismissedNeedsYouAt } : {}),
-    ...(workflowState !== undefined ? { workflowState } : {}),
     ...(typeof row.updated_at === "string" && row.updated_at ? { updatedAt: row.updated_at } : {}),
   };
 }
@@ -685,7 +655,7 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
     const db = openUnifiedDb(root, env);
     const rows = db
       .prepare(
-        `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
+        `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, updated_at
          FROM design_records`,
       )
       .all() as unknown as DesignRecordRow[];
@@ -702,16 +672,24 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
   }
 }
 
-/** Synchronously merges a patch into one design's row in SQLite `design_records` inside an active or new transaction. */
+/**
+ * Synchronously merges local UI override metadata (`archived`, `dismissedNeedsYouAt`) into one
+ * design's row in SQLite `design_records` inside an active or new transaction.
+ * Relationship ownership (`poolId`, `noteId`) lives solely in `entity_links` and lifecycle state
+ * lives solely in disk `workflow.json`, so those legacy columns are never written here.
+ */
 export function updateDesignMetaInTx(
   db: DatabaseSync,
   key: string,
   slug: string,
   patch: {
+    /** @deprecated Ignored; canonical design-project ownership lives in `entity_links`. */
     poolId?: string | null;
+    /** @deprecated Ignored; canonical design-task links live in `entity_links`. */
     noteId?: string | null;
     archived?: boolean | null;
     dismissedNeedsYouAt?: string | null;
+    /** @deprecated Ignored; canonical lifecycle state lives in disk `workflow.json`. */
     workflowState?: DesignWorkflowFile["state"] | null;
   },
 ): DesignMeta {
@@ -721,12 +699,10 @@ export function updateDesignMetaInTx(
   return withUnifiedTx(db, () => {
     const existing = db
       .prepare(
-        `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
+        `SELECT id, design_key, slug, archived, dismissed_needs_you_at, updated_at
          FROM design_records WHERE id = ?`,
       )
-      .get(id) as DesignRecordRow | undefined;
-    const poolId = encodeOptionalNullableText(patch.poolId, existing?.pool_id ?? null, 512);
-    const noteId = encodeOptionalNullableText(patch.noteId, existing?.note_id ?? null, 160);
+      .get(id) as Pick<DesignRecordRow, "id" | "design_key" | "slug" | "archived" | "dismissed_needs_you_at" | "updated_at"> | undefined;
     const archived = patch.archived === null
       ? null
       : typeof patch.archived === "boolean"
@@ -737,39 +713,32 @@ export function updateDesignMetaInTx(
       : typeof patch.dismissedNeedsYouAt === "string" && patch.dismissedNeedsYouAt.trim()
         ? patch.dismissedNeedsYouAt.trim()
         : (existing?.dismissed_needs_you_at ?? null);
-    const workflowState = patch.workflowState === undefined
-      ? (existing?.workflow_state ?? null)
-      : (patch.workflowState ?? null);
     const updatedAt = new Date().toISOString();
     db.prepare(
       `INSERT INTO design_records
-         (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, design_key, slug, archived, dismissed_needs_you_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          design_key = excluded.design_key,
          slug = excluded.slug,
-         pool_id = excluded.pool_id,
-         note_id = excluded.note_id,
          archived = excluded.archived,
          dismissed_needs_you_at = excluded.dismissed_needs_you_at,
-         workflow_state = excluded.workflow_state,
          updated_at = excluded.updated_at`,
-    ).run(id, key, slug, poolId, noteId, archived, dismissedNeedsYouAt, workflowState, updatedAt);
+    ).run(id, key, slug, archived, dismissedNeedsYouAt, updatedAt);
     return rowToDesignMeta({
       id,
       design_key: key,
       slug,
-      pool_id: poolId,
-      note_id: noteId,
+      pool_id: null,
+      note_id: null,
       archived,
       dismissed_needs_you_at: dismissedNeedsYouAt,
-      workflow_state: workflowState,
       updated_at: updatedAt,
     });
   });
 }
 
-/** Merges a patch into one design's metadata in SQLite `design_records`; `null` explicitly unbinds the pool/task or clears manual archive override. */
+/** Merges local UI override metadata (`archived`, `dismissedNeedsYouAt`) into SQLite `design_records`. */
 export async function updateDesignMeta(
   key: string,
   slug: string,
@@ -832,54 +801,15 @@ export async function setLibraryDesignState(
   return setDesignStateManual(`pn:key:${key}`, slug, state, new Date().toISOString(), key, env);
 }
 
-/** Default ownership for every design under one workspace/library key, e.g. a newly started independent design. */
+/**
+ * @deprecated Folder-level `pool_id` writes in `design_records` are retired; canonical project
+ * ownership is stored solely in SQLite `entity_links(relation='design_project')`.
+ */
 export async function updateDesignKeyMeta(
   key: string,
-  patch: { poolId?: string | null },
-  env: Record<string, string | undefined> = process.env,
+  _patch: { poolId?: string | null },
+  _env: Record<string, string | undefined> = process.env,
 ): Promise<DesignMeta> {
   assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
-  const root = pluginDataRoot(env);
-  const dbPath = unifiedDbPath(root, env);
-  return enqueueUnifiedDbWrite(dbPath, async () => {
-    const db = openUnifiedDb(root, env);
-    return withUnifiedTx(db, () => {
-      const existing = db
-        .prepare(
-          `SELECT id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at
-           FROM design_records WHERE id = ?`,
-        )
-        .get(key) as DesignRecordRow | undefined;
-      const poolId = encodeOptionalNullableText(patch.poolId, existing?.pool_id ?? null, 512);
-      const updatedAt = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO design_records
-           (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           pool_id = excluded.pool_id,
-           updated_at = excluded.updated_at`,
-      ).run(
-        key,
-        key,
-        poolId,
-        existing?.note_id ?? null,
-        existing?.archived ?? null,
-        existing?.dismissed_needs_you_at ?? null,
-        existing?.workflow_state ?? null,
-        updatedAt,
-      );
-      return rowToDesignMeta({
-        id: key,
-        design_key: key,
-        slug: null,
-        pool_id: poolId,
-        note_id: existing?.note_id ?? null,
-        archived: existing?.archived ?? null,
-        dismissed_needs_you_at: existing?.dismissed_needs_you_at ?? null,
-        workflow_state: existing?.workflow_state ?? null,
-        updated_at: updatedAt,
-      });
-    });
-  });
+  return { updatedAt: new Date().toISOString() };
 }

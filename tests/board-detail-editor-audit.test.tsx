@@ -353,6 +353,7 @@ afterEach(async () => {
 describe("1. Board bulk select-all, danger tone, mobile swipe guard, Tree counts & Inbox single menu", () => {
   it("excludes hidden collapsed subtasks when pressing 全选 on Board with boardFlatMode=false", async () => {
     const { root } = await mountBoard(false);
+    await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "全选");
 
@@ -377,6 +378,7 @@ describe("1. Board bulk select-all, danger tone, mobile swipe guard, Tree counts
       ],
     };
     const { root } = await mountBoard(false);
+    await press(root, "更多操作");
     await press(root, "多选");
     await press(root, "全选");
 
@@ -388,6 +390,7 @@ describe("1. Board bulk select-all, danger tone, mobile swipe guard, Tree counts
     serverBoard = { projectId: "prj_git", revision: 2, items: [] };
     serverRevision = "rev-2";
     const { root: emptyRoot } = await mountBoard(false, "srv-audit-empty");
+    await press(emptyRoot, "更多操作");
     await press(emptyRoot, "多选");
     const selectAllBtn = emptyRoot.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "全选");
     expect(selectAllBtn.props.disabled).toBe(true);
@@ -913,7 +916,8 @@ describe("4. Archive openDesign outside 50-item batch, NeedsYou designKey fallba
     }));
 
     const { root } = await mountBoard(false);
-    await pressTestId(root, "toolbar-archive");
+    await press(root, "更多操作");
+    await press(root, "已完成");
     await advance(0);
 
     // Click the DesignLine pill on the archived item (which is outside Board's active 50-item batch).

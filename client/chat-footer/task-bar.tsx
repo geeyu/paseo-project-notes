@@ -2,12 +2,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { t } from "../../shared/text";
-import { NO_WRAP_LABEL, control, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "../kit";
+import { NO_WRAP_LABEL, hoverable, toneColor } from "../kit";
 import { statusColorToken, statusLabel } from "../primitives/task-status";
 import { disposePluginQueryClient, getPluginQueryClient } from "../queries/keys";
 import { getRuntimeSlots, peekRuntimeSlots } from "../runtime-slots";
+import { control, fontSize, hairline, iconSize, radius, space } from "../tokens";
 import { DesignPill, FOOTER_HIT_SLOP, TYPE_LABEL, type FooterNote } from "./design-pill";
 
 // Single-owner coordination for Space-level (agentId-less) dialogs so multiple mounted tabs in the same Space
@@ -165,11 +166,12 @@ export interface BoundTaskBarProps {
   onOpenTask(target: FooterNote): void;
   onCycleNextNote(): void;
   onOpenDesign(): void;
+  onQuickCreateSubtask?(title: string): Promise<void> | void;
 }
 
 /**
- * Bound 1-line Backlinks bar (task pill -> centered TaskDialog + optional multi-task switcher & design pill).
- * In compact mode (390px), secondary type/status/auto badges hide so the title always keeps >= 55% width.
+ * Bound 1-line Backlinks bar (task pill -> centered TaskDialog + optional multi-task switcher, design pill & inline subtask creator).
+ * In compact mode (390px), secondary type/status labels hide so the title always keeps >= 55% width.
  */
 export function BoundTaskBar({
   theme,
@@ -180,51 +182,214 @@ export function BoundTaskBar({
   onOpenTask,
   onCycleNextNote,
   onOpenDesign,
+  onQuickCreateSubtask,
 }: BoundTaskBarProps) {
   const { colors } = theme;
   const accentText = toneColor(theme, "accent", "text");
   const type = activeNote.workType ?? "requirement";
   const typeColor = type === "bug" ? toneColor(theme, "warning", "text") : type === "chore" ? colors.foregroundMuted : toneColor(theme, "info", "text");
   const statusDotColor = statusColorToken(activeNote.status, theme);
+  const [addingSubtask, setAddingSubtask] = useState(false);
+  const [subtaskTitle, setSubtaskTitle] = useState("");
+  const [subtaskBusy, setSubtaskBusy] = useState(false);
+  const [subtaskError, setSubtaskError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAddingSubtask(false);
+    setSubtaskTitle("");
+    setSubtaskError(null);
+  }, [activeNote.itemId]);
+
+  const closeSubtaskInput = () => {
+    if (subtaskBusy) return;
+    setAddingSubtask(false);
+    setSubtaskTitle("");
+    setSubtaskError(null);
+  };
+
+  const submitSubtask = async () => {
+    const trimmed = subtaskTitle.trim();
+    if (!trimmed || subtaskBusy || !onQuickCreateSubtask) return;
+    setSubtaskBusy(true);
+    setSubtaskError(null);
+    try {
+      await onQuickCreateSubtask(trimmed);
+      setAddingSubtask(false);
+      setSubtaskTitle("");
+    } catch (err) {
+      setSubtaskError(err instanceof Error && err.message ? err.message : t("board.operationFailed"));
+    } finally {
+      setSubtaskBusy(false);
+    }
+  };
 
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: compact ? control.compactSm : control.sm, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("boot.chatFooterOpen", { title: activeNote.title })}
-        onPress={() => onOpenTask(activeNote)}
-        hitSlop={{ top: 6, bottom: 6 }}
-        style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingVertical: space.xs, opacity: pressed ? 0.7 : 1 })}
-      >
-        <View style={{ width: 7, height: 7, borderRadius: radius.full, backgroundColor: statusDotColor, flexShrink: 0 }} />
-        {!compact ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text> : null}
-        {!compact && (activeNote.origin === "auto" || activeNote.lastActor === "reconciler") ? (
-          <View testID="chat-footer-auto-badge" style={{ paddingHorizontal: space.xs + 1, paddingVertical: 1, borderRadius: radius.md, backgroundColor: colors.surface2, flexShrink: 0 }}>
-            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "500", color: colors.foregroundMuted }}>{t("boot.chatFooterAutoBadge")}</Text>
-          </View>
-        ) : null}
-        <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: fontSize.small, fontWeight: "500", color: colors.foreground }}>
-          {activeNote.title}
-        </Text>
-        {!compact ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{statusLabel(activeNote.status)}</Text> : null}
-      </Pressable>
-
-      {extraNotesCount > 0 ? (
+    <View style={{ gap: space.xs }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: compact ? control.compactSm : control.sm, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
         <Pressable
-          testID="chat-footer-task-switcher"
           accessibilityRole="button"
-          accessibilityLabel={t("boot.chatFooterSwitchTask")}
-          hitSlop={FOOTER_HIT_SLOP}
-          onPress={onCycleNextNote}
-          style={({ pressed }) => ({ flexShrink: 0, paddingHorizontal: space.xs + 2, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, opacity: pressed ? 0.7 : 1 })}
+          accessibilityLabel={t("boot.chatFooterOpen", { title: activeNote.title })}
+          onPress={() => onOpenTask(activeNote)}
+          hitSlop={{ top: 6, bottom: 6 }}
+          style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingVertical: space.xs, opacity: pressed ? 0.7 : 1 })}
         >
-          <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: accentText, fontVariant: ["tabular-nums"] }}>
-            {t("boot.chatFooterMoreTasks", { count: extraNotesCount })}
+          <View style={{ width: 7, height: 7, borderRadius: radius.full, backgroundColor: statusDotColor, flexShrink: 0 }} />
+          {!compact ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text> : null}
+          <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 0, fontSize: fontSize.small, fontWeight: "500", color: colors.foreground }}>
+            {activeNote.title}
           </Text>
+          {!compact ? <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>{statusLabel(activeNote.status)}</Text> : null}
         </Pressable>
+
+        {extraNotesCount > 0 ? (
+          <Pressable
+            testID="chat-footer-task-switcher"
+            accessibilityRole="button"
+            accessibilityLabel={t("boot.chatFooterSwitchTask")}
+            hitSlop={FOOTER_HIT_SLOP}
+            onPress={onCycleNextNote}
+            style={({ pressed }) => ({ flexShrink: 0, paddingHorizontal: space.xs + 2, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2, opacity: pressed ? 0.7 : 1 })}
+          >
+            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: accentText, fontVariant: ["tabular-nums"] }}>
+              {t("boot.chatFooterMoreTasks", { count: extraNotesCount })}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {designPill ? <DesignPill theme={theme} label={designPill} compact={compact} variant="bound" onPress={onOpenDesign} /> : null}
+
+        {onQuickCreateSubtask ? (
+          <Pressable
+            testID="chat-footer-add-subtask"
+            accessibilityRole="button"
+            accessibilityLabel={t("boot.chatFooterAddSubtask")}
+            hitSlop={FOOTER_HIT_SLOP}
+            onPress={() => {
+              if (addingSubtask) {
+                closeSubtaskInput();
+              } else {
+                setSubtaskError(null);
+                setAddingSubtask(true);
+              }
+            }}
+            style={state => {
+              const { pressed, hovered } = hoverable(state);
+              return {
+                flexDirection: "row",
+                alignItems: "center",
+                flexShrink: 0,
+                gap: space.xxs + 1,
+                paddingHorizontal: space.xs + 2,
+                paddingVertical: 2,
+                borderRadius: radius.full,
+                borderWidth: hairline,
+                borderColor: addingSubtask ? colors.accent : colors.border,
+                backgroundColor: pressed || hovered || addingSubtask ? colors.surface2 : "transparent",
+              };
+            }}
+          >
+            <Icon name="Plus" size={iconSize.sm} color={addingSubtask ? accentText : colors.foregroundMuted} />
+            {!compact ? (
+              <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "500", color: addingSubtask ? accentText : colors.foregroundMuted }}>
+                {t("boot.chatFooterAddSubtask")}
+              </Text>
+            ) : null}
+          </Pressable>
+        ) : null}
+      </View>
+
+      {addingSubtask ? (
+        <View
+          testID="chat-footer-subtask-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.xs,
+            minHeight: compact ? control.compactMd : control.md,
+            paddingHorizontal: space.sm,
+            paddingVertical: space.xxs,
+            borderRadius: radius.md,
+            borderWidth: hairline,
+            borderColor: colors.accent,
+            backgroundColor: colors.surface1,
+          }}
+        >
+          <Icon name="CornerDownRight" size={iconSize.sm} color={accentText} />
+          <TextInput
+            testID="chat-footer-subtask-input"
+            value={subtaskTitle}
+            onChangeText={value => {
+              setSubtaskTitle(value);
+              if (subtaskError) setSubtaskError(null);
+            }}
+            placeholder={t("boot.chatFooterSubtaskPlaceholder")}
+            placeholderTextColor={colors.foregroundMuted}
+            accessibilityLabel={t("boot.chatFooterSubtaskPlaceholder")}
+            autoFocus
+            editable={!subtaskBusy}
+            returnKeyType="done"
+            onSubmitEditing={() => { void submitSubtask(); }}
+            onKeyPress={event => {
+              const key = (event as { nativeEvent?: { key?: string } })?.nativeEvent?.key;
+              if (key === "Escape") closeSubtaskInput();
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: compact ? control.compactSm : control.sm,
+              fontSize: 16,
+              color: colors.foreground,
+              paddingHorizontal: space.xs,
+              paddingVertical: 2,
+            }}
+          />
+          <Pressable
+            testID="chat-footer-subtask-submit"
+            accessibilityRole="button"
+            accessibilityLabel={t("detail.subtaskInlineSubmit")}
+            disabled={subtaskBusy || !subtaskTitle.trim()}
+            hitSlop={FOOTER_HIT_SLOP}
+            onPress={() => { void submitSubtask(); }}
+            style={({ pressed }) => ({
+              flexShrink: 0,
+              paddingHorizontal: space.sm,
+              paddingVertical: space.xs,
+              borderRadius: radius.sm,
+              backgroundColor: colors.accent,
+              opacity: subtaskBusy || !subtaskTitle.trim() ? 0.45 : pressed ? 0.75 : 1,
+            })}
+          >
+            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, fontWeight: "600", color: colors.accentForeground }}>
+              {t("detail.subtaskInlineSubmit")}
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="chat-footer-subtask-cancel"
+            accessibilityRole="button"
+            accessibilityLabel={t("board.cancel")}
+            disabled={subtaskBusy}
+            hitSlop={FOOTER_HIT_SLOP}
+            onPress={closeSubtaskInput}
+            style={({ pressed }) => ({
+              flexShrink: 0,
+              paddingHorizontal: space.xs + 2,
+              paddingVertical: space.xs,
+              borderRadius: radius.sm,
+              opacity: pressed ? 0.65 : 1,
+            })}
+          >
+            <Text style={{ ...NO_WRAP_LABEL, fontSize: fontSize.meta, color: colors.foregroundMuted }}>
+              {t("board.cancel")}
+            </Text>
+          </Pressable>
+        </View>
       ) : null}
 
-      {designPill ? <DesignPill theme={theme} label={designPill} compact={compact} variant="bound" onPress={onOpenDesign} /> : null}
+      {subtaskError ? (
+        <Text testID="chat-footer-subtask-error" style={{ fontSize: fontSize.meta, color: colors.statusDanger ?? colors.foregroundMuted, paddingHorizontal: space.xs }}>
+          {subtaskError}
+        </Text>
+      ) : null}
     </View>
   );
 }

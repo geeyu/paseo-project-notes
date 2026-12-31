@@ -492,6 +492,7 @@ describe("1. TaskSnapshotCard 精简 AI 摘要流与提交哈希真实跳转（A
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let r!: ReactTestRenderer;
+    const onOpenTaskDetailMock = vi.fn();
     await act(async () => {
       r = track(create(createElement(
         QueryClientProvider,
@@ -519,7 +520,7 @@ describe("1. TaskSnapshotCard 精简 AI 摘要流与提交哈希真实跳转（A
           onCycleTaskStatus: vi.fn(),
           onReparentTask: vi.fn(),
           onUndoTask: vi.fn(),
-          onOpenTaskDetail: vi.fn(),
+          onOpenTaskDetail: onOpenTaskDetailMock,
           onOpenDesign,
         }),
       )));
@@ -529,12 +530,48 @@ describe("1. TaskSnapshotCard 精简 AI 摘要流与提交哈希真实跳转（A
     const expandRow = r.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "重构体验闭环").at(-1)!;
     await act(async () => { expandRow.props.onPress(); });
     await advance(0);
+    // SpaceDetailView opens canonical TaskDialog directly without rendering a 3rd inline mini-detail card or authorityRefs.
+    expect(onOpenTaskDetailMock).toHaveBeenCalledTimes(1);
     expect(r.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
     expect(texts(r.root)).not.toContain("space-cockpit-tree.tsx");
     expect(texts(r.root)).not.toContain("space-cockpit-guide.md");
 
-    // Commit hash with wsLayout opens native paseo/commit-diff panel directly without extra fold click.
-    await pressTestId(r.root, "snapshot-commit-pill");
+    // Commit hash with wsLayout inside canonical TaskDialog opens native paseo/commit-diff panel directly without extra fold click.
+    const commitRpc = vi.fn(async (contract: PluginRpcContract) => {
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: makeTask({
+            snapshot: {
+              branch: "feat/commit-jump",
+              headCommit: "def5678901234",
+              updatedAt: "2026-12-30T10:00:00.000Z",
+              source: "agent",
+            },
+          }),
+          ancestors: [],
+          descendants: [],
+          linkedSpaces: [],
+          linkedDesigns: [],
+          summaries: [],
+        };
+      }
+      return {};
+    });
+    let td!: ReactTestRenderer;
+    await act(async () => {
+      td = track(create(createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+        createElement(TaskDialog, {
+          theme,
+          host: { id: "host-commit-jump", label: "Paseo" },
+          layout: { compact: false, platform: "web" },
+          itemId: TASK_1,
+          wsLayout: { open: harness.wsLayoutOpen, close: vi.fn(), get: () => ({ tabs: [] }) } as never,
+          rpc: commitRpc as never,
+        }),
+      )));
+    });
+    await advance(0);
+    await pressTestId(td.root, "snapshot-commit-pill");
     expect(harness.wsLayoutOpen).toHaveBeenCalledWith(
       { panelId: "paseo/commit-diff", params: { sha: "def5678901234" } },
       { placement: { type: "beside" } },

@@ -10,6 +10,7 @@ import { AdminService } from "../server/admin-service";
 import { mutateIdeaPrompt } from "../server/admin/board-ops/idea-prompt";
 import { triggerTaskStatsSync, type AdminRuntime } from "../server/admin/read-queries/helpers";
 import * as canvasStore from "../server/canvas/store";
+import { createDesignTools } from "../server/canvas/tools";
 import { readDesignMeta, updateDesignMeta } from "../server/design-library";
 import { buildDesignLibraryView } from "../server/design-library-view";
 import { LaunchService, LaunchStore } from "../server/launch";
@@ -498,8 +499,10 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
       taskIds: [idea.itemId],
     });
     await admin.mutateIdeaPrompt({ action: "idea_to_task", id: idea.itemId, projectId: poolId });
+    const linkIndexAfterConvert = await links.snapshotIndex();
+    expect(linkIndexAfterConvert.projectByDesign.get(ideaDesign.designId)).toBe(poolId);
     const metaAfterConvert = await readDesignMeta(env);
-    expect(metaAfterConvert[`${ideaDesign.key}/${ideaDesign.slug}`]?.poolId).toBe(poolId);
+    expect(metaAfterConvert[`${ideaDesign.key}/${ideaDesign.slug}`]?.poolId).toBeUndefined();
 
     // 4. `DesignWorkflowService.cleanDesign` deletes SQLite `design_records`, emits `stateBus` "design", and refreshes TASK_STATS
     const designEvents: string[] = [];
@@ -844,7 +847,7 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
     expect(queriedByWs.get("ws-live-active")).toMatchObject({ archived: false, status: "active" });
   });
 
-  it("[BE-P0-4] createPluginContainer wires createDesignTools({ stateBus, links }) so legacy design aliases emit stateBus events", async () => {
+  it("[BE-P0-4] createPluginContainer retires legacy design aliases and wires modern design_transition to stateBus", async () => {
     const prevHome = process.env.PASEO_HOME;
     const { dir, env } = await makeTempEnv();
     process.env.PASEO_HOME = dir;
@@ -865,6 +868,10 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
       const container = createPluginContainer(fakeServer);
       cleanupCallbacks.push(() => container.dispose());
 
+      // Legacy 9 alias tools are retired and never injected.
+      expect(createDesignTools({ stateBus: container.stateBus, links: container.links })).toEqual([]);
+      expect("legacyDesignAliases" in container).toBe(false);
+
       const admin = new AdminService({
         env,
         boards: container.store,
@@ -873,8 +880,8 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
         stateBus: container.stateBus,
       });
       const createdDesign = await admin.createDesign({
-        slug: "legacy-bus-check",
-        title: "Legacy Bus Check",
+        slug: "modern-bus-check",
+        title: "Modern Bus Check",
         artboards: [{ id: "main", title: "Main" }],
         bindCurrentSpace: true,
       }, { workspaceId: "ws-legacy-design-1" });
@@ -885,12 +892,12 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
       });
       cleanupCallbacks.push(unsub);
 
-      const submitReviewTool = container.legacyDesignAliases.find(t => t.name === "design_submit_review");
-      expect(submitReviewTool).toBeDefined();
-      const res = await submitReviewTool!.execute(
-        { slug: createdDesign.designId } as never,
+      const transitionTool = container.adminTools.find(t => t.name === "design_transition");
+      expect(transitionTool).toBeDefined();
+      const res = await transitionTool!.execute(
+        { designId: createdDesign.designId, action: "submit_review" } as never,
         {
-          agent: { id: "ag-legacy", workspaceId: null, cwd: dir },
+          agent: { id: "ag-modern", workspaceId: null, cwd: dir },
           paseo: {},
         } as never,
       );

@@ -672,13 +672,8 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit();
     await flush();
 
-    // Expand ID_CHILD (whose parentId is ID_ROOT) and click "升级" -> parentId becomes null.
-    const childRowBtn = tree.root.findAll(
-      node => node.props.accessibilityLabel === "子任务：重构底栏胶囊" && typeof node.props.onPress === "function",
-    ).at(-1)!;
-    await act(async () => {
-      childRowBtn.props.onPress();
-    });
+    // Open ID_CHILD's row overflow menu (whose parentId is ID_ROOT) and click "升级" -> parentId becomes null.
+    await pressByTestId(tree.root, `cockpit-task-more-${ID_CHILD}`);
     await pressByLabel(tree.root, "升级");
     await flush();
 
@@ -695,13 +690,8 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
       },
     });
 
-    // Expand ID_SIBLING (second root task after ID_ROOT) and click "降级" -> parentId becomes ID_ROOT.
-    const siblingRowBtn = tree.root.findAll(
-      node => node.props.accessibilityLabel === "同级任务：补齐全局收件箱" && typeof node.props.onPress === "function",
-    ).at(-1)!;
-    await act(async () => {
-      siblingRowBtn.props.onPress();
-    });
+    // Open ID_SIBLING's row overflow menu (second root task after ID_ROOT) and click "降级" -> parentId becomes ID_ROOT.
+    await pressByTestId(tree.root, `cockpit-task-more-${ID_SIBLING}`);
     await pressByLabel(tree.root, "降级");
     await flush();
 
@@ -724,14 +714,8 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit();
     await flush();
 
-    // Expand root task (which has autoSummary, full snapshot, body, and designRefs).
-    const rootRowBtn = tree.root.findAll(
-      node => node.props.accessibilityLabel === "顶层需求：重构工作区闭环" && typeof node.props.onPress === "function",
-    ).at(-1)!;
-    await act(async () => {
-      rootRowBtn.props.onPress();
-    });
-
+    // Open root task's row overflow menu (which has autoSummary, full snapshot, body, and designRefs) and trigger spinoff.
+    await pressByTestId(tree.root, `cockpit-task-more-${ID_ROOT}`);
     await pressByLabel(tree.root, "摘出到新会话");
     await flush();
 
@@ -774,14 +758,8 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     await pressByTestId(tree.root, "cockpit-open-global-workbench");
     expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { view: "spaces" } });
 
-    // Expand the root task card and click "打开任务" -> opens SpaceCockpit's unified TaskDialog directly with pools/repos/allItems & wsLayout (no renderEditor glue).
-    const rootRowBtn = tree.root.findAll(
-      node => node.props.accessibilityLabel === "顶层需求：重构工作区闭环" && typeof node.props.onPress === "function",
-    ).at(-1)!;
-    await act(async () => {
-      rootRowBtn.props.onPress();
-    });
-    await flush();
+    // Clicking the task row directly opens SpaceCockpit's unified TaskDialog in 1 step with pools/repos & wsLayout (no 3rd mini-card or renderEditor glue).
+    expect(tree.root.findAll(node => node.props.testID === "task-snapshot-card")).toHaveLength(0);
     await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
     await flush();
     const openedTaskDialog = tree.root.findByType(TaskDialog);
@@ -824,7 +802,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
       workspaceId: "ws-current",
       dryRun: false,
     });
-    expect(harness.toastShow).toHaveBeenCalledWith("AI 整理不可用：当前未配置可用推理模型", { variant: "warning" });
+    expect(harness.toastShow).toHaveBeenCalledWith("生成摘要不可用：当前未配置可用推理模型", { variant: "warning" });
     expect(harness.toastShow).not.toHaveBeenCalledWith("已完成本窗口状态归纳", expect.anything());
   });
 
@@ -978,9 +956,8 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit({ openTaskDialog: vi.fn(() => false) });
     await flush();
 
-    // Expand ID_ROOT and click "子任务" (cockpit.addSubtask).
-    await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
-    await pressByLabel(tree.root, "子任务");
+    // Click ID_ROOT's inline "+" button (cockpit-add-subtask-${id}) to create a subtask directly.
+    await pressByTestId(tree.root, `cockpit-add-subtask-${ID_ROOT}`);
     await flush();
 
     const modal = tree.root.findByType("Modal" as never);
@@ -1066,18 +1043,16 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit({ openTaskDialog: vi.fn(() => false) });
     await flush();
 
-    // 1) Expanding a Space Cockpit task row shows clean body + transparent AI summary with zero nested fold drawers.
-    await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
-    await flush();
+    // 1) Space Cockpit task row shows clean body + transparent AI summary inline with zero mini-cards or nested fold drawers.
     expect(tree.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.testID === "task-snapshot-card")).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === "ai-summary-badge").length).toBeGreaterThanOrEqual(1);
-    const expandedCockpitText = collectText(tree.root);
-    expect(expandedCockpitText).toContain("AI 摘要");
-    expect(expandedCockpitText).toContain("任务描述");
+    expect(collectText(tree.root)).toContain("AI 摘要");
 
-    // 2) Open local TaskDialog -> passes wsLayout, renders converged metadata, omits NoteFiles noise, supports image preview & in-place Edit.
+    // 2) Clicking the task row opens local TaskDialog in 1 step -> passes wsLayout, renders converged metadata & 任务描述, omits NoteFiles noise, supports image preview & in-place Edit.
     await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
     await flush(10);
+    expect(collectText(tree.root)).toContain("任务描述");
 
     const taskDialog = tree.root.findByType(TaskDialog);
     expect(taskDialog.props.wsLayout).toBe(harness.stableWsLayout);
@@ -1296,9 +1271,7 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     const { tree } = renderCockpit({ openLatestDesignDialog });
     await flush();
 
-    // 1) localTaskDialog -> onOpenDesign stays inside SpaceCockpitPanel's EmbeddedNativeModalHost (never delegates to openLatestDesignDialog).
-    await pressByLabel(tree.root, "顶层需求：重构工作区闭环");
-    await flush();
+    // 1) localTaskDialog (opened directly in 1 step from task row) -> onOpenDesign stays inside SpaceCockpitPanel's EmbeddedNativeModalHost (never delegates to openLatestDesignDialog).
     await pressByTestId(tree.root, `cockpit-open-task-${ID_ROOT}`);
     await flush();
     const taskDialog = tree.root.findByType(TaskDialog);
@@ -1319,11 +1292,13 @@ describe("SpaceCockpitPanel (focused Current Space cockpit)", () => {
     await act(async () => { modalHost.findByType(DesignDialog).props.onClose?.(); });
     await flush();
 
-    // 2) Expanded Space Cockpit row never renders L3 authorityRefs drawers (zero snapshot-log-toggle).
+    // 2) Space Cockpit row never renders L3 authorityRefs drawers (zero snapshot-log-toggle).
     expect(tree.root.findAll(node => node.props.testID === "snapshot-log-toggle")).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === "snapshot-refs-list")).toHaveLength(0);
 
-    // 3) Reparent button opens ReparentPicker LIFTED inside EmbeddedNativeModalHost.
+    // 3) Reparent action inside row overflow menu opens ReparentPicker LIFTED inside EmbeddedNativeModalHost.
+    await pressByTestId(tree.root, `cockpit-task-more-${ID_ROOT}`);
+    await flush();
     await pressByLabel(tree.root, "移动层级");
     await flush();
     expect(modalHost.props.open).toBe(true);

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { BoardItem } from "../../shared/board";
 import type { ArtboardLayout } from "../../shared/canvas/design";
+import type { ArtboardView } from "../../shared/canvas/rpc";
 import { backdropColor, elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { isWeb } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
@@ -384,6 +385,310 @@ export function DesktopMetaLinksModal({
             </Pressable>
           ))}
         </View>
+      </View>
+    </DesktopModalFrame>
+  );
+}
+
+export interface EditableContentBlock {
+  heading: string;
+  body: string;
+}
+
+export interface SaveArtboardContentPayload {
+  artboardId: string;
+  mode: "blocks" | "html";
+  title?: string;
+  subtitle?: string;
+  blocks?: EditableContentBlock[];
+  html?: string;
+}
+
+function decodeHtmlText(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+function extractEditableArtboardContent(
+  fallbackTitle: string,
+  html: string | null | undefined,
+): { title: string; subtitle: string; blocks: EditableContentBlock[] } {
+  const cleaned = (html ?? "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+  const h1Match = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(cleaned);
+  const title = fallbackTitle.trim() || (h1Match ? decodeHtmlText(h1Match[1]!) : "");
+  const subMatch =
+    /<[^>]*data-dc-id=["'](?:board-subtitle|board-description|subtitle)["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i.exec(cleaned)
+    ?? /<h1\b[^>]*>[\s\S]*?<\/h1>\s*<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(cleaned);
+  const subtitle = subMatch ? decodeHtmlText(subMatch[1]!) : "";
+
+  const blocks: EditableContentBlock[] = [];
+  const sectionRe = /<(?:section|article)\b[^>]*>([\s\S]*?)<\/(?:section|article)>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = sectionRe.exec(cleaned)) !== null && blocks.length < 16) {
+    const inner = match[1]!;
+    const headMatch = /<h[2-4]\b[^>]*>([\s\S]*?)<\/h[2-4]>/i.exec(inner);
+    const heading = headMatch ? decodeHtmlText(headMatch[1]!) : "";
+    const rest = headMatch ? inner.slice(headMatch.index + headMatch[0].length) : inner;
+    const body = decodeHtmlText(rest);
+    if (heading || body) blocks.push({ heading, body });
+  }
+  if (blocks.length === 0) {
+    const headingRe = /<h[2-4]\b[^>]*>([\s\S]*?)<\/h[2-4]>([\s\S]*?)(?=<h[2-4]\b|$)/gi;
+    while ((match = headingRe.exec(cleaned)) !== null && blocks.length < 16) {
+      const heading = decodeHtmlText(match[1]!);
+      const body = decodeHtmlText(match[2]!);
+      if (heading || body) blocks.push({ heading, body });
+    }
+  }
+  if (blocks.length === 0) {
+    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(cleaned);
+    const rawText = decodeHtmlText(bodyMatch ? bodyMatch[1]! : cleaned)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && line !== title && line !== subtitle)
+      .join("\n");
+    blocks.push({ heading: "", body: rawText });
+  }
+  return { title, subtitle, blocks };
+}
+
+export interface DesktopEditContentModalProps {
+  theme: PluginTheme;
+  t: WorkflowTranslate;
+  open: boolean;
+  busy: boolean;
+  artboard: Pick<ArtboardView, "id" | "title" | "html"> | null;
+  onClose(): void;
+  onSubmit(input: SaveArtboardContentPayload): Promise<void>;
+}
+
+/** Lightweight modal for editing an artboard's structured blocks or raw HTML source without Figma bloat. */
+export function DesktopEditContentModal({
+  theme, t, open, busy, artboard, onClose, onSubmit,
+}: DesktopEditContentModalProps) {
+  const [mode, setMode] = useState<"blocks" | "html">("blocks");
+  const [title, setTitle] = useState("");
+  const [subtitle, setSubtitle] = useState("");
+  const [blocks, setBlocks] = useState<EditableContentBlock[]>([{ heading: "", body: "" }]);
+  const [htmlDraft, setHtmlDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !artboard) return;
+    const extracted = extractEditableArtboardContent(artboard.title, artboard.html);
+    setMode("blocks");
+    setTitle(extracted.title);
+    setSubtitle(extracted.subtitle);
+    setBlocks(extracted.blocks);
+    setHtmlDraft(artboard.html ?? "");
+    setError(null);
+  }, [open, artboard?.id, artboard?.title, artboard?.html]);
+
+  if (!open || !artboard) return null;
+
+  const { colors } = theme;
+  const muted = colors.foregroundMuted;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentSoft = toneColor(theme, "accent", "soft");
+  const accentLine = toneColor(theme, "accent", "line");
+  const danger = colors.statusDanger ?? accentText;
+  const inp = {
+    minHeight: 34,
+    paddingHorizontal: space.sm + 2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface0,
+    color: colors.foreground,
+    fontSize: fontSize.small,
+  };
+  const labelStyle = { color: muted, fontSize: fontSize.meta, fontWeight: "600" as const };
+  const canSubmit = mode === "html" ? Boolean(htmlDraft.trim()) : Boolean(title.trim());
+
+  const handleSubmit = () => {
+    if (!canSubmit || busy) return;
+    setError(null);
+    const cleanTitle = title.trim();
+    const cleanSubtitle = subtitle.trim();
+    const payload: SaveArtboardContentPayload = mode === "html"
+      ? { artboardId: artboard.id, mode: "html", ...(cleanTitle ? { title: cleanTitle } : {}), html: htmlDraft }
+      : {
+          artboardId: artboard.id,
+          mode: "blocks",
+          title: cleanTitle,
+          ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+          blocks: blocks.map((b) => ({ heading: b.heading.trim(), body: b.body.trim() })).filter((b) => b.heading || b.body),
+        };
+    void onSubmit(payload).catch((failure) => setError(describeError(failure)));
+  };
+
+  return (
+    <DesktopModalFrame
+      theme={theme}
+      t={t}
+      testID="desktop-edit-content-modal"
+      backdropTestID="edit-content-backdrop"
+      submitTestID="edit-content-submit"
+      width={620}
+      maxHeight="82%"
+      icon="FileText"
+      title={t("editArtboardContent")}
+      error={error}
+      busy={busy}
+      submitDisabled={!canSubmit}
+      submitLabel={t("save")}
+      onClose={onClose}
+      onSubmit={handleSubmit}
+    >
+      <View style={{ flexDirection: "row", gap: space.xs }}>
+        {([
+          ["blocks", "edit-content-tab-blocks", t("editContentTabBlocks")],
+          ["html", "edit-content-tab-html", t("editContentTabHtml")],
+        ] as const).map(([id, testID, label]) => {
+          const active = mode === id;
+          return (
+            <Pressable
+              key={id}
+              testID={testID}
+              accessibilityRole="tab"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: active }}
+              disabled={busy}
+              onPress={() => setMode(id)}
+              style={{
+                minHeight: 30,
+                paddingHorizontal: space.md,
+                justifyContent: "center",
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: active ? accentLine : colors.border,
+                backgroundColor: active ? accentSoft : colors.surface0,
+              }}
+            >
+              <SingleLineText style={{ color: active ? accentText : colors.foreground, fontSize: fontSize.meta, fontWeight: active ? "600" : "500" }}>
+                {label}
+              </SingleLineText>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={{ flexShrink: 1, minHeight: 0, gap: space.sm, ...WEB_SCROLL_Y }}>
+        <View style={{ gap: space.xxs }}>
+          <Text style={labelStyle}>{t("editContentTitleLabel")}</Text>
+          <TextInput
+            testID="edit-content-title-input"
+            accessibilityLabel={t("editContentTitleLabel")}
+            placeholder={t("addArtboardTitlePlaceholder")}
+            placeholderTextColor={muted}
+            value={title}
+            editable={!busy}
+            onChangeText={setTitle}
+            style={{ ...inp, minHeight: 36, fontSize: fontSize.body }}
+          />
+        </View>
+
+        {mode === "blocks" ? (
+          <>
+            <View style={{ gap: space.xxs }}>
+              <Text style={labelStyle}>{t("editContentSubtitleLabel")}</Text>
+              <TextInput
+                testID="edit-content-subtitle-input"
+                accessibilityLabel={t("editContentSubtitleLabel")}
+                placeholder={t("editContentSubtitlePlaceholder")}
+                placeholderTextColor={muted}
+                value={subtitle}
+                editable={!busy}
+                onChangeText={setSubtitle}
+                style={inp}
+              />
+            </View>
+            <View style={{ gap: space.xs }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                <Text style={labelStyle}>{t("editContentBlocksLabel")}</Text>
+                <Pressable
+                  testID="edit-content-add-block"
+                  accessibilityRole="button"
+                  accessibilityLabel={t("editContentAddBlock")}
+                  disabled={busy}
+                  onPress={() => setBlocks((prev) => [...prev, { heading: "", body: "" }])}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: accentLine, backgroundColor: accentSoft }}
+                >
+                  <Icon name="Plus" size={12} color={accentText} />
+                  <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editContentAddBlock")}</SingleLineText>
+                </Pressable>
+              </View>
+              {blocks.map((block, index) => (
+                <View key={index} style={{ padding: space.sm, gap: space.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                    <TextInput
+                      testID={`edit-content-block-heading-${index}`}
+                      accessibilityLabel={`${t("editContentBlockHeadingPlaceholder")} ${index + 1}`}
+                      placeholder={t("editContentBlockHeadingPlaceholder")}
+                      placeholderTextColor={muted}
+                      value={block.heading}
+                      editable={!busy}
+                      onChangeText={(heading) => setBlocks((prev) => prev.map((item, i) => (i === index ? { ...item, heading } : item)))}
+                      style={{ ...inp, flex: 1, minWidth: 0, backgroundColor: colors.surface1 }}
+                    />
+                    {blocks.length > 1 ? (
+                      <Pressable
+                        testID={`edit-content-block-remove-${index}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={t("editContentRemoveBlock")}
+                        disabled={busy}
+                        onPress={() => setBlocks((prev) => prev.filter((_, i) => i !== index))}
+                        style={{ width: 30, height: 30, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Icon name="Trash2" size={13} color={danger} />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  <TextInput
+                    testID={`edit-content-block-body-${index}`}
+                    accessibilityLabel={`${t("editContentBlockBodyPlaceholder")} ${index + 1}`}
+                    placeholder={t("editContentBlockBodyPlaceholder")}
+                    placeholderTextColor={muted}
+                    value={block.body}
+                    editable={!busy}
+                    multiline
+                    onChangeText={(body) => setBlocks((prev) => prev.map((item, i) => (i === index ? { ...item, body } : item)))}
+                    style={{ ...inp, minHeight: 68, paddingVertical: space.xs + 2, textAlignVertical: "top", backgroundColor: colors.surface1 }}
+                  />
+                </View>
+              ))}
+            </View>
+          </>
+        ) : (
+          <View style={{ gap: space.xxs }}>
+            <Text style={labelStyle}>{t("editContentHtmlLabel")}</Text>
+            <TextInput
+              testID="edit-content-html-input"
+              accessibilityLabel={t("editContentHtmlLabel")}
+              placeholder={t("editContentHtmlPlaceholder")}
+              placeholderTextColor={muted}
+              value={htmlDraft}
+              editable={!busy}
+              multiline
+              onChangeText={setHtmlDraft}
+              style={{ ...inp, minHeight: 240, paddingVertical: space.sm, textAlignVertical: "top", fontFamily: "monospace" as never }}
+            />
+          </View>
+        )}
       </View>
     </DesktopModalFrame>
   );

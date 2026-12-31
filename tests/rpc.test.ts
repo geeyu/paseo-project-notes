@@ -18,6 +18,7 @@ import { readTaxonomyRpc, writeTaxonomyRpc } from "../shared/taxonomy";
 import { designLibraryRoot } from "../server/design-library";
 import { keyFromDirectory } from "../server/canvas/paths";
 import { LaunchStore, type Journal } from "../server/launch-store";
+import { LinkStore } from "../server/links";
 import { upsertExportRecord } from "../server/report/export-store";
 import { writeReportServerState } from "../server/report-server/config";
 import { SpaceStore } from "../server/space-store";
@@ -129,7 +130,7 @@ describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.canvas.add_comment", "project-notes.canvas.add_manual_artboard", "project-notes.canvas.approve_design", "project-notes.canvas.delete_comment", "project-notes.canvas.delete_design", "project-notes.canvas.delete_manual_artboard", "project-notes.canvas.discard_revision", "project-notes.canvas.edit_text", "project-notes.canvas.export_design", "project-notes.canvas.fork_version", "project-notes.canvas.get_design", "project-notes.canvas.get_design_version", "project-notes.canvas.get_report", "project-notes.canvas.handoff_design", "project-notes.canvas.import_design", "project-notes.canvas.list_designs", "project-notes.canvas.mark_comments_sent", "project-notes.canvas.move_artboard", "project-notes.canvas.move_element", "project-notes.canvas.publish_design", "project-notes.canvas.rename_design", "project-notes.canvas.reopen_decision", "project-notes.canvas.resolve_decision", "project-notes.canvas.run_gate", "project-notes.canvas.save_tweaks", "project-notes.canvas.save_version", "project-notes.canvas.set_primary_version", "project-notes.canvas.start_revision", "project-notes.canvas.submit_review", "project-notes.canvas.switch_version", "project-notes.canvas.sync_revision_to_dev", "project-notes.canvas.undo_reconcile", "project-notes.canvas.update_comment", "project-notes.canvas.update_manual_artboard", "project-notes.canvas.watch_design", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.clean", "project-notes.design-library.create-blank", "project-notes.design-library.list", "project-notes.design-library.start-design", "project-notes.design-library.update-meta", "project-notes.design-status", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-restore", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.prompt.environment", "project-notes.prompts.read", "project-notes.prompts.write", "project-notes.quick.note", "project-notes.quick.send", "project-notes.reconcile-now", "project-notes.report.export", "project-notes.report.list", "project-notes.report.share-config", "project-notes.report.stop", "project-notes.search", "project-notes.space-draft", "project-notes.space-totals", "project-notes.space.dismiss-needs-you", "project-notes.space.inbox", "project-notes.space.resolve-project-action", "project-notes.space.set-project", "project-notes.task-context", "project-notes.task.undo-auto-transition", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.watch-workspace-state", "project-notes.workflows.read", "project-notes.workspace-note", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.canvas.add_comment", "project-notes.canvas.add_manual_artboard", "project-notes.canvas.approve_design", "project-notes.canvas.delete_comment", "project-notes.canvas.delete_design", "project-notes.canvas.delete_manual_artboard", "project-notes.canvas.discard_revision", "project-notes.canvas.edit_text", "project-notes.canvas.export_design", "project-notes.canvas.fork_version", "project-notes.canvas.get_design", "project-notes.canvas.get_design_version", "project-notes.canvas.get_report", "project-notes.canvas.handoff_design", "project-notes.canvas.import_design", "project-notes.canvas.list_designs", "project-notes.canvas.mark_comments_sent", "project-notes.canvas.move_artboard", "project-notes.canvas.move_element", "project-notes.canvas.publish_design", "project-notes.canvas.rename_design", "project-notes.canvas.reopen_decision", "project-notes.canvas.resolve_decision", "project-notes.canvas.run_gate", "project-notes.canvas.save_artboard_content", "project-notes.canvas.save_tweaks", "project-notes.canvas.save_version", "project-notes.canvas.set_primary_version", "project-notes.canvas.start_revision", "project-notes.canvas.submit_review", "project-notes.canvas.switch_version", "project-notes.canvas.sync_revision_to_dev", "project-notes.canvas.undo_reconcile", "project-notes.canvas.update_comment", "project-notes.canvas.update_manual_artboard", "project-notes.canvas.watch_design", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.clean", "project-notes.design-library.create-blank", "project-notes.design-library.list", "project-notes.design-library.start-design", "project-notes.design-library.update-meta", "project-notes.design-status", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-restore", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.prompt.environment", "project-notes.prompts.read", "project-notes.prompts.write", "project-notes.quick.note", "project-notes.quick.send", "project-notes.reconcile-now", "project-notes.report.export", "project-notes.report.list", "project-notes.report.share-config", "project-notes.report.stop", "project-notes.search", "project-notes.space-draft", "project-notes.space-totals", "project-notes.space.dismiss-needs-you", "project-notes.space.inbox", "project-notes.space.resolve-project-action", "project-notes.space.set-project", "project-notes.task-context", "project-notes.task.undo-auto-transition", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.watch-workspace-state", "project-notes.workflows.read", "project-notes.workspace-note", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -756,7 +757,8 @@ describe("design library and report record RPCs", () => {
     const withSecond = await call(writeTaxonomyRpc, { expectedRevision: withPools.revision, operation: { type: "pool.create", name: "效率池" } });
     const secondPoolId = withSecond.pools.find(pool => pool.name === "效率池")!.id;
     const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "rpc-design-meta-1", operation: { type: "create", fields: { ...fields, poolId } } });
-    const key = `note-${created.itemId}`;
+    // Decoupled `dsn-*` key whose ownership lives solely in SQLite `entity_links` (`design_task` / `design_project`).
+    const key = "dsn-rpcmeta1";
     const designDir = join(home, "plugin-data", "paseo-project-notes", "designs", key, "login");
     await mkdir(designDir, { recursive: true });
     await writeFile(join(designDir, "design.json"), JSON.stringify({
@@ -769,6 +771,8 @@ describe("design library and report record RPCs", () => {
     }), "utf8");
     await writeFile(join(designDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
     await writeFile(join(designDir, "a2.html"), "<!doctype html><h1>流程</h1>", "utf8");
+    const links = new LinkStore();
+    await links.setDesignTasks(`${key}/login`, [created.itemId], "primary");
 
     const listed = (await call(designLibraryListRpc, {})).designs[0]!;
     expect(listed).toMatchObject({
@@ -788,6 +792,9 @@ describe("design library and report record RPCs", () => {
     expect(unbound.poolId).toBeNull();
     expect(unbound.poolName).toBeUndefined();
     expect(unbound.noteId).toBeUndefined();
+    const afterUnbind = await links.snapshotIndex();
+    expect(afterUnbind.projectByDesign.get(`${key}/login`)).toBeUndefined();
+    expect(afterUnbind.tasksByDesign.get(`${key}/login`)).toBeUndefined();
     await cleanup();
   });
 
@@ -869,12 +876,17 @@ describe("design library and report record RPCs", () => {
     expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git" });
     expect(paseo.log.agents[0]!.labels).toEqual({ "design-canvas/enabled": "true" });
     expect(paseo.log.agents[0]!.prompt).toContain("做一个看板首页");
+    expect(paseo.log.agents[0]!.prompt).toContain(`projectId: "${poolId}"`);
+    const links = new LinkStore();
+    expect((await links.snapshotIndex()).projectBySpace.get(result.workspaceId!)).toBe(poolId);
     const workspaceDirectory = `/repo/git/.worktrees/${result.workspaceId}`;
     const designKey = keyFromDirectory(workspaceDirectory);
     const createdDir = join(designLibraryRoot(), designKey, "fresh-design");
     await mkdir(createdDir, { recursive: true });
     await writeFile(join(createdDir, "design.json"), JSON.stringify({ version: 1, title: "看板首页", kind: "prototype", artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440 }] }), "utf8");
     await writeFile(join(createdDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
+    // Linking the new design to its Space inherits the Space's `space_project` edge in `entity_links`.
+    await links.bindDesignToSpace(`${designKey}/fresh-design`, result.workspaceId!);
     const fresh = (await call(designLibraryListRpc, {})).designs.find(item => item.key === designKey && item.slug === "fresh-design");
     expect(fresh).toMatchObject({ poolId, poolName: "设计池" });
     await expect(call(designLibraryStartDesignRpc, { brief: "换一个设计", poolId, profileId: "implementation" })).rejects.toThrow(/Agent 配置不可用或未就绪/);

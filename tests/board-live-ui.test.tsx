@@ -221,10 +221,11 @@ describe("one-tap prompts on the board", () => {
     expect(texts(root)).toContain("还没有一键发送的指令");
     await act(async () => renderer.unmount());
 
-    // Clicking 「指令库」 on the board routes via openScreen({ screenId: "prompts" }) (zero static PromptPicker in ui-chunk).
+    // Clicking 「指令库」 inside the desktop More menu routes via openScreen({ screenId: "prompts" }) (zero static PromptPicker in ui-chunk).
     const openScreen = vi.fn();
     const boardRoot = await mount({ directory: fakeDirectory([]).directory, quick }, {}, { openScreen });
-    await press(boardRoot, "指令库");
+    await press(boardRoot, "更多操作");
+    await press(boardRoot, /^指令库/);
     await advance(0);
     expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
 

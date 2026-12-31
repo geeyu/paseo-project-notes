@@ -31,7 +31,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ScrollView: "ScrollView", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
+  Platform: { OS: "web" }, StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
 }));
 vi.mock("../client/canvas/canvas", () => ({
   mountCanvas: (options: { api: unknown }) => {
@@ -201,15 +201,15 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "00 总览与决策");
     expect(allText(renderer)).toContain("设计目标与范围");
     await press(renderer, "版本切换");
-    await press(renderer, "查看历史正式版 v1.0");
-    await waitFor(() => allText(renderer).includes("正在查看历史正式版 v1.0 · 只读"));
+    await press(renderer, "查看版本 v1.0");
+    await waitFor(() => allText(renderer).includes("正在预览版本 v1.0 · 只读"));
     expect(host.calls.some(call => call.name === "project-notes.canvas.get_design" && (call.input as { baselineVersion?: string }).baselineVersion === "v1.0")).toBe(true);
-    await press(renderer, "返回工作版");
-    expect(allText(renderer)).not.toContain("正在查看历史正式版 v1.0 · 只读");
+    await press(renderer, "返回实时编辑");
+    expect(allText(renderer)).not.toContain("正在预览版本 v1.0 · 只读");
 
     // Right review panel: decision tab resolves one decision.
     await press(renderer, "评审面板");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "修订历史"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "版本树"]));
     expect(labels(renderer)).not.toContain("样式");
     await press(renderer, "决策");
     expect(allText(renderer)).toContain("首屏默认落点");
@@ -260,10 +260,10 @@ describe("desktop three-column design workspace", () => {
     const renderer = await mount();
     expect(allText(renderer)).toContain("待确认");
     await press(renderer, "确认设计");
-    expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
+    expect(allText(renderer)).toContain("确认并定版 v1.0");
     await press(renderer, "确认");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
-    await waitFor(() => allText(renderer).includes("已锁定正式版 v1.0"));
+    await waitFor(() => allText(renderer).includes("已定版为主版本 v1.0"));
     await act(async () => renderer.unmount());
   });
 
@@ -280,10 +280,10 @@ describe("desktop three-column design workspace", () => {
     const renderer = await mount({ agentId: null });
     expect(allText(renderer)).not.toContain("已归档");
     await press(renderer, "确认设计");
-    expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
+    expect(allText(renderer)).toContain("确认并定版 v1.0");
     await press(renderer, "确认");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
-    await waitFor(() => allText(renderer).includes("已锁定正式版 v1.0"));
+    await waitFor(() => allText(renderer).includes("已定版为主版本 v1.0"));
     await act(async () => renderer.unmount());
   });
 
@@ -412,7 +412,7 @@ describe("desktop three-column design workspace", () => {
     });
     const renderer = await mount();
     await press(renderer, "评审面板");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "修订历史", "样式"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "版本树", "样式"]));
     await press(renderer, "样式");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["圆角: 小", "圆角: 大", "密度 +", "密度 -"]));
     await press(renderer, "圆角: 大");
@@ -434,11 +434,11 @@ describe("desktop three-column design workspace", () => {
     try {
       const renderer = await mount();
       await press(renderer, "确认设计");
-      expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
+      expect(allText(renderer)).toContain("确认并定版 v1.0");
       // Backdrop press dismisses the card.
       const backdrop = renderer.root.find(node => node.props?.testID === "confirm-backdrop");
       await act(async () => { backdrop.props.onPress(); });
-      expect(allText(renderer)).not.toContain("确认并锁定正式版 v1.0");
+      expect(allText(renderer)).not.toContain("确认并定版 v1.0");
       // Escape at CONFIRM key-scope priority dismisses only the card and stops propagation.
       await press(renderer, "确认设计");
       const handler = listeners.get("keydown");
@@ -448,7 +448,7 @@ describe("desktop three-column design workspace", () => {
       await act(async () => { handler!({ key: "Escape", preventDefault, stopPropagation }); });
       expect(preventDefault).toHaveBeenCalledTimes(1);
       expect(stopPropagation).toHaveBeenCalledTimes(1);
-      expect(allText(renderer)).not.toContain("确认并锁定正式版 v1.0");
+      expect(allText(renderer)).not.toContain("确认并定版 v1.0");
       expect(allText(renderer)).toContain("设计目标与范围");
       await act(async () => renderer.unmount());
     } finally {
@@ -471,14 +471,14 @@ describe("desktop three-column design workspace", () => {
     const renderer = await act(async () => create(canvasElement(client) as never, { createNodeMock: () => ({}) }));
     await waitFor(() => allText(renderer).includes("把设计稿流转打通"));
     await press(renderer, "版本切换");
-    await press(renderer, "查看历史正式版 v1.0");
-    await waitFor(() => allText(renderer).includes("正在查看历史正式版 v1.0 · 只读"));
+    await press(renderer, "查看版本 v1.0");
+    await waitFor(() => allText(renderer).includes("正在预览版本 v1.0 · 只读"));
     expect(host.calls.some(call => call.name === "project-notes.canvas.get_design" && typeof call.input === "object" && call.input !== null && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0")).toBe(true);
 
     const nextEntry: DesignLibraryEntryView = { ...entry, key: "note-00000000-0000-4000-8000-000000000002", slug: "other-ui", title: "另一个设计" };
     await act(async () => { renderer.update(canvasElement(client, nextEntry) as never); });
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.get_design" && typeof call.input === "object" && call.input !== null && "slug" in call.input && call.input.slug === "other-ui"));
-    await waitFor(() => !allText(renderer).includes("正在查看历史正式版 v1.0 · 只读"));
+    await waitFor(() => !allText(renderer).includes("正在预览版本 v1.0 · 只读"));
     expect(host.calls.some(call => {
       if (call.name !== "project-notes.canvas.get_design" || typeof call.input !== "object" || call.input === null) return false;
       return "slug" in call.input && call.input.slug === "other-ui" && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0";
@@ -668,7 +668,7 @@ describe("desktop three-column design workspace", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("shows resolved comment resolutions, groups revision rounds in 修订历史, and previews auto-captured revision snapshots", async () => {
+  it("shows resolved comment resolutions, groups revision rounds in 版本树, and previews auto-captured revision snapshots", async () => {
     const rev1Id = "r-20261222-101500-abcd";
     const resolvedComments = [
       {
@@ -729,9 +729,12 @@ describe("desktop three-column design workspace", () => {
     expect(allText(renderer)).toContain("已新增 403/409 错误码对照表并标注幂等语义");
     expect(allText(renderer)).toContain("已在主流程图中补充「退款中」节点及超时回滚连线");
 
-    // Switch to 修订历史 tab and verify both rounds appear (round 2 backed by snapshot, round 1 from legacy resolved comments).
-    await press(renderer, "修订历史");
-    expect(allText(renderer)).toContain("迭代修订记录（2 轮）");
+    // Switch to 版本树 tab and verify legacy revision rounds stay collapsed by default until toggled open.
+    await press(renderer, "版本树");
+    expect(allText(renderer)).toContain("旧修订轮次（2 轮）");
+    expect(allText(renderer)).not.toContain("第 2 轮修订");
+    const revisionsToggle = renderer.root.find(node => node.props?.testID === "history-revisions-toggle");
+    await act(async () => { revisionsToggle.props.onPress(); });
     expect(allText(renderer)).toContain("第 2 轮修订");
     expect(allText(renderer)).toContain("第 1 轮修订");
 
@@ -740,7 +743,7 @@ describe("desktop three-column design workspace", () => {
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.get_design" && (call.input as { baselineVersion?: string }).baselineVersion === rev1Id));
     await waitFor(() => allText(renderer).includes("快照旧版概念图"));
     expect(allText(renderer)).toContain("正在查看第 2 轮修订快照");
-    await press(renderer, "返回工作版");
+    await press(renderer, "返回实时编辑");
     expect(allText(renderer)).not.toContain("正在查看第 2 轮修订快照");
     await act(async () => renderer.unmount());
   });
@@ -792,11 +795,11 @@ describe("desktop three-column design workspace", () => {
 
     // Opening a historical release keeps the warm whiteboard mounted until unmount/slug switch.
     await press(renderer, "版本切换");
-    await press(renderer, "查看历史正式版 v1.0");
+    await press(renderer, "查看版本 v1.0");
     expect(destroys).toBe(0);
 
     // Returning to working version reuses the whiteboard without remounting.
-    await press(renderer, "返回工作版");
+    await press(renderer, "返回实时编辑");
     expect(mounts).toBe(1);
 
     // Switching to a report keeps it warm; unmounting destroys it cleanly once.
@@ -822,7 +825,7 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "确认设计");
     const confirmOverlay = renderer.root.find(node => node.props?.testID === "desktop-confirm-overlay");
     expect((confirmOverlay.props.style as Record<string, unknown>).zIndex).toBeGreaterThanOrEqual(130);
-    expect(allText(renderer)).toContain("确认并锁定正式版 v1.0");
+    expect(allText(renderer)).toContain("确认并定版 v1.0");
 
     // Verify confirm overlay is NOT inside any `display: "none"` ancestor.
     let parent = confirmOverlay.parent;
@@ -1043,7 +1046,7 @@ describe("desktop three-column design workspace", () => {
     }
   });
 
-  it("renders the version & fork tree in 修订历史, executes save/fork/switch/setPrimary, and compares any two versions", async () => {
+  it("renders the version & fork tree in 版本树, executes save/fork/switch/setPrimary, and compares any two versions", async () => {
     const versionNodes: DesignVersionNode[] = [
       { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, note: "初版", createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
       { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: true, note: "评审定稿", createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
@@ -1087,7 +1090,7 @@ describe("desktop three-column design workspace", () => {
 
     const renderer = await mount();
     await press(renderer, "评审面板");
-    await press(renderer, "修订历史");
+    await press(renderer, "版本树");
 
     expect(allText(renderer)).toContain("版本与分叉树（3）");
     expect(allText(renderer)).toContain("alt-card");
@@ -1468,29 +1471,29 @@ describe("Red Team Beta regression suite (B-P0-1, B-P0-2, B-P1-7)", () => {
     const renderer = await mount();
     await press(renderer, "白板");
     await press(renderer, "评审面板");
-    await press(renderer, "修订历史");
+    await press(renderer, "版本树");
 
     // Enter historical snapshot preview for v1
-    await press(renderer, "查看此正式版 v1");
-    await waitFor(() => allText(renderer).includes("返回工作版"));
-    expect(allText(renderer)).toContain("返回工作版");
+    await press(renderer, "查看此版本 v1");
+    await waitFor(() => allText(renderer).includes("返回实时编辑"));
+    expect(allText(renderer)).toContain("返回实时编辑");
 
     // Switch to v1 while previewing -> must immediately exit snapshot preview and sync the refreshed live design.
     const switchBtn = renderer.root.find(node => node.props?.testID === "version-switch-v1");
     await act(async () => { switchBtn.props.onPress(); });
-    await waitFor(() => !allText(renderer).includes("返回工作版"));
+    await waitFor(() => !allText(renderer).includes("返回实时编辑"));
     expect(syncedViews).toContain("v2-switched");
 
     // Enter snapshot preview again and fork from v2 -> must exit snapshot preview and sync.
-    await press(renderer, "查看此正式版 v2");
-    await waitFor(() => allText(renderer).includes("返回工作版"));
+    await press(renderer, "查看此版本 v2");
+    await waitFor(() => allText(renderer).includes("返回实时编辑"));
     const forkOpen = renderer.root.find(node => node.props?.testID === "version-fork-v2");
     await act(async () => { forkOpen.props.onPress(); });
     const forkInput = renderer.root.find(node => node.props?.testID === "version-fork-input-v2");
     await act(async () => { forkInput.props.onChangeText("exp-b"); });
     const forkSubmit = renderer.root.find(node => node.props?.testID === "version-fork-submit-v2");
     await act(async () => { forkSubmit.props.onPress(); });
-    await waitFor(() => !allText(renderer).includes("返回工作版"));
+    await waitFor(() => !allText(renderer).includes("返回实时编辑"));
     expect(syncedViews).toContain("v2-forked");
     await act(async () => renderer.unmount());
   });
@@ -1766,7 +1769,7 @@ describe("Slice C regressions (topbar currentVersionId + dirty, compare routing,
     // 1. Live design previewing historical version v1: hides to-in-review, keeps edit-links & archive
     const liveRenderer = await mount();
     await press(liveRenderer, "版本切换");
-    await press(liveRenderer, "查看历史正式版 v1");
+    await press(liveRenderer, "查看版本 v1");
     await press(liveRenderer, "更多操作");
     const previewLabels = liveRenderer.root.findAll(n => is(n, "Pressable") && typeof n.props.accessibilityLabel === "string").map(n => n.props.accessibilityLabel as string);
     expect(previewLabels).not.toContain("提交待确认");

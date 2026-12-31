@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import type { PluginArchiveWarning, PluginServerContext } from "@getpaseo/plugin/server";
-import { ENABLED_LABEL } from "../../shared/canvas/prompts";
 import { sanitizeUserFacingSummary } from "../../shared/schema";
 import { AGENT_META_KEYS, WORKSPACE_META_KEYS } from "../../shared/space-checklist";
 import { t } from "../../shared/text";
@@ -12,8 +11,7 @@ import {
   isPluginInternalPath,
   isUserManagedWorkspacePath,
 } from "../auto-project";
-import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "../canvas/paths";
-import { designKeyFromLabels } from "../canvas/repo";
+import { keyFromDirectory } from "../canvas/paths";
 import { invalidateDaemonWorkspaceCache } from "../daemon-rpc";
 import { checkGitWorkspaceClean } from "../git-gate";
 import { notesCliPath } from "../orchestrate";
@@ -54,7 +52,7 @@ function projectIdFromCreateRequest(request: unknown): string | null {
 
 /**
  * Registers Paseo workspace / agent lifecycle hooks, Agent Tool injection (`createAdminTools` +
- * `createOrchestrationTools` + legacy `createDesignTools`), Live Space Context prompt injection,
+ * `createOrchestrationTools`), Live Space Context prompt injection,
  * attention tracking, and background reconciliation triggers.
  */
 export function registerLifecycleHooks(server: PluginServerContext, container: PluginContainer): void {
@@ -80,7 +78,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
     pendingPermissionAgentsByWorkspace,
     adminTools,
     readOnlyAdminTools,
-    legacyDesignAliases,
     isUnloading,
     trackBackground,
     latestAgentOf,
@@ -193,8 +190,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
       const isSubagent = request.background || Boolean(request.labels[LABEL_PARENT_AGENT_ID]);
       const restrictedIm = isRestrictedImSession(request.labels);
       const allowWriteTools = !isSubagent && !restrictedIm;
-      const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
-      const wantLegacyAliases = allowWriteTools && (request.labels[ENABLED_LABEL] === "true" || await isInitializedForWorkspace(request.cwd, designKey));
       const allowOrchestration = allowWriteTools && isAuthorizedOrchestrator(request.labels);
       const orchestrationTools = allowOrchestration
         ? createOrchestrationTools({
@@ -236,7 +231,6 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
       const injected = [
         ...(allowWriteTools ? adminTools : readOnlyAdminTools),
         ...orchestrationTools,
-        ...(wantLegacyAliases ? legacyDesignAliases : []),
       ].filter(tool => !existingNames.has(tool.name));
 
       // Inject either the Orchestrator Dispatch Protocol (for IM bot / orchestrator control sessions,

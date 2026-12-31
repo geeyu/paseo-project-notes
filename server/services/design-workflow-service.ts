@@ -187,7 +187,6 @@ export class DesignWorkflowService {
           env,
           designKey: key,
           slug,
-          upsertDbState: true,
         });
         state = { state: saved.workflow.state, updatedAt: saved.workflow.updatedAt };
       } else {
@@ -241,10 +240,7 @@ export class DesignWorkflowService {
           }
 
           const updatedMeta = updateDesignMetaInTx(db, key, slug, {
-            ...(poolId !== undefined ? { poolId } : {}),
-            ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
             ...(archived !== undefined ? { archived } : {}),
-            ...(state ? { workflowState: state.state } : {}),
           });
 
           const postSpaces = this.collectDesignSpacesInTx(db, ref);
@@ -279,8 +275,6 @@ export class DesignWorkflowService {
         key,
         slug,
         {
-          ...(poolId !== undefined ? { poolId } : {}),
-          ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
           ...(archived !== undefined ? { archived } : {}),
         },
         env,
@@ -312,6 +306,8 @@ export class DesignWorkflowService {
       slug,
       ...(renamed ? { title: renamed.title } : {}),
       ...(state ? { lifecycleState: state.state } : {}),
+      ...(poolId !== undefined ? { poolId } : {}),
+      ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
       ...(taskIds !== undefined ? { taskIds } : {}),
       ...meta,
     };

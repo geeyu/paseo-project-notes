@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { LRUCache } from "lru-cache";
 import type { PluginCleanup, PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
@@ -15,7 +16,6 @@ import type { AdminServiceDeps } from "../admin-service";
 import { createAdminTools } from "../admin-tools";
 import { createAgentWatcher } from "../agent-wake";
 import { resolveAnalysisAgent } from "../analyze";
-import { createDesignTools } from "../canvas/tools";
 import { closeAllWatchers } from "../canvas/watcher";
 import { ComposerLibrary } from "../composer";
 import { DashboardService, ProjectDirectory } from "../dashboard";
@@ -47,12 +47,12 @@ import { SpaceBindingService } from "../services/space-binding-service";
 import { TaskService } from "../services/task-service";
 import { SpaceInboxService } from "../space-inbox";
 import { SpacesService } from "../spaces";
-import { WorkspaceStateBus } from "../state-bus";
+import { createSqliteWalWatcher, WorkspaceStateBus } from "../state-bus";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
 import { BoardStore, PLUGIN_ID, pluginDataRoot } from "../store";
 import { TaxonomyStore } from "../taxonomy";
 import { createTaxonomyHelpers } from "../taxonomy-helpers";
-import { closeUnifiedDb, openUnifiedDb, withUnifiedTx } from "../unified-db";
+import { closeUnifiedDb, openUnifiedDb, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import { WorkflowStore } from "../workflows";
 import {
   OUTBOX_KIND_WORKSPACE_SYNC_METADATA,
@@ -147,7 +147,6 @@ export interface PluginContainer {
   readonly pendingPermissionAgentsByWorkspace: Map<string, Set<string>>;
   readonly adminTools: AgentToolDefinition[];
   readonly readOnlyAdminTools: AgentToolDefinition[];
-  readonly legacyDesignAliases: AgentToolDefinition[];
   isUnloading(): boolean;
   trackBackground(op: Promise<unknown>): void;
   latestAgentOf(wsId: string): string | null;
@@ -359,6 +358,22 @@ export function createPluginContainer(
   );
   outbox.start();
 
+  const unifiedDbFile = unifiedDbPath(dataRoot);
+  const walWatcher = createSqliteWalWatcher(
+    unifiedDbFile,
+    () => {
+      if (unloading || !existsSync(unifiedDbFile)) return null;
+      const db = openUnifiedDb(dataRoot);
+      const row = db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+      return typeof row?.data_version === "number" ? row.data_version : null;
+    },
+    () => {
+      if (unloading) return;
+      stateBus.emit("*", "board");
+      stateBus.emit("*", "design");
+    },
+  );
+
   const resolveUniquePoolForRepo = async (repoId: string | null | undefined) => {
     if (!repoId) return null;
     const library = await taxonomy.read().catch(() => null);
@@ -494,8 +509,6 @@ export function createPluginContainer(
   });
   const readOnlyToolNames = new Set(["pm_overview", "pm_query", "pm_get"]);
   const readOnlyAdminTools = adminTools.filter(tool => readOnlyToolNames.has(tool.name));
-  const adminToolNames = new Set(adminTools.map(tool => tool.name));
-  const legacyDesignAliases = createDesignTools({ stateBus, links }).filter(tool => !adminToolNames.has(tool.name));
 
   const composer = new ComposerLibrary(store, projects, promptStore);
   const deferred = new DeferredSend({
@@ -623,6 +636,7 @@ export function createPluginContainer(
 
   const dispose = async (): Promise<void> => {
     unloading = true;
+    walWatcher.stop();
     for (const off of stopHooks.splice(0)) {
       try { off(); } catch { /* already released */ }
     }
@@ -692,7 +706,6 @@ export function createPluginContainer(
     pendingPermissionAgentsByWorkspace: sessionTracker.pendingPermissionAgentsByWorkspace,
     adminTools,
     readOnlyAdminTools,
-    legacyDesignAliases,
     isUnloading: () => unloading,
     trackBackground,
     latestAgentOf: wsId => sessionTracker.latestAgentOf(wsId),

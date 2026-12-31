@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -29,13 +28,6 @@ import { clearJsonCache } from "../design-library/paths";
 import { buildApprovedVersionForBaselineUnlocked, MAX_VERSION_NODES } from "../design-library/version-tree";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { transitionDesignState } from "../statechart";
-import { pluginDataRoot } from "../store";
-import {
-  enqueueUnifiedDbWrite,
-  openUnifiedDb,
-  unifiedDbPath,
-  withUnifiedTx,
-} from "../unified-db";
 import { designDir, designKeyFor } from "./paths";
 import {
   describe,
@@ -84,44 +76,6 @@ async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Pro
   clearJsonCache(file);
 }
 
-/**
- * Mirrors `workflow_state` into SQLite `design_records`.
- * By default updates existing rows only (zero spurious DB creation in standalone temp-dir workflows);
- * `upsert: true` is used by explicit manual library state overrides (`setDesignStateManual`).
- */
-async function mirrorWorkflowStateToDb(
-  key: string | null,
-  slug: string,
-  state: DesignLifecycleState,
-  updatedAt: string,
-  env: Record<string, string | undefined> = process.env,
-  options: { upsert?: boolean } = {},
-): Promise<void> {
-  if (!key) return;
-  const dataRoot = pluginDataRoot(env);
-  const dbPath = unifiedDbPath(dataRoot, env);
-  if (!options.upsert && !existsSync(dbPath)) return;
-  await enqueueUnifiedDbWrite(dbPath, async () => {
-    const db = openUnifiedDb(dataRoot, env);
-    withUnifiedTx(db, () => {
-      const id = `${key}/${slug}`;
-      if (options.upsert) {
-        db.prepare(
-          `INSERT INTO design_records (id, design_key, slug, workflow_state, updated_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             workflow_state = excluded.workflow_state,
-             updated_at = excluded.updated_at`,
-        ).run(id, key, slug, state, updatedAt);
-      } else {
-        db.prepare(
-          `UPDATE design_records SET workflow_state = ?, updated_at = ? WHERE id = ?`,
-        ).run(state, updatedAt, id);
-      }
-    });
-  });
-}
-
 function newAuditId(): string {
   return `t-${randomBytes(4).toString("hex")}`;
 }
@@ -142,9 +96,6 @@ export function updateWorkflow<T>(
     const parsed = designWorkflowFileSchema.parse(file);
     if (JSON.stringify(parsed) !== JSON.stringify(current)) {
       await writeWorkflowFile(dir, parsed);
-      if (parsed.state !== current.state) {
-        await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, parsed.state, parsed.updatedAt, env).catch(() => undefined);
-      }
     }
     return result;
   });
@@ -308,15 +259,16 @@ export interface ApproveDesignResult {
 }
 
 /**
- * Confirms a design (or a revision) and locks a baseline. The snapshot is taken before anything is written:
- * if it fails, workflow.json stays exactly as it was.
+ * Confirms a design (or a revision) and locks an approved version node under `versions/<id>/`
+ * without duplicating a second full snapshot into `baselines/`. If an optional external `snapshot`
+ * hook is supplied, it runs first so failures leave `workflow.json` untouched.
  */
 export function approveDesign(
   root: string,
   slug: string,
   input: ApproveDesignInput,
   nowIso: string,
-  snapshot: (version: string) => Promise<{ commit: string }>,
+  snapshot?: ((version: string) => Promise<{ commit: string }>) | null,
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<ApproveDesignResult> {
@@ -391,23 +343,24 @@ export function approveDesign(
       : current.baselines.length === 0 && (!current.workingVersion || /^v0(?:\.|$)/.test(current.workingVersion))
         ? "v1.0"
         : current.workingVersion || "v1.0";
-    const snap = await snapshot(version);
-    if (!snap?.commit) throw new Error(t("serverCanvas.workflowSnapshotMissingCommit"));
+    const snap = snapshot ? await snapshot(version) : null;
+    if (snapshot && !snap?.commit) throw new Error(t("serverCanvas.workflowSnapshotMissingCommit"));
+    const versionSync = await buildApprovedVersionForBaselineUnlocked(dir, current, {
+      baselineVersion: version,
+      ...(snap?.commit ? { commit: snap.commit } : {}),
+      ...(input.note ? { note: input.note } : {}),
+      nowIso,
+    });
+    const commit = snap?.commit ?? versionSync.versionNode.fingerprint;
     const baseline = {
       version,
-      commit: snap.commit,
+      commit,
       approvedAt: nowIso,
       ...(input.note ? { note: input.note } : {}),
       changes: current.pendingChanges,
       syncedAgentIds: input.syncedAgentId ? [input.syncedAgentId] : [],
     };
     const baselineChecked = designBaselineSchema.parse(baseline);
-    const versionSync = await buildApprovedVersionForBaselineUnlocked(dir, current, {
-      baselineVersion: version,
-      commit: baselineChecked.commit,
-      ...(input.note ? { note: input.note } : {}),
-      nowIso,
-    });
     const next: DesignWorkflowFile = {
       ...current,
       state: approveTransition.next,
@@ -438,7 +391,6 @@ export function approveDesign(
       await rm(path.join(dir, versionSync.versionNode.snapshotRef), { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
-    await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, next.state, next.updatedAt, env).catch(() => undefined);
     return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
   });
 }
@@ -516,7 +468,9 @@ export function discardRevision(
     }
     await restore(baseline.version);
     const restoredVersionId =
-      [...(current.versions ?? [])].reverse().find((v) => v.approved && v.label === current.activeBaseline)?.id
+      [...(current.versions ?? [])].reverse().find(
+        (v) => v.approved && (v.label === current.activeBaseline || v.fingerprint === baseline.commit),
+      )?.id
       ?? current.primaryVersionId
       ?? (current.currentVersionId !== undefined ? current.activeBaseline.toLowerCase() : undefined);
     const next: DesignWorkflowFile = {
@@ -538,7 +492,6 @@ export function discardRevision(
       processedRequestIds: appendRequestId(current, input.requestId),
     };
     await writeWorkflowFile(dir, next);
-    await mirrorWorkflowStateToDb(designKeyFor(root, designKey), slug, next.state, next.updatedAt, env).catch(() => undefined);
     return next;
   });
 }
@@ -953,7 +906,7 @@ export function recordRevisionChange(
 
 /**
  * Manually sets a design's lifecycle state via `DESIGN_TRANSITION_TABLE`, records a `stateHistory`
- * audit entry, writes `workflow.json`, and mirrors `workflow_state` in SQLite `design_records`.
+ * audit entry, and writes `workflow.json` (sole SSOT for design lifecycle state).
  * Direct non-approved -> approved bypasses without a baseline snapshot are strictly refused.
  */
 export async function setDesignStateManual(
@@ -973,7 +926,6 @@ export async function setDesignStateManual(
   return withPathLock(externalLockFile(dir, "workflow", env), async () => {
     const current = await readWorkflowFromDir(dir).catch(() => defaultWorkflow());
     if (state === "approved" && current.state === "approved") {
-      await mirrorWorkflowStateToDb(key, slug, current.state, current.updatedAt, env, { upsert: true }).catch(() => undefined);
       return { state: current.state, updatedAt: current.updatedAt };
     }
     const tr = transitionDesignState(current.state, state, {
@@ -1013,7 +965,6 @@ export async function setDesignStateManual(
       updatedAt: nowIso,
     });
     await writeWorkflowFile(dir, next);
-    await mirrorWorkflowStateToDb(key, slug, next.state, next.updatedAt, env, { upsert: true }).catch(() => undefined);
     return { state: next.state, updatedAt: next.updatedAt };
   });
 }

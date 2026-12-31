@@ -28,7 +28,7 @@ import {
   useOwnedText,
 } from "./kit";
 import type { NotesFilters } from "./store";
-import { KIND_ICONS, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
+import { WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
 
 export type PoolScopeStats = { pool: ReadonlyMap<string, number>; all: number };
 
@@ -63,7 +63,7 @@ export interface BoardToolbarProps {
   workCounts: { tasks: number; inbox: number };
   designCountForFilter: number;
   activeSpacesCount: number;
-  promptCount: number;
+  promptCount?: number;
   search: string;
   onChangeSearch: (value: string) => void;
   searchPlaceholder: string;
@@ -76,10 +76,10 @@ export interface BoardToolbarProps {
   viewMenuOpen: boolean;
   onOpenViewMenu: () => void;
   onSwitchView: (next: BoardView) => void;
-  onOpenPrompts: () => void;
-  selectedActive: boolean;
-  onToggleMultiselect: () => void;
-  onOpenArchive: () => void;
+  onOpenPrompts?: () => void;
+  selectedActive?: boolean;
+  onToggleMultiselect?: () => void;
+  onOpenArchive?: () => void;
   startingSpace: boolean;
   onStartSpace: () => void;
   createLabel: string;
@@ -189,7 +189,6 @@ export function BoardToolbar({
   workCounts,
   designCountForFilter,
   activeSpacesCount,
-  promptCount,
   search,
   onChangeSearch,
   searchPlaceholder,
@@ -202,10 +201,6 @@ export function BoardToolbar({
   viewMenuOpen,
   onOpenViewMenu,
   onSwitchView,
-  onOpenPrompts,
-  selectedActive,
-  onToggleMultiselect,
-  onOpenArchive,
   startingSpace,
   onStartSpace,
   createLabel,
@@ -341,38 +336,6 @@ export function BoardToolbar({
     />
   );
 
-  const promptLibraryButton = (
-    <Pressable
-      testID="prompt-library-button"
-      accessibilityRole="button"
-      accessibilityLabel={t("boot.promptsTitle")}
-      onPress={onOpenPrompts}
-      style={state => {
-        const { pressed, hovered } = hoverable(state);
-        return {
-          flexDirection: "row",
-          alignItems: "center",
-          flexShrink: 0,
-          gap: 5,
-          minHeight: control.md,
-          paddingHorizontal: space.sm + 2,
-          borderRadius: radius.md,
-          borderWidth: hairline,
-          borderColor: hovered ? toneColor(theme, "violet", "line") : colors.border,
-          backgroundColor: pressed || hovered ? toneColor(theme, "violet", "soft") : colors.surface1,
-        };
-      }}
-    >
-      <Icon name={KIND_ICONS.prompt} size={iconSize.md} color={toneColor(theme, "violet", "mark")} />
-      <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-        {t("boot.promptsTitle")}
-      </Text>
-      <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "violet", "text"), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-        {promptCount}
-      </Text>
-    </Pressable>
-  );
-
   const startSpaceButton = view !== "designs" ? (
     <Button
       theme={theme}
@@ -463,20 +426,8 @@ export function BoardToolbar({
         )}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, flexShrink: 0, marginLeft: "auto" as never }}>
-        {promptLibraryButton}
         {boardLayoutToggle}
         {isSpacesView ? null : filterButton}
-        {view === "designs" || isSpacesView ? null : (
-          <IconButton
-            theme={theme}
-            icon="CheckSquare"
-            label={selectedActive ? t("library.cancelSelect") : t("library.select")}
-            active={selectedActive}
-            testID="toolbar-multiselect"
-            onPress={onToggleMultiselect}
-          />
-        )}
-        <IconButton theme={theme} icon="Archive" label={t("board.completed")} testID="toolbar-archive" onPress={onOpenArchive} />
         {sync}
         {startSpaceButton}
         {createButton}

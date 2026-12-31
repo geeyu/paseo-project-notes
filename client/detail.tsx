@@ -10,7 +10,7 @@ import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, writeBoardRpc, ty
 import { effectiveItemPoolId, sanitizeDisplayTitle } from "../shared/display-labels";
 import { designLibraryCreateBlankRpc, designLibraryListRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { ancestorChain, collectDescendantIds } from "../shared/tree";
-import { Banner, Button, Chip, IconButton, aria, clampedPillLabel, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
+import { Banner, Button, Chip, aria, clampedPillLabel, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
 import { isWeb } from "./platform/capabilities";
 import { AgentPickerList, agentDisplayName } from "./agent-picker";
 import type { CallRpc } from "./canvas/types";
@@ -20,7 +20,7 @@ import { createRpcDispatcher, openTaskCommitDiff, type ResolvedDesignAuthorityRe
 import { DesignLinkPickerModal, unlinkDesignFromTask } from "./primitives/design-link-picker";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import {
-  TaskActivityFoldFrame, TaskBodySection, TaskImagePreviewModal, TaskLinkedDesignsSection,
+  TaskActivityFoldFrame, TaskBodySection, TaskImagePreviewModal, TaskLinkedDesignCardList, TaskLinkedDesignsSection,
   TaskMovePoolModal, TaskNewDesignModal, buildDesignTitleMap, createSubtaskFields,
 } from "./primitives/task-detail-shared";
 import { TaskSnapshotCard, hasTaskSnapshotContent } from "./primitives/task-snapshot-card";
@@ -28,7 +28,7 @@ import { TaskSubtasksSection } from "./primitives/task-subtasks-section";
 import { UnifiedTaskHeader } from "./primitives/unified-task-header";
 import { invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
-import { DesignListCard, designStatusList } from "./design";
+import { designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
 import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
@@ -251,9 +251,9 @@ export function NoteDetail({
     enabled: item.kind === "task" && !trashed,
     ...QUERY_OPTS,
   });
-  const startDesign = workflows.data ? defaultWorkflowStartsDesign(workflows.data.config) : false;
-  const activeWorkflowId = workflows.data?.config.workflows.default;
-  const blockers = activeWorkflowId ? issuesForWorkflow(workflows.data!.issues, activeWorkflowId).filter(issue => issueLevel(issue) === "error") : [];
+  const startDesign = workflows.data?.config ? defaultWorkflowStartsDesign(workflows.data.config) : false;
+  const activeWorkflowId = workflows.data?.config?.workflows?.default;
+  const blockers = activeWorkflowId ? issuesForWorkflow(workflows.data?.issues ?? [], activeWorkflowId).filter(issue => issueLevel(issue) === "error") : [];
   const history = useQuery({
     queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
     queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }),
@@ -306,7 +306,7 @@ export function NoteDetail({
     toast?.show?.(t("cockpit.taskCreated"), { variant: "success" });
   };
 
-  const handleUnlinkDesign = async (entry: DesignStatus) => {
+  const handleUnlinkDesign = async (entry: Pick<DesignStatus, "key" | "slug">) => {
     if (trashed || !entry.key || !entry.slug || unlinkingKey) return;
     const ref = `${entry.key}/${entry.slug}`;
     setUnlinkingKey(ref); setActionError(null);
@@ -520,20 +520,19 @@ export function NoteDetail({
           onLinkExisting={() => setLinkDesignOpen(true)}
           onNewDesign={() => { if (onRequestNewDesign) onRequestNewDesign(); else setNewDesignOpen(true); }}
         >
-          {designs.map((entry, index) => {
-            const refKey = entry.key && entry.slug ? `${entry.key}/${entry.slug}` : null;
-            return (
-              <View key={refKey ?? entry.slug ?? index} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <DesignListCard theme={theme} status={entry} onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />
-                </View>
-                {canCreateDesign && refKey ? (
-                  <IconButton testID={`detail-unlink-design-${entry.slug}`} theme={theme} icon="Unlink" size="sm" compact={compact}
-                    label={t("vNext.unlinkDesign")} disabled={busy || unlinkingKey === refKey} onPress={() => { void handleUnlinkDesign(entry); }} />
-                ) : null}
-              </View>
-            );
-          })}
+          <TaskLinkedDesignCardList
+            theme={theme}
+            designs={designs}
+            compact={compact}
+            canUnlink={canCreateDesign}
+            busy={busy}
+            unlinkingRef={unlinkingKey}
+            unlinkTestIdPrefix="detail-unlink-design"
+            gap={space.sm}
+            onOpenDesign={onOpenDesign ? entry => onOpenDesign(entry.slug ?? null, entry.key ?? null) : undefined}
+            onOpenReport={onOpenDesignReport}
+            onUnlinkDesign={entry => { void handleUnlinkDesign(entry); }}
+          />
         </TaskLinkedDesignsSection>
       ) : null}
 
@@ -621,7 +620,7 @@ export function NoteDetail({
 
       <TaskMovePoolModal theme={theme} open={moveOpen && canMove} compact={compact} currentPoolId={itemPoolId} pools={pools ?? []} unassignedTestID="detail-move-unassigned" onClose={() => setMoveOpen(false)} onSelectPool={poolId => onFiling?.(poolId)} />
       <TaskImagePreviewModal theme={theme} image={imagePreview} compact={compact} onClose={() => setImagePreview(null)} />
-      <TaskNewDesignModal theme={theme} hostId={hostId} item={item} poolId={itemPoolId} open={newDesignOpen} compact={compact} defaultMode="ai" callRpc={designCallRpc} onSubmitAiBrief={submitNewDesignAi} onCreatedBlank={created => onOpenDesign?.(created.slug, created.key)} onClose={() => setNewDesignOpen(false)} />
+      <TaskNewDesignModal theme={theme} hostId={hostId} item={item} poolId={itemPoolId} open={newDesignOpen} compact={compact} defaultMode="manual" callRpc={designCallRpc} onSubmitAiBrief={submitNewDesignAi} onCreatedBlank={created => onOpenDesign?.(created.slug, created.key)} onClose={() => setNewDesignOpen(false)} />
       <DesignLinkPickerModal theme={theme} hostId={hostId} taskId={item.id} open={linkDesignOpen && canCreateDesign} compact={compact} initialLinkedRefs={linkedDesignRefs} callRpc={designCallRpc} onClose={() => setLinkDesignOpen(false)} />
       {reparentOpen && allItems !== undefined && triggerReparent ? (
         <ReparentPicker itemId={item.id} currentParentId={item.parentId ?? null} items={activeAll} pools={pools} theme={theme} open={reparentOpen} busy={busy}

@@ -8,14 +8,16 @@ import {
   addManualArtboard,
   forkDesignVersion,
   getReport,
+  saveArtboardContent,
   saveDesignVersion,
   setPrimaryDesignVersion,
   switchDesignVersion,
 } from "../../shared/canvas/rpc";
 import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
 import { formatVersionNodeTag } from "../../shared/canvas/workflow-presenter";
+import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import { fontSize, space } from "../kit";
-import { usePluginQueryClient } from "../queries/keys";
+import { queryKeys, usePluginQueryClient } from "../queries/keys";
 import {
   CanvasSessionProvider,
   CanvasUiProvider,
@@ -31,6 +33,7 @@ import {
   MobileInlineNotice,
   MobileTopBar,
 } from "./mobile-chrome";
+import type { MobileEditContentInput } from "./mobile-dialogs";
 import {
   groupArtboardsByStage,
   MobileOverview,
@@ -91,6 +94,10 @@ export interface MobileCanvasPanelProps {
   isArchived?: boolean;
   /** Archives or unarchives the design from the overflow menu. */
   onToggleArchive?(): Promise<void> | void;
+  /** Optional owning project name displayed as a read-only pill in mobile overview. */
+  poolName?: string | null;
+  /** Optional linked task titles displayed as read-only pills in mobile overview. */
+  taskLabels?: readonly string[];
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -116,6 +123,8 @@ function MobileCanvasPanelBody({
   onRenameDesign,
   isArchived = false,
   onToggleArchive,
+  poolName,
+  taskLabels,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -136,6 +145,7 @@ function MobileCanvasPanelBody({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
+  const [editContentOpen, setEditContentOpen] = useState(false);
   const [mobileWriteBusy, setMobileWriteBusy] = useState<string | null>(null);
   const mobileWriteLockRef = useRef(false);
   const [immersive, setImmersive] = useState(false);
@@ -213,6 +223,7 @@ function MobileCanvasPanelBody({
     setMenuOpen(false);
     setHistoryOpen(false);
     setAddArtboardOpen(false);
+    setEditContentOpen(false);
   }, [activeSlug]);
 
   const effectiveReadOnly = baseReadOnly || viewingVersion !== null;
@@ -265,10 +276,10 @@ function MobileCanvasPanelBody({
 
   const toggleImmersiveFromCanvas = useCallback(() => {
     const a = actionsRef.current;
-    if (annotate || a?.draft || a?.openComment || drawerOpen || menuOpen || a?.commentsOpen || historyOpen || a?.gateOpen || a?.confirm) return;
+    if (annotate || a?.draft || a?.openComment || drawerOpen || menuOpen || a?.commentsOpen || historyOpen || addArtboardOpen || editContentOpen || a?.gateOpen || a?.confirm) return;
     if (mode?.kind !== "artboard") return;
     setImmersive((prev) => !prev);
-  }, [annotate, drawerOpen, historyOpen, menuOpen, mode?.kind]);
+  }, [addArtboardOpen, annotate, drawerOpen, editContentOpen, historyOpen, menuOpen, mode?.kind]);
 
   const viewport = useMobileCanvasViewport({
     activeSlug,
@@ -451,6 +462,32 @@ function MobileCanvasPanelBody({
     );
   }
 
+  const mobileMeta = useMemo(() => {
+    const explicitPool = sanitizeDisplayTitle(poolName);
+    const explicitTasks = (taskLabels ?? []).map((l) => sanitizeDisplayTitle(l)).filter((l): l is string => Boolean(l));
+    if (explicitPool || explicitTasks.length > 0) {
+      return { poolName: explicitPool, taskLabels: explicitTasks, hasLinkedTask: explicitTasks.length > 0 };
+    }
+    const rawKey = workspaceId.replace(/^pn:(?:key|snap):/, "");
+    let entry: { poolId?: string | null; poolName?: string; noteId?: string; noteTitle?: string | null; taskIds?: string[] } | null = null;
+    for (const [, cached] of queryClient.getQueriesData<{ designs?: Array<{ key?: string; slug?: string; poolId?: string | null; poolName?: string; noteId?: string; noteTitle?: string | null; taskIds?: string[] }> }>({ queryKey: ["project-notes", "designs", resolvedHostId] })) {
+      const hit = cached?.designs?.find((d) => d.key === rawKey && (!activeSlug || d.slug === activeSlug));
+      if (hit) { entry = hit; break; }
+    }
+    if (!entry) return { poolName: null, taskLabels: [] as string[], hasLinkedTask: false };
+    const tax = queryClient.getQueryData<{ pools?: Array<{ id: string; name: string }> }>(queryKeys.taxonomy(resolvedHostId));
+    const resolvedPool = sanitizeDisplayTitle(entry.poolName) ?? (entry.poolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === entry!.poolId)?.name) : null);
+    const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
+    const ids = [...new Set(rawIds.filter(Boolean))];
+    const dash = queryClient.getQueryData<{ boards?: Array<{ items?: Array<{ id?: string; title?: string }> }> }>(queryKeys.dashboard(resolvedHostId));
+    const titleById = new Map<string, string>();
+    for (const b of dash?.boards ?? []) for (const it of b?.items ?? []) if (it?.id && it.title) titleById.set(it.id, it.title);
+    const resolvedTasks = ids
+      .map((id, idx) => sanitizeDisplayTitle(titleById.get(id)) ?? (idx === 0 ? sanitizeDisplayTitle(entry!.noteTitle) : null) ?? sanitizeDisplayTitle(id))
+      .filter((l): l is string => Boolean(l));
+    return { poolName: resolvedPool, taskLabels: resolvedTasks, hasLinkedTask: ids.length > 0 };
+  }, [activeSlug, poolName, queryClient, resolvedHostId, taskLabels, workspaceId]);
+
   function overviewView() {
     if (!current) return null;
     return (
@@ -459,6 +496,8 @@ function MobileCanvasPanelBody({
         view={current}
         readOnly={effectiveReadOnly}
         readOnlyReason={effectiveReadOnly ? sendDisabledReason : null}
+        poolName={mobileMeta.poolName}
+        taskLabels={mobileMeta.taskLabels}
         t={t}
         onOpenArtboard={openArtboard}
         onOpenStage={(stageId) => {
@@ -610,6 +649,19 @@ function MobileCanvasPanelBody({
       if (out.artboard?.id) openArtboard(out.artboard.id);
     });
   };
+  const handleSaveArtboardContent = (input: MobileEditContentInput) => {
+    const targetSlug = activeSlugRef.current;
+    if (!targetSlug) return;
+    void runMobileWrite(
+      "save-artboard-content",
+      (slug) => callRpc(saveArtboardContent, { workspaceId, slug, ...input })
+        .then((res) => (activeSlugRef.current === slug ? session.refetch() : Promise.resolve()).then(() => res)),
+      () => t("editContentSavedToast"),
+    ).then((out) => {
+      if (!out || activeSlugRef.current !== targetSlug) return;
+      setEditContentOpen(false);
+    });
+  };
   const handleToggleArchive = () => {
     if (!onToggleArchive) return;
     const next = !isArchived;
@@ -650,6 +702,7 @@ function MobileCanvasPanelBody({
         onStartRevision: () => void act()?.runStartRevision(),
         onConfirmDiscard: () => { act()?.setConfirmError(null); act()?.setConfirm("discard"); },
         onOpenAddArtboard: !effectiveReadOnly ? () => setAddArtboardOpen(true) : undefined,
+        onOpenEditContent: !effectiveReadOnly && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image" ? () => setEditContentOpen(true) : undefined,
         onToggleArchive: onToggleArchive ? handleToggleArchive : undefined,
         onDeliverDemo: () => void act()?.publishTarget(true),
         onDeliver: () => void act()?.publishTarget(false),
@@ -862,7 +915,7 @@ function MobileCanvasPanelBody({
                 onOpenComments={() => { actions.setCommentsError(null); actions.setCommentsOpen(true); }}
                 onDeliver={() => void actions.publishTarget(false)}
                 onAddArtboard={!effectiveReadOnly ? () => setAddArtboardOpen(true) : undefined}
-                hasLinkedTask={workspaceId.startsWith("pn:key:note-") || workspaceId.startsWith("pn:snap:note-")}
+                hasLinkedTask={workspaceId.startsWith("pn:key:note-") || workspaceId.startsWith("pn:snap:note-") || mobileMeta.hasLinkedTask}
                 onAskAgentDraft={() => void actions.runAskAgentDraft()}
                 onStartImplementation={() => void actions.runStartImplementation()}
                 onOpenDevPage={actions.runOpenDevPage}
@@ -878,6 +931,11 @@ function MobileCanvasPanelBody({
             addArtboardBusy={mobileWriteBusy === "add-artboard"}
             onCloseAddArtboard={() => setAddArtboardOpen(false)}
             onSubmitAddArtboard={handleAddArtboard}
+            editContentOpen={editContentOpen}
+            editContentBusy={mobileWriteBusy === "save-artboard-content"}
+            editContentBoard={activeBoard}
+            onCloseEditContent={() => setEditContentOpen(false)}
+            onSubmitEditContent={handleSaveArtboardContent}
           />
 
           <MobileInlineNotice theme={theme} t={t} notice={inlineNotice} onDismiss={() => setInlineNotice(null)} />

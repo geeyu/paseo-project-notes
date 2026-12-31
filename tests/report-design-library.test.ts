@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { designRef } from "../shared/links";
 import {
   DesignLibrary,
   cleanDesign,
@@ -23,11 +24,14 @@ import {
 } from "../server/design-library";
 import { buildDesignLibraryView } from "../server/design-library-view";
 import { approveDesign, readWorkflow } from "../server/canvas/workflow-store";
+import { LinkStore } from "../server/links";
 import { buildExport } from "../server/report";
+import { closeUnifiedDb } from "../server/unified-db";
 
 const directories: string[] = [];
 
 afterEach(async () => {
+  closeUnifiedDb();
   await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
@@ -243,18 +247,39 @@ describe("DesignLibrary", () => {
     }
   });
 
-  it("persists per-design ownership metadata and keeps explicit null as an unbind", async () => {
+  it("persists local UI overrides in design_records and canonical ownership edges in entity_links", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-design-meta-"));
     directories.push(root);
     const env = { PASEO_HOME: root };
+    const links = new LinkStore({ env });
+    const ref = designRef("dsn-meta001", "login");
+
     expect(await readDesignMeta(env)).toEqual({});
-    const saved = await updateDesignMeta("note-item-1", "login", { poolId: "pool-a", noteId: "item-1" }, env);
-    expect(saved).toMatchObject({ poolId: "pool-a", noteId: "item-1" });
-    expect((await readDesignMeta(env))["note-item-1/login"]).toMatchObject({ poolId: "pool-a", noteId: "item-1" });
-    const unbound = await updateDesignMeta("note-item-1", "login", { poolId: null, noteId: null }, env);
-    expect(unbound).toMatchObject({ poolId: null, noteId: null });
-    expect((await readDesignMeta(env))["note-item-1/login"]).toMatchObject({ poolId: null, noteId: null });
-    await expect(updateDesignMeta("../evil", "login", { poolId: "pool-a" }, env)).rejects.toThrow(/非法的设计库 key/);
+    // `design_records` stores only local UI overrides (`archived`, `dismissedNeedsYouAt`); legacy `poolId`/`noteId` are ignored.
+    const saved = await updateDesignMeta("dsn-meta001", "login", {
+      poolId: "pool-a",
+      noteId: "item-1",
+      archived: true,
+      dismissedNeedsYouAt: "2026-01-02T00:00:00.000Z",
+    }, env);
+    expect(saved).toMatchObject({ archived: true, dismissedNeedsYouAt: "2026-01-02T00:00:00.000Z" });
+    expect(saved.poolId).toBeUndefined();
+    expect(saved.noteId).toBeUndefined();
+    expect((await readDesignMeta(env))[ref]).toMatchObject({ archived: true, dismissedNeedsYouAt: "2026-01-02T00:00:00.000Z" });
+    await expect(updateDesignMeta("../evil", "login", { archived: true }, env)).rejects.toThrow(/非法的设计库 key/);
+
+    // Canonical ownership (`design_project` / `design_task`) is stored solely in SQLite `entity_links`.
+    await links.setDesignProject(ref, "pool-a");
+    await links.setDesignTasks(ref, ["item-1"], "primary");
+    const boundIdx = await links.snapshotIndex();
+    expect(boundIdx.projectByDesign.get(ref)).toBe("pool-a");
+    expect(boundIdx.tasksByDesign.get(ref)?.map(t => t.taskId)).toEqual(["item-1"]);
+
+    await links.setDesignProject(ref, null);
+    await links.setDesignTasks(ref, [], "primary");
+    const unboundIdx = await links.snapshotIndex();
+    expect(unboundIdx.projectByDesign.get(ref)).toBeUndefined();
+    expect(unboundIdx.tasksByDesign.get(ref)).toBeUndefined();
   });
 });
 
@@ -504,20 +529,26 @@ describe("design library hardening", () => {
     expect(await listDesignsForKeys(["note-missing"], { root: library.root })).toEqual([]);
   });
 
-  it("serializes concurrent metadata writes across callers sharing one library root", async () => {
+  it("serializes concurrent metadata and entity_links writes across callers sharing one library root", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-design-meta-race-"));
     directories.push(root);
     const env = { PASEO_HOME: root };
+    const links = new LinkStore({ env });
     await Promise.all([
-      updateDesignMeta("note-a", "one", { poolId: "pool-a" }, env),
-      updateDesignMeta("note-b", "two", { poolId: "pool-b" }, env),
+      updateDesignMeta("note-a", "one", { archived: true }, env),
+      updateDesignMeta("note-b", "two", { archived: false, dismissedNeedsYouAt: "2026-01-02T00:00:00.000Z" }, env),
+      links.setDesignProject("note-a/one", "pool-a"),
+      links.setDesignProject("note-b/two", "pool-b"),
       updateDesignFolder("note-a", { title: "甲" }, env),
       updateDesignFolder("note-b", { note: "乙" }, env),
     ]);
     expect(await readDesignMeta(env)).toMatchObject({
-      "note-a/one": { poolId: "pool-a" },
-      "note-b/two": { poolId: "pool-b" },
+      "note-a/one": { archived: true },
+      "note-b/two": { archived: false, dismissedNeedsYouAt: "2026-01-02T00:00:00.000Z" },
     });
+    const idx = await links.snapshotIndex();
+    expect(idx.projectByDesign.get("note-a/one")).toBe("pool-a");
+    expect(idx.projectByDesign.get("note-b/two")).toBe("pool-b");
     expect(await readDesignFolders(env)).toMatchObject({
       "note-a": { title: "甲" },
       "note-b": { note: "乙" },
@@ -573,25 +604,31 @@ describe("design library hardening", () => {
     expect(await cleanDesignTrash(created.key, created.slug, { root: library.root })).toEqual({ removed: [] });
   });
 
-  it("stores a workspace-key default pool that applies to every independent design under that key", async () => {
+  it("resolves project ownership for independent designs strictly from entity_links (design_project) rather than legacy design_records folder rows", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-design-key-pool-"));
     directories.push(root);
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
-      await updateDesignKeyMeta("ws-poolkey", { poolId: "pool-design" });
-      const meta = await readDesignMeta();
-      expect(meta["ws-poolkey"]).toMatchObject({ poolId: "pool-design" });
-      const designDir = path.join(root, "plugin-data", "paseo-project-notes", "designs", "ws-poolkey", "fresh");
+      const env = { PASEO_HOME: root };
+      const links = new LinkStore({ env });
+      // Deprecated `updateDesignKeyMeta` is a validated no-op and never writes legacy folder rows into `design_records`.
+      await updateDesignKeyMeta("dsn-poolkey", { poolId: "pool-design" }, env);
+      expect((await readDesignMeta(env))["dsn-poolkey"]).toBeUndefined();
+
+      const designDir = path.join(root, "plugin-data", "paseo-project-notes", "designs", "dsn-poolkey", "fresh");
       await mkdir(designDir, { recursive: true });
       await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "新设计", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 390 }] }), "utf8");
       await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
+
+      await links.setDesignProject(designRef("dsn-poolkey", "fresh"), "pool-design");
       const view = await buildDesignLibraryView({
         readBoards: async () => [],
         readLaunchRecords: async () => ({ records: [] }),
         readPools: async () => [{ id: "pool-design", name: "设计池" }],
+        links,
       });
-      expect(view.designs.find(item => item.slug === "fresh")).toMatchObject({ key: "ws-poolkey", poolId: "pool-design", poolName: "设计池" });
+      expect(view.designs.find(item => item.slug === "fresh")).toMatchObject({ key: "dsn-poolkey", poolId: "pool-design", poolName: "设计池" });
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }

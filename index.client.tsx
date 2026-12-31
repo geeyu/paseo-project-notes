@@ -14,6 +14,8 @@ import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
 import { contributePromptPills } from "./client/composer-pills";
 import { contributeNativeHooks } from "./client/paseo-native-hooks";
 import { notesAttachmentSource } from "./shared/composer-boot";
+import { INBOX_PROJECT_ID, readTaskContextRpc, writeBoardRpc } from "./shared/board";
+import { bindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { ChatNoteFooterBase, disposeDialogQueryClient, type ChatFooterDialogs } from "./client/chat-footer-base";
@@ -30,7 +32,8 @@ import { disposeRuntimeSlots } from "./client/runtime-slots";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useCallback, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
-import { fontSize, toneColor } from "./client/kit";
+import { toneColor } from "./client/kit";
+import { fontSize } from "./client/tokens";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
 import type { NotesServices } from "./client/board-controller";
@@ -246,6 +249,51 @@ export default function contribute(client: PluginClientContext) {
     if (!context.args.trim()) { context.workspaceLayout.open({ panelId: "project-notes" }); return; }
     await (await actions()).captureNote(context.args);
     showComposerNotice(context.paseo, t("boot.noteSaved"));
+  } })));
+  own(i18n.localized(() => client.addSlashCommand({ name: "subtask", description: t("boot.subtaskCommandDescription"), argumentHint: t("boot.subtaskCommandArgument"), context: "workspace", async onSubmit(context) {
+    const title = context.args.trim().slice(0, 160);
+    if (!title) { context.workspaceLayout.open({ panelId: "project-notes" }); return; }
+    const workspaceId = context.workspace.id;
+    const current = await context.rpc(workspaceNoteRpc, { workspaceId }).catch(() => null);
+    const primary = current?.note ?? current?.notes?.[0] ?? null;
+    const projectId = primary?.projectId || INBOX_PROJECT_ID;
+    const parentId = primary?.itemId ?? null;
+    let poolId: string | null = projectId !== INBOX_PROJECT_ID ? projectId : null;
+    let repoId: string | null | undefined;
+    if (primary) {
+      const taskCtx = await context.rpc(readTaskContextRpc, { itemId: primary.itemId }).catch(() => null);
+      if (taskCtx?.task) {
+        poolId = taskCtx.task.poolId ?? (taskCtx.task.projectId !== INBOX_PROJECT_ID ? taskCtx.task.projectId : null);
+        repoId = taskCtx.task.repoId ?? null;
+      }
+    }
+    const created = await context.rpc(writeBoardRpc, {
+      projectId,
+      requestId: `slash-subtask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+      compactResponse: true,
+      operation: {
+        type: "create",
+        fields: {
+          kind: "task",
+          title,
+          body: "",
+          status: "doing",
+          workType: "requirement",
+          priority: "normal",
+          pinned: false,
+          ...(parentId ? { parentId } : {}),
+          poolId,
+          ...(repoId !== undefined ? { repoId } : {}),
+        },
+      },
+    });
+    const targetProjectId = created.item?.projectId ?? projectId;
+    await context.rpc(bindWorkspaceRpc, {
+      itemId: created.itemId,
+      sourceProjectId: targetProjectId,
+      workspaceId,
+    });
+    showComposerNotice(context.paseo, t("boot.subtaskCreatedNotice", { title }));
   } })));
   own(i18n.localized(() => client.addSlashCommand({ name: "prompt", description: t("boot.promptDescription"), argumentHint: t("boot.promptArgument"), context: "agent", onSubmit(context) {
     context.openScreen({ screenId: "prompts", params: { agentId: context.agent.id, query: context.args.trim().slice(0, 300) } });

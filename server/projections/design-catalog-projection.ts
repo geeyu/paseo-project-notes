@@ -201,30 +201,25 @@ export function resolveEffectiveDesignArchived(
 
 /**
  * Single authoritative design pool (`poolId` / `projectId`) resolution:
- * 1. Explicit `design_project` edge in `LinkStore`
- * 2. Explicit `design_records[ref].poolId` (`null` means intentionally unassigned)
- * 3. Folder-level `design_records[key].poolId`
- * 4. Primary linked task's canonical `effectiveItemPoolId(primaryTask)`
- * 5. Optional primary workspace's resolved pool ID
+ * 1. Explicit `design_project` edge in SQLite `entity_links`
+ * 2. Primary linked task's canonical `effectiveItemPoolId(primaryTask)`
+ * 3. Optional primary workspace's resolved pool ID (`workspaceFallbackPoolId`)
  */
 export function resolveEffectiveDesignPoolId(args: {
   linkedProject: string | undefined;
-  entryPoolId: string | null | undefined;
-  folderPoolId: string | null | undefined;
   primaryTask?: Pick<BoardItem, "poolId" | "projectId"> | null;
   workspaceFallbackPoolId?: string | null;
 }): string | null {
   if (args.linkedProject !== undefined) return normalizePoolId(args.linkedProject);
-  if (args.entryPoolId !== undefined) return normalizePoolId(args.entryPoolId);
-  if (args.folderPoolId !== undefined) return normalizePoolId(args.folderPoolId);
   const taskPool = args.primaryTask ? effectiveItemPoolId(args.primaryTask) : null;
   if (taskPool !== null) return taskPool;
   return normalizePoolId(args.workspaceFallbackPoolId);
 }
 
 /**
- * Pure ownership resolver combining `LinkStore` edges, SQLite `design_records`, `note-<id>` convention,
- * launch workspace bindings, and canonical `archived` / `poolId` derivation.
+ * Pure ownership resolver combining `LinkStore` edges (`entity_links`), SQLite `design_records`
+ * local UI overrides (`archived`), `note-<id>` convention, launch workspace bindings, and
+ * canonical `archived` / `poolId` derivation.
  */
 export function resolveDesignOwnership(args: {
   key: string;
@@ -239,7 +234,6 @@ export function resolveDesignOwnership(args: {
 }): DesignOwnershipResolution {
   const ref = designRef(args.key, args.slug);
   const entryMeta = args.designMetas[ref];
-  const folderPool = args.designMetas[args.key]?.poolId;
   const folderNoteId = /^note-(.+)$/.exec(args.key)?.[1];
   const linkedTaskEdges = args.linkIndex?.tasksByDesign.get(ref) ?? [];
   const directSpaceIds = [...(args.linkIndex?.spacesByDesign.get(ref) ?? [])];
@@ -247,7 +241,7 @@ export function resolveDesignOwnership(args: {
 
   const primaryLinkTask =
     linkedTaskEdges.find(edge => edge.role === "primary")?.taskId ?? linkedTaskEdges[0]?.taskId;
-  const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
+  const fallbackNoteId = entryMeta?.noteId ?? folderNoteId;
   const noteId = primaryLinkTask ?? fallbackNoteId;
   const taskIds = [...new Set([...linkedTaskEdges.map(edge => edge.taskId), ...(noteId ? [noteId] : [])])];
 
@@ -275,8 +269,6 @@ export function resolveDesignOwnership(args: {
 
   const poolId = resolveEffectiveDesignPoolId({
     linkedProject,
-    entryPoolId: entryMeta?.poolId,
-    folderPoolId: folderPool,
     primaryTask,
     workspaceFallbackPoolId: firstWsPool,
   });

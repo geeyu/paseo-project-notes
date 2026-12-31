@@ -69,8 +69,6 @@ export interface UnifiedTaskHeaderProps {
   metaTestID?: string;
   /** Optional bottom divider below the header block. */
   bordered?: boolean;
-  /** Renders a compact priority toggle pill directly in the attribute row (used in TaskDialog). */
-  showPriorityToggle?: boolean;
   /** Shows a read-only warning banner when the task is in the trash. */
   showTrashedBanner?: boolean;
   /** Statuses offered in the interactive dropdown; defaults to all 4 (`inbox`, `todo`, `doing`, `done`). */
@@ -82,7 +80,6 @@ export interface UnifiedTaskHeaderProps {
   onChangeStatus?: (status: TaskStatus) => void;
   onOpenMove?: () => void;
   onOpenReparent?: () => void;
-  onTogglePriority?: () => void;
   onUndoAutoTransition?: () => void;
 }
 
@@ -106,7 +103,6 @@ export function UnifiedTaskHeader({
   canMove = false,
   metaTestID = "detail-meta",
   bordered = false,
-  showPriorityToggle: _showPriorityToggle = false,
   showTrashedBanner = false,
   statuses = ALL_TASK_STATUSES,
   extraMeta,
@@ -115,7 +111,6 @@ export function UnifiedTaskHeader({
   onChangeStatus,
   onOpenMove,
   onOpenReparent,
-  onTogglePriority: _onTogglePriority,
   onUndoAutoTransition,
 }: UnifiedTaskHeaderProps): React.ReactElement {
   const { colors } = theme;
@@ -206,6 +201,18 @@ export function UnifiedTaskHeader({
           >
             {item.title}
           </Text>
+          {ancestors.length === 0 && !trashed && isWorkNode && onOpenReparent ? (
+            <IconButton
+              testID="detail-root-reparent"
+              theme={theme}
+              icon="CornerDownRight"
+              size="sm"
+              compact={compact}
+              label={t("reparent.action")}
+              disabled={busy}
+              onPress={onOpenReparent}
+            />
+          ) : null}
         </View>
 
         <View

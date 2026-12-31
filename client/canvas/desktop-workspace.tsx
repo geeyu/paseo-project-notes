@@ -4,7 +4,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
-import { deleteManualArtboard, exportDesign, getReport, saveTweaks, submitReview, updateManualArtboard, type ArtboardView, type DesignView } from "../../shared/canvas/rpc";
+import { deleteManualArtboard, exportDesign, getReport, saveArtboardContent, saveTweaks, submitReview, updateManualArtboard, type ArtboardView, type DesignView } from "../../shared/canvas/rpc";
 import { checkValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import { isRevisionSnapshotId } from "../../shared/canvas/view";
 import {
@@ -42,8 +42,10 @@ import { DesktopDemo } from "./desktop-demo";
 import { DesktopDrawer } from "./desktop-drawer";
 import {
   DesktopAddArtboardModal,
+  DesktopEditContentModal,
   DesktopMetaLinksModal,
   type DesktopMetaLinksSavedPayload,
+  type SaveArtboardContentPayload,
 } from "./desktop-modals";
 import { DesktopOverview } from "./desktop-overview";
 import { DesktopPresent } from "./desktop-present";
@@ -54,7 +56,7 @@ import { canPickFiles, downloadZipBase64 } from "./files";
 import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError, type CallRpc } from "./types";
 import { useDesignController } from "./use-design-controller";
-import { resolveCanvasHostId, useDesignSession } from "./use-design-session";
+import { invalidateDesignLibraryForHost, resolveCanvasHostId, useDesignSession } from "./use-design-session";
 import { copyLinkToClipboard, formatShortTime, type WorkflowTranslate } from "./use-design-workflow";
 import { useDesktopVersionActions } from "./use-desktop-versions";
 
@@ -67,7 +69,8 @@ const rawUseRpc = typeof paseoClient.useRpc === "function" ? paseoClient.useRpc 
 function useArtboardFallbackRpcs() {
   const upd = rawUseRpc ? rawUseRpc(updateManualArtboard) : null;
   const del = rawUseRpc ? rawUseRpc(deleteManualArtboard) : null;
-  return useMemo(() => ({ upd, del }), [upd, del]);
+  const saveContent = rawUseRpc ? rawUseRpc(saveArtboardContent) : null;
+  return useMemo(() => ({ upd, del, saveContent }), [upd, del, saveContent]);
 }
 
 export interface DesktopWorkspaceProps {
@@ -165,9 +168,12 @@ export function DesktopWorkspace({
         if (contract.name === deleteManualArtboard.name && artboardFallbackRpcs.del) {
           return artboardFallbackRpcs.del(input as never) as never;
         }
+        if (contract.name === saveArtboardContent.name && artboardFallbackRpcs.saveContent) {
+          return artboardFallbackRpcs.saveContent(input as never) as never;
+        }
       }
       throw err;
-    })) as CallRpc, [artboardFallbackRpcs.del, artboardFallbackRpcs.upd, callRpc]);
+    })) as CallRpc, [artboardFallbackRpcs.del, artboardFallbackRpcs.saveContent, artboardFallbackRpcs.upd, callRpc]);
   const queryClient = usePluginQueryClient();
   const toast = useToast();
   const t = useCallback<WorkflowTranslate>(
@@ -196,6 +202,7 @@ export function DesktopWorkspace({
   const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
+  const [editContentTarget, setEditContentTarget] = useState<ArtboardView | null>(null);
   const [editBoardDraft, setEditBoardDraft] = useState<{ id: string; title: string; width: string } | null>(null);
   const [deleteBoardTarget, setDeleteBoardTarget] = useState<Pick<ArtboardView, "id" | "title"> | null>(null);
   const [metaLinksOpen, setMetaLinksOpen] = useState(false);
@@ -215,6 +222,7 @@ export function DesktopWorkspace({
   useEffect(() => {
     setCommandPaletteOpen(false);
     setAddArtboardOpen(false);
+    setEditContentTarget(null);
     setEditBoardDraft(null);
     setDeleteBoardTarget(null);
     setMetaLinksOpen(false);
@@ -499,13 +507,14 @@ export function DesktopWorkspace({
   const handleTopEscape = useCallback((): boolean => {
     if (confirm) { cancelConfirm(); return true; }
     if (deleteBoardTarget) { setDeleteBoardTarget(null); return true; }
+    if (editContentTarget) { setEditContentTarget(null); return true; }
     if (editBoardDraft) { setEditBoardDraft(null); return true; }
     if (addArtboardOpen) { setAddArtboardOpen(false); return true; }
     if (metaLinksOpen) { setMetaLinksOpen(false); return true; }
     if (baselineMenuOpen || moreOpen) { closeMenus(); return true; }
     if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
     return false;
-  }, [addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, metaLinksOpen, moreOpen]);
+  }, [addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, editContentTarget, metaLinksOpen, moreOpen]);
 
   const toggleCommandPalette = useCallback(() => {
     closeMenus();
@@ -752,6 +761,34 @@ export function DesktopWorkspace({
     setEditBoardDraft({ id: board.id, title: board.title, width: String(board.width || 1440) });
   }, [closeLightbox, closeMenus]);
 
+  const openEditArtboardContent = useCallback((board: ArtboardView) => {
+    closeLightbox();
+    closeMenus();
+    setEditContentTarget(board);
+  }, [closeLightbox, closeMenus]);
+
+  const handleSaveArtboardContent = useCallback(async (input: SaveArtboardContentPayload) => {
+    if (!entry.slug || actionBusy) return;
+    setActionBusy("save-artboard-content");
+    setActionError(null);
+    try {
+      await effectiveCallRpc(saveArtboardContent, {
+        workspaceId,
+        slug: entry.slug,
+        ...input,
+      });
+      const nextView = await session.refetch();
+      if (nextView) canvasHandleRef?.current?.syncDesign?.(nextView);
+      void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+      const okMsg = t("editContentSavedToast");
+      setNotice(okMsg);
+      toast?.show(okMsg, { variant: "success" });
+      setEditContentTarget(null);
+    } finally {
+      setActionBusy(null);
+    }
+  }, [actionBusy, canvasHandleRef, effectiveCallRpc, entry.slug, queryClient, resolvedHostId, session, setActionBusy, setActionError, setNotice, t, toast, workspaceId]);
+
   const metaInfo = useMemo(() => {
     if (metaOverride) {
       return {
@@ -848,6 +885,7 @@ export function DesktopWorkspace({
           ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
           ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
           ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
+          ...(!effectiveReadOnly && activeArtboard && activeArtboard.kind !== "image" ? [mi("edit-artboard-content", t("editArtboardContent"), "Pencil", () => openEditArtboardContent(activeArtboard))] : []),
           ...(!effectiveReadOnly && activeArtboard ? [mi("edit-artboard", t("renameArtboard"), "Pencil", () => openEditArtboard(activeArtboard))] : []),
           ...(!effectiveReadOnly && activeArtboard && (view?.artboards.length ?? 0) > 1 ? [mi("delete-artboard", t("deleteArtboard"), "Archive", () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), true)] : []),
           ...(!baseReadOnly ? [mi("edit-links", t("metaEditLinks"), "Link", openMetaLinks)] : []),
@@ -1191,6 +1229,15 @@ export function DesktopWorkspace({
               {showCanvas && !effectiveReadOnly && activeArtboard ? (
                 <View testID="artboard-actions-bar" style={{ position: "absolute" as never, top: 12, left: 14, zIndex: 45, flexDirection: "row", alignItems: "center", gap: 4, padding: 3, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
                   {sl(activeArtboard.title, muted, fontSize.meta, "600", { maxWidth: 160, paddingHorizontal: 6 })}
+                  {activeArtboard.kind !== "image"
+                    ? wBtn(
+                        t("editArtboardContent"),
+                        () => openEditArtboardContent(activeArtboard),
+                        { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, paddingHorizontal: 8, borderRadius: radius.sm, borderWidth: 1, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") },
+                        <><Icon name="FileText" size={12} color={accentText} />{sl(t("editArtboardContent"), accentText)}</>,
+                        { testID: "artboard-edit-content-btn", disabled: actionBusy !== null },
+                      )
+                    : null}
                   {wBtn(t("renameArtboard"), () => openEditArtboard(activeArtboard), iconBox, <Icon name="Pencil" size={13} color={colors.foreground} />, { testID: "artboard-edit-trigger", disabled: actionBusy !== null })}
                   {(view?.artboards.length ?? 0) > 1
                     ? wBtn(t("deleteArtboard"), () => setDeleteBoardTarget({ id: activeArtboard.id, title: activeArtboard.title }), iconBox, <Icon name="Trash2" size={13} color={danger} />, { testID: "artboard-delete-trigger", disabled: actionBusy !== null })
@@ -1337,6 +1384,16 @@ export function DesktopWorkspace({
                 openBoard(res.artboard.id);
               })
             }
+          />
+
+          <DesktopEditContentModal
+            theme={theme}
+            t={t}
+            open={editContentTarget !== null}
+            busy={actionBusy === "save-artboard-content"}
+            artboard={editContentTarget}
+            onClose={() => setEditContentTarget(null)}
+            onSubmit={handleSaveArtboardContent}
           />
 
           {(() => {

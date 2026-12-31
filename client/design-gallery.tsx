@@ -1,21 +1,20 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report-schema";
 import { normalizeCoreDesignState, type CoreDesignLifecycleState } from "../shared/canvas/design";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
 import { reportListRpc } from "../shared/report-rpc";
-import { reconcileNowRpc } from "../shared/reconcile";
 import {
   EmptyState, IconButton, NO_WRAP_LABEL, ProjectMark, Skeleton, Spacer, StatusDot, VirtualFlatList,
-  cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone,
+  cardElevation, control, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone,
 } from "./kit";
 import { webHoverProps } from "./platform/capabilities";
-import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
+import { queryKeys } from "./queries/keys";
 
 export type DesignGalleryStatus = "all" | CoreDesignLifecycleState | "archived" | "report";
 export type DesignBoardColumnId = CoreDesignLifecycleState;
@@ -31,6 +30,18 @@ export function designLifecycleOf(design: DesignLibraryEntryView): CoreDesignLif
 
 export function designDisplayTitle(design: Pick<DesignLibraryEntryView, "title" | "slug" | "key">): string {
   return sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("designs.cardUntitled"));
+}
+
+/** Unified version & branch count summary shared between DesignGallery cards and card detail dialogs. */
+export function formatDesignVersionStats(
+  design: Pick<DesignLibraryEntryView, "versionCount" | "branchCount" | "activeBaseline">,
+): string {
+  const versionCount = design.versionCount ?? (design.activeBaseline ? 1 : 0);
+  const branchCount = design.branchCount ?? 0;
+  if (versionCount <= 0) return "";
+  return branchCount > 1
+    ? `${t("vNext.versionBadge", { versions: versionCount })} · ${t("vNext.branchBadge", { branches: branchCount })}`
+    : t("vNext.versionBadge", { versions: versionCount });
 }
 
 export function designMatchesSearch(design: DesignLibraryEntryView, needle: string, poolName: string): boolean {
@@ -71,7 +82,7 @@ function DesignStatusBadge({ theme, design, onPress }: { theme: PluginTheme; des
   const { colors } = theme;
   const dark = isDarkTheme(theme);
   const state = designLifecycleOf(design);
-  const version = design.activeBaseline ?? design.workingVersion ?? "";
+  const version = design.primaryVersionId ?? design.currentVersionId ?? design.activeBaseline ?? design.workingVersion ?? "";
   const label = state === "in_review" ? t("designLibrary.badgePending")
     : state === "approved" ? (version ? t("designLibrary.badgeApproved", { version }) : t("designGallery.statusApproved"))
     : t("designLibrary.badgeDrafting");
@@ -162,15 +173,12 @@ function ShareActionButton({ theme, design, sharing, shareBusy, iconOnly = false
   );
 }
 
-function ProjectMeta({ theme, poolName, linkedTaskCount, versionCount, branchCount, commentCount, time, alignEnd = false }: {
-  theme: PluginTheme; poolName: string; linkedTaskCount: number; versionCount: number; branchCount: number; commentCount: number; time: string; alignEnd?: boolean;
+function ProjectMeta({ theme, poolName, linkedTaskCount, versionLabel, commentCount, time, alignEnd = false }: {
+  theme: PluginTheme; poolName: string; linkedTaskCount: number; versionLabel: string; commentCount: number; time: string; alignEnd?: boolean;
 }) {
   const { colors } = theme;
   const accentMark = toneColor(theme, "accent", "mark");
   const cleanPool = sanitizeDisplayTitle(poolName) ?? "";
-  const versionLabel = versionCount > 0
-    ? branchCount > 1 ? `${t("vNext.versionBadge", { versions: versionCount })} · ${t("vNext.branchBadge", { branches: branchCount })}` : t("vNext.versionBadge", { versions: versionCount })
-    : "";
   const metaText = { ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] as ("tabular-nums")[] };
   return (
     <View style={[touch.ignore, { flex: alignEnd ? 0 : 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: alignEnd ? "flex-end" : "flex-start", gap: 6 }]}>
@@ -213,7 +221,7 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
   const dark = isDarkTheme(theme);
   const [hovered, setHovered] = useState(false);
   const linkedTaskCount = design.taskIds?.length ? design.taskIds.length : design.noteId ? 1 : 0;
-  const versionCount = design.versionCount ?? 0, branchCount = design.branchCount ?? 0;
+  const versionLabel = formatDesignVersionStats(design);
   const time = relativeTime(design.updatedAt ?? design.createdAt ?? "");
   const summary = design.summary?.trim();
   const titles = (design.artboards?.length ? design.artboards : design.artboardRefs?.map(a => a.title) ?? []).filter(Boolean);
@@ -243,7 +251,6 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
       {archivedBadge}
       {openDecisions > 0 ? <SignalPill theme={theme} label={t("designGallery.openDecisions", { count: openDecisions })} tone="warning" icon="CircleAlert" /> : null}
       {design.needsDevSync ? <SignalPill theme={theme} label={t("designGallery.needsDevSync")} tone="info" icon="RefreshCw" /> : null}
-      {design.lastActor === "reconciler" ? <SignalPill theme={theme} label={t("designGallery.autoSyncedBadge")} tone="accent" icon="Sparkles" /> : null}
     </>
   );
   const boardPills = boards.length || (design.reportCount ?? 0) > 0 ? (
@@ -271,7 +278,7 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
           </View>
           <View style={[touch.through, { flexDirection: "row", alignItems: "center", gap: space.md, flexShrink: 0 }]}>
             <View style={[touch.ignore, { alignItems: "flex-end", gap: 3, maxWidth: 280 }]}>
-              <ProjectMeta theme={theme} poolName={poolName} linkedTaskCount={linkedTaskCount} versionCount={versionCount} branchCount={branchCount} commentCount={commentCount} time={time} alignEnd />
+              <ProjectMeta theme={theme} poolName={poolName} linkedTaskCount={linkedTaskCount} versionLabel={versionLabel} commentCount={commentCount} time={time} alignEnd />
               {noteTitle ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, opacity: 0.78 }}>{noteTitle}</Text> : null}
             </View>
             <View style={[touch.through, { flexDirection: "row", alignItems: "center", gap: 6 }]}>
@@ -289,7 +296,7 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
             {boardPills}
           </View>
           <View style={[touch.through, { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: pad, paddingTop: 8, paddingBottom: pad - 2, borderTopWidth: hairline, borderTopColor: withAlpha(colors.border, dark ? 0.65 : 0.6), minHeight: 40 }]}>
-            <ProjectMeta theme={theme} poolName={poolName} linkedTaskCount={linkedTaskCount} versionCount={versionCount} branchCount={branchCount} commentCount={commentCount} time={time} />
+            <ProjectMeta theme={theme} poolName={poolName} linkedTaskCount={linkedTaskCount} versionLabel={versionLabel} commentCount={commentCount} time={time} />
             <ShareActionButton theme={theme} design={design} sharing={sharing} shareBusy={shareBusy} iconOnly={tight} compact={compact} onShare={onShare} />
           </View>
           <View style={{ position: "absolute", top: 8, right: 8 }}>{moreButton}</View>
@@ -324,11 +331,7 @@ export function DesignGallery({
   const { colors } = theme;
   const dark = isDarkTheme(theme);
   const resolvedHostId = hostId || "default";
-  const toast = useToast();
-  const queryClient = useQueryClient();
   const listReports = useRpc(reportListRpc);
-  const runReconcile = useRpc(reconcileNowRpc);
-  const [reconciling, setReconciling] = useState(false);
   const [statusFilter, setStatusFilter] = useState<DesignGalleryStatus>("all");
 
   const reports = useQuery({ queryKey: queryKeys.reportExports(resolvedHostId), queryFn: () => listReports({}), retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
@@ -341,18 +344,6 @@ export function DesignGallery({
     }
     return { servingByKeySlug: byKeySlug, servingBySlug: bySlug };
   }, [reports.data?.exports]);
-
-  const handleReconcile = async () => {
-    if (reconciling) return;
-    setReconciling(true);
-    try {
-      const report = await runReconcile({ scope: "all", dryRun: false });
-      await invalidateProjectNotesQueries(queryClient, resolvedHostId, { includeDesigns: true });
-      toast.show(report.changedCount > 0 ? t("designGallery.reconcileDone", { count: report.changedCount }) : t("designGallery.reconcileClean"), { variant: "success" });
-    } catch (failure) {
-      toast.show(t("designGallery.reconcileFailed", { message: errorMessage(failure) }), { variant: "error" });
-    } finally { setReconciling(false); }
-  };
 
   const { allDesigns, legacyReports } = useMemo(() => {
     const regular: DesignLibraryEntryView[] = [], legacy: DesignLibraryEntryView[] = [];
@@ -511,22 +502,6 @@ export function DesignGallery({
       {primaryStatuses.map(renderStatusTab)}
       {sep}
       {secondaryStatuses.map(renderStatusTab)}
-      {sep}
-      <Pressable testID="design-gallery-reconcile" accessibilityRole="button" accessibilityLabel={t("designGallery.reconcileAction")} disabled={reconciling} hitSlop={pillHitSlop} onPress={() => void handleReconcile()}
-        style={s => {
-          const { pressed, hovered } = hoverable(s);
-          return {
-            ...pillBase(tabMinHeight, 10, 5), paddingVertical: 0,
-            borderColor: hovered ? toneColor(theme, "accent", "line") : withAlpha(colors.border, dark ? 0.65 : 0.7),
-            backgroundColor: hovered ? toneColor(theme, "accent", "soft") : "transparent",
-            opacity: reconciling ? 0.55 : pressed ? 0.75 : 1,
-          };
-        }}>
-        <Icon name="RefreshCw" size={iconSize.sm} color={toneColor(theme, "accent", "mark")} />
-        <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "500" }}>
-          {reconciling ? t("designGallery.reconcileRunning") : t("designGallery.reconcileAction")}
-        </Text>
-      </Pressable>
     </>
   );
   const barBorder = { borderBottomWidth: hairline, borderBottomColor: withAlpha(colors.border, dark ? 0.8 : 0.75) } as const;

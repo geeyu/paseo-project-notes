@@ -4,11 +4,11 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { BODY_MAX_LENGTH } from "./schema";
 
-export const environmentSchema = z.object({ languages: z.array(z.string()), testCommands: z.array(z.string()), notices: z.array(z.string()) });
+export const environmentSchema = /* @__PURE__ */ (() => z.object({ languages: z.array(z.string()), testCommands: z.array(z.string()), notices: z.array(z.string()) }))();
 export type ProjectEnvironment = z.infer<typeof environmentSchema>;
-export const promptEnvironmentRpc = defineRpc({
+export const promptEnvironmentRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.prompt.environment", input: z.object({ projectId: z.string().min(1).max(500) }), output: environmentSchema,
-});
+}))();
 
 /** Keep the original draft verbatim; add only the sections it does not already contain. */
 export function structurePrompt(title: string, body: string, environment: ProjectEnvironment): string {

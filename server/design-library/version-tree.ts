@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
@@ -25,13 +24,10 @@ import {
 } from "../../shared/canvas/design";
 import { atomicWriteJson } from "../atomic-io";
 import { externalLockFile, withPathLock } from "../path-lock";
-import { pluginDataRoot } from "../store";
-import { enqueueUnifiedDbWrite, openUnifiedDb, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import {
   BASELINES_DIR,
   clearJsonCache,
   copyDesignTree,
-  designLibraryRoot,
   fingerprintCache,
   isInside,
   isSafeRelative,
@@ -67,22 +63,6 @@ function workflowRuleError(code: string, message: string): Error & { code: strin
   const err = new Error(`${code}: ${message}`) as Error & { code: string };
   err.code = code;
   return err;
-}
-
-function resolveDesignIdentity(
-  resolvedDir: string,
-  opts: { designKey?: string | null; slug?: string; env?: Record<string, string | undefined> },
-): { key: string | null; slug: string | null } {
-  if (opts.designKey && opts.slug) return { key: opts.designKey, slug: opts.slug };
-  const root = path.resolve(designLibraryRoot(opts.env));
-  const rel = path.relative(root, resolvedDir);
-  if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
-    const parts = rel.split(path.sep);
-    if (parts.length === 2 && parts[0] && parts[1]) {
-      return { key: opts.designKey ?? parts[0], slug: opts.slug ?? parts[1] };
-    }
-  }
-  return { key: opts.designKey ?? null, slug: opts.slug ?? null };
 }
 
 function newAuditId(): string {
@@ -190,39 +170,6 @@ async function writeWorkflowSafe(designDir: string, workflow: DesignWorkflowFile
   return checked;
 }
 
-async function mirrorWorkflowStateToDb(
-  key: string | null | undefined,
-  slug: string | null | undefined,
-  state: DesignLifecycleState,
-  updatedAt: string,
-  env: Record<string, string | undefined> = process.env,
-  upsert = false,
-): Promise<void> {
-  if (!key || !slug) return;
-  const dataRoot = pluginDataRoot(env);
-  const dbPath = unifiedDbPath(dataRoot, env);
-  if (!upsert && !existsSync(dbPath)) return;
-  await enqueueUnifiedDbWrite(dbPath, async () => {
-    const db = openUnifiedDb(dataRoot, env);
-    withUnifiedTx(db, () => {
-      const id = `${key}/${slug}`;
-      if (upsert) {
-        db.prepare(
-          `INSERT INTO design_records (id, design_key, slug, workflow_state, updated_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             workflow_state = excluded.workflow_state,
-             updated_at = excluded.updated_at`,
-        ).run(id, key, slug, state, updatedAt);
-      } else {
-        db.prepare(
-          "UPDATE design_records SET workflow_state = ?, updated_at = ? WHERE id = ?",
-        ).run(state, updatedAt, id);
-      }
-    });
-  });
-}
-
 async function resolveExplicitSnapshotPath(designDir: string, ref: string): Promise<string | null> {
   if (ref.startsWith(`${VERSIONS_DIR}/`)) {
     const id = ref.slice(VERSIONS_DIR.length + 1);
@@ -264,14 +211,33 @@ export async function resolveVersionSnapshotDir(designDir: string, versionRef: s
     return resolveExplicitSnapshotPath(resolvedDesignDir, ref);
   }
 
-  // Look up bare versionId in workflow.versions (including derived legacy baselines).
+  // Look up bare versionId or baseline version in workflow.versions (including derived legacy baselines).
   const workflow = await readWorkflowSafe(resolvedDesignDir, new Date().toISOString());
   const tree = deriveVersionTree(workflow);
   const lower = ref.toLowerCase();
-  const node = tree.versions.find(v => v.id === ref || v.id.toLowerCase() === lower);
-  if (node) {
-    const resolved = await resolveExplicitSnapshotPath(resolvedDesignDir, node.snapshotRef);
+  const byId = tree.versions.find(v => v.id === ref || v.id.toLowerCase() === lower);
+  if (byId) {
+    const resolved = await resolveExplicitSnapshotPath(resolvedDesignDir, byId.snapshotRef);
     if (resolved) return resolved;
+  }
+  const byLabel =
+    [...tree.versions].reverse().find(v => v.approved && (v.label === ref || v.label.toLowerCase() === lower))
+    ?? [...tree.versions].reverse().find(v => v.label === ref || v.label.toLowerCase() === lower);
+  if (byLabel) {
+    const resolved = await resolveExplicitSnapshotPath(resolvedDesignDir, byLabel.snapshotRef);
+    if (resolved) return resolved;
+  }
+  if (BASELINE_VERSION_RE.test(ref)) {
+    const baseline = workflow.baselines.find(b => b.version === ref);
+    if (baseline) {
+      const byBaseline = [...tree.versions]
+        .reverse()
+        .find(v => v.approved && (v.label === baseline.version || v.fingerprint === baseline.commit));
+      if (byBaseline) {
+        const resolved = await resolveExplicitSnapshotPath(resolvedDesignDir, byBaseline.snapshotRef);
+        if (resolved) return resolved;
+      }
+    }
   }
 
   // Fallback direct directory resolution for unindexed snapshots.
@@ -615,7 +581,6 @@ async function saveVersionNodeUnlocked(
   const derived = deriveVersionTree(current);
   const baseVersions: DesignVersionNode[] = current.versions?.length ? [...current.versions] : [...derived.versions];
   const existingIds = new Set([...baseVersions.map(v => v.id), ...(await existingVersionDirNames(resolved))]);
-  const identity = resolveDesignIdentity(resolved, opts);
 
   if (opts.approved === true) {
     await assertApprovePreconditions(resolved, current);
@@ -642,9 +607,6 @@ async function saveVersionNodeUnlocked(
         && Boolean(expectedLockedFp && expectedLockedFp === liveFp)
       ) {
         const existingNode = activeVersion ?? baseVersions.at(-1)!;
-        if (opts.upsertDbState === true) {
-          await mirrorWorkflowStateToDb(identity.key, identity.slug, current.state, current.updatedAt, opts.env, true).catch(() => undefined);
-        }
         return { versionNode: existingNode, workflow: current };
       }
     }
@@ -669,7 +631,6 @@ async function saveVersionNodeUnlocked(
 
   const versionsRoot = path.join(resolved, VERSIONS_DIR);
   const copied = await copyToImmutableSnapshotDir(resolved, versionsRoot, id);
-  let baselineTargetDir: string | null = null;
 
   try {
     const versionNode = designVersionNodeSchema.parse({
@@ -698,8 +659,6 @@ async function saveVersionNodeUnlocked(
 
     if (opts.approved === true) {
       const baselineVer = nextAvailableBaselineVersion(current);
-      const copiedBaseline = await copyToImmutableSnapshotDir(resolved, path.join(resolved, BASELINES_DIR), baselineVer);
-      baselineTargetDir = copiedBaseline.targetDir;
       const baseline = designBaselineSchema.parse({
         version: baselineVer,
         commit: copied.fingerprint,
@@ -730,15 +689,9 @@ async function saveVersionNodeUnlocked(
 
     const saved = await writeWorkflowSafe(resolved, nextWorkflow);
     fingerprintCache.set(resolved, { commit: copied.fingerprint, updatedAt: nowIso });
-    if (opts.approved === true) {
-      await mirrorWorkflowStateToDb(identity.key, identity.slug, saved.state, saved.updatedAt, opts.env, opts.upsertDbState === true).catch(() => undefined);
-    }
     return { versionNode, workflow: saved };
   } catch (error) {
     await rm(copied.targetDir, { recursive: true, force: true }).catch(() => undefined);
-    if (baselineTargetDir) {
-      await rm(baselineTargetDir, { recursive: true, force: true }).catch(() => undefined);
-    }
     throw error;
   }
 }
@@ -923,10 +876,6 @@ export function forkVersionNode(
         updatedAt: nowIso,
       });
       fingerprintCache.set(resolved, { commit: copied.fingerprint, updatedAt: nowIso });
-      if (stateChanged) {
-        const identity = resolveDesignIdentity(resolved, opts);
-        await mirrorWorkflowStateToDb(identity.key, identity.slug, nextWorkflow.state, nextWorkflow.updatedAt, opts.env, opts.upsertDbState === true).catch(() => undefined);
-      }
       return { versionNode, autoSavedVersion, workflow: nextWorkflow };
     } catch (error) {
       await rm(copied.targetDir, { recursive: true, force: true }).catch(() => undefined);
@@ -1052,10 +1001,6 @@ export function switchVersionNode(
       updatedAt: nowIso,
     });
     fingerprintCache.set(resolved, { commit: targetNode.fingerprint, updatedAt: nowIso });
-    if (stateChanged) {
-      const identity = resolveDesignIdentity(resolved, opts);
-      await mirrorWorkflowStateToDb(identity.key, identity.slug, nextWorkflow.state, nextWorkflow.updatedAt, opts.env, opts.upsertDbState === true).catch(() => undefined);
-    }
     return { activeVersion: targetNode, autoSavedVersion, workflow: nextWorkflow };
   });
 }
@@ -1097,13 +1042,31 @@ export function setPrimaryVersionNode(
 }
 
 /**
+ * Restores a resolved version or legacy baseline snapshot into `designDir` without re-acquiring the
+ * per-design workflow lock (for callers already holding the workflow lock, e.g. `discardRevision`).
+ */
+export async function restoreVersionSnapshotUnlocked(
+  designDir: string,
+  versionRef: string,
+): Promise<{ files: string[]; snapshotDir: string }> {
+  const resolved = path.resolve(designDir);
+  const snapshotDir = await resolveVersionSnapshotDir(resolved, versionRef);
+  if (!snapshotDir) {
+    throw new Error(`Snapshot directory missing for version: ${versionRef}`);
+  }
+  const files = await checkoutSnapshotToWorkingDir(snapshotDir, resolved);
+  return { files, snapshotDir };
+}
+
+/**
  * Unlocked helper invoked inside `approveDesign` (which already holds the per-design workflow lock)
- * to materialize an immutable `approved: true` version tree node in lockstep with the baseline.
+ * to materialize an immutable `approved: true` version tree node in `versions/<id>/` without copying
+ * a second snapshot into `baselines/`.
  */
 export async function buildApprovedVersionForBaselineUnlocked(
   designDir: string,
   currentWorkflow: DesignWorkflowFile,
-  opts: { baselineVersion: string; commit: string; note?: string; nowIso: string },
+  opts: { baselineVersion: string; commit?: string; note?: string; nowIso: string },
 ): Promise<{
   versionNode: DesignVersionNode;
   versions: DesignVersionNode[];
@@ -1127,7 +1090,7 @@ export async function buildApprovedVersionForBaselineUnlocked(
   const branch = parentNode?.branch ?? "main";
   const id = nextVersionId(existingIds, branch);
   const copied = await copyToImmutableSnapshotDir(resolved, path.join(resolved, VERSIONS_DIR), id);
-  const fingerprint = copied.fingerprint.length >= 7 ? copied.fingerprint : opts.commit;
+  const fingerprint = copied.fingerprint.length >= 7 ? copied.fingerprint : (opts.commit ?? "0000000");
 
   const versionNode = designVersionNodeSchema.parse({
     id,

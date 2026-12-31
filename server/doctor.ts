@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { designWorkflowFileSchema } from "../shared/canvas/design";
 import { INBOX_PROJECT_ID, isMachineNoiseSummary } from "../shared/schema";
 import { pluginDataRoot } from "./store";
 import { openUnifiedDb, unifiedDbPath } from "./unified-db";
@@ -84,15 +85,22 @@ function normalizeDoctorPoolId(raw: string | null | undefined): string | null {
   return trimmed && trimmed !== INBOX_PROJECT_ID ? trimmed : null;
 }
 
-function readDiskWorkflowState(designsRoot: string, key: string, slug: string): string {
+function validateDiskWorkflowFile(designsRoot: string, key: string, slug: string): string | null {
   const wfFile = path.join(designsRoot, key, slug, "workflow.json");
-  if (!existsSync(wfFile)) return "drafting";
+  if (!existsSync(wfFile)) return null;
+  let parsedJson: unknown;
   try {
-    const parsed = JSON.parse(readFileSync(wfFile, "utf8")) as { state?: unknown };
-    return typeof parsed?.state === "string" && parsed.state.trim() ? parsed.state.trim() : "drafting";
-  } catch {
-    return "drafting";
+    parsedJson = JSON.parse(readFileSync(wfFile, "utf8"));
+  } catch (error) {
+    return `invalid JSON (${error instanceof Error ? error.message : String(error)})`;
   }
+  const checked = designWorkflowFileSchema.safeParse(parsedJson);
+  if (!checked.success) {
+    const issue = checked.error.issues[0];
+    const where = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
+    return `invalid schema (${where}${issue?.message ?? "validation failed"})`;
+  }
+  return null;
 }
 
 /**
@@ -219,45 +227,42 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   // AC-D2: design_records vs disk designs drift (both DB -> disk ghost records and disk -> DB orphan folders)
   const designRecords = tables.has("design_records")
     ? (db
-        .prepare("SELECT id, design_key, slug, pool_id, archived, workflow_state FROM design_records")
+        .prepare("SELECT id, design_key, slug, archived FROM design_records")
         .all() as Array<{
         id: string;
         design_key: string;
         slug: string | null;
-        pool_id: string | null;
         archived: number | null;
-        workflow_state: string | null;
       }>)
     : [];
   const indexedDesignRefs = new Set<string>();
   const ghostDesignRecords: string[] = [];
-  const workflowStateDrift: string[] = [];
   for (const rec of designRecords) {
     if (!rec.slug) continue; // folder-level entry
     const ref = `${rec.design_key}/${rec.slug}`;
     indexedDesignRefs.add(ref);
     if (!diskDesigns.has(ref)) {
       ghostDesignRecords.push(`ghost db record: ${ref}`);
-    } else if (!ref.startsWith("reports/")) {
-      const diskState = readDiskWorkflowState(designsRoot, rec.design_key, rec.slug);
-      if (
-        (rec.workflow_state !== null && rec.workflow_state !== diskState)
-        || (rec.workflow_state === null && diskState !== "drafting")
-      ) {
-        workflowStateDrift.push(`${ref} (workflow.json=${diskState}, design_records=${rec.workflow_state ?? "null"})`);
-      }
     }
   }
   const orphanDiskDesigns: string[] = [];
+  const invalidWorkflows: string[] = [];
   for (const ref of diskDesigns) {
     if (ref.startsWith("reports/")) continue;
     if (!indexedDesignRefs.has(ref)) {
       orphanDiskDesigns.push(`unindexed disk design: ${ref}`);
     }
+    const [key, slug] = ref.split("/");
+    if (key && slug) {
+      const workflowErr = validateDiskWorkflowFile(designsRoot, key, slug);
+      if (workflowErr) {
+        invalidWorkflows.push(`${ref}: ${workflowErr}`);
+      }
+    }
   }
   const designDrift = [...ghostDesignRecords, ...orphanDiskDesigns];
 
-  // AC-D1/G2: entity_links dangling task/design/project edges & design_records.pool_id parity
+  // AC-D1/G2: entity_links dangling task/design/project edges & design_project SSOT pool validity
   const links = tables.has("entity_links")
     ? (db
         .prepare("SELECT id, relation, from_type, from_id, to_type, to_id FROM entity_links")
@@ -273,12 +278,25 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   const allTaskIds = tables.has("tasks")
     ? new Set((db.prepare("SELECT id FROM tasks").all() as Array<{ id: string }>).map((r) => r.id))
     : new Set<string>();
-  const linkProjectByDesign = new Map<string, string>();
+  const seenDesignProjects = new Set<string>();
+  const designPoolIssues: string[] = [];
   const danglingLinks: string[] = [];
   for (const edge of links) {
-    if (edge.relation === "design_project" && edge.from_type === "design") {
-      const normalized = normalizeDoctorPoolId(edge.to_id);
-      if (normalized) linkProjectByDesign.set(edge.from_id, normalized);
+    if (edge.relation === "design_project") {
+      if (edge.from_type !== "design" || !diskDesigns.has(edge.from_id)) {
+        designPoolIssues.push(`${edge.from_id} -> missing disk design`);
+      }
+      const targetPool = normalizeDoctorPoolId(edge.to_id);
+      if (edge.to_type !== "project" || !targetPool) {
+        designPoolIssues.push(`${edge.from_id} -> invalid project pool "${edge.to_id}"`);
+      } else if (!projectIds.has(targetPool)) {
+        designPoolIssues.push(`${edge.from_id} -> missing project ${targetPool}`);
+      }
+      if (seenDesignProjects.has(edge.from_id)) {
+        designPoolIssues.push(`${edge.from_id} -> duplicate design_project link`);
+      } else {
+        seenDesignProjects.add(edge.from_id);
+      }
     }
     if (edge.to_type === "task" && !allTaskIds.has(edge.to_id)) {
       danglingLinks.push(`${edge.relation}: ${edge.from_id} -> missing task ${edge.to_id.slice(0, 8)}`);
@@ -291,18 +309,6 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
       if (targetPool && !projectIds.has(targetPool)) {
         danglingLinks.push(`${edge.relation}: ${edge.from_id} -> missing project ${targetPool}`);
       }
-    }
-  }
-
-  const designPoolDrift: string[] = [];
-  for (const rec of designRecords) {
-    if (!rec.slug) continue;
-    const ref = `${rec.design_key}/${rec.slug}`;
-    if (ref.startsWith("reports/")) continue;
-    const dbPool = normalizeDoctorPoolId(rec.pool_id);
-    const linkPool = linkProjectByDesign.get(ref) ?? null;
-    if (dbPool !== linkPool) {
-      designPoolDrift.push(`${ref} (design_records.pool_id=${dbPool ?? "null"}, entity_links=${linkPool ?? "null"})`);
     }
   }
 
@@ -347,18 +353,18 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
     {
       id: "design-state-consistency",
       criterion: "AC-D2",
-      title: "Design workflow.json state matches design_records.workflow_state",
-      status: workflowStateDrift.length > 0 ? "fail" : "pass",
-      count: workflowStateDrift.length,
-      details: workflowStateDrift.slice(0, 20),
+      title: "Design workflow.json files are valid (disk SSOT)",
+      status: invalidWorkflows.length > 0 ? "fail" : "pass",
+      count: invalidWorkflows.length,
+      details: invalidWorkflows.slice(0, 20),
     },
     {
       id: "design-pool-consistency",
       criterion: "AC-D2",
-      title: "Design design_records.pool_id matches entity_links(design_project)",
-      status: designPoolDrift.length > 0 ? "fail" : "pass",
-      count: designPoolDrift.length,
-      details: designPoolDrift.slice(0, 20),
+      title: "Design entity_links(design_project) points to valid project pools",
+      status: designPoolIssues.length > 0 ? "fail" : "pass",
+      count: designPoolIssues.length,
+      details: designPoolIssues.slice(0, 20),
     },
     {
       id: "entity-links-integrity",

@@ -10,8 +10,9 @@ import { designLibraryCreateBlankRpc } from "../../shared/report-rpc";
 import type { Pool } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
 import type { CallRpc } from "../canvas/types";
+import { DesignListCard, type DesignCardStatus } from "../design";
 import {
-  AdaptiveModal, Banner, Button, NO_WRAP_LABEL, TextField,
+  AdaptiveModal, Banner, Button, IconButton, NO_WRAP_LABEL, TextField,
   control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor,
 } from "../kit";
 import { MediaPicture, NoteBody, type MediaImage } from "../media";
@@ -126,6 +127,70 @@ export function TaskLinkedDesignsSection({
         ) : null}
       </View>
       {children}
+    </View>
+  );
+}
+
+/** Shared linked-design card list used by both NoteDetail and TaskDialog (AC-U1 single source of truth). */
+export function TaskLinkedDesignCardList({
+  theme,
+  designs,
+  compact,
+  canUnlink,
+  busy = false,
+  unlinkingRef = null,
+  unlinkTestIdPrefix,
+  gap = space.xs + 2,
+  useTitleAsOpenLabel = false,
+  onOpenDesign,
+  onOpenReport,
+  onUnlinkDesign,
+}: {
+  theme: PluginTheme;
+  designs: readonly DesignCardStatus[];
+  compact: boolean;
+  canUnlink: boolean;
+  busy?: boolean;
+  unlinkingRef?: string | null;
+  unlinkTestIdPrefix: string;
+  gap?: number;
+  useTitleAsOpenLabel?: boolean;
+  onOpenDesign?: (design: DesignCardStatus) => void;
+  onOpenReport?: (reportId: string, slug?: string | null, designKey?: string | null) => void;
+  onUnlinkDesign?: (design: DesignCardStatus) => void;
+}) {
+  if (designs.length === 0) return null;
+  return (
+    <View testID="task-linked-design-list" style={{ gap }}>
+      {designs.map((entry, index) => {
+        const refKey = entry.key && entry.slug ? `${entry.key}/${entry.slug}` : null;
+        return (
+          <View key={refKey ?? entry.slug ?? index} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <DesignListCard
+                theme={theme}
+                status={entry}
+                compact={compact}
+                openLabel={useTitleAsOpenLabel ? title => title : undefined}
+                onOpen={onOpenDesign ? () => onOpenDesign(entry) : undefined}
+                onOpenReport={onOpenReport}
+              />
+            </View>
+            {canUnlink && refKey && onUnlinkDesign ? (
+              <IconButton
+                testID={`${unlinkTestIdPrefix}-${entry.slug}`}
+                theme={theme}
+                icon="Unlink"
+                size="sm"
+                compact={compact}
+                label={t("vNext.unlinkDesign")}
+                disabled={busy || unlinkingRef === refKey}
+                onPress={() => onUnlinkDesign(entry)}
+              />
+            ) : null}
+          </View>
+        );
+      })}
     </View>
   );
 }

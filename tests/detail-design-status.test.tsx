@@ -132,8 +132,9 @@ describe("board card design pill and detail design list", () => {
     expect(tree).toContain("项目插件重设计");
     expect(tree).toContain("设计草稿");
     expect(tree).toContain("2 张画板");
-    expect(tree).toContain("正式版：v1.0");
-    expect(tree).toContain("工作版 v1.1");
+    expect(tree).toContain("已定版 v1.0");
+    expect(tree).not.toContain("正式版：");
+    expect(tree).not.toContain("工作版 ");
     expect(tree).toContain("2 项待拍板");
     expect(tree).toContain("3 条未解决批注");
     expect(tree).toContain("实现还原验收报告");
@@ -145,6 +146,20 @@ describe("board card design pill and detail design list", () => {
     await press(renderer, "打开报告：实现还原验收报告");
     expect(onOpenReport).toHaveBeenCalledWith("r-verify-1", "project-ui", "note-task-1");
     await act(async () => renderer.unmount());
+
+    // Without an approved baseline, falls back to the unified single-token 当前版 label.
+    let workingRenderer!: ReactTestRenderer;
+    await act(async () => {
+      workingRenderer = create(createElement(DesignListCard, {
+        theme,
+        status: { ...statusBase, lifecycleState: "drafting", activeBaseline: null, workingVersion: "v1.1" },
+        onOpen,
+      }));
+    });
+    const workingTree = textOf(workingRenderer);
+    expect(workingTree).toContain("当前版 v1.1");
+    expect(workingTree).not.toContain("工作版 ");
+    await act(async () => workingRenderer.unmount());
   });
 
   it("omits zero-count stats from the design row", async () => {
@@ -211,6 +226,11 @@ describe("board card design pill and detail design list", () => {
     expect(onOpenDesignReport).toHaveBeenCalledWith("r-verify-1", "project-ui", "note-task-1");
     await press(renderer, "新建设计");
     expect(textOf(renderer)).toContain("新建设计");
+    // New design modal defaults to manual mode (unified with TaskDialog); switch to AI mode to test AI brief flow.
+    const manualTab = renderer.root.find(node => is(node, "Pressable") && node.props.testID === "task-new-design-mode-manual");
+    expect(manualTab.props.accessibilityState).toMatchObject({ selected: true });
+    const aiTab = renderer.root.find(node => is(node, "Pressable") && node.props.testID === "task-new-design-mode-ai");
+    await act(async () => { aiTab.props.onPress(); });
     const starts = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "让 Agent 开始设计");
     expect(starts()[0]?.props.disabled).toBe(true);
     const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
@@ -244,6 +264,8 @@ describe("board card design pill and detail design list", () => {
     };
     const { renderer } = await mountDetail(statusBase, vi.fn(), vi.fn(), links, onOpenSession);
     await press(renderer, "新建设计");
+    const aiTab = renderer.root.find(node => is(node, "Pressable") && node.props.testID === "task-new-design-mode-ai");
+    await act(async () => { aiTab.props.onPress(); });
     const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
     await act(async () => { briefInput.props.onChangeText("改版后的筛选抽屉"); });
     await press(renderer, "让 Agent 开始设计");

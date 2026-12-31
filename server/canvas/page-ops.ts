@@ -23,7 +23,7 @@ import {
   type TweakValues,
   tweaksFileSchema,
 } from "../../shared/canvas/tweaks";
-import { clearJsonCache } from "../design-library/paths";
+import { clearJsonCache, fingerprintCache } from "../design-library/paths";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { htmlUsesCssVariable } from "./check";
 import { starterArtboardHtml } from "./guide";
@@ -528,5 +528,222 @@ export function deleteManualArtboard(
   }).then(async (result) => {
     await enterRevisingIfApproved(root, slug, designKey, env);
     return result;
+  });
+}
+
+export interface SaveArtboardContentBlock {
+  heading: string;
+  body: string;
+}
+
+export interface SaveArtboardContentInput {
+  artboardId: string;
+  mode: "blocks" | "html";
+  title?: string;
+  subtitle?: string;
+  blocks?: readonly SaveArtboardContentBlock[];
+  html?: string;
+}
+
+const ARTBOARD_BASE_CSS = `  * { box-sizing: border-box; }
+  html, body { max-width: 100%; overflow-x: hidden; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-bg-canvas, #f2f4f7);
+    color: var(--color-text-primary, #111827);
+    font: 15px/1.65 system-ui, -apple-system, sans-serif;
+    padding: var(--space-6, 24px);
+    overflow-wrap: anywhere;
+  }
+  main { max-width: 880px; margin: 0 auto; display: grid; gap: var(--space-5, 20px); }
+  .card {
+    background-color: var(--color-bg-surface, #ffffff);
+    border: var(--border-width-default, 1px) solid var(--color-border-subtle, #d8dee6);
+    border-radius: var(--radius-lg, 14px);
+    padding: var(--space-6, 24px);
+  }
+  .blocks-list { display: grid; gap: var(--space-4, 16px); }
+  h1 { margin: 0 0 var(--space-3, 12px); font-size: 24px; line-height: 1.3; color: var(--color-text-primary, #111827); }
+  h2 { margin: 0 0 var(--space-3, 12px); font-size: 18px; line-height: 1.35; color: var(--color-text-primary, #111827); }
+  p { margin: 0 0 var(--space-3, 12px); color: var(--color-text-secondary, #4b5563); }
+  p:last-child { margin-bottom: 0; }
+  .board-subtitle:empty { display: none; }
+  a { color: var(--color-accent-primary, #1d4ed8); }
+  button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--color-accent-primary, #1d4ed8);
+    outline-offset: 2px;
+  }
+  @media (max-width: 820px) {
+    body { padding: var(--space-4, 16px); }
+    main { gap: var(--space-4, 16px); }
+    .card { padding: var(--space-4, 16px); }
+    h1 { font-size: 21px; }
+    h2 { font-size: 17px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }`;
+
+function renderEscapedParagraphs(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+  return normalized
+    .split(/\n{2,}/)
+    .map((paragraph) => `<p>${escapeHtml(paragraph.trim()).replace(/\n/g, "<br>")}</p>`)
+    .join("\n      ");
+}
+
+function renderBlocksArtboardHtml(options: {
+  title: string;
+  subtitle?: string;
+  blocks: readonly SaveArtboardContentBlock[];
+}): string {
+  const safeTitle = escapeHtml(options.title);
+  const safeSubtitle = options.subtitle?.trim()
+    ? escapeHtml(options.subtitle.trim()).replace(/\r?\n/g, "<br>")
+    : "";
+
+  const renderedBlocks = options.blocks
+    .map((block, index) => {
+      const id = `block-${index + 1}`;
+      const heading = block.heading.trim();
+      const bodyHtml = renderEscapedParagraphs(block.body);
+      const parts: string[] = [];
+      if (heading) {
+        parts.push(`      <h2 data-dc-id="${id}-heading">${escapeHtml(heading)}</h2>`);
+      }
+      if (bodyHtml) {
+        parts.push(`      <div class="block-body" data-dc-id="${id}-body">\n      ${bodyHtml}\n      </div>`);
+      }
+      return `    <section class="card block-card" data-dc-id="${id}">\n${parts.join("\n")}\n    </section>`;
+    })
+    .join("\n");
+
+  const blocksSection = renderedBlocks
+    ? `\n    <div class="blocks-list" data-dc-id="board-blocks">\n${renderedBlocks}\n    </div>`
+    : "";
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle}</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+${ARTBOARD_BASE_CSS}
+</style>
+</head>
+<body>
+  <main data-dc-id="board-root">
+    <header class="card board-header" data-dc-id="board-header">
+      <h1 data-dc-id="board-title">${safeTitle}</h1>
+      <p class="board-subtitle" data-dc-id="board-description">${safeSubtitle}</p>
+    </header>${blocksSection}
+  </main>
+</body>
+</html>
+`;
+}
+
+function wrapHtmlFragmentDocument(title: string, fragment: string): string {
+  const safeTitle = escapeHtml(title);
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle}</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+${ARTBOARD_BASE_CSS}
+</style>
+</head>
+<body>
+  <main data-dc-id="board-root">
+${fragment.trim()}
+  </main>
+</body>
+</html>
+`;
+}
+
+/**
+ * Manually saves an HTML artboard's content in either structured `blocks` mode or raw `html` mode,
+ * optionally syncing `artboard.title` in `design.json` and invalidating caches.
+ * Deliberately preserves the design's workflow state (never silently downgrading `approved` to `revising`);
+ * unsaved edits are surfaced via `isDirty` until saved as a new version node.
+ */
+export function saveArtboardContent(
+  root: string,
+  slug: string,
+  input: SaveArtboardContentInput,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ artboard: Artboard; html: string }> {
+  const dir = designDir(root, slug, designKey, env);
+  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
+    if (!read.manifest) throw new Error(read.error);
+    const index = read.manifest.artboards.findIndex((candidate) => candidate.id === input.artboardId);
+    if (index < 0) throw new Error(`No artboard ${input.artboardId}`);
+
+    const current = read.manifest.artboards[index]!;
+    if (artboardKind(current) !== "html") {
+      throw new Error(`${current.file} is an image, not an editable page`);
+    }
+
+    return withPathLock(externalLockFile(dir, `artboard-${current.id}`, env), async () => {
+      const htmlFile = await resolveInside(dir, dir, current.file);
+      const rawTitle = input.title !== undefined ? input.title.trim() : undefined;
+      if (input.title !== undefined && !rawTitle) {
+        throw new Error("Artboard title is required");
+      }
+      const nextManifestTitle = rawTitle !== undefined ? rawTitle.slice(0, 120) : current.title;
+      const updated = artboardSchema.parse({
+        ...current,
+        title: nextManifestTitle,
+      });
+
+      let nextHtml: string;
+      if (input.mode === "blocks") {
+        nextHtml = renderBlocksArtboardHtml({
+          title: rawTitle ?? current.title,
+          ...(input.subtitle !== undefined ? { subtitle: input.subtitle } : {}),
+          blocks: input.blocks ?? [],
+        });
+      } else {
+        const rawHtml = input.html ?? "";
+        if (!rawHtml.trim()) {
+          throw new Error("HTML content must not be empty");
+        }
+        nextHtml = /<html[\s>]/i.test(rawHtml)
+          ? rawHtml
+          : wrapHtmlFragmentDocument(rawTitle ?? current.title, rawHtml);
+      }
+
+      const prevHtml = await readFile(htmlFile, "utf8").catch((error) => {
+        if (isMissing(error)) return null;
+        throw error;
+      });
+
+      await writeFileAtomic(htmlFile, nextHtml);
+      if (updated.title !== current.title) {
+        try {
+          const artboards = [...read.manifest!.artboards];
+          artboards[index] = updated;
+          await writeManifest(root, slug, { ...read.manifest!, artboards }, designKey, env);
+          clearJsonCache(path.join(dir, MANIFEST_FILE));
+        } catch (error) {
+          if (prevHtml !== null) {
+            await writeFileAtomic(htmlFile, prevHtml).catch(() => undefined);
+          }
+          throw error;
+        }
+      }
+      fingerprintCache.delete(path.resolve(dir));
+      return { artboard: updated, html: nextHtml };
+    });
   });
 }

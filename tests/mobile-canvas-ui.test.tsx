@@ -75,6 +75,7 @@ const handlers: Record<string, (input: unknown) => unknown> = {
   "project-notes.canvas.mark_comments_sent": () => ({}),
 };
 
+const { saveArtboardContent } = await import("../shared/canvas/rpc");
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
 const { MobileCommentDialog, MobilePendingCommentsSheet } = await import("../client/canvas/mobile-comment-dialogs");
 const { MobileReport } = await import("../client/canvas/mobile-report");
@@ -856,6 +857,173 @@ describe("native mobile canvas viewer", () => {
       expect(host.sent).toHaveLength(0);
       expect(host.calls.filter(c => c.name === "project-notes.canvas.mark_comments_sent")).toHaveLength(0);
       await act(async () => liveSnap.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+    }
+  });
+
+  it("saves a mobile version with an optional note and forks directly from a non-current historical node v1", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    const versionNodes = [
+      { id: "v1", label: "v1", parentId: null, branch: "main", snapshotRef: "versions/v1", fingerprint: "aaaaaaa", approved: false, createdAt: "2026-12-18T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2", label: "v2", parentId: "v1", branch: "main", snapshotRef: "versions/v2", fingerprint: "bbbbbbb", approved: true, createdAt: "2026-12-19T10:00:00.000Z", createdBy: "user" as const },
+      { id: "v2-alt", label: "v2-alt", parentId: "v1", branch: "alt-mobile", snapshotRef: "versions/v2-alt", fingerprint: "ccccccc", approved: false, createdAt: "2026-12-19T12:00:00.000Z", createdBy: "user" as const },
+    ];
+    let currentWorkflow = { ...DESIGN.workflow, versions: versionNodes, currentVersionId: "v2-alt", primaryVersionId: "v2" };
+    handlers["project-notes.canvas.get_design"] = () => ({ ...DESIGN, workflow: currentWorkflow, isDirty: true });
+    handlers["project-notes.canvas.save_version"] = (input) => {
+      const req = input as { note?: string };
+      const saved = { id: "v3-alt", label: "v3-alt", parentId: "v2-alt", branch: "alt-mobile", snapshotRef: "versions/v3-alt", fingerprint: "ddddddd", approved: false, note: req.note, createdAt: "2026-12-20T10:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, saved], currentVersionId: saved.id };
+      return { versionNode: saved, workflow: currentWorkflow };
+    };
+    handlers["project-notes.canvas.fork_version"] = (input) => {
+      const req = input as { fromVersionId?: string; branch: string };
+      const forked = { id: "v1-exp", label: "v1-exp", parentId: req.fromVersionId ?? "v2-alt", branch: req.branch, snapshotRef: "versions/v1-exp", fingerprint: "eeeeeee", approved: false, createdAt: "2026-12-20T11:00:00.000Z", createdBy: "user" as const };
+      currentWorkflow = { ...currentWorkflow, versions: [...currentWorkflow.versions, forked], currentVersionId: forked.id };
+      return { versionNode: forked, workflow: currentWorkflow };
+    };
+    try {
+      const renderer = await mount({});
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-topbar-version-pill").props.onPress(); });
+
+      // Save version with optional note (fontSize >= 16 to avoid iOS zoom)
+      const noteInput = renderer.root.find(n => n.props?.testID === "mobile-version-note-input");
+      expect(noteInput.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      await act(async () => { noteInput.props.onChangeText("补充手机端详情排版"); });
+      const saveBtn = renderer.root.find(n => n.props?.testID === "mobile-version-save-btn");
+      await act(async () => { await saveBtn.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.canvas.save_version")?.input).toMatchObject({
+        note: "补充手机端详情排版",
+      });
+
+      // Fork directly from non-current historical node v1 (not currentVersionId v3-alt)
+      const forkV1Btn = renderer.root.find(n => n.props?.testID === "mobile-version-fork-v1");
+      await act(async () => { forkV1Btn.props.onPress(); });
+      expect(textOf(renderer)).toContain(JSON.stringify('mobileForkFromLabel:{"version":"v1"}'));
+      const branchInput = renderer.root.find(n => n.props?.testID === "mobile-version-branch-input");
+      expect(branchInput.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      await act(async () => { branchInput.props.onChangeText("exp-from-v1"); });
+      const branchSubmit = renderer.root.find(n => n.props?.testID === "mobile-version-branch-submit");
+      await act(async () => { await branchSubmit.props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(host.calls.find(c => c.name === "project-notes.canvas.fork_version")?.input).toMatchObject({
+        fromVersionId: "v1",
+        branch: "exp-from-v1",
+      });
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers["project-notes.canvas.save_version"];
+      delete handlers["project-notes.canvas.fork_version"];
+    }
+  });
+
+  it("edits mobile artboard structured content blocks via saveArtboardContent and hides the action when readOnly", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    handlers["project-notes.canvas.get_design"] = () => ({
+      ...DESIGN,
+      artboards: [{
+        ...DESIGN.artboards[0]!,
+        html: "<main><h1>结果页 · 默认</h1><p data-dc-id='board-description'>旧说明</p><section><h2>旧区块</h2><p>旧正文</p></section></main>",
+      }],
+    });
+    handlers[saveArtboardContent.name] = (input) => {
+      const req = input as { artboardId: string; title?: string };
+      return {
+        artboard: { ...DESIGN.artboards[0]!, id: req.artboardId, title: req.title ?? DESIGN.artboards[0]!.title },
+        html: "<main><h1>新版结果页</h1></main>",
+      };
+    };
+    try {
+      const renderer = await mount({});
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(renderer)).toContain("editArtboardContent");
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "editArtboardContent").props.onPress(); });
+
+      const titleInput = renderer.root.find(n => n.props?.testID === "mobile-edit-content-title");
+      const subInput = renderer.root.find(n => n.props?.testID === "mobile-edit-content-subtitle");
+      const heading0 = renderer.root.find(n => n.props?.testID === "mobile-edit-content-block-heading-0");
+      const body0 = renderer.root.find(n => n.props?.testID === "mobile-edit-content-block-body-0");
+      expect(titleInput.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      expect(subInput.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      expect(heading0.props.style.fontSize).toBeGreaterThanOrEqual(16);
+      expect(body0.props.style.fontSize).toBeGreaterThanOrEqual(16);
+
+      await act(async () => { titleInput.props.onChangeText("新版结果页"); });
+      await act(async () => { subInput.props.onChangeText("核心进度说明"); });
+      await act(async () => { heading0.props.onChangeText("关键指标"); });
+      await act(async () => { body0.props.onChangeText("展示完成率与耗时"); });
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-add-block").props.onPress(); });
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-block-heading-1").props.onChangeText("下一步"); });
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-block-body-1").props.onChangeText("支持一键导出"); });
+      await act(async () => { await renderer.root.find(n => n.props?.testID === "mobile-edit-content-submit").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+
+      expect(host.calls.find(c => c.name === saveArtboardContent.name)?.input).toMatchObject({
+        slug: "result-page",
+        artboardId: "default",
+        mode: "blocks",
+        title: "新版结果页",
+        subtitle: "核心进度说明",
+        blocks: [
+          { heading: "关键指标", body: "展示完成率与耗时" },
+          { heading: "下一步", body: "支持一键导出" },
+        ],
+      });
+
+      // Read-only design hides editArtboardContent from overflow menu
+      const roRenderer = await mount({ readOnly: true });
+      await act(async () => { roRenderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      expect(labels(roRenderer)).not.toContain("editArtboardContent");
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers[saveArtboardContent.name];
+    }
+  });
+
+  it("renders read-only project/task pills in mobile overview and keeps standalone/blank no-agent primary CTAs error-free", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    try {
+      // 1. Mobile overview shows read-only project & linked task pills
+      handlers["project-notes.canvas.get_design"] = () => ({
+        ...DESIGN,
+        comments: [],
+        workflow: { ...DESIGN.workflow, state: "in_review" },
+      });
+      const overviewRenderer = await mount({ poolName: "核心体验", taskLabels: ["登录页改版", "支付闭环"] });
+      expect(overviewRenderer.root.findAll(n => n.props?.testID === "mobile-overview-meta-pills")).toHaveLength(1);
+      const overviewText = textOf(overviewRenderer);
+      expect(overviewText).toContain("核心体验");
+      expect(overviewText).toContain("登录页改版");
+      expect(overviewText).toContain("支付闭环");
+      await act(async () => overviewRenderer.unmount());
+
+      // 2. Standalone blank starter design with no agent -> primary CTA is addArtboardAction (not actionAskAgentDraft)
+      handlers["project-notes.canvas.get_design"] = () => ({
+        ...DESIGN,
+        comments: [],
+        workflow: { ...DESIGN.workflow, state: "drafting" },
+        artboards: [{ ...DESIGN.artboards[0]!, id: "starter", title: "空白画板", html: '<main data-dc-starter="true">空白</main>' }],
+      });
+      const blankRenderer = await mount({ workspaceId: "pn:key:dsn-blank1", agentId: null, sendDisabledReason: "noAgent" });
+      expect(labels(blankRenderer)).toContain("addArtboardAction");
+      expect(labels(blankRenderer)).not.toContain("actionAskAgentDraft");
+      await act(async () => { blankRenderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "addArtboardAction").props.onPress(); });
+      expect(blankRenderer.root.findAll(n => n.props?.testID === "mobile-add-artboard-title")).toHaveLength(1);
+      await act(async () => blankRenderer.unmount());
+
+      // 3. Standalone approved design with no agent & no linked task -> primary CTA is actionShare (not actionStartImplementation)
+      handlers["project-notes.canvas.get_design"] = () => ({
+        ...DESIGN,
+        comments: [],
+        devAgents: [],
+        workflow: { ...DESIGN.workflow, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0" },
+      });
+      const approvedRenderer = await mount({ workspaceId: "pn:key:dsn-solo1", agentId: null, sendDisabledReason: "noAgent" });
+      expect(labels(approvedRenderer)).toContain("actionShare");
+      expect(labels(approvedRenderer)).not.toContain("actionStartImplementation");
+      await act(async () => approvedRenderer.unmount());
     } finally {
       handlers["project-notes.canvas.get_design"] = originalGet;
     }

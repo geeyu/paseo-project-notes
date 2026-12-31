@@ -88,8 +88,8 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null; i
     if (contract.name === "project-notes.space-draft") return { title: "登录页点不动了", body: "登录页点不动了，一直转圈", workType: "bug" };
     throw new Error(`unexpected ${contract.name}`);
   });
-  let pushWorkspaceState: (() => void) | null = null;
-  const subscribe = vi.fn((contract: { name: string }, _input: unknown, onEvent: () => void) => {
+  let pushWorkspaceState: ((ev?: Record<string, unknown>) => void) | null = null;
+  const subscribe = vi.fn((contract: { name: string }, _input: unknown, onEvent: (ev?: Record<string, unknown>) => void) => {
     if (contract.name === watchWorkspaceStateSub.name) pushWorkspaceState = onEvent;
     return () => { pushWorkspaceState = null; };
   });
@@ -99,7 +99,7 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null; i
     client, directory: options.directory ?? directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1", options.itemId ?? null),
     ...(options.services ? { services: options.services } : {}),
   } as never));
-  return { tree, openScreen, client, rpc, bind, subscribe, emitWorkspaceState: () => pushWorkspaceState?.() };
+  return { tree, openScreen, client, rpc, bind, subscribe, emitWorkspaceState: (ev?: Record<string, unknown>) => pushWorkspaceState?.(ev) };
 }
 
 const text = (tree: ReturnType<typeof create>) => tree.root.findAllByType("Text" as never).map(node => node.props.children).join("|");
@@ -584,6 +584,136 @@ describe("chat footer", () => {
       currentWs = null;
       await act(async () => { emitDir(); });
       expect(tree.toJSON()).toBeNull();
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("never renders the internal auto-badge pill even when the bound task originated from the reconciler", async () => {
+    const autoNote: ChatNote & { lastActor?: "reconciler" } = {
+      ...note,
+      origin: "auto",
+      lastActor: "reconciler",
+    };
+    const { tree } = mount({ note: autoNote });
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-auto-badge")).toHaveLength(0);
+      expect(text(tree)).not.toContain("自动");
+      expect(text(tree)).toContain("登录页崩溃");
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("creates a child subtask in place, binds it to the current Space, and switches active focus to the new subtask (AC-T2)", async () => {
+    const childId = "00000000-0000-4000-8000-000000000088";
+    const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
+      if (contract.name === "project-notes.workspace-note") return { note, notes: [note] };
+      if (contract.name === "project-notes.design-status") return { [note.itemId]: null, [childId]: null };
+      if (contract.name === "project-notes.write") {
+        const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+        const createdItem: BoardItem = {
+          ...task,
+          id: childId,
+          title: fields.title ?? "子任务",
+          status: fields.status ?? "doing",
+          workType: fields.workType ?? "requirement",
+          parentId: fields.parentId ?? null,
+          poolId: fields.poolId ?? null,
+          revision: 1,
+        };
+        return { compact: true, board: { projectId: "prj_x", revision: 2, items: [createdItem] }, item: createdItem, itemId: childId, replayed: false };
+      }
+      if (contract.name === "project-notes.bind-workspace") {
+        return { launchId: "bind-sub-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: childId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client: { rpc }, directory: directoryFor("wks_1"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      const addBtn = tree.root.findByProps({ testID: "chat-footer-add-subtask" });
+      await act(async () => { addBtn.props.onPress(); });
+      const input = tree.root.findByProps({ testID: "chat-footer-subtask-input" });
+      expect(input.props.style.fontSize).toBe(16);
+
+      // Escape collapses the inline subtask input cleanly without issuing writes.
+      await act(async () => { input.props.onKeyPress({ nativeEvent: { key: "Escape" } }); });
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-subtask-input")).toHaveLength(0);
+      expect(rpc).not.toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.write" }), expect.anything());
+
+      // Reopen, enter title, and submit via Enter -> writes child task with parentId, binds Space, and switches focus.
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-add-subtask" }).props.onPress(); });
+      const input2 = tree.root.findByProps({ testID: "chat-footer-subtask-input" });
+      await act(async () => { input2.props.onChangeText("补齐回归单测"); });
+      await act(async () => { await tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onSubmitEditing(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      expect(rpc).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "project-notes.write" }),
+        expect.objectContaining({
+          projectId: "prj_x",
+          compactResponse: true,
+          operation: expect.objectContaining({
+            type: "create",
+            fields: expect.objectContaining({
+              kind: "task",
+              title: "补齐回归单测",
+              status: "doing",
+              workType: "requirement",
+              parentId: note.itemId,
+              poolId: "prj_x",
+            }),
+          }),
+        }),
+      );
+      expect(rpc).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "project-notes.bind-workspace" }),
+        expect.objectContaining({
+          itemId: childId,
+          sourceProjectId: "prj_x",
+          workspaceId: "wks_1",
+          agentId: "agent-1",
+        }),
+      );
+      // Inline input closes, active title switches immediately to the new subtask, and multi-task switcher reflects parent + child.
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-subtask-input")).toHaveLength(0);
+      expect(text(tree)).toContain("补齐回归单测");
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher")).toHaveLength(1);
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("ignores irrelevant watchWorkspaceStateSub push reasons (prompt, design:comment, design:tweak, attention) without redundant refetches", async () => {
+    const { tree, rpc, emitWorkspaceState } = mount({
+      designStatus: { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
+    });
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const countReads = () => rpc.mock.calls.filter(([contract]) =>
+        contract.name === "project-notes.workspace-note" || contract.name === "project-notes.design-status",
+      ).length;
+      const baseline = countReads();
+
+      for (const reason of ["prompt", "design:comment", "design:tweak", "attention"]) {
+        await act(async () => {
+          emitWorkspaceState({ version: 2, workspaceId: "wks_1", reason, at: "2026-12-31T00:00:00.000Z" });
+        });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      }
+      expect(countReads()).toBe(baseline);
+
+      // Relevant reason ("board") still triggers a refresh as expected.
+      await act(async () => {
+        emitWorkspaceState({ version: 3, workspaceId: "wks_1", reason: "board", at: "2026-12-31T00:00:01.000Z" });
+      });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(countReads()).toBeGreaterThan(baseline);
     } finally {
       await act(async () => { tree.unmount(); });
     }

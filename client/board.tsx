@@ -17,6 +17,7 @@ import { isInboxItem, isWorkItem } from "./board-selectors";
 import { BoardActiveFilterBar, BoardFilterBar, BoardToolbar } from "./board-toolbar";
 import { DesignGallery } from "./design-gallery";
 import {
+  ActionMenu,
   Banner,
   Button,
   EmptyState,
@@ -32,6 +33,7 @@ import {
   space,
   toneColor,
   withAlpha,
+  type MenuAction,
 } from "./kit";
 import { NativeOverlayBoundary } from "./platform/overlay-portal";
 import { resolveHostId } from "./primitives/host-bridge";
@@ -157,9 +159,9 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const overlay = useBoardOverlay();
 
   const {
-    hostId, compact, width, board, syncState, errorText, pools, filters, activeFilter,
+    hostId, hasServices, compact, width, board, syncState, errorText, pools, filters, activeFilter,
     needsOnly, selectionPool, stats, needsCount, boardLayout, boardFlatMode, treeIncludeInbox,
-    workCounts, activeItems, activeWorkItems, allItems, visibleItems, boardVisibleItems, byStatus, workRollups, parentTitles,
+    workCounts, activeItems, activeWorkItems, allItems, trashCount, visibleItems, boardVisibleItems, byStatus, workRollups, parentTitles,
     boardView, mobileBoard, showPool, isSpacesView, projectName, poolOf, poolById, poolLabel, asProject,
     search, needle, settledSearch, filterBarOpen,
     designs, designLibrary, rawDesigns, activeGalleryDesigns, attachedReports,
@@ -183,6 +185,7 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const {
     primary, sub, shortcutsBlocked, activePeekKey,
     openDetail, openCreate, createSubtask, openDesignCreate, openPoolManager, openArchive,
+    openExport, openQuickPrompts, openOnboarding,
     openBoardMenu, openViewMenu, openCardMenu, openDesignCardMenu, openMove, setExternalOverlay,
   } = overlay;
 
@@ -191,12 +194,18 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const [visitedMobileStatuses, setVisitedMobileStatuses] = useState<ReadonlySet<TaskStatus>>(() => new Set<TaskStatus>(["doing"]));
   const [pagerWidth, setPagerWidth] = useState(0);
   const [keyboardFocusKey, setKeyboardFocusKey] = useState<string | null>(null);
+  const [desktopMoreOpen, setDesktopMoreOpen] = useState(false);
   const searchInputRef = useRef<{ focus?: () => void } | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  useEffect(() => { setDesktopMoreOpen(false); }, [compact, view]);
+  useEffect(() => {
+    setExternalOverlay("desktop-more-menu", !compact && desktopMoreOpen);
+    return () => setExternalOverlay("desktop-more-menu", false);
+  }, [compact, desktopMoreOpen, setExternalOverlay]);
   const readTaskContext = useRpc(readTaskContextRpc);
   const toast = useToast();
 
@@ -756,6 +765,17 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
   const hasUndoneSelected = selectedItems.some(item => isWorkItem(item) && item.status !== "done");
   const viewMenuOpen = sub?.kind === "actionMenu" && sub.menu === "view";
   const hasSheetOpen = primary?.kind === "detail" || primary?.kind === "editor";
+  const doneCount = useMemo(() => activeItems.filter(item => isWorkItem(item) && item.status === "done").length, [activeItems]);
+  const desktopMenuActions: MenuAction[] = [
+    { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => openArchive("done") },
+    { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "danger" as const, hint: trashCount ? t("board.recoverableCount", { count: trashCount }) : t("board.empty"), onPress: () => openArchive("trash") },
+    { key: "prompts", section: t("board.sectionTools"), label: `${t("boot.promptsTitle")} (${promptCount})`, icon: KIND_ICONS.prompt, onPress: openPromptsScreen },
+    ...(hasServices ? [{ key: "quick-prompts", section: t("board.sectionTools"), label: t("quick.managerTitle"), icon: "Zap", onPress: openQuickPrompts }] : []),
+    { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: openPoolManager },
+    ...(view !== "designs" && !isSpacesView ? [{ key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => (current ? null : new Set())) }] : []),
+    { key: "export", section: t("board.sectionTools"), label: t("board.shareManager"), icon: "Share2", onPress: () => openExport(null) },
+    { key: "onboarding", section: t("board.sectionTools"), label: t("onboarding.reopenAction"), icon: "Compass", onPress: openOnboarding },
+  ];
 
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
@@ -767,7 +787,6 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
         workCounts={workCounts}
         designCountForFilter={designCountForFilter}
         activeSpacesCount={activeSpacesCount}
-        promptCount={promptCount}
         search={search}
         onChangeSearch={setSearch}
         searchPlaceholder={searchPlaceholder}
@@ -780,16 +799,12 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
         viewMenuOpen={viewMenuOpen}
         onOpenViewMenu={openViewMenu}
         onSwitchView={switchView}
-        onOpenPrompts={openPromptsScreen}
-        selectedActive={selectedIds !== null}
-        onToggleMultiselect={() => setSelectedIds(current => (current ? null : new Set()))}
-        onOpenArchive={() => openArchive("done")}
         startingSpace={startingSpace}
         onStartSpace={() => void instantStartSpace()}
         createLabel={createLabel}
         createDisabled={createDisabled}
         onCreate={handleCreate}
-        onOpenMore={openBoardMenu}
+        onOpenMore={compact ? openBoardMenu : () => setDesktopMoreOpen(open => !open)}
         boardLayout={boardLayout}
         onChangeBoardLayout={setBoardLayout}
       />
@@ -898,6 +913,7 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
         </View>
       ) : null}
 
+      <ActionMenu theme={theme} title={t("board.more")} open={!compact && desktopMoreOpen} onClose={() => setDesktopMoreOpen(false)} actions={desktopMenuActions} />
       <BoardOverlays theme={theme} />
     </View>
   );

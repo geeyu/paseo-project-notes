@@ -132,6 +132,7 @@ export function DesktopBaselinesTab({
   const [saveNote, setSaveNote] = useState("");
   const [forkTargetId, setForkTargetId] = useState<string | null>(null);
   const [forkBranch, setForkBranch] = useState("");
+  const [roundsOpen, setRoundsOpen] = useState(false);
 
   const tree = useMemo(() => deriveVersionTree(workflow), [workflow]);
   const treeRows = useMemo(() => flattenVersionTreeRows(tree.versions), [tree.versions]);
@@ -225,55 +226,70 @@ export function DesktopBaselinesTab({
 
       {revisionRounds.length > 0 ? (
         <View style={{ gap: space.sm, marginTop: space.sm, paddingTop: space.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
-          <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("desktopHistoryRoundsSection", { count: revisionRounds.length })}</Text>
-          {snapshotRounds.length === 0 ? <View style={card(false)}><Text style={{ color: muted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("desktopHistoryNoSnapshotHint")}</Text></View> : null}
-          {revisionRounds.map((round, idx) => {
-            const snap = round.snapshot;
-            const viewing = Boolean(snap && baselineVersion === snap.id);
-            const expanded = roundExpanded[round.id] ?? idx < 2;
-            const title = t(round.comments.length === 0 && snap?.trigger === "review" ? "desktopHistoryRoundReview" : "desktopHistoryRoundTitle", { round: round.round });
-            const hasBody = round.comments.length > 0 || Boolean(snap?.summary);
-            return (
-              <View key={round.id} style={{ ...card(viewing), gap: 6 }}>
-                <View style={{ ...ROW, flexWrap: "wrap", gap: 6 }}>
-                  {hBtn(title, () => { if (hasBody) onToggleRound(round.id, !expanded); }, { flex: 1, minWidth: 0, ...ROW, gap: 5 }, <>
-                    {hasBody ? <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={muted} /> : null}
-                    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{title}</Text>
-                    {round.comments.length > 0 ? pill(successSoft, successText, t("desktopHistoryRoundCount", { count: round.comments.length })) : null}
-                  </>)}
-                  {snap ? hBtn(`${title} · ${t("desktopHistoryViewSnapshot")}`, () => onViewRevisionSnapshot(snap.id), mini(false, viewing), sl(t(viewing ? "desktopHistoryViewingSnapshot" : "desktopHistoryViewSnapshot"), accentText)) : null}
-                </View>
-                <Text style={{ color: muted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
-                  {snap ? `${formatShortTime(round.at)} · ${t("desktopCommit", { commit: snap.commit.slice(0, 7) })}` : formatShortTime(round.at)}
-                </Text>
-                {expanded && round.comments.length > 0 ? (
-                  <View style={{ gap: 6 }}>
-                    {round.comments.map((c) =>
-                      hBtn(
-                        t("desktopCommentLocate", { number: c.number ?? 0 }),
-                        () => onLocateComment(c.id, c.anchor.artboardId),
-                        { paddingTop: 6, gap: space.xxs, borderTopWidth: 1, borderTopColor: colors.border },
-                        <>
-                          <View style={{ ...ROW, gap: 5 }}>
-                            <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{`#${c.number}`}</Text>
-                            <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: fontSize.meta }}>{view?.artboards.find((a) => a.id === c.anchor.artboardId)?.title ?? c.anchor.artboardId}</Text>
-                          </View>
-                          <Text numberOfLines={1} style={{ color: muted, fontSize: fontSize.meta }}>{c.body}</Text>
-                          {c.resolution ? (
-                            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
-                              <View style={{ paddingTop: space.xxs }}><Icon name="Check" size={12} color={success} /></View>
-                              <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{c.resolution}</Text>
-                            </View>
-                          ) : null}
-                        </>,
-                        { key: c.id },
-                      ),
-                    )}
+          {hBtn(
+            t("desktopHistoryRoundsSection", { count: revisionRounds.length }),
+            () => setRoundsOpen((v) => !v),
+            { ...ROW, gap: 5, minHeight: 28 },
+            <>
+              <Icon name={roundsOpen ? "ChevronDown" : "ChevronRight"} size={13} color={muted} />
+              <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>
+                {t("desktopHistoryRoundsSection", { count: revisionRounds.length })}
+              </Text>
+            </>,
+            { testID: "history-revisions-toggle" },
+          )}
+          {roundsOpen ? (
+            <>
+              {snapshotRounds.length === 0 ? <View style={card(false)}><Text style={{ color: muted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("desktopHistoryNoSnapshotHint")}</Text></View> : null}
+              {revisionRounds.map((round, idx) => {
+                const snap = round.snapshot;
+                const viewing = Boolean(snap && baselineVersion === snap.id);
+                const expanded = roundExpanded[round.id] ?? idx < 2;
+                const title = t(round.comments.length === 0 && snap?.trigger === "review" ? "desktopHistoryRoundReview" : "desktopHistoryRoundTitle", { round: round.round });
+                const hasBody = round.comments.length > 0 || Boolean(snap?.summary);
+                return (
+                  <View key={round.id} style={{ ...card(viewing), gap: 6 }}>
+                    <View style={{ ...ROW, flexWrap: "wrap", gap: 6 }}>
+                      {hBtn(title, () => { if (hasBody) onToggleRound(round.id, !expanded); }, { flex: 1, minWidth: 0, ...ROW, gap: 5 }, <>
+                        {hasBody ? <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={muted} /> : null}
+                        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{title}</Text>
+                        {round.comments.length > 0 ? pill(successSoft, successText, t("desktopHistoryRoundCount", { count: round.comments.length })) : null}
+                      </>)}
+                      {snap ? hBtn(`${title} · ${t("desktopHistoryViewSnapshot")}`, () => onViewRevisionSnapshot(snap.id), mini(false, viewing), sl(t(viewing ? "desktopHistoryViewingSnapshot" : "desktopHistoryViewSnapshot"), accentText)) : null}
+                    </View>
+                    <Text style={{ color: muted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+                      {snap ? `${formatShortTime(round.at)} · ${t("desktopCommit", { commit: snap.commit.slice(0, 7) })}` : formatShortTime(round.at)}
+                    </Text>
+                    {expanded && round.comments.length > 0 ? (
+                      <View style={{ gap: 6 }}>
+                        {round.comments.map((c) =>
+                          hBtn(
+                            t("desktopCommentLocate", { number: c.number ?? 0 }),
+                            () => onLocateComment(c.id, c.anchor.artboardId),
+                            { paddingTop: 6, gap: space.xxs, borderTopWidth: 1, borderTopColor: colors.border },
+                            <>
+                              <View style={{ ...ROW, gap: 5 }}>
+                                <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{`#${c.number}`}</Text>
+                                <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: fontSize.meta }}>{view?.artboards.find((a) => a.id === c.anchor.artboardId)?.title ?? c.anchor.artboardId}</Text>
+                              </View>
+                              <Text numberOfLines={1} style={{ color: muted, fontSize: fontSize.meta }}>{c.body}</Text>
+                              {c.resolution ? (
+                                <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+                                  <View style={{ paddingTop: space.xxs }}><Icon name="Check" size={12} color={success} /></View>
+                                  <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{c.resolution}</Text>
+                                </View>
+                              ) : null}
+                            </>,
+                            { key: c.id },
+                          ),
+                        )}
+                      </View>
+                    ) : expanded && snap?.summary ? <Text style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{snap.summary}</Text> : null}
                   </View>
-                ) : expanded && snap?.summary ? <Text style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{snap.summary}</Text> : null}
-              </View>
-            );
-          })}
+                );
+              })}
+            </>
+          ) : null}
         </View>
       ) : null}
     </>

@@ -21,7 +21,7 @@ export const BOARD_FILE_LIMIT_BYTES = 32 * 1024 * 1024;
  */
 export const OVERVIEW_LIMIT_BYTES = 32 * 1024 * 1024;
 /** Legacy field from the removed Projex sync; kept so existing boards keep one stable shape on disk. */
-export const sourceSchema = z.object({
+export const sourceSchema = /* @__PURE__ */ (() => z.object({
   system: z.literal("projex"),
   organizationId: z.string().max(64).optional(),
   projectId: z.string().max(128).optional(),
@@ -30,24 +30,24 @@ export const sourceSchema = z.object({
   url: z.string().max(512).optional(),
   syncedAt: z.string().max(40).optional(),
   localEditedAt: z.string().max(40).optional(),
-});
+}))();
 /** Free-form labels, shared across a project so filtering stays meaningful. */
-export const tagsSchema = z.array(z.string().trim().min(1).max(24)).max(12);
+export const tagsSchema = /* @__PURE__ */ (() => z.array(z.string().trim().min(1).max(24)).max(12))();
 /** A calendar day, `YYYY-MM-DD`. No time of day: a note is due on a day, not at an instant. */
-export const dueSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: () => t("schema.dueFormat") });
+export const dueSchema = /* @__PURE__ */ (() => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: () => t("schema.dueFormat") }))();
 
-export const kindSchema = z.enum(["task", "prompt", "idea"]);
-export const statusSchema = z.enum(["inbox", "todo", "doing", "done"]);
+export const kindSchema = /* @__PURE__ */ (() => z.enum(["task", "prompt", "idea"]))();
+export const statusSchema = /* @__PURE__ */ (() => z.enum(["inbox", "todo", "doing", "done"]))();
 /** What kind of work a task is: the axis people sort by inside a pool. */
-export const workTypeSchema = z.enum(["requirement", "bug", "chore"]);
+export const workTypeSchema = /* @__PURE__ */ (() => z.enum(["requirement", "bug", "chore"]))();
 /** Task metadata fields a user can explicitly lock by editing in the UI, preventing background reconciler overrides. */
-export const lockableTaskFieldSchema = z.enum(["title", "body", "poolId", "repoId", "workType", "priority", "status"]);
+export const lockableTaskFieldSchema = /* @__PURE__ */ (() => z.enum(["title", "body", "poolId", "repoId", "workType", "priority", "status"]))();
 export type LockableTaskField = z.infer<typeof lockableTaskFieldSchema>;
 /** Distinguishes cards created by the human vs automatically registered by the background state reconciler. */
-export const taskOriginSchema = z.enum(["user", "auto"]);
+export const taskOriginSchema = /* @__PURE__ */ (() => z.enum(["user", "auto"]))();
 export type TaskOrigin = z.infer<typeof taskOriginSchema>;
 /** One concise AI/user session summary entry attached under a Task node. */
-export const taskSummaryEntrySchema = z.object({
+export const taskSummaryEntrySchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(64),
   taskId: z.string().uuid(),
   workspaceId: z.string().max(160).nullable().optional(),
@@ -57,7 +57,7 @@ export const taskSummaryEntrySchema = z.object({
   headCommit: z.string().max(64).nullable().optional(),
   source: z.enum(["agent", "reconciler", "user"]).default("agent"),
   createdAt: z.string(),
-});
+}))();
 export type TaskSummaryEntry = z.infer<typeof taskSummaryEntrySchema>;
 
 const MACHINE_NOISE_SUMMARY_PATTERNS: readonly RegExp[] = [
@@ -94,7 +94,7 @@ export function sanitizeUserFacingSummary(raw: string | null | undefined): strin
 }
 
 /** Compact, pointer-only engineering handover snapshot (≤20 lines) kept fresh by the reconciler without bloating `body`. */
-export const taskSnapshotSchema = z.object({
+export const taskSnapshotSchema = /* @__PURE__ */ (() => z.object({
   updatedAt: z.string().optional(),
   goal: z.string().max(300).optional(),
   /** Human-readable reference docs (.md, spec/*.yaml, .proto), external URLs (https://), or knowledge URIs (viking://) ONLY. Never put source code files (.ts/.tsx/.go/.py) or git commit hashes here (use headCommit for code commits and linkDesignIds/pm_link for designs). */
@@ -107,9 +107,9 @@ export const taskSnapshotSchema = z.object({
   pitfalls: z.array(z.string().max(240)).max(4).optional(),
   verified: z.string().max(300).optional(),
   source: z.enum(["reconciler", "agent", "user"]).optional(),
-});
+}))();
 export type TaskSnapshot = z.infer<typeof taskSnapshotSchema>;
-export const fieldsSchema = z.object({
+export const fieldsSchema = /* @__PURE__ */ (() => z.object({
   kind: kindSchema,
   title: z.string().trim().min(1, { error: () => t("schema.titleRequired") }).max(160),
   body: z.string().max(BODY_MAX_LENGTH),
@@ -152,13 +152,13 @@ export const fieldsSchema = z.object({
     headCommit: z.string().max(64).optional(),
     at: z.string(),
   }).optional(),
-});
-export const noteVersionSchema = fieldsSchema.extend({
+}))();
+export const noteVersionSchema = /* @__PURE__ */ (() => fieldsSchema.extend({
   revision: z.number().int().positive(),
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
-});
-export const itemSchema = fieldsSchema.extend({
+}))();
+export const itemSchema = /* @__PURE__ */ (() => fieldsSchema.extend({
   id: z.string().uuid(),
   projectId: z.string().min(1).max(512),
   revision: z.number().int().positive(),
@@ -168,50 +168,50 @@ export const itemSchema = fieldsSchema.extend({
   historyCount: z.number().int().nonnegative().optional(),
   bodyTruncated: z.boolean().optional(),
   hasBody: z.boolean().optional(),
-});
-export const snapshotSchema = z.object({
+}))();
+export const snapshotSchema = /* @__PURE__ */ (() => z.object({
   projectId: z.string(),
   revision: z.number().int().nonnegative(),
   items: z.array(itemSchema),
   trashCount: z.number().int().nonnegative().optional(),
-});
-export const projectSchema = z.object({
+}))();
+export const projectSchema = /* @__PURE__ */ (() => z.object({
   id: z.string(),
   name: z.string(),
   path: z.string(),
   retired: z.boolean().optional(),
-});
+}))();
 /**
  * A board the overview left out instead of failing: `file` when the board alone is over BOARD_FILE_LIMIT_BYTES, `total`
  * when it would push the reply past OVERVIEW_LIMIT_BYTES (it still reads and writes on its own). `projectId` is null when
  * the plugin cannot tell whose board it is (a removed project whose board it never read).
  */
-export const unavailableBoardSchema = z.object({
+export const unavailableBoardSchema = /* @__PURE__ */ (() => z.object({
   projectId: z.string().nullable(),
   bytes: z.number().int().nonnegative(),
   reason: z.enum(["file", "total"]),
-});
-export const dashboardSchema = z.object({
+}))();
+export const dashboardSchema = /* @__PURE__ */ (() => z.object({
   projects: z.array(projectSchema),
   retiredProjectIds: z.array(z.string()).optional(),
   boards: z.array(snapshotSchema),
   unavailable: z.array(unavailableBoardSchema).optional(),
-});
+}))();
 /**
  * `revision` is a content hash of the whole dashboard. Sending the last one back returns
  * `{ unchanged: true }` when nothing changed, or only the boards (and project list) that
  * changed since that revision. An unknown revision gets the full dashboard. Every reply
  * with data carries the full `unavailable` list; older servers leave it out.
  */
-export const dashboardUpdateSchema = z.union([
+export const dashboardUpdateSchema = /* @__PURE__ */ (() => z.union([
   z.object({ unchanged: z.literal(true), revision: z.string() }),
   dashboardSchema.partial({ projects: true }).extend({
     unchanged: z.literal(false).optional(), revision: z.string().optional(),
     mode: z.enum(["full", "delta"]).optional(), baseRevision: z.string().optional(),
     removedProjectIds: z.array(z.string()).optional(),
   }),
-]);
-export const writeBoardInputSchema = z.object({
+]))();
+export const writeBoardInputSchema = /* @__PURE__ */ (() => z.object({
   projectId: z.string().min(1).max(512),
   requestId: z.string().min(8).max(160),
   compactResponse: z.boolean().optional(),
@@ -235,7 +235,7 @@ export const writeBoardInputSchema = z.object({
     z.object({ type: z.literal("repairHistory"), id: z.string().uuid(), expectedRevision: z.number().int().positive() }),
     z.object({ type: z.literal("restoreVersion"), id: z.string().uuid(), expectedRevision: z.number().int().positive(), revision: z.number().int().positive() }),
   ]),
-});
+}))();
 export type NoteVersion = z.infer<typeof noteVersionSchema>;
 export type NoteKind = z.infer<typeof kindSchema>;
 export type TaskStatus = z.infer<typeof statusSchema>;

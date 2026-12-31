@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { designRef } from "../shared/links";
 import { DesignStatusService } from "../server/design-status";
-import { designLibraryRoot, updateDesignMeta } from "../server/design-library";
+import { designLibraryRoot, readDesignMeta, updateDesignMeta } from "../server/design-library";
+import { LinkStore } from "../server/links";
 import { closeUnifiedDb } from "../server/unified-db";
 
 const homes: string[] = [];
@@ -150,18 +152,41 @@ describe("design status", () => {
     expect((await service.status([itemId], { activeAgentIds: new Set(["agent-zombie"]) }))[itemId]!.needsDevSync).toBe(true);
   });
 
-  it("follows design_records explicit rebinding and unbinding of noteId", async () => {
+  it("follows entity_links (design_task) binding, rebinding, and unbinding as the single source of truth", async () => {
     const root = await home();
-    await seedDesign(root);
+    const dsnKey = "dsn-rebind01";
+    const dir = join(root, dsnKey, "checkout");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "design.json"), JSON.stringify(manifest));
+    await writeFile(join(dir, "home.html"), "<main>首页</main>");
+    await writeFile(join(dir, "flow.html"), "<main>流程</main>");
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
-      await updateDesignMeta(key, "checkout", { noteId: otherId });
-      const service = new DesignStatusService({ root: () => root });
+      const env = { PASEO_HOME: root };
+      const links = new LinkStore({ env });
+      const service = new DesignStatusService({ root: () => root, links });
+      const ref = designRef(dsnKey, "checkout");
+
+      // Legacy updateDesignMeta ignores noteId and never writes design_records.note_id.
+      await updateDesignMeta(dsnKey, "checkout", { noteId: itemId }, env);
+      expect((await readDesignMeta(env))[ref]?.noteId).toBeUndefined();
+      expect(await service.status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
+
+      // Binding via entity_links (`design_task`) attaches the design to itemId.
+      await links.setDesignTasks(ref, [itemId], "primary");
+      const bound = await service.status([itemId, otherId]);
+      expect(bound[itemId]).toMatchObject({ key: dsnKey, slug: "checkout" });
+      expect(bound[otherId]).toBeNull();
+
+      // Rebinding via entity_links moves ownership cleanly to otherId.
+      await links.setDesignTasks(ref, [otherId], "primary");
       const rebound = await service.status([itemId, otherId]);
       expect(rebound[itemId]).toBeNull();
-      expect(rebound[otherId]).toMatchObject({ key, slug: "checkout" });
-      await updateDesignMeta(key, "checkout", { noteId: null });
+      expect(rebound[otherId]).toMatchObject({ key: dsnKey, slug: "checkout" });
+
+      // Unbinding via entity_links detaches from all tasks.
+      await links.setDesignTasks(ref, [], "primary");
       const unbound = await service.status([itemId, otherId]);
       expect(unbound[itemId]).toBeNull();
       expect(unbound[otherId]).toBeNull();

@@ -120,9 +120,13 @@ const { DesktopBaselinesTab } = await import("../client/canvas/desktop-drawer-hi
 const { DesktopCompare } = await import("../client/canvas/desktop-compare");
 const { MobileHistoryDialog } = await import("../client/canvas/mobile-dialogs");
 const { TaskSnapshotCard, approxVisualLength } = await import("../client/primitives/task-snapshot-card");
-const { TaskActivityFoldFrame, TaskNewDesignModal } = await import("../client/primitives/task-detail-shared");
+const { TaskActivityFoldFrame, TaskLinkedDesignCardList, TaskNewDesignModal } = await import("../client/primitives/task-detail-shared");
 const { UnifiedTaskHeader } = await import("../client/primitives/unified-task-header");
 const { DesignLinkPickerModal, unlinkDesignFromTask } = await import("../client/primitives/design-link-picker");
+const { SpaceDetailView } = await import("../client/space-cockpit-tree");
+const { SpacesGlobalView } = await import("../client/spaces-global-view");
+const { BoardToolbar } = await import("../client/board-toolbar");
+const { BOOT_RESOURCES } = await import("../client/boot-translations");
 const { t } = await import("../shared/text");
 
 const theme: PluginTheme = {
@@ -1233,5 +1237,430 @@ describe("Acceptance Criteria UI Structure & Manual CRUD Gate (AC-H1, AC-U1~U4, 
     } finally {
       env.platform = prevPlatform;
     }
+  });
+
+  it("Batch2-2D: NoteDetail & TaskDialog share TaskLinkedDesignCardList with version-tree wording and defaultMode='manual', and root tasks expose reparent in NoteDetail", async () => {
+    // 1. Verify the 5 Worker 2B boot.* i18n keys exist in BOOT_RESOURCES for both en and zh-CN.
+    for (const key of [
+      "chatFooterAddSubtask",
+      "chatFooterSubtaskPlaceholder",
+      "subtaskCommandDescription",
+      "subtaskCommandArgument",
+      "subtaskCreatedNotice",
+    ] as const) {
+      expect(BOOT_RESOURCES["zh-CN"].boot[key]).toBeTruthy();
+      expect(BOOT_RESOURCES.en.boot[key]).toBeTruthy();
+    }
+
+    const rootTask = makeTask({
+      id: "11111111-1111-4111-8111-111111111111",
+      parentId: null,
+      title: "顶层目标任务",
+    });
+    const peerTask = makeTask({
+      id: "33333333-3333-4333-8333-333333333333",
+      parentId: null,
+      title: "候选上级任务",
+    });
+    env.hostHandlers.set("project-notes.task-context", async () => ({
+      task: rootTask,
+      ancestors: [],
+      descendants: [],
+      linkedSpaces: [],
+      linkedDesigns: [
+        {
+          key: "dsn-11111111",
+          slug: "approved-tree",
+          title: "已定版方案",
+          lifecycleState: "approved",
+          activeBaseline: "v1.0",
+          workingVersion: "v1.1",
+          artboardCount: 3,
+          openDecisions: 0,
+        },
+        {
+          key: "dsn-22222222",
+          slug: "working-tree",
+          title: "当前草稿方案",
+          lifecycleState: "drafting",
+          activeBaseline: null,
+          workingVersion: "v0.2",
+          artboardCount: 1,
+          openDecisions: 0,
+        },
+      ],
+      summaries: [],
+    }));
+    env.hostHandlers.set("project-notes.workflows.read", async () => ({
+      config: { version: 1, workflows: { default: "direct", items: {} }, space: { mode: "per-task", concurrent: 1 } },
+      issues: [],
+    }));
+    env.hostHandlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [samplePool], filters: [] }));
+
+    // 2. NoteDetail uses TaskLinkedDesignCardList, version-tree copy (已定版/当前版, zero 正式版/工作版), defaultMode="manual", and root reparent.
+    const onReparent = vi.fn();
+    let detailTree!: ReactTestRenderer;
+    await act(async () => {
+      detailTree = create(
+        <QueryClientProvider client={queryClient}>
+          <NoteDetail
+            theme={theme}
+            hostId="test-host"
+            compact={false}
+            busy={false}
+            item={rootTask}
+            project={{ id: "__inbox__", name: "核心项目", path: "" }}
+            poolName="核心项目"
+            pools={[{ id: "pool:main", name: "核心项目" }]}
+            allItems={[rootTask, peerTask]}
+            onReparent={onReparent}
+            design={{
+              branch: "main",
+              commit: "abc1234",
+              updatedAt: "2026-12-30T10:00:00.000Z",
+              key: "dsn-11111111",
+              slug: "approved-tree",
+              designs: [
+                {
+                  key: "dsn-11111111",
+                  slug: "approved-tree",
+                  title: "已定版方案",
+                  lifecycleState: "revising",
+                  activeBaseline: "v1.0",
+                  workingVersion: "v1.1",
+                  stageArtboards: [{ stageId: "s1", stageTitle: "S1", artboards: [{ id: "a1", title: "A1" }, { id: "a2", title: "A2" }, { id: "a3", title: "A3" }] }],
+                },
+                {
+                  key: "dsn-22222222",
+                  slug: "working-tree",
+                  title: "当前草稿方案",
+                  lifecycleState: "drafting",
+                  activeBaseline: null,
+                  workingVersion: "v0.2",
+                },
+              ],
+            }}
+            actions={{ open: vi.fn(), edit: vi.fn(), copy: vi.fn(), start: vi.fn(), status: vi.fn(), update: vi.fn(), remove: vi.fn(), restore: vi.fn() } as never}
+          />
+        </QueryClientProvider>,
+      );
+      await new Promise(r => setTimeout(r, 20));
+    });
+
+    expect(detailTree.root.findAllByType(TaskLinkedDesignCardList)).toHaveLength(1);
+    const detailText = textContent(detailTree);
+    expect(detailText).toContain("已定版 v1.0");
+    expect(detailText).toContain("当前版 v0.2");
+    expect(detailText).not.toContain("正式版");
+    expect(detailText).not.toContain("工作版");
+
+    // Root task in NoteDetail exposes detail-root-reparent (no duplicate detail-reparent-trigger or breadcrumb button) and opens ReparentPicker.
+    const hostByTestId = (tree: ReactTestRenderer, id: string) =>
+      tree.root.findAll(n => typeof n.type === "string" && n.props.testID === id);
+    expect(hostByTestId(detailTree, "detail-root-reparent")).toHaveLength(1);
+    expect(hostByTestId(detailTree, "detail-breadcrumb-reparent")).toHaveLength(0);
+    expect(hostByTestId(detailTree, "detail-reparent-trigger")).toHaveLength(0);
+    await act(async () => {
+      hostByTestId(detailTree, "detail-root-reparent")[0]!.props.onPress();
+    });
+    const pickPeer = detailTree.root.find(n => typeof n.type === "string" && n.props.accessibilityLabel === "候选上级任务" && typeof n.props.onPress === "function");
+    await act(async () => { pickPeer.props.onPress(); });
+    expect(onReparent).toHaveBeenCalledWith(rootTask, peerTask.id);
+
+    // Clicking "新建设计" in NoteDetail opens TaskNewDesignModal with defaultMode="manual".
+    await act(async () => {
+      hostByTestId(detailTree, "detail-new-design-btn")[0]!.props.onPress();
+    });
+    expect(hostByTestId(detailTree, "task-new-design-mode-manual")[0]!.props.accessibilityState).toMatchObject({ selected: true });
+    expect(hostByTestId(detailTree, "task-dialog-new-design-submit")).toHaveLength(1);
+    expect(hostByTestId(detailTree, "new-design-brief")).toHaveLength(0);
+    act(() => { detailTree.unmount(); });
+
+    // 3. TaskDialog uses the same TaskLinkedDesignCardList + defaultMode="manual" + single reparent trigger in top bar (no duplicate detail-root-reparent).
+    const callRpc = vi.fn(async (rpc: { name?: string }) => {
+      const fn = rpc?.name ? env.hostHandlers.get(rpc.name) : undefined;
+      return fn ? fn({}) : {};
+    });
+    let dialogTree!: ReactTestRenderer;
+    await act(async () => {
+      dialogTree = create(
+        <QueryClientProvider client={queryClient}>
+          <TaskDialog
+            theme={theme}
+            host={{ id: "test-host", label: "test-host" } as never}
+            layout={{ compact: false, platform: "web" } as never}
+            itemId={rootTask.id}
+            rpc={callRpc as never}
+            onClose={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+      await new Promise(r => setTimeout(r, 30));
+    });
+    expect(dialogTree.root.findAllByType(TaskLinkedDesignCardList)).toHaveLength(1);
+    const dialogText = textContent(dialogTree);
+    expect(dialogText).toContain("已定版 v1.0");
+    expect(dialogText).toContain("当前版 v0.2");
+    expect(dialogText).not.toContain("正式版");
+    expect(dialogText).not.toContain("工作版");
+    expect(hostByTestId(dialogTree, "task-dialog-set-parent")).toHaveLength(1);
+    expect(hostByTestId(dialogTree, "detail-root-reparent")).toHaveLength(0);
+
+    await act(async () => {
+      hostByTestId(dialogTree, "task-dialog-new-design-btn")[0]!.props.onPress();
+    });
+    expect(hostByTestId(dialogTree, "task-new-design-mode-manual")[0]!.props.accessibilityState).toMatchObject({ selected: true });
+    expect(hostByTestId(dialogTree, "task-dialog-new-design-submit")).toHaveLength(1);
+    act(() => { dialogTree.unmount(); });
+  });
+
+  it("Batch2-2D: SpacesGlobalView sanitizes machine summaries & internal IDs with explicit AI 摘要 badge, SpaceDetailView opens TaskDialog directly without 3rd mini-card, and desktop BoardToolbar stays lean", async () => {
+    // 1. SpacesGlobalView: skips machine-noise summary, cleans raw dsn/wks IDs, renders explicit AI 摘要 badge, and omits fake badge on fallback.
+    let spacesTree!: ReactTestRenderer;
+    act(() => {
+      spacesTree = create(
+        <QueryClientProvider client={queryClient}>
+          <SpacesGlobalView
+            theme={theme}
+            hostId="test-host"
+            width={1280}
+            compact={false}
+            loading={false}
+            refreshing={false}
+            pools={[samplePool]}
+            poolId={null}
+            onSelectPool={vi.fn()}
+            search=""
+            onChangeSearch={vi.fn()}
+            onRefresh={vi.fn()}
+            onOpenSpace={vi.fn()}
+            onOpenTask={vi.fn()}
+            onOpenDesign={vi.fn()}
+            onJumpNeedsYou={vi.fn()}
+            onDismissNeedsYou={vi.fn()}
+            onClearAllNeedsYou={vi.fn()}
+            spaceInbox={{
+              generatedAt: "2026-12-30T12:00:00.000Z",
+              needsYou: [],
+              totals: { needsYouCount: 0, activeSpaces: 2, activeTasks: 3, inboxTasks: 0, todoTasks: 1, doingTasks: 2, doneTasks: 0 },
+              spaces: [
+                {
+                  workspaceId: "ws-clean",
+                  title: "结算链路会话",
+                  projectId: "__inbox__",
+                  poolId: "pool:main",
+                  poolName: "核心项目",
+                  agentId: "agent-1",
+                  agentStatus: "idle",
+                  attention: null,
+                  archived: false,
+                  summaryDigest: null,
+                  linkedDesigns: [{ key: "dsn-dcac466a", slug: "checkout-ui", title: "结算界面稿", lifecycleState: "in_review", openDecisions: 0, needsDevSync: false, activeBaseline: null, workingVersion: "v1.0", taskIds: [] }],
+                  linkedTasks: [
+                    {
+                      projectId: "__inbox__",
+                      itemId: "44444444-4444-4444-8444-444444444441",
+                      parentId: null,
+                      poolId: null,
+                      repoId: null,
+                      title: "噪声任务",
+                      body: "",
+                      status: "doing",
+                      workType: "requirement",
+                      priority: "normal",
+                      pinned: false,
+                      revision: 1,
+                      autoSummary: "当前会话已有代码改动（3 个文件），自动推进为进行中",
+                      designRefs: [],
+                      createdAt: "2026-12-30T11:00:00.000Z",
+                      updatedAt: "2026-12-30T12:00:00.000Z",
+                    },
+                    {
+                      projectId: "__inbox__",
+                      itemId: "44444444-4444-4444-8444-444444444442",
+                      parentId: null,
+                      poolId: null,
+                      repoId: null,
+                      title: "核心联调任务",
+                      body: "",
+                      status: "doing",
+                      workType: "requirement",
+                      priority: "normal",
+                      pinned: false,
+                      revision: 1,
+                      autoSummary: "已完成 dsn-dcac466a/checkout-ui 与 wks_abcdefgh1234 联调",
+                      designRefs: [],
+                      createdAt: "2026-12-30T10:00:00.000Z",
+                      updatedAt: "2026-12-30T11:30:00.000Z",
+                    },
+                  ],
+                  updatedAt: "2026-12-30T12:00:00.000Z",
+                },
+                {
+                  workspaceId: "ws-noise-only",
+                  title: "纯模板噪声会话",
+                  projectId: "__inbox__",
+                  poolId: "pool:main",
+                  poolName: "核心项目",
+                  agentId: "agent-2",
+                  agentStatus: "idle",
+                  attention: null,
+                  archived: false,
+                  summaryDigest: { text: "未见客观代码变更（无新提交且无代码改动），已拦截自动完成并保持进行中", at: "2026-12-30T11:00:00.000Z" },
+                  linkedDesigns: [],
+                  linkedTasks: [],
+                  updatedAt: "2026-12-30T11:00:00.000Z",
+                },
+              ],
+            }}
+          />
+        </QueryClientProvider>,
+      );
+    });
+    const cleanCard = spacesTree.root.findByProps({ testID: "space-card-summary-ws-clean" });
+    const cleanText = textContent(cleanCard);
+    expect(cleanText).toContain("AI 摘要");
+    expect(cleanText).toContain("已完成 结算界面稿 与 联调");
+    expect(cleanText).not.toContain("自动推进为进行中");
+    expect(cleanText).not.toContain("dsn-dcac466a");
+    expect(cleanText).not.toContain("wks_abcdefgh1234");
+    expect(cleanCard.findAllByProps({ testID: "ai-summary-badge" })).toHaveLength(1);
+
+    const noiseCard = spacesTree.root.findByProps({ testID: "space-card-summary-ws-noise-only" });
+    const noiseText = textContent(noiseCard);
+    expect(noiseText).toContain("等待实质产出后自动归纳");
+    expect(noiseText).not.toContain("已拦截自动完成");
+    expect(noiseCard.findAllByProps({ testID: "ai-summary-badge" })).toHaveLength(0);
+    act(() => { spacesTree.unmount(); });
+
+    // 2. SpaceDetailView: clicking task row directly invokes onOpenTaskDetail (no 3rd mini-card / 1200-char slice), keeps subtask & spinoff reachable, and uses "生成摘要".
+    const onOpenTaskDetail = vi.fn();
+    const onAddSubtask = vi.fn();
+    const onSpinoffTask = vi.fn();
+    const cockpitTaskId = "55555555-5555-4555-8555-555555555555";
+    let cockpitTree!: ReactTestRenderer;
+    act(() => {
+      cockpitTree = create(
+        <SpaceDetailView
+          theme={theme}
+          compact={false}
+          hostId="test-host"
+          workspaceId="ws-clean"
+          entry={{
+            workspaceId: "ws-clean",
+            title: "当前会话",
+            projectId: "__inbox__",
+            poolId: "pool:main",
+            poolName: "核心项目",
+            agentId: "agent-1",
+            agentStatus: "idle",
+            attention: null,
+            archived: false,
+            summaryDigest: null,
+            linkedDesigns: [],
+            linkedTasks: [{
+              projectId: "__inbox__",
+              itemId: cockpitTaskId,
+              parentId: null,
+              poolId: null,
+              repoId: null,
+              title: "驾驶舱主任务",
+              body: "超长需求正文".repeat(300),
+              status: "doing",
+              workType: "requirement",
+              priority: "normal",
+              pinned: false,
+              revision: 1,
+              autoSummary: "完成首版联调",
+              designRefs: [],
+              createdAt: "2026-12-30T10:00:00.000Z",
+              updatedAt: "2026-12-30T12:00:00.000Z",
+            }],
+            updatedAt: "2026-12-30T12:00:00.000Z",
+          }}
+          pools={[samplePool]}
+          poolIdOverride={undefined}
+          extraDesigns={[]}
+          loading={false}
+          organizing={false}
+          busyIds={new Set()}
+          poolBusy={false}
+          undoneTasks={{}}
+          wsLayout={null}
+          onSelectPool={vi.fn()}
+          onOrganize={vi.fn()}
+          onCreateTask={vi.fn()}
+          onAddSubtask={onAddSubtask}
+          onSpinoffTask={onSpinoffTask}
+          onCycleTaskStatus={vi.fn()}
+          onReparentTask={vi.fn()}
+          onUndoTask={vi.fn()}
+          onOpenTaskDetail={onOpenTaskDetail}
+          onOpenDesign={vi.fn()}
+        />,
+      );
+    });
+    expect(textContent(cockpitTree)).toContain("生成摘要");
+    expect(textContent(cockpitTree)).not.toContain("AI 整理");
+    const cockpitHost = (id: string) => cockpitTree.root.findAll(n => typeof n.type === "string" && n.props.testID === id);
+    await act(async () => {
+      cockpitHost(`cockpit-open-task-${cockpitTaskId}`)[0]!.props.onPress();
+    });
+    expect(onOpenTaskDetail).toHaveBeenCalledTimes(1);
+    expect(cockpitHost("task-snapshot-card")).toHaveLength(0);
+
+    await act(async () => {
+      cockpitHost(`cockpit-add-subtask-${cockpitTaskId}`)[0]!.props.onPress();
+    });
+    expect(onAddSubtask).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      cockpitHost(`cockpit-task-more-${cockpitTaskId}`)[0]!.props.onPress();
+    });
+    const spinoffBtn = cockpitTree.root.find(n => typeof n.type === "string" && n.props.accessibilityLabel === "摘出到新会话" && typeof n.props.onPress === "function");
+    await act(async () => { spinoffBtn.props.onPress(); });
+    expect(onSpinoffTask).toHaveBeenCalledTimes(1);
+    act(() => { cockpitTree.unmount(); });
+
+    // 3. Desktop BoardToolbar hides low-frequency buttons (prompt-library, multiselect, archive) while preserving core controls.
+    let toolbarTree!: ReactTestRenderer;
+    act(() => {
+      toolbarTree = create(
+        <BoardToolbar
+          theme={theme}
+          compact={false}
+          view="board"
+          isSpacesView={false}
+          workCounts={{ tasks: 3, inbox: 1 }}
+          designCountForFilter={2}
+          activeSpacesCount={1}
+          search=""
+          onChangeSearch={vi.fn()}
+          searchPlaceholder="搜索任务"
+          syncState="live"
+          filterBarOpen={false}
+          filterActive={false}
+          hasCollapsedActiveBar={false}
+          onToggleFilterBar={vi.fn()}
+          viewMenuOpen={false}
+          onOpenViewMenu={vi.fn()}
+          onSwitchView={vi.fn()}
+          startingSpace={false}
+          onStartSpace={vi.fn()}
+          createLabel="新建任务"
+          createDisabled={false}
+          onCreate={vi.fn()}
+          onOpenMore={vi.fn()}
+          boardLayout
+          onChangeBoardLayout={vi.fn()}
+        />,
+      );
+    });
+    expect(toolbarTree.root.findAllByProps({ testID: "filter-bar-toggle" })).toHaveLength(1);
+    expect(toolbarTree.root.findAllByProps({ testID: "board-search-input" })).toHaveLength(1);
+    expect(toolbarTree.root.findAllByProps({ testID: "prompt-library-button" })).toHaveLength(0);
+    expect(toolbarTree.root.findAllByProps({ testID: "toolbar-multiselect" })).toHaveLength(0);
+    expect(toolbarTree.root.findAllByProps({ testID: "toolbar-archive" })).toHaveLength(0);
+    act(() => { toolbarTree.unmount(); });
   });
 });
