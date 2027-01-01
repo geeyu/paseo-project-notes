@@ -236,7 +236,6 @@ export class TaxonomyStore {
       const clearWorkspaceRow = db.prepare(
         "UPDATE workspaces SET pool_id = NULL, payload_json = ?, updated_at = ? WHERE workspace_id = ?",
       );
-      const clearDesigns = db.prepare("UPDATE design_records SET pool_id = NULL, updated_at = ? WHERE pool_id = ?");
       const clearFilters = db.prepare("UPDATE saved_filters SET project_id = NULL WHERE project_id = ?");
       const deleteProject = db.prepare("DELETE FROM projects WHERE id = ?");
 
@@ -278,7 +277,6 @@ export class TaxonomyStore {
         if (clearedWorkspaces > 0) {
           bumpMetaRevision(db, "spaces_revision", now);
         }
-        const designRes = clearDesigns.run(now, pool.id);
         clearFilters.run(pool.id);
         deleteProject.run(pool.id);
 
@@ -293,7 +291,6 @@ export class TaxonomyStore {
             clearedTasks: Number(tasksRes.changes),
             clearedLinks: Number(linksRes.changes),
             clearedWorkspaces,
-            clearedDesigns: Number(designRes.changes),
           },
           createdAt: now,
         });

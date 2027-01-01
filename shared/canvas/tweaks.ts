@@ -9,24 +9,24 @@ import { z } from "zod";
 export const TWEAKS_FILE = "tweaks.json";
 export const TWEAKS_CSS = "tweaks.css";
 
-const cssVarSchema = z.string().regex(/^--[A-Za-z0-9_-]{1,60}$/, "A CSS custom property such as --accent");
+const cssVarSchema = /* @__PURE__ */ (() => z.string().regex(/^--[A-Za-z0-9_-]{1,60}$/, "A CSS custom property such as --accent"))();
 
 /** Written into tweaks.css, so nothing that could end the declaration or the rule. */
-export const cssValueSchema = z
+export const cssValueSchema = /* @__PURE__ */ (() => z
   .string()
   .min(1)
   .max(200)
-  .regex(/^[^;{}<>\\\r\n]*$/, "A CSS value without ; { } < > or backslashes");
+  .regex(/^[^;{}<>\\\r\n]*$/, "A CSS value without ; { } < > or backslashes"))();
 
 const UNITS = ["", "px", "rem", "em", "%", "vw", "vh", "deg", "ms", "s", "fr"] as const;
 
-const base = {
+const base = /* @__PURE__ */ (() => ({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,40}$/, "Lowercase letters, digits, - and _"),
   label: z.string().min(1).max(60),
   var: cssVarSchema,
-};
+}))();
 
-export const tweakSchema = z
+export const tweakSchema = /* @__PURE__ */ (() => z
   .discriminatedUnion("type", [
     z.object({ ...base, type: z.literal("color"), default: cssValueSchema }),
     z.object({
@@ -56,10 +56,10 @@ export const tweakSchema = z
     if (tweak.type === "select" && !tweak.options.some((option) => option.value === tweak.default)) {
       ctx.addIssue({ code: "custom", path: ["default"], message: "default must be one of the options' values" });
     }
-  });
+  }))();
 export type Tweak = z.infer<typeof tweakSchema>;
 
-export const tweaksListSchema = z
+export const tweaksListSchema = /* @__PURE__ */ (() => z
   .array(tweakSchema)
   .max(40)
   .superRefine((tweaks, ctx) => {
@@ -71,17 +71,17 @@ export const tweaksListSchema = z
       ids.add(tweak.id);
       vars.add(tweak.var);
     });
-  });
+  }))();
 
-export const tweakValueSchema = z.union([z.string().max(200), z.number(), z.boolean()]);
+export const tweakValueSchema = /* @__PURE__ */ (() => z.union([z.string().max(200), z.number(), z.boolean()]))();
 export type TweakValue = z.infer<typeof tweakValueSchema>;
 export type TweakValues = Record<string, TweakValue>;
 
-export const tweaksFileSchema = z.object({
+export const tweaksFileSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1),
   /** Only the tweaks the user moved away from their default. */
   values: z.record(z.string(), tweakValueSchema),
-});
+}))();
 
 /** The value if it fits the tweak, else null. Ranges are clamped and snapped to their step. */
 export function checkValue(tweak: Tweak, value: unknown): TweakValue | null {

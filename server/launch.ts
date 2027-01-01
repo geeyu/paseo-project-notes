@@ -23,10 +23,8 @@ import {
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import { t } from "../shared/text";
 import type { WorkflowConfig } from "../shared/workflows";
-import { keyFromDirectory } from "./canvas/paths";
 import { invalidateDaemonWorkspaceCache, restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import { ProjectDirectory } from "./dashboard";
-import { updateDesignKeyMeta } from "./design-library";
 import { acquireFileLock, isFileLockHeld } from "./file-lock";
 import {
   bindableWorkspaces as listBindableWorkspaces,
@@ -350,7 +348,6 @@ export class LaunchService {
     const picked = await defaultProvider(paseo, providers, agents, profileId);
     const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
     let workspace: PaseoWorkspaceHandle;
-    let fallbackDir: string | null = null;
     if (project) {
       workspace = await paseo.workspaces.create({
         idempotencyKey: `project-notes:${launchId}:workspace`,
@@ -370,11 +367,8 @@ export class LaunchService {
         suffix,
       });
       workspace = created.workspace;
-      fallbackDir = created.fallbackDir;
     }
     if (poolId) {
-      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? fallbackDir;
-      if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
       await this.links.setSpaceProject(workspace.id, poolId).catch(() => undefined);
       await workspace.setMetadata({ [WORKSPACE_META_KEYS.POOL_ID]: poolId }).catch(() => undefined);
     }

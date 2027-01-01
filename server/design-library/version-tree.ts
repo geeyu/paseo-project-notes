@@ -157,9 +157,47 @@ async function readWorkflowSafe(designDir: string, fallbackIso: string): Promise
     const parsed = designWorkflowFileSchema.safeParse(JSON.parse(raw));
     if (parsed.success) return parsed.data;
   } catch {
-    // Fall back to default workflow when absent or unreadable.
+    // Fall back to default workflow when absent or unreadable (read-only queries only).
   }
   return defaultWorkflow(fallbackIso);
+}
+
+/**
+ * Strictly reads `workflow.json` for write paths: only `ENOENT` falls back to `defaultWorkflow(fallbackIso)`.
+ * Malformed JSON or schema corruption throws `WORKFLOW_CORRUPT:` so write paths never silently wipe history.
+ */
+export async function readWorkflowStrict(designDir: string, fallbackIso: string): Promise<DesignWorkflowFile> {
+  const file = path.join(designDir, WORKFLOW_FILE);
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+      return defaultWorkflow(fallbackIso);
+    }
+    throw error;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw workflowRuleError(
+      "WORKFLOW_CORRUPT",
+      `${path.basename(designDir)}/${WORKFLOW_FILE} is not valid JSON: ${detail}`,
+    );
+  }
+  const parsed = designWorkflowFileSchema.safeParse(json);
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => (issue.path.length ? `${issue.path.map(String).join(".")}: ${issue.message}` : issue.message))
+      .join("; ");
+    throw workflowRuleError(
+      "WORKFLOW_CORRUPT",
+      `${path.basename(designDir)}/${WORKFLOW_FILE} failed schema validation: ${detail}`,
+    );
+  }
+  return parsed.data;
 }
 
 async function writeWorkflowSafe(designDir: string, workflow: DesignWorkflowFile): Promise<DesignWorkflowFile> {
@@ -416,9 +454,15 @@ async function copyAtomicallyIntoDir(src: string, dst: string): Promise<void> {
 /**
  * Restores an immutable version snapshot into the live design working directory while preserving
  * `workflow.json`, `comments.json`, `reports.json`, `reports/`, `baselines/`, `revisions/`, `versions/`,
- * and dotfiles intact. Rejects any symlink segment inside the working tree and rolls back on failure.
+ * and dotfiles intact. Keeps `.checkout-backup-*` alive through `onCheckedOut` (e.g. `writeWorkflowSafe`),
+ * rolling back the working directory automatically if either checkout or `onCheckedOut` fails, and only
+ * deletes `.checkout-backup-*` once the transaction completes or rolls back.
  */
-async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: string): Promise<string[]> {
+async function withSnapshotCheckout<T>(
+  snapshotDir: string,
+  designDir: string,
+  onCheckedOut: (snapFiles: string[]) => Promise<T>,
+): Promise<T> {
   const resolvedSnap = path.resolve(snapshotDir);
   const resolvedDir = path.resolve(designDir);
   const [realSnap, realDir] = await Promise.all([
@@ -461,7 +505,8 @@ async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: stri
   const snapFileSet = new Set(snapFiles);
   const liveFileSet = new Set(liveFiles);
 
-  // Create a dot-prefixed backup of all current working files so any mid-way failure rolls back cleanly.
+  // Create a dot-prefixed backup of all current working files so any mid-way or post-checkout
+  // workflow persistence failure rolls back the working tree cleanly.
   const backupDir = path.join(resolvedDir, `.checkout-backup-${randomUUID().slice(0, 8)}`);
   await mkdir(backupDir, { recursive: true });
   try {
@@ -473,12 +518,14 @@ async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: stri
     }
 
     const writtenNewFiles: string[] = [];
+    let mutatedWorkingDir = false;
     try {
       // 1. Copy every file from snapshot into live working directory via atomic sibling temp rename.
       for (const rel of snapFiles) {
         const src = path.join(resolvedSnap, ...rel.split("/"));
         const dst = path.join(resolvedDir, ...rel.split("/"));
         await assertNoSymlinkSegments(resolvedDir, realDir, rel, true);
+        mutatedWorkingDir = true;
         await copyAtomicallyIntoDir(src, dst);
         if (!liveFileSet.has(rel)) writtenNewFiles.push(rel);
       }
@@ -487,32 +534,43 @@ async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: stri
       for (const rel of liveFiles) {
         if (snapFileSet.has(rel)) continue;
         const dst = path.join(resolvedDir, ...rel.split("/"));
+        mutatedWorkingDir = true;
         await rm(dst, { force: true });
       }
 
       // 3. Remove any emptied non-preserved subdirectories.
       await pruneEmptyDirs(resolvedDir, resolvedDir, true);
+
+      clearJsonCache(path.join(resolvedDir, "design.json"));
+      fingerprintCache.delete(resolvedDir);
+      workingTreeFpCache.delete(resolvedDir);
+
+      // 4. Commit workflow metadata while `.checkout-backup-*` still exists for rollback safety.
+      return await onCheckedOut(snapFiles);
     } catch (error) {
-      // Roll back to pre-checkout backup so we never leave a half-updated working tree.
-      for (const rel of writtenNewFiles) {
-        await rm(path.join(resolvedDir, ...rel.split("/")), { force: true }).catch(() => undefined);
+      if (mutatedWorkingDir) {
+        for (const rel of writtenNewFiles) {
+          await rm(path.join(resolvedDir, ...rel.split("/")), { force: true }).catch(() => undefined);
+        }
+        for (const rel of liveFiles) {
+          const backupSrc = path.join(backupDir, ...rel.split("/"));
+          const dst = path.join(resolvedDir, ...rel.split("/"));
+          await copyAtomicallyIntoDir(backupSrc, dst).catch(() => undefined);
+        }
+        await pruneEmptyDirs(resolvedDir, resolvedDir, true).catch(() => undefined);
+        clearJsonCache(path.join(resolvedDir, "design.json"));
+        fingerprintCache.delete(resolvedDir);
+        workingTreeFpCache.delete(resolvedDir);
       }
-      for (const rel of liveFiles) {
-        const backupSrc = path.join(backupDir, ...rel.split("/"));
-        const dst = path.join(resolvedDir, ...rel.split("/"));
-        await copyAtomicallyIntoDir(backupSrc, dst).catch(() => undefined);
-      }
-      await pruneEmptyDirs(resolvedDir, resolvedDir, true).catch(() => undefined);
       throw error;
     }
   } finally {
     await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
 
-  clearJsonCache(path.join(resolvedDir, "design.json"));
-  fingerprintCache.delete(resolvedDir);
-  workingTreeFpCache.delete(resolvedDir);
-  return snapFiles;
+async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: string): Promise<string[]> {
+  return withSnapshotCheckout(snapshotDir, designDir, async (snapFiles) => snapFiles);
 }
 
 async function assertApprovePreconditions(designDir: string, workflow: DesignWorkflowFile): Promise<void> {
@@ -577,7 +635,7 @@ async function saveVersionNodeUnlocked(
   if (!info?.isDirectory()) throw new Error(`Design directory not found: ${designDir}`);
 
   const nowIso = opts.nowIso ?? new Date().toISOString();
-  const current = await readWorkflowSafe(resolved, nowIso);
+  const current = await readWorkflowStrict(resolved, nowIso);
   const derived = deriveVersionTree(current);
   const baseVersions: DesignVersionNode[] = current.versions?.length ? [...current.versions] : [...derived.versions];
   const existingIds = new Set([...baseVersions.map(v => v.id), ...(await existingVersionDirNames(resolved))]);
@@ -719,6 +777,8 @@ export interface ForkVersionNodeOptions {
   designKey?: string | null;
   slug?: string;
   upsertDbState?: boolean;
+  /** @internal Test seam for overriding final workflow persistence to verify rollback semantics. */
+  writeWorkflow?: (designDir: string, workflow: DesignWorkflowFile) => Promise<DesignWorkflowFile>;
 }
 
 export interface ForkVersionNodeResult {
@@ -745,7 +805,7 @@ export function forkVersionNode(
     const info = await stat(resolved).catch(() => null);
     if (!info?.isDirectory()) throw new Error(`Design directory not found: ${designDir}`);
     const nowIso = opts.nowIso ?? new Date().toISOString();
-    let current = await readWorkflowSafe(resolved, nowIso);
+    let current = await readWorkflowStrict(resolved, nowIso);
     const isAgentLockedState = current.state === "approved" || current.state === "implementing" || current.state === "delivered";
     if (opts.createdBy === "agent" && (isAgentLockedState || current.userLockedState === true)) {
       throw workflowRuleError(
@@ -832,51 +892,52 @@ export function forkVersionNode(
     const label = opts.label?.trim().slice(0, 80) || newId;
     const copied = await copyToImmutableSnapshotDir(fromDir, path.join(resolved, VERSIONS_DIR), newId);
 
+    const persistWorkflow = opts.writeWorkflow ?? writeWorkflowSafe;
     try {
-      await checkoutSnapshotToWorkingDir(copied.targetDir, resolved);
+      return await withSnapshotCheckout(copied.targetDir, resolved, async () => {
+        const actor = opts.createdBy ?? "user";
+        const versionNode = designVersionNodeSchema.parse({
+          id: newId,
+          label,
+          parentId: fromNode.id,
+          branch,
+          snapshotRef: `${VERSIONS_DIR}/${newId}`,
+          fingerprint: copied.fingerprint,
+          approved: false,
+          ...(opts.note?.trim() ? { note: opts.note.trim().slice(0, 1000) } : {}),
+          createdAt: nowIso,
+          createdBy: actor,
+        });
 
-      const actor = opts.createdBy ?? "user";
-      const versionNode = designVersionNodeSchema.parse({
-        id: newId,
-        label,
-        parentId: fromNode.id,
-        branch,
-        snapshotRef: `${VERSIONS_DIR}/${newId}`,
-        fingerprint: copied.fingerprint,
-        approved: false,
-        ...(opts.note?.trim() ? { note: opts.note.trim().slice(0, 1000) } : {}),
-        createdAt: nowIso,
-        createdBy: actor,
+        const nextState: DesignLifecycleState =
+          current.state === "approved" || current.state === "implementing" || current.state === "delivered"
+            ? "drafting"
+            : current.state;
+        const stateChanged = nextState !== current.state;
+        const nextWorkflow = await persistWorkflow(resolved, {
+          ...current,
+          state: nextState,
+          versions: [...baseVersions, versionNode],
+          currentVersionId: versionNode.id,
+          primaryVersionId: current.primaryVersionId ?? derived.primaryVersionId ?? baseVersions[0]?.id ?? versionNode.id,
+          ...(stateChanged
+            ? {
+                lastActor: actor,
+                stateHistory: appendAudit(current.stateHistory, {
+                  id: newAuditId(),
+                  from: current.state,
+                  to: nextState,
+                  actor,
+                  reason: opts.note?.trim() || `Forked version ${versionNode.label} (${branch})`,
+                  at: nowIso,
+                }),
+              }
+            : {}),
+          updatedAt: nowIso,
+        });
+        fingerprintCache.set(resolved, { commit: copied.fingerprint, updatedAt: nowIso });
+        return { versionNode, autoSavedVersion, workflow: nextWorkflow };
       });
-
-      const nextState: DesignLifecycleState =
-        current.state === "approved" || current.state === "implementing" || current.state === "delivered"
-          ? "drafting"
-          : current.state;
-      const stateChanged = nextState !== current.state;
-      const nextWorkflow = await writeWorkflowSafe(resolved, {
-        ...current,
-        state: nextState,
-        versions: [...baseVersions, versionNode],
-        currentVersionId: versionNode.id,
-        primaryVersionId: current.primaryVersionId ?? derived.primaryVersionId ?? baseVersions[0]?.id ?? versionNode.id,
-        ...(stateChanged
-          ? {
-              lastActor: actor,
-              stateHistory: appendAudit(current.stateHistory, {
-                id: newAuditId(),
-                from: current.state,
-                to: nextState,
-                actor,
-                reason: opts.note?.trim() || `Forked version ${versionNode.label} (${branch})`,
-                at: nowIso,
-              }),
-            }
-          : {}),
-        updatedAt: nowIso,
-      });
-      fingerprintCache.set(resolved, { commit: copied.fingerprint, updatedAt: nowIso });
-      return { versionNode, autoSavedVersion, workflow: nextWorkflow };
     } catch (error) {
       await rm(copied.targetDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
@@ -891,6 +952,8 @@ export interface SwitchVersionNodeOptions {
   designKey?: string | null;
   slug?: string;
   upsertDbState?: boolean;
+  /** @internal Test seam for overriding final workflow persistence to verify rollback semantics. */
+  writeWorkflow?: (designDir: string, workflow: DesignWorkflowFile) => Promise<DesignWorkflowFile>;
 }
 
 export interface SwitchVersionNodeResult {
@@ -916,7 +979,7 @@ export function switchVersionNode(
     const info = await stat(resolved).catch(() => null);
     if (!info?.isDirectory()) throw new Error(`Design directory not found: ${designDir}`);
     const nowIso = opts.nowIso ?? new Date().toISOString();
-    let current = await readWorkflowSafe(resolved, nowIso);
+    let current = await readWorkflowStrict(resolved, nowIso);
     const isAgentLockedState = current.state === "approved" || current.state === "implementing" || current.state === "delivered";
     if (opts.createdBy === "agent" && (isAgentLockedState || current.userLockedState === true)) {
       throw workflowRuleError(
@@ -972,35 +1035,38 @@ export function switchVersionNode(
       baseVersions = [...(current.versions ?? [])];
     }
 
-    await checkoutSnapshotToWorkingDir(targetDir, resolved);
+    const persistWorkflow = opts.writeWorkflow ?? writeWorkflowSafe;
     const actor = opts.createdBy ?? "user";
     const nextState: DesignLifecycleState =
       (current.state === "approved" || current.state === "implementing" || current.state === "delivered") && !targetNode.approved
         ? "drafting"
         : current.state;
     const stateChanged = nextState !== current.state;
-    const nextWorkflow = await writeWorkflowSafe(resolved, {
-      ...current,
-      state: nextState,
-      versions: baseVersions,
-      currentVersionId: targetNode.id,
-      primaryVersionId: current.primaryVersionId ?? derived.primaryVersionId ?? targetNode.id,
-      ...(stateChanged
-        ? {
-            lastActor: actor,
-            stateHistory: appendAudit(current.stateHistory, {
-              id: newAuditId(),
-              from: current.state,
-              to: nextState,
-              actor,
-              reason: `Switched to version ${targetNode.label}`,
-              at: nowIso,
-            }),
-          }
-        : {}),
-      updatedAt: nowIso,
+    const nextWorkflow = await withSnapshotCheckout(targetDir, resolved, async () => {
+      const saved = await persistWorkflow(resolved, {
+        ...current,
+        state: nextState,
+        versions: baseVersions,
+        currentVersionId: targetNode.id,
+        primaryVersionId: current.primaryVersionId ?? derived.primaryVersionId ?? targetNode.id,
+        ...(stateChanged
+          ? {
+              lastActor: actor,
+              stateHistory: appendAudit(current.stateHistory, {
+                id: newAuditId(),
+                from: current.state,
+                to: nextState,
+                actor,
+                reason: `Switched to version ${targetNode.label}`,
+                at: nowIso,
+              }),
+            }
+          : {}),
+        updatedAt: nowIso,
+      });
+      fingerprintCache.set(resolved, { commit: targetNode.fingerprint, updatedAt: nowIso });
+      return saved;
     });
-    fingerprintCache.set(resolved, { commit: targetNode.fingerprint, updatedAt: nowIso });
     return { activeVersion: targetNode, autoSavedVersion, workflow: nextWorkflow };
   });
 }
@@ -1024,7 +1090,7 @@ export function setPrimaryVersionNode(
     const info = await stat(resolved).catch(() => null);
     if (!info?.isDirectory()) throw new Error(`Design directory not found: ${designDir}`);
     const nowIso = opts.nowIso ?? new Date().toISOString();
-    const current = await readWorkflowSafe(resolved, nowIso);
+    const current = await readWorkflowStrict(resolved, nowIso);
     const derived = deriveVersionTree(current);
     const baseVersions: DesignVersionNode[] = current.versions?.length ? [...current.versions] : [...derived.versions];
     const targetNode = baseVersions.find(v => v.id === targetId || v.id.toLowerCase() === targetId.toLowerCase());

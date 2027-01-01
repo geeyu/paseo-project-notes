@@ -58,6 +58,8 @@ export interface CanvasOptions {
   onEscape?(): void;
   /** Host-level Cmd/Ctrl+K command palette trigger forwarded from sandboxed artboard iframes. */
   onCommandPalette?(): void;
+  /** Fired whenever the user interacts with a specific artboard (click/header/annotate/edit/navigate). */
+  onActiveArtboardChange?(artboardId: string): void;
   embedded?: boolean;
   embeddedWorkspace?: boolean;
   /** True when viewing an archived design or historical snapshot: locks canvas to pan/zoom preview only. */

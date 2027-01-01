@@ -7,6 +7,7 @@ import { deriveVersionTree, type ArtboardLayout, type Comment, type DesignWorkfl
 import {
   addManualArtboard,
   forkDesignVersion,
+  getArtboardSource,
   getReport,
   saveArtboardContent,
   saveDesignVersion,
@@ -669,18 +670,34 @@ function MobileCanvasPanelBody({
       if (out.artboard?.id) openArtboard(out.artboard.id);
     });
   };
-  const handleSaveArtboardContent = (input: MobileEditContentInput) => {
+  const handleLoadArtboardSource = useCallback(async (artboardId: string) => {
+    const targetSlug = activeSlugRef.current;
+    if (!targetSlug) return null;
+    return callRpc(getArtboardSource, { workspaceId, slug: targetSlug, artboardId });
+  }, [activeSlugRef, callRpc, workspaceId]);
+
+  const handleSaveArtboardContent = async (input: MobileEditContentInput): Promise<void> => {
     const targetSlug = activeSlugRef.current;
     if (!targetSlug) return;
-    void runMobileWrite(
-      "save-artboard-content",
-      (slug) => callRpc(saveArtboardContent, { workspaceId, slug, ...input })
-        .then((res) => (activeSlugRef.current === slug ? session.refetch() : Promise.resolve()).then(() => res)),
-      () => t("editContentSavedToast"),
-    ).then((out) => {
-      if (!out || activeSlugRef.current !== targetSlug) return;
-      setEditContentTarget(null);
-    });
+    if (effectiveActionBusy || mobileWriteLockRef.current) {
+      throw new Error(t("actionBusyHint"));
+    }
+    mobileWriteLockRef.current = true;
+    setMobileWriteBusy("save-artboard-content");
+    try {
+      await callRpc(saveArtboardContent, { workspaceId, slug: targetSlug, ...input });
+      void invalidateDesignLibraryForHost(queryClient, resolvedHostId);
+      if (activeSlugRef.current === targetSlug) {
+        await session.refetch();
+        const msg = t("editContentSavedToast");
+        toast.show(msg, { variant: "success" });
+        notify("success", msg);
+        setEditContentTarget(null);
+      }
+    } finally {
+      mobileWriteLockRef.current = false;
+      setMobileWriteBusy(null);
+    }
   };
   const handleSwitchReviewDraft = (target: "in_review" | "drafting") => {
     if (effectiveReadOnlyRef.current || !workflow) return;
@@ -976,6 +993,7 @@ function MobileCanvasPanelBody({
             editContentOpen={editContentTarget !== null}
             editContentBusy={mobileWriteBusy === "save-artboard-content"}
             editContentBoard={editContentTarget}
+            onLoadEditContentSource={handleLoadArtboardSource}
             onCloseEditContent={() => setEditContentTarget(null)}
             onSubmitEditContent={handleSaveArtboardContent}
           />

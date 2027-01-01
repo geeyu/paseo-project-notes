@@ -227,6 +227,7 @@ export function createPluginContainer(
     links,
     launches,
     designs,
+    stateBus,
     workspaceTitles,
     extraWorkspaceIds: () => sessionTracker.trackedWorkspaces.keys(),
     extraAgentIdForWorkspace: wsId => sessionTracker.latestAgentOf(wsId),
@@ -253,8 +254,18 @@ export function createPluginContainer(
     pendingBackgroundOps.add(wrapped);
   };
 
+  let outboxStarted = false;
+  const ensureOutboxStarted = (): void => {
+    if (outboxStarted || unloading) return;
+    outboxStarted = true;
+    outbox.start();
+  };
+
   const rememberPaseoHost = (paseo: unknown, workspaceId?: string | null): void => {
     const shouldWake = sessionTracker.rememberPaseoHost(paseo, workspaceId);
+    if (!unloading && paseo) {
+      ensureOutboxStarted();
+    }
     if (!unloading && shouldWake) {
       try {
         outbox.wakeNow(OUTBOX_KIND_WORKSPACE_SYNC_STATS);
@@ -356,7 +367,8 @@ export function createPluginContainer(
       await wrapPaseoHost(paseo).setWorkspaceMetadataOrThrow(workspaceId, payload.patch);
     },
   );
-  outbox.start();
+  // Defer `outbox.start()` until the first `rememberPaseoHost(paseo)` delivers a live host handle,
+  // avoiding a pointless startup poll & `OutboxDeferError` transaction while `paseo` is unavailable.
 
   const unifiedDbFile = unifiedDbPath(dataRoot);
   const walWatcher = createSqliteWalWatcher(
@@ -661,6 +673,14 @@ export function createPluginContainer(
 
     sessionTracker.clear();
     stateBus.clear();
+
+    try {
+      if (existsSync(unifiedDbFile)) {
+        openUnifiedDb(dataRoot).exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      }
+    } catch {
+      /* best-effort shutdown WAL checkpoint; never block unload if busy or closed */
+    }
 
     store.close();
     closeUnifiedDb(dataRoot);

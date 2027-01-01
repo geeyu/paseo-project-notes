@@ -16,6 +16,7 @@ import {
   createDefaultStockReconcileRules,
   createDefaultWorkspaceReconcileRules,
   designDeliveryConvergenceRule,
+  LlmPlanner,
   probeGitVerificationSignals,
   reconcilePlanSchema,
   runReconcilePipeline,
@@ -30,7 +31,7 @@ import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore } from "../server/taxonomy";
 import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
-import { appendTaskSummary, clearMachineNoiseAutoSummary, listTaskSummaries } from "../server/store/summaries";
+import { appendTaskSummary, clearMachineNoiseAutoSummary, listTaskSummaries, MAX_TASK_SUMMARIES_PER_TASK } from "../server/store/summaries";
 import { SpaceContextProjection } from "../server/projections/space-context-projection";
 import { WorkspaceTitleCache } from "../server/workspace-titles";
 import { INBOX_PROJECT_ID } from "../shared/schema";
@@ -1455,11 +1456,8 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     // 3. ReconcileRule[] pipeline composes stages cleanly and enforces TASK_TRANSITION_TABLE on taskDeliveredCompletionRule.
     expect(createDefaultWorkspaceReconcileRules().map(r => r.id)).toEqual([
       "workspace-active-coding-task",
-      "workspace-approved-design-implementing",
     ]);
     expect(createDefaultStockReconcileRules().map(r => r.id)).toEqual([
-      "design-open-decision-convergence",
-      "design-implementing-sync",
       "task-delivered-completion",
     ]);
 
@@ -1761,6 +1759,209 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(tablesAfter).toEqual(["task_summaries"]);
     expect(indexesAfter).toEqual(["idx_task_summaries_task_created"]);
     expect(taskCountAfter).toBe(taskCountBefore);
+    closeUnifiedDb(pluginData, env);
+  });
+
+  it("enforces AC-G1/AC-G4 default rules, trailing workspace coalescing, error-branch agent cleanup, prompt item caps, and 100-row task_summaries retention", async () => {
+    const { env, pluginData, boards, taxonomy, links, stateBus } = await makeEnv();
+    const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
+
+    // 1. AC-G1 / AC-G4: approved designs with open decisions or active doing tasks are NEVER silently mutated to `implementing` or auto-converged.
+    const approvedDesign = await admin.createDesign({
+      slug: "keep-approved",
+      title: "Keep Approved",
+      archetype: "ui",
+      artboards: [{ id: "main", title: "Main", width: 1440 }],
+      workspaceId: "wks_keep_approved",
+      bindCurrentSpace: true,
+    });
+    await canvasStore.approveDesign(
+      approvedDesign.directory,
+      "keep-approved",
+      { requestId: "approve-keep-1", note: "User approved" },
+      "2026-12-30T10:00:00.000Z",
+      async () => ({ commit: "aabbcc112233" }),
+      approvedDesign.key,
+      env,
+    );
+    await admin.mutateDesign({
+      op: "add_decision",
+      designId: approvedDesign.designId,
+      id: "d-stayopen",
+      title: "Keep Open",
+      options: [{ id: "opt1", label: "Option 1", recommended: true }],
+    });
+    const doingTask = await admin.mutateTask(
+      { action: "create", title: "Implement Approved", status: "doing", linkDesignIds: [approvedDesign.designId], bindCurrentSpace: true },
+      { workspaceId: "wks_keep_approved" },
+    );
+
+    const acReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => ({ branch: "feat/keep", headCommit: "1234abc", changedFiles: 2, changedPaths: ["a.ts", "b.ts"], repoName: "repo" }),
+      planWithLlm: async () => null,
+    });
+    const fakePaseo = {
+      workspaces: { list: async () => ({ entries: [{ id: "wks_keep_approved", workspaceDirectory: "/tmp/keep-repo", projectId: "prj_1" }] }) },
+      agents: { list: async () => ({ entries: [] }) },
+    } as never;
+    const wsRes = await acReconciler.reconcileWorkspace({ workspaceId: "wks_keep_approved", paseo: fakePaseo });
+    const stockRes = await acReconciler.reconcileAll({ dryRun: false });
+    expect(wsRes.actions.filter(a => a.entity === "design")).toEqual([]);
+    expect(stockRes.actions.filter(a => a.id === approvedDesign.designId)).toEqual([]);
+    const wfAfter = await canvasStore.readWorkflow(approvedDesign.directory, "keep-approved", approvedDesign.key, env);
+    expect(wfAfter.state).toBe("approved");
+    expect(wfAfter.decisions.find(d => d.id === "d-stayopen")?.status).toBe("open");
+
+    // 2. Trailing coalescing: 5 concurrent reconcileWorkspace calls for one workspace execute only 2 full runs (1 in-flight + 1 coalesced trailing).
+    let releaseFirstRun!: () => void;
+    let firstRunStarted!: () => void;
+    const firstRunStartedPromise = new Promise<void>(resolve => { firstRunStarted = resolve; });
+    const firstRunGate = new Promise<void>(resolve => { releaseFirstRun = resolve; });
+    const probeTriggers: Array<{ count: number }> = [];
+    const llmTriggers: number[] = [];
+    const coalescingReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => {
+        const count = probeTriggers.length + 1;
+        probeTriggers.push({ count });
+        if (count === 1) {
+          firstRunStarted();
+          await firstRunGate;
+        }
+        return { branch: "feat/coalesce", headCommit: `c0ffee${count}`, changedFiles: 2, changedPaths: ["x.ts", "y.ts"], repoName: "repo" };
+      },
+      planWithLlm: async () => {
+        llmTriggers.push(probeTriggers.length);
+        return { shouldRegisterTask: false, taskUpdates: [], designUpdates: [] };
+      },
+    });
+    const p1 = coalescingReconciler.reconcileWorkspace({ workspaceId: "wks_keep_approved", paseo: fakePaseo, trigger: "agent.turn.after" });
+    await firstRunStartedPromise;
+    // Queue 4 more while #1 is in flight (including one manual trigger that must be preserved in the coalesced run).
+    const p2 = coalescingReconciler.reconcileWorkspace({ workspaceId: "wks_keep_approved", paseo: fakePaseo, trigger: "agent.turn.after" });
+    const p3 = coalescingReconciler.reconcileWorkspace({ workspaceId: "wks_keep_approved", paseo: fakePaseo, trigger: "manual" });
+    const p4 = coalescingReconciler.reconcileWorkspace({ workspaceId: "wks_keep_approved", paseo: fakePaseo, trigger: "agent.turn.after" });
+    const p5 = coalescingReconciler.reconcileWorkspace({ workspaceId: "wks_keep_approved", paseo: fakePaseo, trigger: "agent.turn.after" });
+    releaseFirstRun();
+    const [r1, r2, r3, r4, r5] = await Promise.all([p1, p2, p3, p4, p5]);
+    expect(probeTriggers).toHaveLength(2);
+    expect(llmTriggers).toEqual([2]);
+    expect(r1.aiStatus).toBe("skipped");
+    // Calls 2..5 shared the single coalesced trailing run (which preserved trigger="manual").
+    expect(r2).toBe(r3);
+    expect(r3).toBe(r4);
+    expect(r4).toBe(r5);
+    expect(r2.aiStatus).toBe("applied");
+
+    // 3. LlmPlanner cleans up background agent handle on outcome.status === "error" (no agent leak).
+    const cancelSpy = vi.fn(async () => undefined);
+    const archiveSpy = vi.fn(async () => undefined);
+    const planner = new LlmPlanner({
+      boards,
+      taxonomy,
+      links,
+      env,
+      resolveAgent: async () => ({ provider: "anthropic", model: "claude-sonnet" }),
+      createBackgroundAgent: async () => ({
+        waitForFinish: async () => ({ status: "error", error: "provider crashed" }),
+        cancel: cancelSpy,
+        archive: archiveSpy,
+      }),
+    });
+    const planOutcome = await planner.plan(
+      {
+        workspaceId: "wks_err",
+        cwd: "/tmp/err",
+        repoId: null,
+        agentId: "ag_1",
+        git: { branch: "main", headCommit: "abc1234", changedFiles: 1, changedPaths: ["a.ts"], repoName: "repo" },
+        commitChanged: false,
+        excerpts: [{ role: "user", text: "Fix bug" }],
+        linkedTasks: [],
+        linkedDesigns: [],
+      },
+      [],
+      {} as never,
+      true,
+    );
+    expect(planOutcome).toEqual({ status: "failed", error: "provider crashed" });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(archiveSpy).toHaveBeenCalledTimes(1);
+
+    // 4. buildReconcilePrompt caps pools (<=40), linkedTasks (<=20), linkedDesigns (<=10) with `(+N more)`.
+    const manyPools = Array.from({ length: 45 }, (_, i) => ({ id: `pool:${i}`, name: `Pool ${i}`, repoIds: [] }));
+    const manyTasks = Array.from({ length: 24 }, (_, i) => ({
+      ...doingTask.task!,
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      title: `Task #${i}`,
+    }));
+    const manyDesigns = Array.from({ length: 13 }, (_, i) => ({
+      designId: `dsn-${i}/spec`,
+      key: `dsn-${i}`,
+      slug: "spec",
+      dir: `/tmp/dsn-${i}/spec`,
+      title: `Design #${i}`,
+      workflow: { version: 1 as const, state: "drafting" as const, updatedAt: "2026-12-30T00:00:00.000Z", decisions: [], history: [] },
+    }));
+    const cappedPrompt = buildReconcilePrompt(
+      {
+        workspaceId: "wks_cap",
+        cwd: "/tmp/cap",
+        repoId: null,
+        agentId: null,
+        git: null,
+        commitChanged: false,
+        excerpts: [],
+        linkedTasks: manyTasks,
+        linkedDesigns: manyDesigns as never,
+      },
+      manyPools,
+      true,
+    );
+    expect(cappedPrompt).toContain("id=pool:39");
+    expect(cappedPrompt).not.toContain("id=pool:40");
+    expect(cappedPrompt).toContain("- (+5 more)");
+    expect(cappedPrompt).toContain('title="Task #19"');
+    expect(cappedPrompt).not.toContain('title="Task #20"');
+    expect(cappedPrompt).toContain("- (+4 more)");
+    expect(cappedPrompt).toContain("designId=dsn-9/spec");
+    expect(cappedPrompt).not.toContain("designId=dsn-10/spec");
+    expect(cappedPrompt).toContain("- (+3 more)");
+
+    // 5. appendTaskSummary trims rows per task_id to MAX_TASK_SUMMARIES_PER_TASK (100), keeping newest and isolating other tasks.
+    const otherTask = await admin.mutateTask({ action: "create", title: "Other Task", status: "doing" });
+    const db = openUnifiedDb(pluginData, env);
+    appendTaskSummary(db, {
+      taskId: otherTask.task!.id,
+      summary: "其他任务的进度记录",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    });
+    const baseMs = Date.parse("2026-12-10T00:00:00.000Z");
+    for (let i = 1; i <= 115; i += 1) {
+      appendTaskSummary(db, {
+        taskId: doingTask.task!.id,
+        summary: `阶段进度第 ${i} 次迭代验证通过`,
+        createdAt: new Date(baseMs + i * 1000).toISOString(),
+      });
+    }
+    const keptRows = db
+      .prepare("SELECT summary FROM task_summaries WHERE task_id = ? ORDER BY created_at DESC, rowid DESC")
+      .all(doingTask.task!.id) as Array<{ summary: string }>;
+    expect(keptRows).toHaveLength(MAX_TASK_SUMMARIES_PER_TASK);
+    expect(keptRows[0]?.summary).toBe("阶段进度第 115 次迭代验证通过");
+    expect(keptRows.at(-1)?.summary).toBe("阶段进度第 16 次迭代验证通过");
+    expect(listTaskSummaries(db, otherTask.task!.id)).toHaveLength(1);
     closeUnifiedDb(pluginData, env);
   });
 });

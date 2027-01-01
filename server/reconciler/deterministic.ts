@@ -172,6 +172,10 @@ export const workspaceActiveCodingTaskRule: ReconcileRule<WorkspaceReconcileCont
   },
 };
 
+/**
+ * @deprecated Detached from default workspace rules per AC-G1 / AC-G4: approved designs remain
+ * in `approved` until the human decides otherwise and are never silently mutated to `implementing`.
+ */
 export const workspaceApprovedDesignImplementingRule: ReconcileRule<WorkspaceReconcileContext> = {
   id: "workspace-approved-design-implementing",
   async apply(ctx): Promise<ReconcileAction[]> {
@@ -197,7 +201,7 @@ export const workspaceApprovedDesignImplementingRule: ReconcileRule<WorkspaceRec
 };
 
 export const createDefaultWorkspaceReconcileRules = (): ReconcileRule<WorkspaceReconcileContext>[] =>
-  [workspaceActiveCodingTaskRule, workspaceApprovedDesignImplementingRule];
+  [workspaceActiveCodingTaskRule];
 
 /**
  * @deprecated Retired per AC-G1 / AC-G4: designs are standalone assets whose lifecycle is controlled
@@ -211,6 +215,10 @@ export const designDeliveryConvergenceRule: ReconcileRule<StockReconcileContext>
   },
 };
 
+/**
+ * @deprecated Detached from default stock rules per AC-G1 / AC-G4: the reconciler must never
+ * silently resolve open design decisions on the user's behalf.
+ */
 export const designOpenDecisionConvergenceRule: ReconcileRule<StockReconcileContext> = {
   id: "design-open-decision-convergence",
   async apply(ctx): Promise<ReconcileAction[]> {
@@ -239,6 +247,10 @@ export const designOpenDecisionConvergenceRule: ReconcileRule<StockReconcileCont
   },
 };
 
+/**
+ * @deprecated Detached from default stock rules per AC-G1 / AC-G4: designs stay on the 3-state
+ * human-controlled lifecycle and are never silently mutated from `approved` to `implementing`.
+ */
 export const designImplementingSyncRule: ReconcileRule<StockReconcileContext> = {
   id: "design-implementing-sync",
   async apply(ctx): Promise<ReconcileAction[]> {
@@ -296,7 +308,7 @@ export const taskDeliveredCompletionRule: ReconcileRule<StockReconcileContext> =
 };
 
 export const createDefaultStockReconcileRules = (): ReconcileRule<StockReconcileContext>[] =>
-  [designOpenDecisionConvergenceRule, designImplementingSyncRule, taskDeliveredCompletionRule];
+  [taskDeliveredCompletionRule];
 
 export class DeterministicRules {
   private readonly workspaceRules: readonly ReconcileRule<WorkspaceReconcileContext>[];

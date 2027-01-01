@@ -1,9 +1,6 @@
-import type { BigIntStats } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
-import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest } from "../shared/canvas/design";
+import { normalizeStages, type AttachedReportKind, type Stage } from "../shared/canvas/design";
 import { stageIdOf } from "../shared/canvas/view";
 import { designRef, parseDesignRef } from "../shared/links";
 import type { DesignStatus, SpaceDesignSummary } from "../shared/launch";
@@ -11,8 +8,10 @@ import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "./dev-a
 import { LaunchStore } from "./launch-store";
 import { LinkStore } from "./links";
 import { pluginDataRoot } from "./store";
-import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
+import { designLibraryRoot, needsDevSyncFor, readDesignMeta } from "./design-library";
+import { listDesignsWithMetaForKeysInRoot } from "./design-library/meta";
 import { listCachedDesignRootKeysForRoot } from "./design-library/paths";
+import type { DesignManifestData } from "./report/types";
 
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
@@ -94,43 +93,37 @@ export class DesignStatusService {
     }
     if (cwdDesignKey) keys.add(cwdDesignKey);
     if (!keys.size) return { design: null, count: 0, totalOpenDecisions: 0 };
-    const [entries, meta] = await Promise.all([
-      listDesignsForKeys([...keys], { root }).catch(() => []),
+    const [bundles, meta] = await Promise.all([
+      listDesignsWithMetaForKeysInRoot(root, [...keys]).catch(() => []),
       readDesignMeta().catch(() => ({} as Record<string, { archived?: boolean }>)),
     ]);
-    const matched = entries.filter(entry => {
+    const matched = bundles.filter(bundle => {
+      const { entry } = bundle;
       if (entry.key === "reports") return false;
       const ref = designRef(entry.key, entry.slug);
       if (meta[ref]?.archived) return false;
       return linkedRefs.has(ref) || (Boolean(cwdDesignKey) && entry.key === cwdDesignKey);
     });
     if (!matched.length) return { design: null, count: 0, totalOpenDecisions: 0 };
-    const states = await Promise.all(
-      matched.map(entry => readDesignState(join(root, entry.key, entry.slug)).catch(() => null)),
-    );
     const newest = matched[0]!;
-    const state = states[0] ?? null;
     let totalOpenDecisions = 0;
-    for (const s of states) {
-      if (!s) continue;
-      totalOpenDecisions += s.workflow.decisions.filter(decision => decision.status === "open").length;
+    for (const bundle of matched) {
+      totalOpenDecisions += bundle.state.workflow.decisions.filter(decision => decision.status === "open").length;
     }
     return {
       count: matched.length,
       totalOpenDecisions,
       design: {
-        key: newest.key,
-        slug: newest.slug,
-        title: newest.title,
-        ...(state ? {
-          lifecycleState: state.workflow.state,
-          activeBaseline: state.workflow.activeBaseline,
-          workingVersion: state.workflow.workingVersion,
-          openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
-          openComments: state.openComments,
-          needsDevSync: false,
-          ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
-        } : {}),
+        key: newest.entry.key,
+        slug: newest.entry.slug,
+        title: newest.entry.title,
+        lifecycleState: newest.state.workflow.state,
+        activeBaseline: newest.state.workflow.activeBaseline,
+        workingVersion: newest.state.workflow.workingVersion,
+        openDecisions: newest.state.workflow.decisions.filter(decision => decision.status === "open").length,
+        openComments: newest.state.openComments,
+        needsDevSync: false,
+        ...(newest.state.workflow.lastActor ? { lastActor: newest.state.workflow.lastActor } : {}),
       },
     };
   }
@@ -165,7 +158,8 @@ export class DesignStatusService {
       }
     }
     if (keys.size === 0) return result;
-    const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
+    // Single-pass load sharing `readJsonCached` + `readDesignManifestCached` WeakMap caches (zero duplicate stat() calls).
+    const bundles = await listDesignsWithMetaForKeysInRoot(root, [...keys]).catch(() => []);
     let resolvedActiveAgentIds: ReadonlySet<string> | null | undefined =
       typeof options.activeAgentIds === "function" ? undefined : (options.activeAgentIds ?? null);
     let activeAgentIdsInFlight: Promise<ReadonlySet<string> | null> | null = null;
@@ -208,52 +202,46 @@ export class DesignStatusService {
     const idLimit = pLimit(8);
     const designLimit = pLimit(12);
     await Promise.all(ids.map(id => idLimit(async () => {
-      const owned = entries.filter(candidate => belongsToTask(candidate, id));
+      const owned = bundles.filter(candidate => belongsToTask(candidate.entry, id));
       if (!owned.length) return;
       let activeImplementationAgentIds: string[] | null = null;
-      const details = await Promise.all(owned.map(entry => designLimit(async () => {
-        const dir = join(root, entry.key, entry.slug);
-        const state = await readDesignState(dir).catch(() => null);
+      const details = await Promise.all(owned.map(bundle => designLimit(async () => {
+        const { entry, manifest, state } = bundle;
         const detail: NonNullable<DesignStatus["designs"]>[number] = {
           key: entry.key,
           slug: entry.slug,
           title: entry.title,
-          ...(state ? {
-            lifecycleState: state.workflow.state,
-            activeBaseline: state.workflow.activeBaseline,
-            workingVersion: state.workflow.workingVersion,
-            openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
-            openComments: state.openComments,
-            reportCount: state.reports.length,
-            ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
-            ...(state.workflow.delivery !== undefined ? { delivery: state.workflow.delivery } : {}),
-          } : {}),
+          lifecycleState: state.workflow.state,
+          activeBaseline: state.workflow.activeBaseline,
+          workingVersion: state.workflow.workingVersion,
+          openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
+          openComments: state.openComments,
+          reportCount: state.reports.length,
+          ...(state.workflow.lastActor ? { lastActor: state.workflow.lastActor } : {}),
+          ...(state.workflow.delivery !== undefined ? { delivery: state.workflow.delivery } : {}),
         };
-        if (state) {
-          const manifest = await readManifestFile(dir);
-          const stageArtboards = stageArtboardsOf(manifest, state.workflow.pendingChanges);
-          if (stageArtboards.length) detail.stageArtboards = stageArtboards;
-          const reports = state.reports.slice(0, MAX_STAGE_REPORTS).map(report => ({
-            id: report.id,
-            title: report.title,
-            kind: report.kind as AttachedReportKind,
-          }));
-          if (reports.length) detail.reports = reports;
-          // Only query launch records & active daemon agents when an active baseline exists to check dev sync against.
-          if (state.workflow.activeBaseline) {
-            if (activeImplementationAgentIds === null) {
-              const { records, byItem } = await loadRecords();
-              const activeIds = await loadActiveAgentIds(records);
-              activeImplementationAgentIds = resolveTaskDevAgentIdsIndexed(byItem, id, activeIds);
-            }
-            detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
-          } else {
-            detail.needsDevSync = false;
+        const stageArtboards = stageArtboardsOf(manifest, state.workflow.pendingChanges);
+        if (stageArtboards.length) detail.stageArtboards = stageArtboards;
+        const reports = state.reports.slice(0, MAX_STAGE_REPORTS).map(report => ({
+          id: report.id,
+          title: report.title,
+          kind: report.kind as AttachedReportKind,
+        }));
+        if (reports.length) detail.reports = reports;
+        // Only query launch records & active daemon agents when an active baseline exists to check dev sync against.
+        if (state.workflow.activeBaseline) {
+          if (activeImplementationAgentIds === null) {
+            const { records, byItem } = await loadRecords();
+            const activeIds = await loadActiveAgentIds(records);
+            activeImplementationAgentIds = resolveTaskDevAgentIdsIndexed(byItem, id, activeIds);
           }
+          detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
+        } else {
+          detail.needsDevSync = false;
         }
         return detail;
       })));
-      const newest = owned[0]!;
+      const newest = owned[0]!.entry;
       const top = details[0]!;
       result[id] = {
         branch: null,
@@ -270,32 +258,27 @@ export class DesignStatusService {
 
 type PendingChange = { artboardId?: string; stageId?: string };
 
-const manifestCache = new LRUCache<string, { key: string; manifest: Manifest | null }>({ max: 500 });
-const manifestStatKey = (info: BigIntStats) => `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-
-async function readManifestFile(dir: string): Promise<Manifest | null> {
-  const file = join(dir, "design.json");
-  try {
-    const info = await stat(file, { bigint: true });
-    const key = manifestStatKey(info);
-    const cached = manifestCache.get(file);
-    if (cached?.key === key) return cached.manifest;
-    const parsed = manifestSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
-    const manifest = parsed.success ? parsed.data : null;
-    manifestCache.set(file, { key, manifest });
-    return manifest;
-  } catch {
-    manifestCache.delete(file);
-    return null;
-  }
-}
-
 function stageArtboardsOf(
-  manifest: Manifest | null,
+  manifest: DesignManifestData | null,
   pending: readonly PendingChange[],
 ): NonNullable<DesignStatus["stageArtboards"]> {
   if (!manifest || manifest.artboards.length === 0) return [];
-  const stages = normalizeStages(manifest);
+  const stages = normalizeStages({
+    stages: manifest.stages?.map((stage, idx) => ({
+      id: stage.id,
+      title: stage.title,
+      kind: (stage.kind as Stage["kind"]) ?? "custom",
+      order: stage.order ?? idx,
+    })),
+    artboards: manifest.artboards.map(artboard => ({
+      id: artboard.id,
+      title: artboard.title,
+      file: artboard.file,
+      width: artboard.width ?? 1440,
+      ...(artboard.group ? { group: artboard.group } : {}),
+      ...(artboard.stageId ? { stageId: artboard.stageId } : {}),
+    })),
+  });
   const buckets = new Map<string, { stageId: string; stageTitle: string; artboards: Array<{ id: string; title: string; changed?: boolean }> }>();
   for (const stage of stages) buckets.set(stage.id, { stageId: stage.id, stageTitle: stage.title, artboards: [] });
   let count = 0;

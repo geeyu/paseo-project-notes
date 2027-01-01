@@ -275,55 +275,60 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     typeof runtime.links.linkInTx === "function"
     && typeof runtime.links.setDesignTasksInTx === "function";
 
-  if (supportsInTxLinks) {
-    const dataRoot = runtime.links.file ? path.dirname(runtime.links.file) : pluginDataRoot(runtime.env);
-    const dbPath = unifiedDbPath(dataRoot, runtime.env);
-    await enqueueUnifiedDbWrite(dbPath, async () => {
-      const db = openUnifiedDb(dataRoot, runtime.env);
-      withUnifiedTx(db, () => {
-        if (projectId) {
-          runtime.links.linkInTx(
-            { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: projectId },
-            db,
-          );
-        }
-        if (taskIds.length > 0) {
-          runtime.links.setDesignTasksInTx(ref, taskIds, "primary", db);
-        }
-        if (input.bindCurrentSpace && workspaceId) {
-          runtime.links.linkInTx(
-            {
-              relation: "design_space",
-              fromType: "design",
-              fromId: ref,
-              toType: "space",
-              toId: workspaceId,
-              ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
-            },
-            db,
-          );
-        }
-        updateDesignMetaInTx(db, key, input.slug, {
-          ...(projectId ? { poolId: projectId } : {}),
-          ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
-          workflowState: "drafting",
+  try {
+    if (supportsInTxLinks) {
+      const dataRoot = runtime.links.file ? path.dirname(runtime.links.file) : pluginDataRoot(runtime.env);
+      const dbPath = unifiedDbPath(dataRoot, runtime.env);
+      await enqueueUnifiedDbWrite(dbPath, async () => {
+        const db = openUnifiedDb(dataRoot, runtime.env);
+        withUnifiedTx(db, () => {
+          if (projectId) {
+            runtime.links.linkInTx(
+              { relation: "design_project", fromType: "design", fromId: ref, toType: "project", toId: projectId },
+              db,
+            );
+          }
+          if (taskIds.length > 0) {
+            runtime.links.setDesignTasksInTx(ref, taskIds, "primary", db);
+          }
+          if (input.bindCurrentSpace && workspaceId) {
+            runtime.links.linkInTx(
+              {
+                relation: "design_space",
+                fromType: "design",
+                fromId: ref,
+                toType: "space",
+                toId: workspaceId,
+                ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+              },
+              db,
+            );
+          }
+          updateDesignMetaInTx(db, key, input.slug, {
+            ...(projectId ? { poolId: projectId } : {}),
+            ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
+            workflowState: "drafting",
+          });
         });
       });
-    });
-  } else {
-    if (projectId) {
-      await runtime.links.setDesignProject(ref, projectId);
+    } else {
+      if (projectId) {
+        await runtime.links.setDesignProject(ref, projectId);
+      }
+      if (taskIds.length) {
+        await runtime.links.setDesignTasks(ref, taskIds, "primary");
+      }
+      if (input.bindCurrentSpace && workspaceId) {
+        await runtime.links.bindDesignToSpace(ref, workspaceId, ctx.agentId ?? undefined);
+      }
+      await updateDesignMeta(key, input.slug, {
+        ...(projectId ? { poolId: projectId } : {}),
+        ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
+      }, runtime.env).catch(() => undefined);
     }
-    if (taskIds.length) {
-      await runtime.links.setDesignTasks(ref, taskIds, "primary");
-    }
-    if (input.bindCurrentSpace && workspaceId) {
-      await runtime.links.bindDesignToSpace(ref, workspaceId, ctx.agentId ?? undefined);
-    }
-    await updateDesignMeta(key, input.slug, {
-      ...(projectId ? { poolId: projectId } : {}),
-      ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
-    }, runtime.env).catch(() => undefined);
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
   await notifyDesignChanged(runtime, ref, ctx, [workspaceId]);
 

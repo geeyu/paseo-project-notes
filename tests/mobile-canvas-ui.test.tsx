@@ -75,7 +75,7 @@ const handlers: Record<string, (input: unknown) => unknown> = {
   "project-notes.canvas.mark_comments_sent": () => ({}),
 };
 
-const { saveArtboardContent } = await import("../shared/canvas/rpc");
+const { getArtboardSource, saveArtboardContent } = await import("../shared/canvas/rpc");
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
 const { MobileEditContentDialog } = await import("../client/canvas/mobile-dialogs");
 const { MobileCommentDialog, MobilePendingCommentsSheet } = await import("../client/canvas/mobile-comment-dialogs");
@@ -1139,5 +1139,124 @@ describe("native mobile canvas viewer", () => {
       delete handlers["project-notes.canvas.submit_review"];
       delete handlers["project-notes.design-library.update-meta"];
     }
+  });
+
+  it("loads raw disk HTML via getArtboardSource on mobile, defaults complex boards to html, requires confirmation for destructive blocks overwrite, and reloads on 409 conflict", async () => {
+    const originalGet = handlers["project-notes.canvas.get_design"]!;
+    const rawV1 = '<!doctype html><html><head><link rel="stylesheet" href="tokens.css"><style>.screen{padding:16px}</style></head><body><main><h1>手机原码 V1</h1><button>提交</button></main></body></html>';
+    const rawV2 = '<!doctype html><html><head><link rel="stylesheet" href="tokens.css"><style>.screen{padding:20px}</style></head><body><main><h1>手机原码 V2</h1><button>提交</button></main></body></html>';
+    let currentRaw = rawV1;
+    let currentSource = "mob-src-1";
+    let failConflict = true;
+    const savedPayloads: Array<Record<string, unknown>> = [];
+
+    handlers["project-notes.canvas.get_design"] = () => ({
+      ...DESIGN,
+      artboards: [{
+        ...DESIGN.artboards[0]!,
+        html: "<style>/* INLINED_MOBILE_PREVIEW */</style><main><h1>内联预览</h1></main>",
+        source: "preview-src",
+      }],
+    });
+    handlers[getArtboardSource.name] = () => ({
+      rawHtml: currentRaw,
+      source: currentSource,
+      isBlocksTemplate: false,
+    });
+    handlers[saveArtboardContent.name] = (input) => {
+      const req = input as Record<string, unknown>;
+      savedPayloads.push(req);
+      if (failConflict) {
+        failConflict = false;
+        currentRaw = rawV2;
+        currentSource = "mob-src-2";
+        const err = new Error("default.html changed on disk (409)") as Error & { status?: number };
+        err.name = "ConflictError";
+        err.status = 409;
+        throw err;
+      }
+      return {
+        artboard: DESIGN.artboards[0]!,
+        html: typeof req.html === "string" ? req.html : "<main><h1>saved</h1></main>",
+      };
+    };
+
+    try {
+      const renderer = await mount({});
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+      await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "editArtboardContent").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+
+      // Loaded real disk source and defaulted complex board to HTML mode with hint
+      expect(host.calls.some(c => c.name === getArtboardSource.name)).toBe(true);
+      const htmlInput = renderer.root.find(n => n.props?.testID === "mobile-edit-content-html");
+      expect(htmlInput.props.value).toBe(rawV1);
+      expect(htmlInput.props.value).not.toContain("INLINED_MOBILE_PREVIEW");
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-edit-content-complex-hint")).toHaveLength(1);
+
+      // Switch to blocks -> warning banner shown, save disabled until destructive confirmation checked
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-tab-blocks").props.onPress(); });
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-edit-content-destructive-warning")).toHaveLength(1);
+      expect(renderer.root.find(n => n.props?.testID === "mobile-edit-content-submit").props.disabled).toBe(true);
+
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-destructive-confirm").props.onPress(); });
+      expect(renderer.root.find(n => n.props?.testID === "mobile-edit-content-submit").props.disabled).toBe(false);
+
+      // First submit hits 409 conflict -> stays open, renders conflict banner + reload button, disables submit
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-submit").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(savedPayloads).toHaveLength(1);
+      expect(savedPayloads[0]).toMatchObject({
+        artboardId: "default",
+        mode: "blocks",
+        expectedSource: "mob-src-1",
+        allowDestructiveOverwrite: true,
+      });
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-edit-content-conflict-banner")).toHaveLength(1);
+      expect(renderer.root.find(n => n.props?.testID === "mobile-edit-content-submit").props.disabled).toBe(true);
+
+      // Reload latest source -> fetches rawV2 + mob-src-2 and clears conflict
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-reload-source").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(renderer.root.findAll(n => n.props?.testID === "mobile-edit-content-conflict-banner")).toHaveLength(0);
+      expect(renderer.root.find(n => n.props?.testID === "mobile-edit-content-html").props.value).toBe(rawV2);
+
+      // Save updated HTML source with latest expectedSource and without destructive flag
+      await act(async () => { renderer.root.find(n => n.props?.testID === "mobile-edit-content-submit").props.onPress(); });
+      for (let i = 0; i < 4; i += 1) await act(async () => { await Promise.resolve(); });
+      expect(savedPayloads).toHaveLength(2);
+      expect(savedPayloads[1]).toMatchObject({
+        artboardId: "default",
+        mode: "html",
+        html: rawV2,
+        expectedSource: "mob-src-2",
+      });
+      expect(savedPayloads[1]!.allowDestructiveOverwrite).toBeUndefined();
+    } finally {
+      handlers["project-notes.canvas.get_design"] = originalGet;
+      delete handlers[getArtboardSource.name];
+      delete handlers[saveArtboardContent.name];
+    }
+  });
+
+  it("wraps mobile sheet and center overlays with KeyboardAvoidingView (iOS padding) and sets keyboardShouldPersistTaps='handled' on inner ScrollViews", async () => {
+    const renderer = await mount({});
+
+    // 1. Directory drawer (sheet) uses KeyboardAvoidingView + ScrollView keyboardShouldPersistTaps="handled"
+    await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "catalog").props.onPress(); });
+    const sheetOverlay = renderer.root.find(n => n.props?.testID === "mobile-overlay-sheet");
+    expect(sheetOverlay.type).toBe("KeyboardAvoidingView");
+    expect(sheetOverlay.props.behavior).toBe("padding");
+    const drawerScroll = sheetOverlay.findAll(n => isType(n, "ScrollView"));
+    expect(drawerScroll.length).toBeGreaterThan(0);
+    expect(drawerScroll.every(s => s.props.keyboardShouldPersistTaps === "handled")).toBe(true);
+    await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "close").props.onPress(); });
+
+    // 2. Add artboard dialog (center) uses KeyboardAvoidingView with iOS padding
+    await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "more").props.onPress(); });
+    await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "mobileAddArtboard").props.onPress(); });
+    const centerOverlay = renderer.root.find(n => n.props?.testID === "mobile-overlay-center");
+    expect(centerOverlay.type).toBe("KeyboardAvoidingView");
+    expect(centerOverlay.props.behavior).toBe("padding");
   });
 });

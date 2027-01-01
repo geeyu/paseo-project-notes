@@ -16,16 +16,40 @@ export function parseJsonResponse(text: string): unknown {
   return JSON.parse(start >= 0 && end > start ? candidate.slice(start, end + 1) : candidate);
 }
 
+const MAX_PROMPT_POOLS = 40;
+const MAX_PROMPT_TASKS = 20;
+const MAX_PROMPT_DESIGNS = 10;
+
 export function buildReconcilePrompt(probe: WorkspaceProbe, pools: ReadonlyArray<PoolSummary>, isManual = false): string {
-  const poolLines = pools.map(p => `- id=${p.id} name="${p.name}" repos=[${p.repoIds.join(",")}]`).join("\n") || "(none)";
-  const taskLines = probe.linkedTasks.map(task =>
-    `- taskId=${task.id} parentId=${task.parentId ?? "null"} status=${task.status} workType=${task.workType ?? "requirement"} poolId=${task.poolId ?? "null"} origin=${task.origin ?? "user"} locked=[${(task.lockedFields ?? []).join(",")}] title="${task.title}"`,
-  ).join("\n") || "(no linked tasks)";
-  const designLines = probe.linkedDesigns.map(design => {
-    const open = design.workflow.decisions.filter(d => d.status === "open");
-    const openStr = open.map(d => `    * decisionId=${d.id} title="${d.title}" options=[${d.options.map(o => `${o.id}:${o.label}${o.recommended ? "(recommended)" : ""}`).join(" / ")}]`).join("\n");
-    return `- designId=${design.designId} state=${design.workflow.state} userLockedState=${Boolean(design.workflow.userLockedState)} title="${design.title}" openDecisions=${open.length}${openStr ? `\n${openStr}` : ""}`;
-  }).join("\n") || "(no linked designs)";
+  const poolItems = pools
+    .slice(0, MAX_PROMPT_POOLS)
+    .map(p => `- id=${p.id} name="${p.name}" repos=[${p.repoIds.join(",")}]`);
+  if (pools.length > MAX_PROMPT_POOLS) {
+    poolItems.push(`- (+${pools.length - MAX_PROMPT_POOLS} more)`);
+  }
+  const poolLines = poolItems.join("\n") || "(none)";
+
+  const taskItems = probe.linkedTasks
+    .slice(0, MAX_PROMPT_TASKS)
+    .map(task =>
+      `- taskId=${task.id} parentId=${task.parentId ?? "null"} status=${task.status} workType=${task.workType ?? "requirement"} poolId=${task.poolId ?? "null"} origin=${task.origin ?? "user"} locked=[${(task.lockedFields ?? []).join(",")}] title="${task.title}"`,
+    );
+  if (probe.linkedTasks.length > MAX_PROMPT_TASKS) {
+    taskItems.push(`- (+${probe.linkedTasks.length - MAX_PROMPT_TASKS} more)`);
+  }
+  const taskLines = taskItems.join("\n") || "(no linked tasks)";
+
+  const designItems = probe.linkedDesigns
+    .slice(0, MAX_PROMPT_DESIGNS)
+    .map(design => {
+      const open = design.workflow.decisions.filter(d => d.status === "open");
+      const openStr = open.map(d => `    * decisionId=${d.id} title="${d.title}" options=[${d.options.map(o => `${o.id}:${o.label}${o.recommended ? "(recommended)" : ""}`).join(" / ")}]`).join("\n");
+      return `- designId=${design.designId} state=${design.workflow.state} userLockedState=${Boolean(design.workflow.userLockedState)} title="${design.title}" openDecisions=${open.length}${openStr ? `\n${openStr}` : ""}`;
+    });
+  if (probe.linkedDesigns.length > MAX_PROMPT_DESIGNS) {
+    designItems.push(`- (+${probe.linkedDesigns.length - MAX_PROMPT_DESIGNS} more)`);
+  }
+  const designLines = designItems.join("\n") || "(no linked designs)";
   const gitStr = probe.git
     ? [
         `repo=${probe.git.repoName ?? "-"} branch=${probe.git.branch ?? "-"} HEAD=${probe.git.headCommit ?? "-"} commitChanged=${probe.commitChanged} changedFiles=${probe.git.changedFiles} sample=[${probe.git.changedPaths.slice(0, 10).join(", ")}]`,
@@ -111,7 +135,7 @@ export class LlmPlanner {
       const outcome = await handle.waitForFinish(timeoutMs);
       if (outcome.status === "timeout") { await cleanup(handle); return { status: "failed", error: t("analyze.timeout") }; }
       if (outcome.status === "error" || outcome.status === "permission") {
-        if (outcome.status === "permission") await cleanup(handle);
+        await cleanup(handle);
         return { status: "failed", error: clipError(outcome.error || t("analyze.failed")) };
       }
       if (!outcome.lastMessage) return { status: "failed", error: t("analyze.empty") };

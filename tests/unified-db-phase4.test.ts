@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SQLITE_SCHEMA_VERSION } from "../server/db/schema-v2";
 import {
   UNIFIED_DB_FILENAME,
+  UNIFIED_JOURNAL_SIZE_LIMIT_BYTES,
   bumpMetaRevision,
   closeUnifiedDb,
   deleteMeta,
@@ -62,6 +63,8 @@ describe("SQLite WAL v2 Unified DB foundation, schema_meta, domain_events & regi
     expect(UNIFIED_DB_FILENAME).toBe("boards.sqlite");
     const mode = db.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
     expect(mode.journal_mode.toLowerCase()).toBe("wal");
+    const journalLimit = db.prepare("PRAGMA journal_size_limit").get() as { journal_size_limit: number };
+    expect(journalLimit.journal_size_limit).toBe(UNIFIED_JOURNAL_SIZE_LIMIT_BYTES);
     const timeout = db.prepare("PRAGMA busy_timeout").get() as { timeout: number };
     expect(timeout.timeout).toBe(5000);
     const fk = db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number };
@@ -110,6 +113,25 @@ describe("SQLite WAL v2 Unified DB foundation, schema_meta, domain_events & regi
     const reopened = openUnifiedDb(dir);
     expect(reopened !== db).toBe(true);
     expect((reopened.prepare("SELECT 1 AS ok").get() as { ok: number }).ok).toBe(1);
+
+    // Read-only open throws ENOENT on missing DB without creating a file, and isolates existing DB reads from the write pool.
+    const missingDir = await makeTemp("pn-v2-ro-missing-");
+    expect(() => openUnifiedDb(missingDir, process.env, { readOnly: true })).toThrow(/does not exist/i);
+    await expect(stat(unifiedDbPath(missingDir))).rejects.toThrow();
+
+    const roDb = openUnifiedDb(dir, process.env, { readOnly: true });
+    try {
+      expect(roDb !== reopened).toBe(true);
+      expect((roDb.prepare("SELECT COUNT(*) AS cnt FROM schema_meta").get() as { cnt: number }).cnt).toBeGreaterThan(0);
+      expect(() =>
+        roDb.prepare("INSERT INTO schema_meta (key, value, updated_at) VALUES ('ro_test', '1', '2026-01-01T00:00:00.000Z')").run(),
+      ).toThrow(/readonly/i);
+    } finally {
+      roDb.close();
+    }
+    // Closing the read-only handle never closes or pollutes the cached read-write handle.
+    expect(() => setMeta(reopened, "after_ro_close", "ok")).not.toThrow();
+    expect(getMeta(reopened, "after_ro_close")).toBe("ok");
   });
 
   it("refuses unmigrated legacy v1 databases containing items or state_documents tables", async () => {
@@ -448,6 +470,25 @@ describe("TransactionalOutbox (atomic enqueue, dedupe, backoff retries, lease re
       await outbox.drain();
       expect(leaseLog).toEqual(["stale", "fresh"]);
       expect(outbox.getEvent("evt-fresh-sibling")?.status).toBe("completed");
+
+      // pruneCompleted also expires stale (>24h) pending `workspace.project_action_card` rows without touching fresh cards or other pending kinds.
+      const expiredCardIso = new Date(nowMs - 25 * 60 * 60 * 1000).toISOString();
+      const freshCardIso = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+      db.prepare(
+        `INSERT INTO outbox_events (id, kind, dedupe_key, payload_json, status, attempts, last_error, next_attempt_at, created_at, updated_at)
+         VALUES (?, 'workspace.project_action_card', 'card:expired', '{}', 'pending', 0, NULL, ?, ?, ?),
+                (?, 'workspace.project_action_card', 'card:fresh', '{}', 'pending', 0, NULL, ?, ?, ?),
+                (?, 'other.pending.kind', 'other:old', '{}', 'pending', 0, NULL, ?, ?, ?)`,
+      ).run(
+        "card-expired", nowMs, expiredCardIso, expiredCardIso,
+        "card-fresh", nowMs, freshCardIso, freshCardIso,
+        "other-old", nowMs, expiredCardIso, expiredCardIso,
+      );
+      const pruned = outbox.pruneCompleted();
+      expect(pruned).toBeGreaterThanOrEqual(1);
+      expect(outbox.getEvent("card-expired")).toBeNull();
+      expect(outbox.getEvent("card-fresh")?.status).toBe("pending");
+      expect(outbox.getEvent("other-old")?.status).toBe("pending");
     } finally {
       await outbox.stop();
     }

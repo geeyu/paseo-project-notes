@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../server/i18n-server", () => ({ createLocaleService: () => ({ dispose() {}, ready: Promise.resolve() }) }));
 
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PluginRpcContract, PluginSubscriptionContract, RpcOutput } from "@getpaseo/plugin";
@@ -810,5 +810,124 @@ describe("Notion × Paseo: 12 Admin Tools, CLI alignment & Server Lifecycle Hook
     }>;
     expect(subResult!.tools.map(t => t.name).sort()).toEqual(["pm_get", "pm_overview", "pm_query"]);
     expect(subResult!.appendSystemPrompt).toBeUndefined();
+  });
+
+  it("shields all 7 lifecycle hooks from throwing, keeps turn.before & permission.before non-blocking, caps agent.open.before prompt budget, and rolls back createDesign disk dir on SQLite failure", async () => {
+    const paseo = makeFakePaseo();
+    const { runHook, cleanup } = mountServerHost(paseo);
+    cleanups.push(cleanup);
+
+    // 1. All 7 hooks swallow malformed payload / host errors cleanly without throwing to the Paseo host.
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(runHook("agent.turn.before", { agent: null })).resolves.toBeDefined();
+      await expect(runHook("agent.close.after", { agent: null })).resolves.toBeDefined();
+      await expect(runHook("agent.archive.after", { agent: null })).resolves.toBeDefined();
+      await expect(runHook("agent.permission.before", { agent: null, request: null })).resolves.toBeDefined();
+      await expect(runHook("agent.permission.after", { agent: null, requestId: null })).resolves.toBeDefined();
+      await expect(runHook("agent.turn.after", { agent: null, outcome: null })).resolves.toBeDefined();
+      await expect(runHook("workspace.archive.after", { workspace: null })).resolves.toBeDefined();
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    // 2. agent.permission.before and agent.turn.before return immediately without awaiting slow host metadata RPCs.
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>(resolve => { releaseSlow = resolve; });
+    paseo.setWorkspaceMetadataHook(() => slowGate);
+    const agent = {
+      id: "agent-nonblock",
+      workspaceId: "wks_nonblock",
+      parentAgentId: null,
+      provider: "claude",
+      cwd: home,
+      title: "Nonblock",
+      background: false,
+      metadata: {},
+    };
+    try {
+      const t0 = Date.now();
+      await runHook("agent.permission.before", { agent, request: { id: "perm-nb" } });
+      await runHook("agent.turn.before", { agent, turnId: "turn-nb" });
+      expect(Date.now() - t0).toBeLessThan(300);
+    } finally {
+      paseo.setWorkspaceMetadataHook(null);
+      releaseSlow();
+      await flushMicrotasks();
+    }
+
+    // 3. agent.open.before enforces hard prompt budget: <=12 doing+ancestor tasks, <=80 char titles, <=3500 total chars with (+N more).
+    const admin = new AdminService({ env });
+    cleanups.push(() => admin.boards.close());
+    const longTitlePrefix = "A".repeat(110);
+    const longSummary = "正在持续验证高并发长链路压测数据与边界异常处理并补充完整回归测试证据".repeat(4);
+    for (let i = 0; i < 16; i += 1) {
+      await admin.mutateTask(
+        {
+          action: "create",
+          title: `${longTitlePrefix}-${i}`,
+          status: "doing",
+          autoSummary: `${longSummary}-${i}`,
+          bindCurrentSpace: true,
+        },
+        { workspaceId: "wks_budget" },
+      );
+    }
+    const [budgetResult] = await runHook("agent.open.before", {
+      request: {
+        agentId: "agent-budget",
+        workspaceId: "wks_budget",
+        provider: "claude",
+        cwd: home,
+        reason: "create",
+        purpose: "interactive",
+        title: "Budget Test",
+        background: false,
+        labels: {},
+        metadata: {},
+        capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true },
+        tools: [],
+        env: {},
+        mcpServers: {},
+      },
+    }) as Array<{ appendSystemPrompt?: string[] }>;
+    const promptBlock = budgetResult?.appendSystemPrompt?.[0] ?? "";
+    expect(promptBlock.length).toBeLessThanOrEqual(3_500);
+    expect(promptBlock).toMatch(/\(\+\d+ more tasks/);
+    const renderedTaskLines = promptBlock.split("\n").filter(line => /^\s*- \[doing\]/.test(line));
+    expect(renderedTaskLines.length).toBeLessThanOrEqual(12);
+    expect(renderedTaskLines.length).toBeGreaterThan(0);
+    for (const line of renderedTaskLines) {
+      expect(line).not.toContain(longTitlePrefix);
+      expect(line).toContain("…");
+    }
+
+    // 4. createDesign rolls back its newly created disk directory if the subsequent SQLite link transaction fails.
+    const designsDir = path.join(pluginDataRoot(env), "designs");
+    const keysBefore = new Set(await readdir(designsDir).catch(() => []));
+    const failingLinks = Object.create(admin.links) as typeof admin.links;
+    failingLinks.linkInTx = () => {
+      throw new Error("simulated sqlite tx failure");
+    };
+    const failingAdmin = new AdminService({ env, boards: admin.boards, taxonomy: admin.taxonomy, links: failingLinks });
+    await expect(
+      failingAdmin.createDesign(
+        {
+          slug: "rollback-slug",
+          title: "Rollback Test",
+          archetype: "ui",
+          artboards: [{ id: "main", title: "Main", width: 1440 }],
+          workspaceId: "wks_rollback",
+          bindCurrentSpace: true,
+        },
+        { workspaceId: "wks_rollback" },
+      ),
+    ).rejects.toThrow("simulated sqlite tx failure");
+    const keysAfter = await readdir(designsDir).catch(() => []);
+    for (const key of keysAfter) {
+      if (keysBefore.has(key)) continue;
+      const children = await readdir(path.join(designsDir, key)).catch(() => []);
+      expect(children).not.toContain("rollback-slug");
+    }
   });
 });

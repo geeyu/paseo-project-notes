@@ -11,7 +11,7 @@ import { readTaxonomyRpc, type Pool } from "../../shared/taxonomy";
 import { t } from "../../shared/text";
 import { useI18n } from "../i18n-client";
 import { isDocumentHidden, subscribeVisibility } from "../platform/capabilities";
-import { subscribeWorkspaceStateShared, type ImperativeSubscribe } from "../queries/keys";
+import { getPluginQueryClient, queryKeys, subscribeWorkspaceStateShared, type ImperativeSubscribe } from "../queries/keys";
 import {
   readNeedsYouMeta,
   readTaskStats,
@@ -22,6 +22,12 @@ import {
   type ExtendedHookServices,
 } from "./cockpit-bridge";
 
+const IGNORED_HEADER_PUSH_REASONS = new Set<string>([
+  "prompt",
+  "design:comment",
+  "design:tweak",
+]);
+
 /**
  * Registers the single top-right workspace header toggle (`project-notes-hub`) across all active
  * workspaces with push-driven global count updates (`watchWorkspaceStateSub`, never startup polling).
@@ -31,6 +37,7 @@ export function registerHeaderHubButton(
   services: ExtendedHookServices,
 ): () => void {
   const { directory } = services;
+  const clientHostId = (client as unknown as { host?: { id?: string } }).host?.id ?? "default";
   const headerHandles = new Map<string, PluginButtonRegistration>();
   const lastRenderedByWs = new Map<string, string>();
   let remoteNeedsCount = 0;
@@ -126,28 +133,34 @@ export function registerHeaderHubButton(
       return;
     }
     pendingRefreshWhileHidden = false;
-    void client.rpc(spaceTotalsRpc, {}).then(
-      totals => {
-        if (stoppedHeaders) return;
-        remoteNeedsCount = totals.needsYouCount;
-        remoteOnlyDecisions = totals.onlyDecisions;
-        remoteActiveCount = totals.activeTasks;
-        syncHeaderButtons();
-      },
-      () => {
-        if (stoppedHeaders) return;
-        void client.rpc(spaceInboxRpc, { includeBody: false }).then(
-          snapshot => {
-            if (stoppedHeaders) return;
-            remoteNeedsCount = snapshot.totals.needsYouCount;
-            remoteOnlyDecisions = snapshot.needsYou.length > 0 && snapshot.needsYou.every(item => item.kind === "decision" || item.kind === "design_review");
-            remoteActiveCount = snapshot.totals.activeTasks || snapshot.totals.doingTasks;
-            syncHeaderButtons();
-          },
-          () => undefined,
-        );
-      },
-    );
+    void getPluginQueryClient()
+      .fetchQuery({
+        queryKey: queryKeys.spaceTotals(clientHostId),
+        staleTime: 500,
+        queryFn: () => client.rpc(spaceTotalsRpc, {}),
+      })
+      .then(
+        totals => {
+          if (stoppedHeaders) return;
+          remoteNeedsCount = totals.needsYouCount;
+          remoteOnlyDecisions = totals.onlyDecisions;
+          remoteActiveCount = totals.activeTasks;
+          syncHeaderButtons();
+        },
+        () => {
+          if (stoppedHeaders) return;
+          void client.rpc(spaceInboxRpc, { includeBody: false }).then(
+            snapshot => {
+              if (stoppedHeaders) return;
+              remoteNeedsCount = snapshot.totals.needsYouCount;
+              remoteOnlyDecisions = snapshot.needsYou.length > 0 && snapshot.needsYou.every(item => item.kind === "decision" || item.kind === "design_review");
+              remoteActiveCount = snapshot.totals.activeTasks || snapshot.totals.doingTasks;
+              syncHeaderButtons();
+            },
+            () => undefined,
+          );
+        },
+      );
   };
 
   const stopDir = directory.subscribe(() => syncHeaderButtons());
@@ -165,13 +178,13 @@ export function registerHeaderHubButton(
   if (typeof client.subscribe === "function") {
     try {
       let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-      const clientHostId = (client as unknown as { host?: { id?: string } }).host?.id ?? "default";
       const unsubscribe = subscribeWorkspaceStateShared(
         client.subscribe as unknown as ImperativeSubscribe,
         clientHostId,
         "*",
-        () => {
+        ev => {
           if (stoppedHeaders) return;
+          if (typeof ev?.reason === "string" && IGNORED_HEADER_PUSH_REASONS.has(ev.reason)) return;
           if (refreshTimer) clearTimeout(refreshTimer);
           refreshTimer = setTimeout(() => {
             refreshTimer = null;

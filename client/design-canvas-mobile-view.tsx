@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addManualArtboard,
   forkDesignVersion,
+  getArtboardSource,
   saveArtboardContent,
   saveDesignVersion,
   setPrimaryDesignVersion,
@@ -50,6 +51,7 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
   const c5 = useRpc(designLibraryUpdateMetaRpc);
   const c6 = useRpc(getClientChunk);
   const c7 = useRpc(saveArtboardContent);
+  const c8 = useRpc(getArtboardSource);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
     () => [
       [saveDesignVersion, c0],
@@ -60,8 +62,9 @@ function DesignCanvasMobileHostRpc(props: DesignCanvasViewProps) {
       [designLibraryUpdateMetaRpc, c5],
       [getClientChunk, c6],
       [saveArtboardContent, c7],
+      [getArtboardSource, c8],
     ],
-    [c0, c1, c2, c3, c4, c5, c6, c7],
+    [c0, c1, c2, c3, c4, c5, c6, c7, c8],
   );
   return <DesignCanvasMobileBody {...props} callRpc={useDesignCanvasHostRpc(extra)} />;
 }

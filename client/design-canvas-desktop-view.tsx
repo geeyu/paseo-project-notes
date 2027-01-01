@@ -27,6 +27,7 @@ import {
   editText,
   exportDesign,
   forkDesignVersion,
+  getArtboardSource,
   getDesign,
   getDesignVersion,
   handoffDesign,
@@ -81,6 +82,7 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
   const callUpdateManualArtboard = useRpc(updateManualArtboard);
   const callDeleteManualArtboard = useRpc(deleteManualArtboard);
   const callSaveArtboardContent = useRpc(saveArtboardContent);
+  const callGetArtboardSource = useRpc(getArtboardSource);
   const callUpdateMeta = useRpc(designLibraryUpdateMetaRpc);
   const callReadPools = useRpc(readTaxonomyRpc);
   const extra = useMemo<readonly ExtraRpcEntry[]>(
@@ -97,10 +99,11 @@ function DesignCanvasDesktopHostRpc(props: DesignCanvasViewProps) {
       [updateManualArtboard, callUpdateManualArtboard],
       [deleteManualArtboard, callDeleteManualArtboard],
       [saveArtboardContent, callSaveArtboardContent],
+      [getArtboardSource, callGetArtboardSource],
       [designLibraryUpdateMetaRpc, callUpdateMeta],
       [readTaxonomyRpc, callReadPools],
     ],
-    [callGetClientChunk, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callSaveArtboardContent, callUpdateMeta, callReadPools],
+    [callGetClientChunk, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callSaveVersion, callForkVersion, callSwitchVersion, callSetPrimaryVersion, callAddManualArtboard, callUpdateManualArtboard, callDeleteManualArtboard, callSaveArtboardContent, callGetArtboardSource, callUpdateMeta, callReadPools],
   );
   const callRpc = useDesignCanvasHostRpc(extra);
   return <DesignCanvasDesktopBody {...props} callRpc={callRpc} />;
@@ -154,6 +157,7 @@ function DesignCanvasDesktopBody({
   const workspaceBridgeRef = useRef<{
     handleTopEscape(): boolean;
     toggleCommandPalette(): void;
+    onActiveArtboardChange?(artboardId: string): void;
   } | null>(null);
   const baseReadOnly = entry.live !== true || entry.archived === true;
   const [effectiveReadOnly, setEffectiveReadOnly] = useState(baseReadOnly);
@@ -293,6 +297,7 @@ function DesignCanvasDesktopBody({
         sendDisabledReason: effectiveAgentId ? null : latest.current.translate(entry.live ? "noAgent" : "snapshotNoAgent"),
         onTopEscape: () => workspaceBridgeRef.current?.handleTopEscape() ?? false,
         onCommandPalette: () => workspaceBridgeRef.current?.toggleCommandPalette(),
+        onActiveArtboardChange: (artboardId) => workspaceBridgeRef.current?.onActiveArtboardChange?.(artboardId),
         ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
       });
       handleRef.current = handle;

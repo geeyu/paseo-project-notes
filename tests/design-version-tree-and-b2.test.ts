@@ -15,6 +15,7 @@ import {
   editText,
   exportDesign,
   forkDesignVersion,
+  getArtboardSource,
   getDesign,
   importDesign,
   moveArtboard,
@@ -37,6 +38,7 @@ import { AdminService, getAdminSchemaManifest } from "../server/admin-service";
 import { computeDesignDiffForDir } from "../server/canvas/baseline-diff";
 import { checkPages } from "../server/canvas/check";
 import { registerHandlers } from "../server/canvas/handlers";
+import { ConflictError, isBlocksTemplateHtml } from "../server/canvas/page-ops";
 import { statKey } from "../server/canvas/store-core";
 import { createDesignTools } from "../server/canvas/tools";
 import {
@@ -602,14 +604,29 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       await restoreDesignSnapshot({ key: created.key, slug: created.slug, version: "v1.0", targetDir: dir }, { env });
       expect(await resolveVersionSnapshotDir(dir, reservedFork.versionNode.snapshotRef)).toBeTruthy();
 
-      // P1-4: doctor detects unindexed disk folder as fail
+      // P1-4 / P1-2: doctor warns (non-fatal) on pure unindexed disk folders, fails on ghost design_records, and stays strictly read-only.
       const orphanDir = path.join(designLibraryRoot(env), "dsn-orphan1", "unindexed-ui");
       await mkdir(orphanDir, { recursive: true });
       await writeFile(path.join(orphanDir, "design.json"), JSON.stringify({ version: 1, title: "Orphan", kind: "prototype", artboards: [] }), "utf8");
       const doctorAfterOrphan = runDataDoctor(env);
       const driftCheck = doctorAfterOrphan.checks.find(c => c.id === "design-disk-consistency");
-      expect(driftCheck?.status).toBe("fail");
-      expect(doctorAfterOrphan.passed).toBe(false);
+      expect(driftCheck?.status).toBe("warn");
+      expect(doctorAfterOrphan.passed).toBe(true);
+      expect(doctorAfterOrphan.summary.warn).toBeGreaterThanOrEqual(1);
+
+      // Ghost DB design_records row pointing to a non-existent disk directory MUST report fail, and read-only doctor never mutates DB rows.
+      const rwDb = openUnifiedDb(dataRoot, env);
+      rwDb.prepare(
+        "INSERT INTO design_records (id, design_key, slug, pool_id, updated_at) VALUES ('dsn-ghost/missing', 'dsn-ghost', 'missing', 'pool:unmigrated', ?)",
+      ).run("2026-12-30T00:00:00.000Z");
+      const doctorAfterGhost = runDataDoctor(env);
+      expect(doctorAfterGhost.checks.find(c => c.id === "design-disk-consistency")?.status).toBe("fail");
+      expect(doctorAfterGhost.passed).toBe(false);
+      // Confirm read-only doctor did NOT run write migrations or alter the DB row
+      const stillPresent = rwDb
+        .prepare("SELECT pool_id FROM design_records WHERE id = 'dsn-ghost/missing'")
+        .get() as { pool_id: string | null } | undefined;
+      expect(stillPresent?.pool_id).toBe("pool:unmigrated");
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;
@@ -1665,7 +1682,9 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       )) as { artboard: { id: string; title: string; file: string }; html: string };
 
       expect(blocksRes.artboard.title).toBe("支付网关方案 <v2>");
+      expect(blocksRes.html).toContain('data-dc-template="blocks-v1"');
       expect(blocksRes.html).toContain('href="tokens.css"');
+      expect(blocksRes.html).toContain('href="tweaks.css"');
       expect(blocksRes.html).toContain('data-dc-id="board-title"');
       expect(blocksRes.html).toContain('data-dc-id="board-description"');
       expect(blocksRes.html).toContain('data-dc-id="block-1"');
@@ -1926,6 +1945,337 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
     } finally {
       watcher.stop();
       externalDb.close();
+    }
+  });
+
+  it("Wave-1A P0-1/P0-2 & Perf#1: getArtboardSource reads raw disk HTML, saveArtboardContent blocks inlined HTML / stale expectedSource / destructive blocks overwrite, and handlers emit fine-grained stateBus reasons", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-w1a-raw-source-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const stateBus = new WorkspaceStateBus();
+      const reasons: string[] = [];
+      stateBus.subscribe("*", (event) => {
+        reasons.push(event.reason);
+      });
+
+      const created = await createBlankDesignInLibrary({ title: "Raw Source Guard", archetype: "spec" }, { env, links });
+      const wsId = `pn:key:${created.key}`;
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => { handlers.set(contract.name, fn); } } as never,
+        () => 1_700_000_000_000,
+        { links, stateBus, env },
+      );
+
+      // Write tokens.css and an artboard referencing it + tweaks.css, plus an SVG to simulate a rich AI artboard.
+      await writeFile(path.join(created.directory, "tokens.css"), ":root { --brand: #1d4ed8; }\n", "utf8");
+      const complexAiHtml = [
+        "<!doctype html>",
+        '<html lang="zh-CN">',
+        '<head><meta charset="utf-8"><title>AI Complex</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="tweaks.css"></head>',
+        '<body><main data-dc-id="root"><h1 data-dc-id="hero-title">Complex AI Board</h1><svg viewBox="0 0 100 40"><rect width="100" height="40" /></svg></main></body>',
+        "</html>",
+        "",
+      ].join("\n");
+      const boardFile = path.join(created.directory, "board-1.html");
+      await writeFile(boardFile, complexAiHtml, "utf8");
+
+      // 1. getDesign returns inlined HTML (with data-dc-href="tokens.css"), while getArtboardSource returns raw disk HTML!
+      const renderedView = (await handlers.get(getDesign.name)!({ workspaceId: wsId, slug: created.slug }, { paseo: {} })) as {
+        artboards: Array<{ html: string; source: string }>;
+      };
+      expect(renderedView.artboards[0]!.html).toContain('data-dc-href="tokens.css"');
+
+      const rawSource = (await handlers.get(getArtboardSource.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1" },
+        { paseo: {} },
+      )) as { rawHtml: string; source: string; isBlocksTemplate: boolean };
+      expect(rawSource.rawHtml).toBe(complexAiHtml);
+      expect(rawSource.rawHtml).toContain('<link rel="stylesheet" href="tokens.css">');
+      expect(rawSource.rawHtml).not.toContain("data-dc-href=");
+      expect(rawSource.source).toBe(renderedView.artboards[0]!.source);
+      expect(rawSource.isBlocksTemplate).toBe(false);
+      expect(isBlocksTemplateHtml(complexAiHtml)).toBe(false);
+      expect(isBlocksTemplateHtml('<!doctype html><html data-dc-template="blocks-v1"><body><main></main></body></html>')).toBe(true);
+      expect(isBlocksTemplateHtml('<!doctype html><html data-dc-template="blocks-v1"><body><script>alert(1)</script></body></html>')).toBe(false);
+
+      // 2. saveArtboardContent(mode="html") rejects inlined preview HTML carrying data-dc-href= or data-dc-src=
+      await expect(
+        handlers.get(saveArtboardContent.name)!(
+          {
+            workspaceId: wsId,
+            slug: created.slug,
+            artboardId: "board-1",
+            mode: "html",
+            html: renderedView.artboards[0]!.html,
+            expectedSource: rawSource.source,
+          },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow(/INLINED_HTML_REJECTED/);
+
+      await expect(
+        handlers.get(saveArtboardContent.name)!(
+          {
+            workspaceId: wsId,
+            slug: created.slug,
+            artboardId: "board-1",
+            mode: "html",
+            html: '<!doctype html><html><body><script data-dc-src="app.js">console.log(1)</script></body></html>',
+          },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow(/INLINED_HTML_REJECTED/);
+      expect(await readFile(boardFile, "utf8")).toBe(complexAiHtml);
+
+      // 3. Optimistic concurrency: stale expectedSource throws ConflictError without modifying disk
+      await expect(
+        handlers.get(saveArtboardContent.name)!(
+          {
+            workspaceId: wsId,
+            slug: created.slug,
+            artboardId: "board-1",
+            mode: "html",
+            html: complexAiHtml.replace("Complex AI Board", "Stale Write"),
+            expectedSource: "0000000000000000",
+          },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow(ConflictError);
+      expect(await readFile(boardFile, "utf8")).toBe(complexAiHtml);
+
+      // Matching expectedSource succeeds and returns the new source hash
+      const editedAiHtml = complexAiHtml.replace("Complex AI Board", "Updated AI Board");
+      const savedHtml = (await handlers.get(saveArtboardContent.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          mode: "html",
+          html: editedAiHtml,
+          expectedSource: rawSource.source,
+        },
+        { paseo: {} },
+      )) as { html: string; source: string };
+      expect(savedHtml.html).toBe(editedAiHtml);
+      expect(savedHtml.source).toBeTruthy();
+      expect(savedHtml.source).not.toBe(rawSource.source);
+
+      // 4. Destructive blocks overwrite guard: refuses overwriting complex AI board unless allowDestructiveOverwrite=true
+      await expect(
+        handlers.get(saveArtboardContent.name)!(
+          {
+            workspaceId: wsId,
+            slug: created.slug,
+            artboardId: "board-1",
+            mode: "blocks",
+            title: "Wipe Attempt",
+            blocks: [{ heading: "Only Block", body: "Text" }],
+            expectedSource: savedHtml.source,
+          },
+          { paseo: {} },
+        ),
+      ).rejects.toThrow(/DESTRUCTIVE_BLOCKS_OVERWRITE/);
+      expect(await readFile(boardFile, "utf8")).toBe(editedAiHtml);
+
+      const forcedBlocks = (await handlers.get(saveArtboardContent.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          mode: "blocks",
+          title: "Intentional Blocks Reset",
+          blocks: [{ heading: "Section 1", body: "Converted cleanly." }],
+          expectedSource: savedHtml.source,
+          allowDestructiveOverwrite: true,
+        },
+        { paseo: {} },
+      )) as { html: string; source: string };
+      expect(forcedBlocks.html).toContain('data-dc-template="blocks-v1"');
+      expect(forcedBlocks.html).toContain('href="tokens.css"');
+      expect(forcedBlocks.html).toContain('href="tweaks.css"');
+
+      // Once converted to blocks-v1, subsequent getArtboardSource reports isBlocksTemplate=true and blocks saves need no override
+      const blocksSource = (await handlers.get(getArtboardSource.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1" },
+        { paseo: {} },
+      )) as { isBlocksTemplate: boolean; source: string };
+      expect(blocksSource.isBlocksTemplate).toBe(true);
+      expect(blocksSource.source).toBe(forcedBlocks.source);
+
+      const secondBlocks = (await handlers.get(saveArtboardContent.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          mode: "blocks",
+          title: "Second Blocks Edit",
+          blocks: [{ heading: "Updated", body: "Still template-safe." }],
+          expectedSource: blocksSource.source,
+        },
+        { paseo: {} },
+      )) as { source: string };
+      expect(secondBlocks.source).not.toBe(blocksSource.source);
+
+      // 5. Perf #1: verify fine-grained stateBus reasons for comment vs tweak vs structural mutations
+      reasons.length = 0;
+      const anchor = {
+        artboardId: "board-1",
+        path: "body > main > header > h1",
+        tag: "h1",
+        text: "Second Blocks Edit",
+        html: "<h1>Second Blocks Edit</h1>",
+        rect: { x: 0, y: 0, width: 100, height: 24 },
+      };
+      const addedComment = (await handlers.get(addComment.name)!(
+        { workspaceId: wsId, slug: created.slug, body: "Check spacing", anchor },
+        { paseo: {} },
+      )) as { comment: { id: string } };
+      await handlers.get(updateComment.name)!(
+        { workspaceId: wsId, slug: created.slug, id: addedComment.comment.id, status: "resolved" },
+        { paseo: {} },
+      );
+      await handlers.get(deleteComment.name)!(
+        { workspaceId: wsId, slug: created.slug, id: addedComment.comment.id },
+        { paseo: {} },
+      );
+      expect(reasons.splice(0)).toEqual(["design:comment", "design:comment", "design:comment"]);
+
+      await handlers.get(moveArtboard.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1", position: { x: 120, y: 80 } },
+        { paseo: {} },
+      );
+      const movedElem = (await handlers.get(moveElement.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          dcId: "board-title",
+          style: { translate: "4px 2px" },
+          expected: secondBlocks.source,
+        },
+        { paseo: {} },
+      )) as { source: string };
+      const editedText = (await handlers.get(editText.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          target: { dcId: "board-title", path: [], index: 0 },
+          before: "Second Blocks Edit",
+          after: "Second Blocks Edited",
+          expected: movedElem.source,
+        },
+        { paseo: {} },
+      )) as { source: string };
+      await handlers.get(saveTweaks.name)!(
+        { workspaceId: wsId, slug: created.slug, values: {} },
+        { paseo: {} },
+      );
+      expect(movedElem.source).toBeTruthy();
+      expect(editedText.source).toBeTruthy();
+      expect(reasons.splice(0)).toEqual(["design:tweak", "design:tweak", "design:tweak", "design:tweak"]);
+
+      await handlers.get(saveDesignVersion.name)!(
+        { workspaceId: wsId, slug: created.slug, label: "v2-check" },
+        { paseo: {} },
+      );
+      expect(reasons.splice(0)).toEqual(["design"]);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Wave-1A P0-4: refuses overwriting corrupt workflow.json on write paths and rolls back working directory when writeWorkflowSafe fails during switch/fork", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-w1a-wf-corrupt-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const created = await createBlankDesignInLibrary({ title: "Corrupt Shield", archetype: "ui" }, { env, links });
+      const dir = created.directory;
+      const wfPath = path.join(dir, "workflow.json");
+
+      // 1. Corrupt JSON syntax in workflow.json -> every version-tree write path throws WORKFLOW_CORRUPT without overwriting file
+      const brokenJson = "{ not-valid-json";
+      await writeFile(wfPath, brokenJson, "utf8");
+      await expect(saveVersionNode(dir, { label: "v2", env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      await expect(forkVersionNode(dir, { branch: "alt", env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      await expect(switchVersionNode(dir, "v1", { env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      await expect(setPrimaryVersionNode(dir, "v1", { env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      expect(await readFile(wfPath, "utf8")).toBe(brokenJson);
+
+      // 2. Invalid Zod schema in workflow.json -> also throws WORKFLOW_CORRUPT without overwriting file
+      const brokenSchema = JSON.stringify({ version: 1, state: "bogus_lifecycle_state" });
+      await writeFile(wfPath, brokenSchema, "utf8");
+      await expect(saveVersionNode(dir, { label: "v2", env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      await expect(forkVersionNode(dir, { branch: "alt", env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      await expect(switchVersionNode(dir, "v1", { env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      await expect(setPrimaryVersionNode(dir, "v1", { env })).rejects.toThrow(/WORKFLOW_CORRUPT:/);
+      expect(await readFile(wfPath, "utf8")).toBe(brokenSchema);
+
+      // 3. switchVersionNode / forkVersionNode rollback working tree when writeWorkflowSafe fails (and clean .checkout-backup-*)
+      const dRoll = await createBlankDesignInLibrary({ title: "Checkout Tx Rollback", archetype: "ui" }, { env, links });
+      const rollDir = dRoll.directory;
+      const boardFile = path.join(rollDir, "board-1.html");
+      const v1Html = await readFile(boardFile, "utf8");
+      await writeFile(path.join(rollDir, "only-v1.html"), "<!doctype html><p>v1 only</p>", "utf8");
+      const vWithOnlyV1 = await saveVersionNode(rollDir, { label: "v-with-only-v1", env });
+      // Now advance to next version: modify board-1.html, delete only-v1.html, add only-v2.html
+      const v2Html = v1Html.replace("Checkout Tx Rollback", "V2 Live Content");
+      await writeFile(boardFile, v2Html, "utf8");
+      await rm(path.join(rollDir, "only-v1.html"), { force: true });
+      await writeFile(path.join(rollDir, "only-v2.html"), "<!doctype html><p>v2 only</p>", "utf8");
+      const vLive = await saveVersionNode(rollDir, { label: "v-live", env });
+
+      let backupExistedDuringSwitchWrite = false;
+      await expect(
+        switchVersionNode(rollDir, vWithOnlyV1.versionNode.id, {
+          env,
+          writeWorkflow: async () => {
+            const entries = await readdir(rollDir);
+            backupExistedDuringSwitchWrite = entries.some((name) => name.startsWith(".checkout-backup-"));
+            throw new Error("SIMULATED_WORKFLOW_WRITE_FAILURE");
+          },
+        }),
+      ).rejects.toThrow("SIMULATED_WORKFLOW_WRITE_FAILURE");
+
+      expect(backupExistedDuringSwitchWrite).toBe(true);
+      expect(await readFile(boardFile, "utf8")).toBe(v2Html);
+      expect(await readFile(path.join(rollDir, "only-v2.html"), "utf8")).toBe("<!doctype html><p>v2 only</p>");
+      expect(await stat(path.join(rollDir, "only-v1.html")).catch(() => null)).toBeNull();
+      expect((await readWorkflowFromDir(rollDir)).currentVersionId).toBe(vLive.versionNode.id);
+      expect((await readdir(rollDir)).some((name) => name.startsWith(".checkout-backup-"))).toBe(false);
+
+      // Verify forkVersionNode also rolls back working tree + removes orphan version dir & backup dir on writeWorkflow failure
+      let backupExistedDuringForkWrite = false;
+      const versionsBeforeFork = await readdir(path.join(rollDir, "versions"));
+      await expect(
+        forkVersionNode(rollDir, {
+          fromVersionId: vWithOnlyV1.versionNode.id,
+          branch: "failed-fork",
+          env,
+          writeWorkflow: async () => {
+            const entries = await readdir(rollDir);
+            backupExistedDuringForkWrite = entries.some((name) => name.startsWith(".checkout-backup-"));
+            throw new Error("SIMULATED_FORK_WORKFLOW_FAILURE");
+          },
+        }),
+      ).rejects.toThrow("SIMULATED_FORK_WORKFLOW_FAILURE");
+
+      expect(backupExistedDuringForkWrite).toBe(true);
+      expect(await readFile(boardFile, "utf8")).toBe(v2Html);
+      expect(await readFile(path.join(rollDir, "only-v2.html"), "utf8")).toBe("<!doctype html><p>v2 only</p>");
+      expect(await stat(path.join(rollDir, "only-v1.html")).catch(() => null)).toBeNull();
+      expect((await readWorkflowFromDir(rollDir)).currentVersionId).toBe(vLive.versionNode.id);
+      expect(await readdir(path.join(rollDir, "versions"))).toEqual(versionsBeforeFork);
+      expect((await readdir(rollDir)).some((name) => name.startsWith(".checkout-backup-"))).toBe(false);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
     }
   });
 });

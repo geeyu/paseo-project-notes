@@ -9,6 +9,7 @@ import { designRef } from "../shared/links";
 import { createAdminTools } from "../server/admin-tools";
 import { registerHandlers } from "../server/canvas/handlers";
 import { designDir, designRoot } from "../server/canvas/paths";
+import { saveArtboardContent } from "../server/canvas/page-ops";
 import * as store from "../server/canvas/store";
 import { createDesignTools } from "../server/canvas/tools";
 import {
@@ -22,6 +23,7 @@ import {
   submitReview,
   transitionAfterCommentsSent,
   undoLastReconcile,
+  withDesignDirLock,
 } from "../server/canvas/workflow-store";
 import {
   readDesignMeta,
@@ -391,5 +393,79 @@ describe("deleteDesign handler SQLite cleanup + stateBus & modern design tool st
       if (savedHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = savedHome;
     }
+  });
+
+  it("Wave-1A P0-3: page-ops shares withDesignDirLock with workflow-store/version-tree without re-entrant deadlock", async () => {
+    const { env } = await setupIsolatedEnv("pn-w1a-lock-");
+    const key = "dsn-lock01";
+    const slug = "unified-lock";
+    const root = `pn:key:${key}`;
+    const dir = await seedDesign(root, slug, key, env);
+
+    // Approve first so page-ops write triggers enterRevisingIfApprovedUnlocked inside the same lock without deadlocking.
+    await submitReview(root, slug, "2026-12-29T01:00:00.000Z", key, env);
+    await approveDesign(
+      root,
+      slug,
+      { requestId: "req-lock-approve" },
+      "2026-12-29T02:00:00.000Z",
+      async () => ({ commit: "abcdef123456" }),
+      key,
+      env,
+    );
+    expect((await readWorkflow(root, slug, key, env)).state).toBe("approved");
+
+    // addManualArtboard acquires withDesignDirLock and transitions approved -> revising cleanly (zero deadlock).
+    const added = await store.addManualArtboard(root, slug, { title: "Second Board" }, key, env);
+    expect(added.artboard.id).toBe("second-board");
+    expect((await readWorkflow(root, slug, key, env)).state).toBe("revising");
+
+    // Hold withDesignDirLock while invoking saveArtboardContent and moveArtboard -> both must wait until lock release!
+    const timeline: string[] = [];
+    let releaseOuter!: () => void;
+    const outerGate = new Promise<void>((resolve) => {
+      releaseOuter = resolve;
+    });
+    let outerAcquired!: () => void;
+    const outerReady = new Promise<void>((resolve) => {
+      outerAcquired = resolve;
+    });
+
+    const outerTask = withDesignDirLock(
+      dir,
+      async () => {
+        timeline.push("outer-start");
+        outerAcquired();
+        await outerGate;
+        timeline.push("outer-end");
+      },
+      env,
+    );
+
+    await outerReady;
+    const savePromise = saveArtboardContent(
+      root,
+      slug,
+      {
+        artboardId: "home",
+        mode: "html",
+        html: "<!doctype html><html><body><h1>Serialized</h1></body></html>",
+      },
+      key,
+      env,
+    ).then((res) => {
+      timeline.push("save-done");
+      return res;
+    });
+    const movePromise = store.moveArtboard(root, slug, "home", { x: 40, y: 60 }, key, env).then(() => {
+      timeline.push("move-done");
+    });
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 35));
+    expect(timeline).toEqual(["outer-start"]);
+
+    releaseOuter();
+    await Promise.all([outerTask, savePromise, movePromise]);
+    expect(timeline).toEqual(["outer-start", "outer-end", "save-done", "move-done"]);
   });
 });

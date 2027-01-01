@@ -1,4 +1,5 @@
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { z } from "zod";
 import {
   adminDesignCheckInputSchema,
   adminDesignCreateInputSchema,
@@ -51,9 +52,22 @@ function ok(summary: string, data: unknown) {
   return { text: summary, structuredContent: data };
 }
 
+function formatToolError(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    const detail = error.issues
+      .map(issue => {
+        const issuePath = issue.path.length > 0 ? issue.path.join(".") : "input";
+        const msg = issue.message.replace(/\s+/g, " ").trim();
+        return `${issuePath}: ${msg}`;
+      })
+      .join("; ");
+    return `VALIDATION_ERROR: ${detail || "Invalid input"}`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 function fail(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
-  return { text: message, isError: true };
+  return { text: formatToolError(error), isError: true };
 }
 
 export interface CreateAdminToolsOptions {

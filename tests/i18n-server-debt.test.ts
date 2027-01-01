@@ -726,35 +726,31 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
 
     const en = await runAllScenario("en");
     const enAction = (id: string) => en.report.actions.find((a) => a.id === id);
-    // AC-G1 / AC-G4: Reconciler never auto-delivers in_review designs or auto-converges their open decisions.
+    // AC-G1 / AC-G4: Reconciler never auto-delivers in_review designs, never auto-converges open decisions,
+    // and never silently mutates approved designs to implementing.
     expect(enAction(en.ids.d1a)).toBeUndefined();
     expect(enAction(en.ids.d1b)).toBeUndefined();
+    expect(enAction(en.ids.d2a)).toBeUndefined();
+    expect(enAction(en.ids.d2b)).toBeUndefined();
+    expect(enAction(en.ids.d3)).toBeUndefined();
     expect(en.wf1a.state).toBe("in_review");
     expect(en.wf1a.delivery).toBeUndefined();
     expect(en.wf1a.decisions.find((d) => d.id === "d-r1a01")?.status).toBe("open");
     expect(en.wf1b.state).toBe("in_review");
     expect(en.wf1b.delivery).toBeUndefined();
     expect(en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.status).toBe("open");
+    expect(en.wf2a.state).toBe("approved");
+    expect(en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.status).toBe("open");
+    expect(en.wf2b.state).toBe("delivered");
+    expect(en.wf2b.decisions.find((d) => d.id === "d-r2b01")?.status).toBe("open");
+    expect(en.wf3.state).toBe("approved");
 
-    expect(enAction(en.ids.d2a)!.reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
-    expect(enAction(en.ids.d2b)!.reason).toBe("Design is delivered; converging remaining open decisions");
-    expect(enAction(en.ids.d3)!.reason).toBe("Linked task “Build Cart UI” is in progress");
     expect(enAction(en.ids.t4)!.reason).toBe("All linked designs are verified and delivered; automatically closing task");
-
-    expect(en.wf2a.stateHistory?.at(-1)?.reason).toBe("Design is approved; converging remaining open decisions using recommended/default options");
-    expect(en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote).toBe(
-      "Design is approved; converging remaining open decisions using recommended/default options: adopted recommended option “SQLite”",
-    );
-    expect(en.wf2b.stateHistory?.at(-1)?.reason).toBe("Design is delivered; converging remaining open decisions");
-    expect(en.wf2b.decisions.find((d) => d.id === "d-r2b01")?.resolutionNote).toBe("Design is delivered; converging remaining open decisions");
-    expect(en.wf3.stateHistory?.at(-1)?.reason).toBe("Linked task “Build Cart UI” is in progress");
 
     expect(en.wsRep1.actions.find((a) => a.id === en.ids.tWs1)?.reason).toBe(
       "Current session has code changes (1 file); automatically moved to in progress",
     );
-    expect(en.wsRep1.actions.find((a) => a.id === en.ids.dWs)?.reason).toBe(
-      "Coding started in linked session (1 file changed)",
-    );
+    expect(en.wsRep1.actions.find((a) => a.id === en.ids.dWs)).toBeUndefined();
     expect(en.wsRep2.actions.find((a) => a.id === en.ids.tWs2)?.reason).toBe(
       "Current session has code changes (3 files / new commit); automatically moved to in progress",
     );
@@ -767,11 +763,6 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
       ...en.wsRep2.actions.map((a) => a.reason),
       ...en.autoDry.actions.map((a) => a.reason),
       ...en.autoApplied.actions.map((a) => a.reason),
-      en.wf2a.stateHistory?.at(-1)?.reason ?? "",
-      en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote ?? "",
-      en.wf2b.stateHistory?.at(-1)?.reason ?? "",
-      en.wf2b.decisions.find((d) => d.id === "d-r2b01")?.resolutionNote ?? "",
-      en.wf3.stateHistory?.at(-1)?.reason ?? "",
     ];
     for (const text of allEnglishOutputs) {
       expect(text.length).toBeGreaterThan(0);
@@ -782,25 +773,22 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     const zhAction = (id: string) => zh.report.actions.find((a) => a.id === id);
     expect(zhAction(zh.ids.d1a)).toBeUndefined();
     expect(zhAction(zh.ids.d1b)).toBeUndefined();
+    expect(zhAction(zh.ids.d2a)).toBeUndefined();
+    expect(zhAction(zh.ids.d2b)).toBeUndefined();
+    expect(zhAction(zh.ids.d3)).toBeUndefined();
     expect(zh.wf1a.state).toBe("in_review");
     expect(zh.wf1b.state).toBe("in_review");
-    expect(zhAction(zh.ids.d2a)!.reason).toBe("设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策");
-    expect(zhAction(zh.ids.d2b)!.reason).toBe("设计稿已落地，收敛残留待拍板决策");
-    expect(zhAction(zh.ids.d3)!.reason).toBe("关联任务「Build Cart UI」正在施工中");
+    expect(zh.wf2a.state).toBe("approved");
+    expect(zh.wf2a.decisions.find((d) => d.id === "d-r2a01")?.status).toBe("open");
+    expect(zh.wf2b.state).toBe("delivered");
+    expect(zh.wf2b.decisions.find((d) => d.id === "d-r2b01")?.status).toBe("open");
+    expect(zh.wf3.state).toBe("approved");
     expect(zhAction(zh.ids.t4)!.reason).toBe("关联设计稿已全部验收交付，自动收口任务状态");
-
-    expect(zh.wf2a.decisions.find((d) => d.id === "d-r2a01")?.resolutionNote).toBe(
-      "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策：采纳推荐项「SQLite」",
-    );
-    expect(zh.wf2b.decisions.find((d) => d.id === "d-r2b01")?.resolutionNote).toBe("设计稿已落地，收敛残留待拍板决策");
-    expect(zh.wf3.stateHistory?.at(-1)?.reason).toBe("关联任务「Build Cart UI」正在施工中");
 
     expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.tWs1)?.reason).toBe(
       "当前会话已有代码改动（1 个文件），自动推进为进行中",
     );
-    expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.dWs)?.reason).toBe(
-      "关联会话已开始编码（1 个文件变更）",
-    );
+    expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.dWs)).toBeUndefined();
     expect(zh.wsRep2.actions.find((a) => a.id === zh.ids.tWs2)?.reason).toBe(
       "当前会话已有代码改动（3 个文件 / 新提交），自动推进为进行中",
     );

@@ -163,6 +163,7 @@ export interface CanvasInteractionsDeps {
   sendTweaks(board?: Board): void;
   sendPins(): void;
   onBoardReady?(board: Board): void;
+  onActiveArtboardChange?(artboardId: string): void;
   toast(message: string): void;
   onTopEscape?(): boolean;
   onEscape?(): void;
@@ -318,9 +319,11 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
     else if (!meta && !shift && key.toLowerCase() === "s") storyCtrl.toggle();
     else if (!meta && !shift && key.toLowerCase() === "l") toggleInkTool("laser");
     else if (!meta && !shift && key.toLowerCase() === "d") toggleInkTool("pen");
-    else if (!meta && !shift && key.toLowerCase() === "c") {
+    else if (!meta && shift && key.toLowerCase() === "c") {
       if (ink.getTool() !== "off" || ink.hasStrokes()) ink.clear();
-      else if (!deps.isReadOnly()) { deps.setMode("comment"); syncModeChrome(); }
+    }
+    else if (!meta && !shift && key.toLowerCase() === "c") {
+      if (!deps.isReadOnly()) { deps.setMode("comment"); syncModeChrome(); }
     }
     else if (!meta && storyCtrl.isActive() && key === "ArrowRight") storyCtrl.step(1);
     else if (!meta && storyCtrl.isActive() && key === "ArrowLeft") storyCtrl.step(-1);
@@ -369,6 +372,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         viewportCtrl.resizeBoard(board, message.height);
         break;
       case "pick":
+        deps.onActiveArtboardChange?.(board.view.id);
         if (!deps.isReadOnly() && !board.editing) {
           popoverCtrl.open({
             kind: "new", boardId: board.view.id, picked: message.picked,
@@ -377,6 +381,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         }
         break;
       case "pin":
+        deps.onActiveArtboardChange?.(board.view.id);
         if (!deps.isReadOnly()) {
           popoverCtrl.open({ kind: "existing", id: message.id, boardId: board.view.id, viewport: message.viewport, editing: false });
         }
@@ -403,17 +408,24 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         }
         break;
       case "moved":
+        deps.onActiveArtboardChange?.(board.view.id);
         if (!deps.isReadOnly() && (deps.getMode() === "move" || deps.getMode() === "comment")) history.queueMove(board, message.dcId, message.before, message.after);
         break;
       case "text-edited":
+        deps.onActiveArtboardChange?.(board.view.id);
         if (!deps.isReadOnly() && (deps.getMode() === "move" || deps.getMode() === "comment")) void history.textEdited(board, message.target, message.before, message.after);
         break;
       case "editing":
+        if (message.on) deps.onActiveArtboardChange?.(board.view.id);
         if (deps.isReadOnly()) break;
         board.editing = message.on;
         if (message.on && popoverCtrl.isNew()) popoverCtrl.close(false);
         break;
+      case "selection":
+        if (message.node) deps.onActiveArtboardChange?.(board.view.id);
+        break;
       case "uneditable": {
+        deps.onActiveArtboardChange?.(board.view.id);
         if (deps.isReadOnly()) break;
         const now = Date.now();
         if (now - unmovableToastAt > 3000) deps.toast(t(message.reason === "svg" ? "notEditableSvg" : "notEditable"));
@@ -428,6 +440,7 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         }
         break;
       case "unmovable": {
+        deps.onActiveArtboardChange?.(board.view.id);
         const now = Date.now();
         if (now - unmovableToastAt > 3000) deps.toast(t(message.reason === "unit" ? "notMovableUnit" : "notMovable"));
         unmovableToastAt = now;
@@ -437,7 +450,10 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
         const target = message.file
           ? design?.artboards.find((artboard) => artboard.file === message.file)
           : design?.artboards.find((artboard) => artboard.id === message.artboard);
-        if (target) viewportCtrl.focusBoard(target.id);
+        if (target) {
+          deps.onActiveArtboardChange?.(target.id);
+          viewportCtrl.focusBoard(target.id);
+        }
         else if (message.file) deps.toast(t("noSuchPage", { file: message.file }));
         else deps.toast(t("noSuchArtboard", { id: message.artboard ?? "" }));
         break;
@@ -496,7 +512,16 @@ export function bindCanvasInteractions(deps: CanvasInteractionsDeps): CanvasInte
 
   const onWinBlur = () => {
     const focusedArtboard = doc.activeElement instanceof win.HTMLIFrameElement && root.contains(doc.activeElement);
-    if (!focusedArtboard) deps.setInteractHeld(false);
+    if (focusedArtboard) {
+      for (const board of boards.values()) {
+        if (board.frame === doc.activeElement) {
+          deps.onActiveArtboardChange?.(board.view.id);
+          break;
+        }
+      }
+    } else {
+      deps.setInteractHeld(false);
+    }
     if (viewportCtrl.isSpaceHeld()) viewportCtrl.setSpaceHeld(false);
   };
 

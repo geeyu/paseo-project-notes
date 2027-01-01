@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { BoardItem } from "../../shared/board";
 import type { ArtboardLayout } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
@@ -16,37 +16,43 @@ import type { WorkflowTranslate } from "./use-design-workflow";
 
 type PoolLite = { id: string; name: string };
 
-function DesktopModalFrame({
+export function DesktopModalFrame({
   theme,
   t,
-  testID,
+  frameTestID,
   backdropTestID,
   submitTestID,
   width,
   maxHeight,
+  zIndex = 135,
   icon,
   title,
   error,
   busy,
   submitDisabled,
   submitLabel,
+  submitTone = "accent",
+  footerLeft,
   onClose,
   onSubmit,
   children,
 }: {
   theme: PluginTheme;
   t: WorkflowTranslate;
-  testID: string;
+  frameTestID: string;
   backdropTestID: string;
   submitTestID: string;
   width: number;
   maxHeight?: "82%";
+  zIndex?: number;
   icon: string;
   title: string;
   error: string | null;
   busy: boolean;
   submitDisabled: boolean;
   submitLabel: string;
+  submitTone?: "accent" | "danger";
+  footerLeft?: ReactNode;
   onClose(): void;
   onSubmit(): void;
   children: ReactNode;
@@ -54,7 +60,8 @@ function DesktopModalFrame({
   const { colors } = theme;
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
-  const danger = colors.statusDanger ?? accentText;
+  const danger = colors.statusDanger ?? toneColor(theme, "danger", "mark");
+  const isDanger = submitTone === "danger";
   const btn = { minHeight: 34, paddingHorizontal: space.md, justifyContent: "center" as const, borderRadius: radius.md };
   useKeyScope(KEY_SCOPE_PRIORITY.CONFIRM, (event) => {
     if (event.key !== "Escape") return false;
@@ -65,10 +72,10 @@ function DesktopModalFrame({
   }, true);
   return (
     <View
-      testID={testID}
+      testID={frameTestID}
       style={{
         position: (isWeb() ? "fixed" : "absolute") as never,
-        top: 0, right: 0, bottom: 0, left: 0, zIndex: 135,
+        top: 0, right: 0, bottom: 0, left: 0, zIndex,
         alignItems: "center", justifyContent: "center", padding: space.lg,
         backgroundColor: backdropColor(theme),
       }}
@@ -89,7 +96,7 @@ function DesktopModalFrame({
       >
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Icon name={icon} size={16} color={accentText} />
+            <Icon name={icon} size={16} color={isDanger ? danger : accentText} />
             <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{title}</Text>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel={t("close")} disabled={busy} onPress={onClose}
@@ -99,13 +106,14 @@ function DesktopModalFrame({
         </View>
         {error ? <Text style={{ color: danger, fontSize: fontSize.meta }}>{error}</Text> : null}
         {children}
-        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm, paddingTop: space.xs }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: space.sm, paddingTop: space.xs }}>
+          {footerLeft ? <View style={{ marginRight: "auto" as never }}>{footerLeft}</View> : null}
           <Pressable accessibilityRole="button" accessibilityLabel={t("cancel")} disabled={busy} onPress={onClose}
             style={{ ...btn, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
             <SingleLineText style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("cancel")}</SingleLineText>
           </Pressable>
           <Pressable testID={submitTestID} accessibilityRole="button" accessibilityLabel={submitLabel} disabled={busy || submitDisabled} onPress={onSubmit}
-            style={{ ...btn, paddingHorizontal: space.md + 2, backgroundColor: colors.accent, opacity: busy || submitDisabled ? 0.5 : 1 }}>
+            style={{ ...btn, paddingHorizontal: space.md + 2, backgroundColor: isDanger ? danger : colors.accent, opacity: busy || submitDisabled ? 0.5 : 1 }}>
             <SingleLineText style={{ color: colors.accentForeground, fontSize: fontSize.small, fontWeight: "600" }}>
               {busy ? t("loading") : submitLabel}
             </SingleLineText>
@@ -163,7 +171,7 @@ export function DesktopAddArtboardModal({ theme, t, open, busy, onClose, onSubmi
     <DesktopModalFrame
       theme={theme}
       t={t}
-      testID="desktop-add-artboard-modal"
+      frameTestID="desktop-add-artboard-modal"
       backdropTestID="add-artboard-backdrop"
       submitTestID="add-artboard-submit"
       width={420}
@@ -336,7 +344,7 @@ export function DesktopMetaLinksModal({
     <DesktopModalFrame
       theme={theme}
       t={t}
-      testID="desktop-meta-links-modal"
+      frameTestID="desktop-meta-links-modal"
       backdropTestID="meta-links-backdrop"
       submitTestID="meta-links-save-btn"
       width={500}
@@ -395,6 +403,12 @@ export interface EditableContentBlock {
   body: string;
 }
 
+export interface ArtboardSourceResult {
+  rawHtml: string;
+  source: string;
+  isBlocksTemplate: boolean;
+}
+
 export interface SaveArtboardContentPayload {
   artboardId: string;
   mode: "blocks" | "html";
@@ -402,6 +416,43 @@ export interface SaveArtboardContentPayload {
   subtitle?: string;
   blocks?: EditableContentBlock[];
   html?: string;
+  expectedSource?: string;
+  allowDestructiveOverwrite?: boolean;
+}
+
+function isUnimplementedSourceRpcError(error: unknown): boolean {
+  const msg = describeError(error);
+  return /^unexpected\s+project-notes\.canvas\./i.test(msg) || /unsupported rpc/i.test(msg);
+}
+
+function isArtboardConflictError(error: unknown): boolean {
+  if (error && typeof error === "object") {
+    const rec = error as { name?: unknown; code?: unknown; status?: unknown; statusCode?: unknown };
+    if (rec.name === "ConflictError") return true;
+    if (rec.status === 409 || rec.statusCode === 409 || rec.code === 409) return true;
+    if (typeof rec.code === "string" && /conflict/i.test(rec.code)) return true;
+  }
+  const msg = describeError(error);
+  return /\b409\b|conflict|changed on disk|out of date|stale source|已被修改|发生冲突|版本冲突/i.test(msg);
+}
+
+function detectFallbackBlocksTemplate(html: string | null | undefined): boolean {
+  const raw = (html ?? "").trim();
+  if (!raw) return true;
+  const hasBlocksMarkers =
+    /data-dc-id=["']board-blocks["']/i.test(raw)
+    || /class=["'][^"']*\bblock-card\b[^"']*["']/i.test(raw)
+    || /data-dc-id=["']board-header["']/i.test(raw);
+  if (hasBlocksMarkers && !/<(?:script|svg|canvas|iframe|form|table)\b/i.test(raw)) {
+    return true;
+  }
+  if (/<(?:script|style|svg|canvas|iframe|form|table|input|select|textarea|button|nav|video|audio)\b/i.test(raw)) {
+    return false;
+  }
+  if (/\sstyle\s*=/i.test(raw) || /\son[a-z]+\s*=/i.test(raw)) {
+    return false;
+  }
+  return true;
 }
 
 function decodeHtmlText(raw: string): string {
@@ -472,32 +523,114 @@ export interface DesktopEditContentModalProps {
   open: boolean;
   busy: boolean;
   actionBusy?: string | null;
-  artboard: Pick<ArtboardView, "id" | "title" | "html"> | null;
+  artboard: (Pick<ArtboardView, "id" | "title" | "html"> & { source?: string }) | null;
+  loadSource?(artboardId: string): Promise<ArtboardSourceResult | null>;
   onClose(): void;
   onSubmit(input: SaveArtboardContentPayload): Promise<void>;
 }
 
 /** Lightweight modal for editing an artboard's structured blocks or raw HTML source without Figma bloat. */
 export function DesktopEditContentModal({
-  theme, t, open, busy, actionBusy = null, artboard, onClose, onSubmit,
+  theme, t, open, busy, actionBusy = null, artboard, loadSource, onClose, onSubmit,
 }: DesktopEditContentModalProps) {
   const [mode, setMode] = useState<"blocks" | "html">("blocks");
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [blocks, setBlocks] = useState<EditableContentBlock[]>([{ heading: "", body: "" }]);
   const [htmlDraft, setHtmlDraft] = useState("");
+  const [expectedSource, setExpectedSource] = useState<string | null>(null);
+  const [isBlocksTemplate, setIsBlocksTemplate] = useState(true);
+  const [loadingSource, setLoadingSource] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [destructiveConfirmed, setDestructiveConfirmed] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const initializedBoardIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const loadSourceRef = useRef(loadSource);
+  loadSourceRef.current = loadSource;
 
   useEffect(() => {
-    if (!open || !artboard) return;
-    const extracted = extractEditableArtboardContent(artboard.title, artboard.html);
-    setMode("blocks");
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const applySourceSnapshot = useCallback((
+    fallbackTitle: string,
+    rawHtml: string,
+    sourceHash: string | null,
+    blocksTemplate: boolean,
+  ) => {
+    const extracted = extractEditableArtboardContent(fallbackTitle, rawHtml);
     setTitle(extracted.title);
     setSubtitle(extracted.subtitle);
     setBlocks(extracted.blocks);
-    setHtmlDraft(artboard.html ?? "");
+    setHtmlDraft(rawHtml);
+    setExpectedSource(sourceHash);
+    setIsBlocksTemplate(blocksTemplate);
+    setMode(blocksTemplate ? "blocks" : "html");
+    setDestructiveConfirmed(false);
+    setLoadError(null);
+    setConflictError(null);
     setError(null);
-  }, [open, artboard?.id, artboard?.title, artboard?.html]);
+  }, []);
+
+  const fetchSource = useCallback((target: Pick<ArtboardView, "id" | "title" | "html"> & { source?: string }) => {
+    const seq = ++loadSeqRef.current;
+    setLoadError(null);
+    setConflictError(null);
+    setError(null);
+    setDestructiveConfirmed(false);
+    const loader = loadSourceRef.current;
+    if (!loader) {
+      setLoadingSource(false);
+      applySourceSnapshot(target.title, target.html ?? "", target.source ?? null, detectFallbackBlocksTemplate(target.html));
+      return;
+    }
+    setLoadingSource(true);
+    let pending: Promise<ArtboardSourceResult | null>;
+    try {
+      pending = Promise.resolve(loader(target.id));
+    } catch (syncFailure) {
+      pending = Promise.reject(syncFailure);
+    }
+    void pending
+      .then((res) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (res) {
+          applySourceSnapshot(target.title, res.rawHtml, res.source, res.isBlocksTemplate);
+        } else {
+          applySourceSnapshot(target.title, target.html ?? "", target.source ?? null, detectFallbackBlocksTemplate(target.html));
+        }
+        setLoadingSource(false);
+      })
+      .catch((failure) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (isUnimplementedSourceRpcError(failure)) {
+          applySourceSnapshot(target.title, target.html ?? "", target.source ?? null, detectFallbackBlocksTemplate(target.html));
+        } else {
+          setLoadError(t("editContentLoadFailed", { error: describeError(failure) }));
+        }
+        setLoadingSource(false);
+      });
+  }, [applySourceSnapshot, t]);
+
+  useEffect(() => {
+    if (!open || !artboard) {
+      initializedBoardIdRef.current = null;
+      loadSeqRef.current += 1;
+      setLoadingSource(false);
+      setLoadError(null);
+      setConflictError(null);
+      setError(null);
+      setDestructiveConfirmed(false);
+      return;
+    }
+    if (initializedBoardIdRef.current === artboard.id) return;
+    initializedBoardIdRef.current = artboard.id;
+    fetchSource(artboard);
+  }, [open, artboard, fetchSource]);
 
   if (!open || !artboard) return null;
 
@@ -506,7 +639,15 @@ export function DesktopEditContentModal({
   const accentText = toneColor(theme, "accent", "text");
   const accentSoft = toneColor(theme, "accent", "soft");
   const accentLine = toneColor(theme, "accent", "line");
-  const danger = colors.statusDanger ?? accentText;
+  const danger = colors.statusDanger ?? toneColor(theme, "danger", "mark");
+  const dangerSoft = toneColor(theme, "danger", "soft");
+  const dangerLine = toneColor(theme, "danger", "line");
+  const dangerText = toneColor(theme, "danger", "text");
+  const dangerMark = toneColor(theme, "danger", "mark");
+  const warnSoft = toneColor(theme, "warning", "soft");
+  const warnLine = toneColor(theme, "warning", "line");
+  const warnText = toneColor(theme, "warning", "text");
+  const warnMark = toneColor(theme, "warning", "mark");
   const inp = {
     minHeight: 34,
     paddingHorizontal: space.sm + 2,
@@ -519,40 +660,72 @@ export function DesktopEditContentModal({
   };
   const labelStyle = { color: muted, fontSize: fontSize.meta, fontWeight: "600" as const };
   const otherActionBusy = Boolean(actionBusy && actionBusy !== "save-artboard-content");
-  const canSubmit = !otherActionBusy && (mode === "html" ? Boolean(htmlDraft.trim()) : Boolean(title.trim()));
+  const isDestructiveBlocksMode = !loadingSource && !loadError && !isBlocksTemplate && mode === "blocks";
+  const formDisabled = busy || loadingSource || Boolean(loadError);
+  const canSubmit =
+    !loadingSource
+    && !loadError
+    && !otherActionBusy
+    && !conflictError
+    && (!isDestructiveBlocksMode || destructiveConfirmed)
+    && (mode === "html" ? Boolean(htmlDraft.trim()) : Boolean(title.trim()));
+
+  const switchMode = (next: "blocks" | "html") => {
+    setMode(next);
+    setDestructiveConfirmed(false);
+    setError(null);
+  };
 
   const handleSubmit = () => {
     if (!canSubmit || busy) return;
     setError(null);
+    setConflictError(null);
     const cleanTitle = title.trim();
     const cleanSubtitle = subtitle.trim();
     const payload: SaveArtboardContentPayload = mode === "html"
-      ? { artboardId: artboard.id, mode: "html", ...(cleanTitle ? { title: cleanTitle } : {}), html: htmlDraft }
+      ? {
+          artboardId: artboard.id,
+          mode: "html",
+          ...(cleanTitle ? { title: cleanTitle } : {}),
+          html: htmlDraft,
+          ...(expectedSource ? { expectedSource } : {}),
+        }
       : {
           artboardId: artboard.id,
           mode: "blocks",
           title: cleanTitle,
           ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
           blocks: blocks.map((b) => ({ heading: b.heading.trim(), body: b.body.trim() })).filter((b) => b.heading || b.body),
+          ...(expectedSource ? { expectedSource } : {}),
+          ...(isDestructiveBlocksMode && destructiveConfirmed ? { allowDestructiveOverwrite: true } : {}),
         };
-    void onSubmit(payload).catch((failure) => setError(describeError(failure)));
+    void onSubmit(payload).catch((failure) => {
+      if (!mountedRef.current) return;
+      if (isArtboardConflictError(failure)) {
+        setConflictError(t("editContentConflictMessage"));
+        setError(null);
+      } else {
+        setError(describeError(failure));
+      }
+    });
   };
 
   return (
     <DesktopModalFrame
       theme={theme}
       t={t}
-      testID="desktop-edit-content-modal"
+      frameTestID="desktop-edit-content-modal"
       backdropTestID="edit-content-backdrop"
       submitTestID="edit-content-submit"
       width={620}
       maxHeight="82%"
       icon="FileText"
       title={t("editArtboardContent")}
-      error={error ?? (otherActionBusy ? t("actionBusyHint") : null)}
+      error={conflictError ? null : (error ?? (otherActionBusy ? t("actionBusyHint") : null))}
       busy={busy}
       submitDisabled={!canSubmit}
       submitLabel={t("save")}
+      submitTone={isDestructiveBlocksMode ? "danger" : "accent"}
       onClose={onClose}
       onSubmit={handleSubmit}
     >
@@ -569,8 +742,8 @@ export function DesktopEditContentModal({
               accessibilityRole="tab"
               accessibilityLabel={label}
               accessibilityState={{ selected: active }}
-              disabled={busy}
-              onPress={() => setMode(id)}
+              disabled={formDisabled}
+              onPress={() => switchMode(id)}
               style={{
                 minHeight: 30,
                 paddingHorizontal: space.md,
@@ -579,6 +752,7 @@ export function DesktopEditContentModal({
                 borderWidth: 1,
                 borderColor: active ? accentLine : colors.border,
                 backgroundColor: active ? accentSoft : colors.surface0,
+                opacity: formDisabled ? 0.55 : 1,
               }}
             >
               <SingleLineText style={{ color: active ? accentText : colors.foreground, fontSize: fontSize.meta, fontWeight: active ? "600" : "500" }}>
@@ -589,109 +763,278 @@ export function DesktopEditContentModal({
         })}
       </View>
 
-      <View style={{ flexShrink: 1, minHeight: 0, gap: space.sm, ...WEB_SCROLL_Y }}>
-        <View style={{ gap: space.xxs }}>
-          <Text style={labelStyle}>{t("editContentTitleLabel")}</Text>
-          <TextInput
-            testID="edit-content-title-input"
-            accessibilityLabel={t("editContentTitleLabel")}
-            placeholder={t("addArtboardTitlePlaceholder")}
-            placeholderTextColor={muted}
-            value={title}
-            editable={!busy}
-            onChangeText={setTitle}
-            style={{ ...inp, minHeight: 36, fontSize: fontSize.body }}
-          />
+      {conflictError ? (
+        <View
+          testID="edit-content-conflict-banner"
+          style={{
+            gap: space.xs,
+            padding: space.sm + 2,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: warnLine,
+            backgroundColor: warnSoft,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+            <Icon name="AlertTriangle" size={15} color={warnMark} />
+            <Text style={{ flex: 1, minWidth: 0, color: warnText, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 18 }}>
+              {conflictError}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+            <Pressable
+              testID="edit-content-reload-source"
+              accessibilityRole="button"
+              accessibilityLabel={t("editContentReloadSource")}
+              disabled={formDisabled}
+              onPress={() => fetchSource(artboard)}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                minHeight: 30,
+                paddingHorizontal: space.sm + 2,
+                borderRadius: radius.sm,
+                borderWidth: 1,
+                borderColor: warnLine,
+                backgroundColor: colors.surface0,
+              }}
+            >
+              <Icon name="RefreshCw" size={12} color={warnText} />
+              <SingleLineText style={{ color: warnText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                {t("editContentReloadSource")}
+              </SingleLineText>
+            </Pressable>
+          </View>
         </View>
+      ) : null}
 
-        {mode === "blocks" ? (
-          <>
-            <View style={{ gap: space.xxs }}>
-              <Text style={labelStyle}>{t("editContentSubtitleLabel")}</Text>
-              <TextInput
-                testID="edit-content-subtitle-input"
-                accessibilityLabel={t("editContentSubtitleLabel")}
-                placeholder={t("editContentSubtitlePlaceholder")}
-                placeholderTextColor={muted}
-                value={subtitle}
-                editable={!busy}
-                onChangeText={setSubtitle}
-                style={inp}
-              />
+      {loadingSource ? (
+        <View
+          testID="edit-content-loading"
+          style={{
+            minHeight: 180,
+            alignItems: "center",
+            justifyContent: "center",
+            gap: space.sm,
+            paddingVertical: space.xl,
+          }}
+        >
+          <ActivityIndicator size="small" color={accentText} />
+          <Text style={{ color: muted, fontSize: fontSize.small }}>{t("editContentLoadingSource")}</Text>
+        </View>
+      ) : loadError ? (
+        <View
+          testID="edit-content-load-error"
+          style={{
+            minHeight: 140,
+            alignItems: "center",
+            justifyContent: "center",
+            gap: space.sm,
+            padding: space.md,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: dangerLine,
+            backgroundColor: dangerSoft,
+          }}
+        >
+          <Text style={{ color: dangerText, fontSize: fontSize.small, textAlign: "center" }}>{loadError}</Text>
+          <Pressable
+            testID="edit-content-reload-source"
+            accessibilityRole="button"
+            accessibilityLabel={t("editContentReloadSource")}
+            disabled={busy}
+            onPress={() => fetchSource(artboard)}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              minHeight: 32,
+              paddingHorizontal: space.md,
+              borderRadius: radius.sm,
+              borderWidth: 1,
+              borderColor: dangerLine,
+              backgroundColor: colors.surface0,
+            }}
+          >
+            <Icon name="RefreshCw" size={13} color={dangerText} />
+            <SingleLineText style={{ color: dangerText, fontSize: fontSize.meta, fontWeight: "600" }}>
+              {t("editContentReloadSource")}
+            </SingleLineText>
+          </Pressable>
+        </View>
+      ) : (
+        <View style={{ flexShrink: 1, minHeight: 0, gap: space.sm, ...WEB_SCROLL_Y }}>
+          {!isBlocksTemplate && mode === "html" ? (
+            <View
+              testID="edit-content-complex-hint"
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: space.xs,
+                paddingHorizontal: space.sm + 2,
+                paddingVertical: space.xs + 2,
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: accentLine,
+                backgroundColor: accentSoft,
+              }}
+            >
+              <Icon name="Info" size={14} color={accentText} />
+              <Text style={{ flex: 1, minWidth: 0, color: accentText, fontSize: fontSize.meta, lineHeight: 18 }}>
+                {t("editContentComplexHtmlHint")}
+              </Text>
             </View>
-            <View style={{ gap: space.xs }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <Text style={labelStyle}>{t("editContentBlocksLabel")}</Text>
-                <Pressable
-                  testID="edit-content-add-block"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("editContentAddBlock")}
-                  disabled={busy}
-                  onPress={() => setBlocks((prev) => [...prev, { heading: "", body: "" }])}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: accentLine, backgroundColor: accentSoft }}
-                >
-                  <Icon name="Plus" size={12} color={accentText} />
-                  <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editContentAddBlock")}</SingleLineText>
-                </Pressable>
+          ) : null}
+
+          {isDestructiveBlocksMode ? (
+            <View
+              testID="edit-content-destructive-warning"
+              style={{
+                gap: space.xs + 2,
+                padding: space.sm + 2,
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: dangerLine,
+                backgroundColor: dangerSoft,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+                <Icon name="AlertTriangle" size={15} color={dangerMark} />
+                <Text style={{ flex: 1, minWidth: 0, color: dangerText, fontSize: fontSize.meta, fontWeight: "600", lineHeight: 18 }}>
+                  {t("editContentDestructiveWarning")}
+                </Text>
               </View>
-              {blocks.map((block, index) => (
-                <View key={index} style={{ padding: space.sm, gap: space.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                    <TextInput
-                      testID={`edit-content-block-heading-${index}`}
-                      accessibilityLabel={`${t("editContentBlockHeadingPlaceholder")} ${index + 1}`}
-                      placeholder={t("editContentBlockHeadingPlaceholder")}
-                      placeholderTextColor={muted}
-                      value={block.heading}
-                      editable={!busy}
-                      onChangeText={(heading) => setBlocks((prev) => prev.map((item, i) => (i === index ? { ...item, heading } : item)))}
-                      style={{ ...inp, flex: 1, minWidth: 0, backgroundColor: colors.surface1 }}
-                    />
-                    {blocks.length > 1 ? (
-                      <Pressable
-                        testID={`edit-content-block-remove-${index}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={t("editContentRemoveBlock")}
-                        disabled={busy}
-                        onPress={() => setBlocks((prev) => prev.filter((_, i) => i !== index))}
-                        style={{ width: 30, height: 30, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border }}
-                      >
-                        <Icon name="Trash2" size={13} color={danger} />
-                      </Pressable>
-                    ) : null}
-                  </View>
-                  <TextInput
-                    testID={`edit-content-block-body-${index}`}
-                    accessibilityLabel={`${t("editContentBlockBodyPlaceholder")} ${index + 1}`}
-                    placeholder={t("editContentBlockBodyPlaceholder")}
-                    placeholderTextColor={muted}
-                    value={block.body}
-                    editable={!busy}
-                    multiline
-                    onChangeText={(body) => setBlocks((prev) => prev.map((item, i) => (i === index ? { ...item, body } : item)))}
-                    style={{ ...inp, minHeight: 68, paddingVertical: space.xs + 2, textAlignVertical: "top", backgroundColor: colors.surface1 }}
-                  />
-                </View>
-              ))}
+              <Pressable
+                testID="edit-content-destructive-confirm"
+                accessibilityRole="checkbox"
+                accessibilityLabel={t("editContentDestructiveConfirm")}
+                accessibilityState={{ checked: destructiveConfirmed }}
+                disabled={formDisabled}
+                onPress={() => setDestructiveConfirmed((v) => !v)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.xs + 2,
+                  minHeight: 32,
+                  paddingHorizontal: space.xs + 2,
+                  borderRadius: radius.sm,
+                  borderWidth: 1,
+                  borderColor: destructiveConfirmed ? dangerMark : dangerLine,
+                  backgroundColor: colors.surface0,
+                }}
+              >
+                <Icon name={destructiveConfirmed ? "CheckSquare" : "Square"} size={14} color={destructiveConfirmed ? dangerMark : dangerText} />
+                <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>
+                  {t("editContentDestructiveConfirm")}
+                </Text>
+              </Pressable>
             </View>
-          </>
-        ) : (
+          ) : null}
+
           <View style={{ gap: space.xxs }}>
-            <Text style={labelStyle}>{t("editContentHtmlLabel")}</Text>
+            <Text style={labelStyle}>{t("editContentTitleLabel")}</Text>
             <TextInput
-              testID="edit-content-html-input"
-              accessibilityLabel={t("editContentHtmlLabel")}
-              placeholder={t("editContentHtmlPlaceholder")}
+              testID="edit-content-title-input"
+              accessibilityLabel={t("editContentTitleLabel")}
+              placeholder={t("addArtboardTitlePlaceholder")}
               placeholderTextColor={muted}
-              value={htmlDraft}
-              editable={!busy}
-              multiline
-              onChangeText={setHtmlDraft}
-              style={{ ...inp, minHeight: 240, paddingVertical: space.sm, textAlignVertical: "top", fontFamily: "monospace" as never }}
+              value={title}
+              editable={!formDisabled}
+              onChangeText={setTitle}
+              style={{ ...inp, minHeight: 36, fontSize: fontSize.body }}
             />
           </View>
-        )}
-      </View>
+
+          {mode === "blocks" ? (
+            <>
+              <View style={{ gap: space.xxs }}>
+                <Text style={labelStyle}>{t("editContentSubtitleLabel")}</Text>
+                <TextInput
+                  testID="edit-content-subtitle-input"
+                  accessibilityLabel={t("editContentSubtitleLabel")}
+                  placeholder={t("editContentSubtitlePlaceholder")}
+                  placeholderTextColor={muted}
+                  value={subtitle}
+                  editable={!formDisabled}
+                  onChangeText={setSubtitle}
+                  style={inp}
+                />
+              </View>
+              <View style={{ gap: space.xs }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={labelStyle}>{t("editContentBlocksLabel")}</Text>
+                  <Pressable
+                    testID="edit-content-add-block"
+                    accessibilityRole="button"
+                    accessibilityLabel={t("editContentAddBlock")}
+                    disabled={formDisabled}
+                    onPress={() => setBlocks((prev) => [...prev, { heading: "", body: "" }])}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: accentLine, backgroundColor: accentSoft }}
+                  >
+                    <Icon name="Plus" size={12} color={accentText} />
+                    <SingleLineText style={{ color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>{t("editContentAddBlock")}</SingleLineText>
+                  </Pressable>
+                </View>
+                {blocks.map((block, index) => (
+                  <View key={index} style={{ padding: space.sm, gap: space.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                      <TextInput
+                        testID={`edit-content-block-heading-${index}`}
+                        accessibilityLabel={`${t("editContentBlockHeadingPlaceholder")} ${index + 1}`}
+                        placeholder={t("editContentBlockHeadingPlaceholder")}
+                        placeholderTextColor={muted}
+                        value={block.heading}
+                        editable={!formDisabled}
+                        onChangeText={(heading) => setBlocks((prev) => prev.map((item, i) => (i === index ? { ...item, heading } : item)))}
+                        style={{ ...inp, flex: 1, minWidth: 0, backgroundColor: colors.surface1 }}
+                      />
+                      {blocks.length > 1 ? (
+                        <Pressable
+                          testID={`edit-content-block-remove-${index}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={t("editContentRemoveBlock")}
+                          disabled={formDisabled}
+                          onPress={() => setBlocks((prev) => prev.filter((_, i) => i !== index))}
+                          style={{ width: 30, height: 30, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border }}
+                        >
+                          <Icon name="Trash2" size={13} color={danger} />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    <TextInput
+                      testID={`edit-content-block-body-${index}`}
+                      accessibilityLabel={`${t("editContentBlockBodyPlaceholder")} ${index + 1}`}
+                      placeholder={t("editContentBlockBodyPlaceholder")}
+                      placeholderTextColor={muted}
+                      value={block.body}
+                      editable={!formDisabled}
+                      multiline
+                      onChangeText={(body) => setBlocks((prev) => prev.map((item, i) => (i === index ? { ...item, body } : item)))}
+                      style={{ ...inp, minHeight: 68, paddingVertical: space.xs + 2, textAlignVertical: "top", backgroundColor: colors.surface1 }}
+                    />
+                  </View>
+                ))}
+              </View>
+            </>
+          ) : (
+            <View style={{ gap: space.xxs }}>
+              <Text style={labelStyle}>{t("editContentHtmlLabel")}</Text>
+              <TextInput
+                testID="edit-content-html-input"
+                accessibilityLabel={t("editContentHtmlLabel")}
+                placeholder={t("editContentHtmlPlaceholder")}
+                placeholderTextColor={muted}
+                value={htmlDraft}
+                editable={!formDisabled}
+                multiline
+                onChangeText={setHtmlDraft}
+                style={{ ...inp, minHeight: 240, paddingVertical: space.sm, textAlignVertical: "top", fontFamily: "monospace" as never }}
+              />
+            </View>
+          )}
+        </View>
+      )}
     </DesktopModalFrame>
   );
 }

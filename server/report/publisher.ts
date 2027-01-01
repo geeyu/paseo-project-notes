@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { injectDesignShareFrameScript, renderDemoRedirectHtml, renderDesignShareHtml } from "../../shared/design-share-html";
@@ -68,8 +68,14 @@ import {
 
 const EXPORT_DESIGN_EXCLUDES = ["comments.json", "workflow.json", "reports.json", "reports", "tweaks.json", "design.json"] as const;
 
+/** Global total byte cap across all designs copied into a single export bundle (256 MiB). */
+export const EXPORT_BUNDLE_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+
 /** Builds one self-contained export folder (snapshot.json + index.html + player.html + copied design files) and records it. */
-export async function buildExport(input: ReportExportRequestInput, deps: BuildExportDeps = {}): Promise<BuildExportResult> {
+export async function buildExport(
+  input: ReportExportRequestInput,
+  deps: BuildExportDeps & { maxBundleBytes?: number } = {},
+): Promise<BuildExportResult> {
   const request = reportExportRequestSchema.parse(input);
   const env = deps.env ?? process.env;
   const root = path.resolve(deps.root ?? reportRoot(env));
@@ -334,97 +340,126 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     }
   }
 
+  const maxBundleBytes = Math.max(
+    0,
+    typeof deps.maxBundleBytes === "number" && Number.isFinite(deps.maxBundleBytes)
+      ? Math.trunc(deps.maxBundleBytes)
+      : EXPORT_BUNDLE_MAX_TOTAL_BYTES,
+  );
+
   await mkdir(exportDir, { recursive: true });
-  for (const design of designsToCopy) {
-    await copyDesignTree(design.sourceDir, path.join(exportDir, "designs", design.target), {
-      maxFileBytes: EXPORT_DESIGN_MAX_FILE_BYTES,
-      maxTotalBytes: EXPORT_DESIGN_MAX_TOTAL_BYTES,
-      exclude: EXPORT_DESIGN_EXCLUDES,
-    });
-  }
-  // Instrument only the exported HTML copies so the sandboxed share viewer can resize each iframe cleanly.
-  for (const design of designs) {
-    const archetype = design.exportPath ? designArchetypes.get(design.exportPath) : undefined;
-    for (const artboard of design.artboards) {
-      if (artboard.kind === "image" || !/\.html?$/i.test(artboard.file) || !isSafeRelativeFile(artboard.file)) continue;
-      const rel = artboard.relPath ?? (design.exportPath ? `${design.exportPath}/${artboard.file}` : "");
-      if (!rel || rel.startsWith("/") || rel.includes("..")) continue;
-      const target = path.join(exportDir, rel);
-      const html = await readFile(target, "utf8").catch(() => null);
-      if (html === null) continue;
-      const next = injectDesignShareFrameScript(html, archetype ? { archetype } : undefined);
-      if (next !== html) await writeFile(target, next, "utf8");
-    }
-  }
-  const sanitizeRoots = [homedir(), paseoHome(env), root];
-  const snapshot = exportSnapshotSchema.parse(sanitizeLocalPaths({
-    version: 1,
-    id,
-    title,
-    scope: request.scope,
-    generatedAt: createdAt,
-    snapshotAt: createdAt,
-    include: request.include,
-    notes,
-    designs,
-    ...(spacePages ? { spacePages } : {}),
-    ...(launches ? { launches } : {}),
-  }, sanitizeRoots));
-  if (designTaskTitles.size > 0 && snapshot.designs[0]?.workflow) {
-    const sanitizedTaskTitles = new Map<string, string>();
-    for (const [taskId, taskTitle] of designTaskTitles) {
-      sanitizedTaskTitles.set(taskId, sanitizeLocalPaths(taskTitle, sanitizeRoots));
-    }
-    designTaskTitles = sanitizedTaskTitles;
-    const workflow = snapshot.designs[0].workflow;
-    if (workflow.delivery?.taskId) {
-      const resolvedTitle = sanitizedTaskTitles.get(workflow.delivery.taskId);
-      if (resolvedTitle) {
-        (workflow.delivery as typeof workflow.delivery & { taskTitle?: string }).taskTitle = resolvedTitle;
-      }
-    }
-    for (const decision of workflow.decisions) {
-      if (decision.evidence?.taskId) {
-        const resolvedTitle = sanitizedTaskTitles.get(decision.evidence.taskId);
-        if (resolvedTitle) {
-          (decision.evidence as typeof decision.evidence & { taskTitle?: string }).taskTitle = resolvedTitle;
+  try {
+    let totalCopiedBytes = 0;
+    for (const design of designsToCopy) {
+      const remainingBytes = Math.max(0, maxBundleBytes - totalCopiedBytes);
+      const copied = await copyDesignTree(design.sourceDir, path.join(exportDir, "designs", design.target), {
+        maxFileBytes: EXPORT_DESIGN_MAX_FILE_BYTES,
+        maxTotalBytes: Math.min(EXPORT_DESIGN_MAX_TOTAL_BYTES, remainingBytes),
+        exclude: EXPORT_DESIGN_EXCLUDES,
+      });
+      totalCopiedBytes += copied.bytes;
+      if (copied.skipped.length > 0) {
+        for (const rel of copied.skipped) {
+          const srcFile = path.join(design.sourceDir, ...rel.split("/"));
+          const info = await lstat(srcFile).catch(() => null);
+          if (!info || info.isSymbolicLink() || !info.isFile()) continue;
+          if (info.size <= EXPORT_DESIGN_MAX_FILE_BYTES && totalCopiedBytes + info.size > maxBundleBytes) {
+            const err = new Error(
+              `EXPORT_SIZE_LIMIT_EXCEEDED: Export bundle exceeded global size limit of ${maxBundleBytes} bytes`,
+            ) as Error & { code: string };
+            err.code = "EXPORT_SIZE_LIMIT_EXCEEDED";
+            throw err;
+          }
         }
       }
     }
+    // Instrument only the exported HTML copies so the sandboxed share viewer can resize each iframe cleanly.
+    for (const design of designs) {
+      const archetype = design.exportPath ? designArchetypes.get(design.exportPath) : undefined;
+      for (const artboard of design.artboards) {
+        if (artboard.kind === "image" || !/\.html?$/i.test(artboard.file) || !isSafeRelativeFile(artboard.file)) continue;
+        const rel = artboard.relPath ?? (design.exportPath ? `${design.exportPath}/${artboard.file}` : "");
+        if (!rel || rel.startsWith("/") || rel.includes("..")) continue;
+        const target = path.join(exportDir, rel);
+        const html = await readFile(target, "utf8").catch(() => null);
+        if (html === null) continue;
+        const next = injectDesignShareFrameScript(html, archetype ? { archetype } : undefined);
+        if (next !== html) await writeFile(target, next, "utf8");
+      }
+    }
+    const sanitizeRoots = [homedir(), paseoHome(env), root];
+    const snapshot = exportSnapshotSchema.parse(sanitizeLocalPaths({
+      version: 1,
+      id,
+      title,
+      scope: request.scope,
+      generatedAt: createdAt,
+      snapshotAt: createdAt,
+      include: request.include,
+      notes,
+      designs,
+      ...(spacePages ? { spacePages } : {}),
+      ...(launches ? { launches } : {}),
+    }, sanitizeRoots));
+    if (designTaskTitles.size > 0 && snapshot.designs[0]?.workflow) {
+      const sanitizedTaskTitles = new Map<string, string>();
+      for (const [taskId, taskTitle] of designTaskTitles) {
+        sanitizedTaskTitles.set(taskId, sanitizeLocalPaths(taskTitle, sanitizeRoots));
+      }
+      designTaskTitles = sanitizedTaskTitles;
+      const workflow = snapshot.designs[0].workflow;
+      if (workflow.delivery?.taskId) {
+        const resolvedTitle = sanitizedTaskTitles.get(workflow.delivery.taskId);
+        if (resolvedTitle) {
+          (workflow.delivery as typeof workflow.delivery & { taskTitle?: string }).taskTitle = resolvedTitle;
+        }
+      }
+      for (const decision of workflow.decisions) {
+        if (decision.evidence?.taskId) {
+          const resolvedTitle = sanitizedTaskTitles.get(decision.evidence.taskId);
+          if (resolvedTitle) {
+            (decision.evidence as typeof decision.evidence & { taskTitle?: string }).taskTitle = resolvedTitle;
+          }
+        }
+      }
+    }
+    const shareLang: "en" | "zh-CN" = currentLanguage().toLowerCase().startsWith("en") ? "en" : "zh-CN";
+    const indexHtml = snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath && isSafeRelativeFile(snapshot.designs[0]!.exportPath)
+      ? renderDesignShareHtml(snapshot, snapshot.designs[0]!, {
+          lang: shareLang,
+          ...(designTaskTitles.size > 0 ? { taskTitles: designTaskTitles } : {}),
+        })
+      : renderReportIndexHtml(snapshot);
+    await writeFile(path.join(exportDir, "snapshot.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+    await writeFile(path.join(exportDir, "index.html"), indexHtml, "utf8");
+    await writeFile(path.join(exportDir, "player.html"), renderDesignPlayerHtml(snapshot), "utf8");
+    if (request.scope === "design") {
+      await writeFile(path.join(exportDir, "demo.html"), renderDemoRedirectHtml(title, { lang: shareLang }), "utf8");
+    }
+    const record = exportRecordSchema.parse({
+      id,
+      dir: exportDir,
+      title: snapshot.title,
+      scope: request.scope,
+      createdAt,
+      snapshotAt: createdAt,
+      shareId,
+      host: deps.host ?? "",
+      port: deps.port ?? 0,
+      status: "exported",
+      ...(request.scope === "design" && resolvedDesignKey ? { designKey: resolvedDesignKey } : {}),
+      ...(request.scope === "design" && resolvedDesignSlug ? { designSlug: resolvedDesignSlug } : {}),
+      ...(request.scope === "pool" && request.poolId ? { poolId: request.poolId } : {}),
+      ...(request.scope === "pool" && resolvedPoolName ? { poolName: resolvedPoolName } : {}),
+      ...(request.scope === "tasks" && request.itemIds?.length ? { itemIds: request.itemIds } : {}),
+      include: request.include,
+    });
+    await upsertExportRecord(record, { root });
+    return { record, dir: exportDir, snapshot, ...(designSnapshot ? { designSnapshot } : {}) };
+  } catch (error) {
+    await rm(exportDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
-  const shareLang: "en" | "zh-CN" = currentLanguage().toLowerCase().startsWith("en") ? "en" : "zh-CN";
-  const indexHtml = snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath && isSafeRelativeFile(snapshot.designs[0]!.exportPath)
-    ? renderDesignShareHtml(snapshot, snapshot.designs[0]!, {
-        lang: shareLang,
-        ...(designTaskTitles.size > 0 ? { taskTitles: designTaskTitles } : {}),
-      })
-    : renderReportIndexHtml(snapshot);
-  await writeFile(path.join(exportDir, "snapshot.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
-  await writeFile(path.join(exportDir, "index.html"), indexHtml, "utf8");
-  await writeFile(path.join(exportDir, "player.html"), renderDesignPlayerHtml(snapshot), "utf8");
-  if (request.scope === "design") {
-    await writeFile(path.join(exportDir, "demo.html"), renderDemoRedirectHtml(title, { lang: shareLang }), "utf8");
-  }
-  const record = exportRecordSchema.parse({
-    id,
-    dir: exportDir,
-    title: snapshot.title,
-    scope: request.scope,
-    createdAt,
-    snapshotAt: createdAt,
-    shareId,
-    host: deps.host ?? "",
-    port: deps.port ?? 0,
-    status: "exported",
-    ...(request.scope === "design" && resolvedDesignKey ? { designKey: resolvedDesignKey } : {}),
-    ...(request.scope === "design" && resolvedDesignSlug ? { designSlug: resolvedDesignSlug } : {}),
-    ...(request.scope === "pool" && request.poolId ? { poolId: request.poolId } : {}),
-    ...(request.scope === "pool" && resolvedPoolName ? { poolName: resolvedPoolName } : {}),
-    ...(request.scope === "tasks" && request.itemIds?.length ? { itemIds: request.itemIds } : {}),
-    include: request.include,
-  });
-  await upsertExportRecord(record, { root });
-  return { record, dir: exportDir, snapshot, ...(designSnapshot ? { designSnapshot } : {}) };
 }
 
 /**

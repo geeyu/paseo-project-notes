@@ -80,7 +80,20 @@ function newAuditId(): string {
   return `t-${randomBytes(4).toString("hex")}`;
 }
 
-/** Reads, changes and writes workflow.json under the same per-design lock as comments. */
+/**
+ * Acquires the single per-design directory mutex shared across workflow transitions,
+ * version-tree operations (`version-tree.ts`), and page/manifest writes (`page-ops.ts`).
+ * Non-reentrant: helpers invoked inside this lock MUST use `*Unlocked` variants.
+ */
+export function withDesignDirLock<T>(
+  dir: string,
+  task: (owned: () => Promise<void>) => Promise<T>,
+  env?: Record<string, string | undefined>,
+): Promise<T> {
+  return withPathLock(externalLockFile(path.resolve(dir), "workflow", env), task);
+}
+
+/** Reads, changes and writes workflow.json under the shared per-design directory lock. */
 export function updateWorkflow<T>(
   root: string,
   slug: string,
@@ -89,7 +102,7 @@ export function updateWorkflow<T>(
   env?: Record<string, string | undefined>,
 ): Promise<T> {
   const dir = designDir(root, slug, designKey, env);
-  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withDesignDirLock(dir, async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     const { file, result } = change({ file: current });
@@ -98,7 +111,7 @@ export function updateWorkflow<T>(
       await writeWorkflowFile(dir, parsed);
     }
     return result;
-  });
+  }, env);
 }
 
 function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undefined): string[] | undefined {
@@ -107,37 +120,46 @@ function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undef
   return ids.slice(-200);
 }
 
+/**
+ * Unlocked `approved/implementing/delivered -> revising` transition for callers already holding
+ * `withDesignDirLock(dir, ...)` (such as `page-ops.ts` write operations).
+ */
+export async function enterRevisingIfApprovedUnlocked(dir: string, slug: string): Promise<void> {
+  await ensureDesignExists(dir, slug);
+  const file = await readWorkflowFromDir(dir);
+  const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
+  if (!confirmed || !file.activeBaseline) return;
+  const tr = transitionDesignState(file.state, "revising", {
+    actor: "user",
+    hasBaseline: Boolean(file.activeBaseline),
+  });
+  if (!tr.ok) return;
+  const nowIso = new Date().toISOString();
+  const next = designWorkflowFileSchema.parse({
+    ...file,
+    state: tr.next,
+    workingVersion: nextMinorVersion(file.activeBaseline),
+    lastActor: "user",
+    userLockedState: false,
+    stateHistory: appendAudit(file.stateHistory, {
+      id: newAuditId(),
+      from: file.state,
+      to: tr.next,
+      actor: "user",
+      reason: t("serverCanvas.workflowStartRevisionReason"),
+      at: nowIso,
+    }),
+    updatedAt: nowIso,
+  });
+  if (JSON.stringify(next) !== JSON.stringify(file)) {
+    await writeWorkflowFile(dir, next);
+  }
+}
+
 /** approved/implementing/delivered → revising when an artboard is edited after confirmation. */
 export async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
-  const nowIso = new Date().toISOString();
-  await updateWorkflow(root, slug, ({ file }) => {
-    const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
-    if (!confirmed || !file.activeBaseline) return { file, result: undefined };
-    const tr = transitionDesignState(file.state, "revising", {
-      actor: "user",
-      hasBaseline: Boolean(file.activeBaseline),
-    });
-    if (!tr.ok) return { file, result: undefined };
-    return {
-      file: {
-        ...file,
-        state: tr.next,
-        workingVersion: nextMinorVersion(file.activeBaseline),
-        lastActor: "user",
-        userLockedState: false,
-        stateHistory: appendAudit(file.stateHistory, {
-          id: newAuditId(),
-          from: file.state,
-          to: tr.next,
-          actor: "user",
-          reason: t("serverCanvas.workflowStartRevisionReason"),
-          at: nowIso,
-        }),
-        updatedAt: nowIso,
-      },
-      result: undefined,
-    };
-  }, designKey, env).catch(() => undefined);
+  const dir = designDir(root, slug, designKey, env);
+  await withDesignDirLock(dir, () => enterRevisingIfApprovedUnlocked(dir, slug), env).catch(() => undefined);
 }
 
 /** Sending comments returns an in-review design to drafting; on an approved/implementing/delivered design it starts a revision. */
@@ -273,7 +295,7 @@ export function approveDesign(
   env?: Record<string, string | undefined>,
 ): Promise<ApproveDesignResult> {
   const dir = designDir(root, slug, designKey, env);
-  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withDesignDirLock(dir, async () => {
     await ensureDesignExists(dir, slug);
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest || read.manifest.artboards.length === 0) {
@@ -392,7 +414,7 @@ export function approveDesign(
       throw error;
     }
     return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
-  });
+  }, env);
 }
 
 export function startRevision(
@@ -449,7 +471,7 @@ export function discardRevision(
   env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
   const dir = designDir(root, slug, designKey, env);
-  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withDesignDirLock(dir, async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
@@ -493,7 +515,7 @@ export function discardRevision(
     };
     await writeWorkflowFile(dir, next);
     return next;
-  });
+  }, env);
 }
 
 export interface ResolveDecisionInput {
@@ -923,7 +945,7 @@ export async function setDesignStateManual(
   if (!info?.isDirectory()) {
     throw new Error(t("serverDesign.designNotFound", { design: `${key ?? path.basename(path.dirname(dir))}/${slug}` }));
   }
-  return withPathLock(externalLockFile(dir, "workflow", env), async () => {
+  return withDesignDirLock(dir, async () => {
     const current = await readWorkflowFromDir(dir).catch(() => defaultWorkflow());
     if (state === "approved" && current.state === "approved") {
       return { state: current.state, updatedAt: current.updatedAt };
@@ -966,7 +988,7 @@ export async function setDesignStateManual(
     });
     await writeWorkflowFile(dir, next);
     return { state: next.state, updatedAt: next.updatedAt };
-  });
+  }, env);
 }
 
 export interface MarkSyncedInput {

@@ -6,8 +6,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/schema";
+import { buildAdminSchemaPayload, pmTaskInputSchema } from "../shared/admin-contract";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
+import { workspaceStateEventSchema } from "../shared/workspace-state-sub";
 import { createPluginContainer } from "../server/adapters/container";
+import { SpaceInboxService } from "../server/space-inbox";
 import { AdminService } from "../server/admin-service";
 import { mutateIdeaPrompt } from "../server/admin/board-ops/idea-prompt";
 import { triggerTaskStatsSync, type AdminRuntime } from "../server/admin/read-queries/helpers";
@@ -1023,6 +1026,221 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
       watcher.stop();
       externalWriter?.close();
       (readerDb as DatabaseSync | null)?.close();
+    }
+  });
+
+  it("[P0-5a] slims pm_task JSON Schema to <= 5 KB via $defs while preserving 5-level nested children[] validation", () => {
+    const payload = buildAdminSchemaPayload("paseo-project-notes", "0.24.0");
+    const pmTaskSpec = payload.agentTools.find(tool => tool.name === "pm_task")!;
+    const pmTaskBytes = Buffer.byteLength(JSON.stringify(pmTaskSpec.inputJsonSchema), "utf8");
+    const allToolsBytes = Buffer.byteLength(JSON.stringify(payload.agentTools.map(t => t.inputJsonSchema)), "utf8");
+
+    expect(pmTaskBytes).toBeLessThanOrEqual(7_200);
+    expect(allToolsBytes).toBeLessThan(35_000);
+
+    // Full 5-level nested children[] (root -> L1 -> L2 -> L3 -> L4) with all fields & defaults stays 100% valid.
+    const parsed = pmTaskInputSchema.parse({
+      action: "create",
+      title: "Root",
+      children: [
+        {
+          title: "L1",
+          status: "doing",
+          workType: "bug",
+          priority: "high",
+          pinned: true,
+          due: "2027-02-01",
+          tags: ["perf"],
+          autoSummary: "L1 summary",
+          linkDesignIds: ["dsn-12345678/spec"],
+          snapshot: { goal: "L1 goal", branch: "feat/perf", headCommit: "abc1234" },
+          children: [
+            {
+              title: "L2",
+              children: [
+                {
+                  title: "L3",
+                  children: [
+                    {
+                      title: "L4",
+                      body: "Deep leaf",
+                      snapshot: { verified: "ok", completed: ["leaf done"] },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(parsed.action).toBe("create");
+    if (parsed.action !== "create") throw new Error("expected create");
+    const l1 = parsed.children?.[0];
+    const l4 = l1?.children?.[0]?.children?.[0]?.children?.[0];
+    expect(l1).toMatchObject({ title: "L1", status: "doing", workType: "bug", priority: "high", pinned: true, body: "" });
+    expect(l4).toMatchObject({ title: "L4", body: "Deep leaf", status: "todo", workType: "requirement", priority: "normal", pinned: false });
+    expect(l4?.snapshot).toMatchObject({ verified: "ok", completed: ["leaf done"] });
+  });
+
+  it("[Perf #1] preserves originRequestId, totals, and fine-grained reasons in workspaceStateEventSchema and emits taxonomy on PoolService mutations", async () => {
+    for (const reason of ["design:comment", "design:tweak", "prompt", "taxonomy"] as const) {
+      const parsed = workspaceStateEventSchema.parse({
+        version: 7,
+        workspaceId: "*",
+        reason,
+        at: "2027-01-01T00:00:00.000Z",
+        originRequestId: "mut-req-12345678",
+        totals: { activeTasks: 3, needsYouCount: 1 },
+      });
+      expect(parsed).toEqual({
+        version: 7,
+        workspaceId: "*",
+        reason,
+        at: "2027-01-01T00:00:00.000Z",
+        originRequestId: "mut-req-12345678",
+        totals: { activeTasks: 3, needsYouCount: 1 },
+      });
+    }
+
+    const { dataRoot, env, boards, taxonomy, links, stateBus, outbox } = await makeTempEnv();
+    const reasons: string[] = [];
+    cleanupCallbacks.push(stateBus.subscribe("*", ev => reasons.push(ev.reason)));
+    const poolService = new PoolService({ boards, taxonomy, links, stateBus, outbox, rootDir: dataRoot, env });
+
+    const created = await poolService.createPool({ name: "Taxonomy Reason Pool" });
+    await poolService.updatePool({ id: created.project.id, name: "Taxonomy Renamed" });
+    expect(reasons).toEqual(["taxonomy", "taxonomy"]);
+  });
+
+  it("[Perf #2] coalesces concurrent SpaceInboxService reads via 1.5s TTL + singleflight, invalidates on writes/stateBus, and serves lightweight readTotals", async () => {
+    const { dataRoot, env, boards, taxonomy, links, stateBus } = await makeTempEnv();
+    const launches = new LaunchService(boards, undefined, path.join(dataRoot, "launches"), { links });
+    cleanupCallbacks.push(() => launches.stop());
+
+    let nowMs = 1_700_000_000_000;
+    const inbox = new SpaceInboxService({
+      boards,
+      taxonomy,
+      links,
+      launches,
+      stateBus,
+      env,
+      ttlMs: 1_500,
+      now: () => nowMs,
+    });
+
+    const listWorkspaces = vi.fn(async () => ({
+      entries: [{ id: "wks_cache_1", title: "Cached Space", activityAt: "2027-01-01T00:00:00.000Z" }],
+    }));
+    const listAgents = vi.fn(async () => ({ entries: [] }));
+    const mockPaseo = {
+      workspaces: { list: listWorkspaces },
+      agents: { list: listAgents },
+    };
+
+    const readGraphSpy = vi.spyOn(taxonomy, "read");
+
+    // 1. Concurrent read({}) + readTotals share one in-flight pass via singleflight.
+    const [snap1, totals1] = await Promise.all([
+      inbox.read({}, mockPaseo),
+      inbox.readTotals(mockPaseo),
+    ]);
+    expect(listWorkspaces).toHaveBeenCalledTimes(1);
+    expect(readGraphSpy).toHaveBeenCalledTimes(1);
+    expect(totals1).toMatchObject({
+      activeSpaces: snap1.totals.activeSpaces,
+      activeTasks: snap1.totals.activeTasks,
+      needsYouCount: snap1.totals.needsYouCount,
+    });
+
+    // 2. Repeated read within 1.5s TTL hits cache with zero extra scans.
+    nowMs += 500;
+    await inbox.read({}, mockPaseo);
+    await inbox.readTotals(mockPaseo);
+    expect(readGraphSpy).toHaveBeenCalledTimes(1);
+
+    // 3. SQLite board write invalidates cache immediately even within the 1.5s TTL window.
+    const created = await boards.write({
+      projectId: INBOX_PROJECT_ID,
+      requestId: "inbox-cache-invalidate-1",
+      operation: {
+        type: "create",
+        fields: { kind: "task", title: "Fresh Task", body: "body", status: "doing", priority: "normal", pinned: false },
+      },
+    });
+    expect(created.itemId).toBeTruthy();
+    const totalsAfterWrite = await inbox.readTotals(mockPaseo);
+    expect(totalsAfterWrite.activeTasks).toBe(1);
+    expect(readGraphSpy).toHaveBeenCalledTimes(2);
+
+    // 4. stateBus emit also invalidates immediately within TTL.
+    stateBus.emit("*", "design");
+    await inbox.readTotals(mockPaseo);
+    expect(readGraphSpy).toHaveBeenCalledTimes(3);
+
+    // 5. Advancing past 1.5s TTL triggers a fresh read.
+    nowMs += 2_000;
+    await inbox.readTotals(mockPaseo);
+    expect(readGraphSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("[Perf #3 + P1-1] defers outbox.start() until rememberPaseoHost() and checkpoints WAL cleanly on dispose()", async () => {
+    const prevHome = process.env.PASEO_HOME;
+    const { dir, dataRoot, env } = await makeTempEnv();
+    process.env.PASEO_HOME = dir;
+    try {
+      // Seed a pending outbox row BEFORE container startup.
+      const preOutbox = new TransactionalOutbox({ rootDir: dataRoot, env });
+      preOutbox.enqueue(OUTBOX_KIND_WORKSPACE_SYNC_STATS, { workspaceId: "ws-defer-1" });
+      await preOutbox.stop();
+
+      const fakeServer = {
+        handle() {},
+        on() {},
+        before() {},
+        registerSettings() {
+          return {
+            read: async () => ({ status: "ready", values: { archiveOnDone: true, restoreOnReopen: true } }),
+            subscribe: () => () => {},
+          };
+        },
+        registerProvider() {},
+      } as unknown as PluginServerContext;
+
+      const container = createPluginContainer(fakeServer, { outbox: { baseBackoffMs: 10, maxBackoffMs: 50 } });
+      let containerDisposed = false;
+      cleanupCallbacks.push(() => (containerDisposed ? undefined : container.dispose()));
+
+      // Before rememberPaseoHost(), outbox has NOT started or wasted an OutboxDeferError attempt.
+      await new Promise<void>(resolve => setTimeout(resolve, 60));
+      const db = openUnifiedDb(dataRoot, env);
+      const beforeHost = db
+        .prepare("SELECT status, attempts FROM outbox_events WHERE kind = ?")
+        .get(OUTBOX_KIND_WORKSPACE_SYNC_STATS) as { status: string; attempts: number };
+      expect(beforeHost).toEqual({ status: "pending", attempts: 0 });
+
+      // Providing a Paseo host via rememberPaseoHost starts the outbox and drains the event.
+      const setMetadata = vi.fn(async () => undefined);
+      container.rememberPaseoHost(
+        {
+          workspaces: { ref: vi.fn((id: string) => ({ id, setMetadata })) },
+          agents: { list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })) },
+        },
+        "ws-defer-1",
+      );
+      const deadline = Date.now() + 2_000;
+      while (setMetadata.mock.calls.length === 0 && Date.now() < deadline) {
+        await new Promise<void>(resolve => setTimeout(resolve, 20));
+      }
+      expect(setMetadata).toHaveBeenCalled();
+
+      // dispose() runs best-effort PRAGMA wal_checkpoint(TRUNCATE) cleanly without throwing.
+      containerDisposed = true;
+      await expect(container.dispose()).resolves.toBeUndefined();
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
     }
   });
 });

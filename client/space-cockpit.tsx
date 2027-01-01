@@ -22,7 +22,7 @@ import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, errorMessage, fontSize, h
 import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
 import { createRpcDispatcher, openDesignCanvas, resolveHostId } from "./primitives/host-bridge";
 import { ReparentPicker } from "./primitives/reparent-picker";
-import { invalidateProjectNotesQueries, queryKeys, useHostWorkspaceStateInvalidation, usePluginQueryClient } from "./queries/keys";
+import { queryKeys, useHostWorkspaceStateInvalidation, usePluginQueryClient } from "./queries/keys";
 import { useTaskMutations } from "./queries/use-task-mutations";
 import { SpaceDetailView, undoMarkerKey } from "./space-cockpit-tree";
 import { TaskCreateSheet, buildSpinoffDraft, type TaskCreateDraft } from "./task-create-sheet";
@@ -175,7 +175,7 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
     enabled: reparentTask !== null || sheet.open,
     queryFn: async () => {
       try {
-        const res = await readDashboard({});
+        const res = await readDashboard({ projection: "summary", includeTrash: false });
         if (res && !("unchanged" in res && res.unchanged)) {
           return (res.boards ?? []).flatMap(b => b?.items ?? []).filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null);
         }
@@ -190,9 +190,13 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
   });
   const globalBoardItems = useMemo(() => {
     if (globalTasksQuery.data && globalTasksQuery.data.length > 0) return globalTasksQuery.data;
-    const cached = queryClient.getQueryData<{ boards?: Array<{ items?: BoardItem[] }> }>(queryKeys.dashboard(hostId));
-    const cachedItems = cached?.boards?.flatMap(b => b?.items ?? []).filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null) ?? [];
-    return cachedItems.length > 0 ? cachedItems : spaceBoardItems;
+    for (const [, cached] of queryClient.getQueriesData<{ boards?: Array<{ items?: BoardItem[] }> }>({
+      queryKey: queryKeys.dashboard(hostId),
+    })) {
+      const cachedItems = cached?.boards?.flatMap(b => b?.items ?? []).filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null) ?? [];
+      if (cachedItems.length > 0) return cachedItems;
+    }
+    return spaceBoardItems;
   }, [globalTasksQuery.data, queryClient, hostId, spaceBoardItems]);
   const needsYouCount = totalsQuery.data?.needsYouCount ?? inbox?.totals.needsYouCount ?? 0;
   const currentActiveTaskCount = useMemo(() => (currentSpaceEntry?.linkedTasks ?? []).filter(task => task.status !== "done").length, [currentSpaceEntry]);
@@ -216,7 +220,10 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
       await setSpaceProject({ workspaceId: targetWsId, poolId, migrateSpaceTasks: true });
       if (!mountedRef.current) return;
       toast.show(t("cockpit.projectSwitched"), { variant: "success" });
-      await invalidateProjectNotesQueries(queryClient, hostId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.spaceInbox(hostId, targetWsId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.spaceTotals(hostId) }),
+      ]);
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err, t("board.operationFailed")));
     } finally {
@@ -236,10 +243,16 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
       if (!mountedRef.current) return;
       if (res.aiStatus === "unavailable" || res.aiStatus === "failed") {
         toast.show(t("cockpit.aiUnavailable", { error: res.error || res.skippedReason || t("board.operationFailed") }), { variant: "warning" });
-      } else {
-        toast.show(t("boot.summaryDone"), { variant: "success" });
+        return;
       }
-      await invalidateProjectNotesQueries(queryClient, hostId, { includeDesigns: true });
+      toast.show(t("boot.summaryDone"), { variant: "success" });
+      if (res.changedCount > 0) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.spaceInbox(hostId, targetWsId) }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.spaceTotals(hostId) }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.designs(hostId, `workspace:${targetWsId}`) }),
+        ]);
+      }
     } catch (err) {
       if (mountedRef.current) { const msg = errorMessage(err, t("board.operationFailed")); toast.error(msg); setError(msg); }
     } finally {
@@ -454,9 +467,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
                 workspaceId,
               });
             }}
-            onTaskUpdated={() => {
-              void invalidateProjectNotesQueries(queryClient, hostId, { itemId: localTaskDialog.itemId });
-            }}
           />
         ) : null}
 
@@ -509,7 +519,6 @@ export function SpaceCockpitPanel({ theme, host, layout, workspaceId, navigation
           projectlessSpace={sheet.workspaceId ? !currentSpaceEntry?.projectId : false}
           mode={sheet.mode}
           initialDraft={sheet.draft}
-          onCreated={() => { void invalidateProjectNotesQueries(queryClient, hostId); }}
           onOpenAgent={agentId => navigation?.openAgent?.({ agentId })}
           onOpenWorkspace={wsId => navigation?.openWorkspace?.({ workspaceId: wsId })}
         />

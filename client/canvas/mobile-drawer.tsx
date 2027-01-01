@@ -1,6 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import * as RN from "react-native";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
 import {
@@ -10,7 +11,16 @@ import {
   type MobileCanvasMode,
 } from "./mobile-overview";
 import { backdropColor, fontSize, radius, space, toneColor } from "../kit";
+import { isIos } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
+
+function resolveKeyboardAvoidingView(): ComponentType<Record<string, unknown>> {
+  try {
+    const candidate = (RN as unknown as { KeyboardAvoidingView?: ComponentType<Record<string, unknown>> }).KeyboardAvoidingView;
+    if (candidate) return candidate;
+  } catch { /* mocked react-native without KeyboardAvoidingView */ }
+  return View as unknown as ComponentType<Record<string, unknown>>;
+}
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -74,6 +84,10 @@ export function MobileOverlay({
         ? { width: "100%" as const, maxWidth: 460, maxHeight: 340, borderRadius: 16 }
         : { width: "100%" as const, maxHeight: "84%" as const, borderTopLeftRadius: 16, borderTopRightRadius: 16 };
   const resolvedBackdropLabel = backdropLabel ?? (title ? `${closeLabel} ${title}` : closeLabel);
+  const AvoidView = resolveKeyboardAvoidingView();
+  const useKav = placement === "sheet" || placement === "center";
+  const PositionContainer = useKav ? AvoidView : View;
+  const kavProps = useKav && AvoidView !== View ? { behavior: isIos() ? ("padding" as const) : undefined } : {};
   return (
     <View style={{ pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
       <Pressable
@@ -83,7 +97,8 @@ export function MobileOverlay({
         onPress={dismiss}
         style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: backdropColor(theme) }}
       />
-      <View
+      <PositionContainer
+        {...kavProps}
         testID={`mobile-overlay-${placement}`}
         style={
           placement === "center"
@@ -136,7 +151,7 @@ export function MobileOverlay({
             </View>
           ) : null}
         </View>
-      </View>
+      </PositionContainer>
     </View>
   );
 }
@@ -298,7 +313,7 @@ export function MobileNavDrawer({
         ) : null}
       </View>
 
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.sm }}>
+      <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm, paddingBottom: space.sm }}>
         {!hasAnyMatch ? (
           <Text style={{ ...muted, paddingHorizontal: space.xs, paddingVertical: space.md }}>{t("commandPaletteEmpty")}</Text>
         ) : null}
@@ -405,7 +420,7 @@ export function MobileMoreMenu({ open, theme, title, closeLabel, actions, onClos
   const { colors } = theme;
   return (
     <MobileOverlay open={open} theme={theme} title={title} closeLabel={closeLabel} onClose={onClose} placement="sheet" zIndex={40}>
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 2, paddingBottom: 8 }}>
+      <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 2, paddingBottom: 8 }}>
         {actions.map((action, index) => {
           const prevSection = index > 0 ? actions[index - 1]?.section : undefined;
           const showSectionHeader = Boolean(action.section && action.section !== prevSection);

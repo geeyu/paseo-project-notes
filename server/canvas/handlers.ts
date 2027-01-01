@@ -18,6 +18,7 @@ import {
   editText,
   exportDesign,
   forkDesignVersion,
+  getArtboardSource,
   getReport,
   handoffDesign,
   importDesign,
@@ -79,7 +80,7 @@ import {
 import { LaunchSqliteRepo } from "../launch-store/sqlite-repo";
 import type { LinkStore } from "../links";
 import { paseoHostGateway } from "../paseo-host-gateway";
-import type { WorkspaceStateBus } from "../state-bus";
+import type { StateReason, WorkspaceStateBus } from "../state-bus";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { pluginDataRoot, type BoardStore } from "../store";
@@ -89,7 +90,10 @@ import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
 import { designDir, designKeyFor, designRoot } from "./paths";
-import { saveArtboardContent as saveArtboardContentPage } from "./page-ops";
+import {
+  getArtboardSource as getArtboardSourcePage,
+  saveArtboardContent as saveArtboardContentPage,
+} from "./page-ops";
 import * as store from "./store";
 import { watchVersions } from "./watcher";
 import { workspaceRoot } from "./workspace";
@@ -635,6 +639,12 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     version: await store.designVersion(await workspaceRoot(paseo, workspaceId), slug, undefined, options.env),
   }));
 
+  server.handle(getArtboardSource, async ({ workspaceId, slug, artboardId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const dir = designDir(root, slug, undefined, options.env);
+    return getArtboardSourcePage(dir, artboardId);
+  });
+
   const collectDesignWorkspaces = async (root: string, workspaceId: string, slug: string): Promise<Set<string>> => {
     const targets = new Set<string>(["*"]);
     if (workspaceId && !workspaceId.startsWith("pn:")) targets.add(workspaceId);
@@ -666,9 +676,17 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     }
   };
 
-  const emitDesignChanged = async (root: string, workspaceId: string, slug: string, paseo?: unknown) => {
+  type DesignEmitReason = "design" | "design:comment" | "design:tweak";
+
+  const emitDesignChanged = async (
+    root: string,
+    workspaceId: string,
+    slug: string,
+    paseo?: unknown,
+    reason: DesignEmitReason = "design",
+  ) => {
     const targets = await collectDesignWorkspaces(root, workspaceId, slug);
-    options.stateBus?.emit([...targets], "design");
+    options.stateBus?.emit([...targets], reason as StateReason);
     if (paseo) syncDesignWorkspacesTaskStats(targets, paseo);
   };
 
@@ -676,7 +694,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     const comment = await store.addComment(root, slug, body, anchor, now(), undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, undefined, "design:comment");
 
     return { comment };
   });
@@ -685,7 +703,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     const comment = await store.editComment(root, slug, id, { body, status }, now(), undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, undefined, "design:comment");
 
     return { comment };
   });
@@ -694,7 +712,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     await store.deleteComment(root, slug, id, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, undefined, "design:comment");
 
     return {};
   });
@@ -712,7 +730,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     const result = await store.moveElement(root, slug, artboardId, dcId, style, expected, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo);
+    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
 
     return result;
   });
@@ -721,7 +739,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     await store.moveArtboard(root, slug, artboardId, position, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo);
+    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
 
     return {};
   });
@@ -788,7 +806,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     const result = await store.editText(root, slug, artboardId, target, before, after, expected, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo);
+    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
 
     return result;
   });
@@ -797,7 +815,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
     const result = await store.saveTweaks(root, slug, values, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo);
+    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
 
     return result;
   });
@@ -1161,26 +1179,34 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     return { removedId, remainingCount, version };
   });
 
-  server.handle(saveArtboardContent, async ({ workspaceId, slug, artboardId, mode, title, subtitle, blocks, html }, { paseo }) => {
-    const root = await workspaceRoot(paseo, workspaceId);
-    await assertDesignNotArchived(root, workspaceId, slug);
-    const result = await saveArtboardContentPage(
-      root,
-      slug,
-      {
-        artboardId,
-        mode,
-        ...(title !== undefined ? { title } : {}),
-        ...(subtitle !== undefined ? { subtitle } : {}),
-        ...(blocks !== undefined ? { blocks } : {}),
-        ...(html !== undefined ? { html } : {}),
-      },
-      undefined,
-      options.env,
-    );
-    await emitDesignChanged(root, workspaceId, slug, paseo);
-    return result;
-  });
+  server.handle(
+    saveArtboardContent,
+    async (
+      { workspaceId, slug, artboardId, mode, title, subtitle, blocks, html, expectedSource, allowDestructiveOverwrite },
+      { paseo },
+    ) => {
+      const root = await workspaceRoot(paseo, workspaceId);
+      await assertDesignNotArchived(root, workspaceId, slug);
+      const result = await saveArtboardContentPage(
+        root,
+        slug,
+        {
+          artboardId,
+          mode,
+          ...(title !== undefined ? { title } : {}),
+          ...(subtitle !== undefined ? { subtitle } : {}),
+          ...(blocks !== undefined ? { blocks } : {}),
+          ...(html !== undefined ? { html } : {}),
+          ...(expectedSource !== undefined ? { expectedSource } : {}),
+          ...(allowDestructiveOverwrite !== undefined ? { allowDestructiveOverwrite } : {}),
+        },
+        undefined,
+        options.env,
+      );
+      await emitDesignChanged(root, workspaceId, slug, paseo);
+      return result;
+    },
+  );
 
   return resetGuided;
 }

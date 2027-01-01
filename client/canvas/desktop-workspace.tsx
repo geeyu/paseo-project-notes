@@ -4,7 +4,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
-import { deleteManualArtboard, exportDesign, getReport, saveArtboardContent, saveTweaks, submitReview, updateManualArtboard, type ArtboardView, type DesignView } from "../../shared/canvas/rpc";
+import { deleteManualArtboard, exportDesign, getArtboardSource, getReport, saveArtboardContent, saveTweaks, submitReview, updateManualArtboard, type ArtboardView, type DesignView } from "../../shared/canvas/rpc";
 import { checkValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import { isRevisionSnapshotId } from "../../shared/canvas/view";
 import {
@@ -15,7 +15,7 @@ import {
 import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import type { DesignLibraryEntryView } from "../../shared/report";
 import { t as sharedT } from "../../shared/text";
-import { backdropColor, elevationStyle, fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
 import { useCommandRegistration, type CommandDescriptor } from "../platform/command-registry";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
@@ -44,6 +44,7 @@ import {
   DesktopAddArtboardModal,
   DesktopEditContentModal,
   DesktopMetaLinksModal,
+  DesktopModalFrame,
   type DesktopMetaLinksSavedPayload,
   type SaveArtboardContentPayload,
 } from "./desktop-modals";
@@ -70,7 +71,8 @@ function useArtboardFallbackRpcs() {
   const upd = rawUseRpc ? rawUseRpc(updateManualArtboard) : null;
   const del = rawUseRpc ? rawUseRpc(deleteManualArtboard) : null;
   const saveContent = rawUseRpc ? rawUseRpc(saveArtboardContent) : null;
-  return useMemo(() => ({ upd, del, saveContent }), [upd, del, saveContent]);
+  const getSource = rawUseRpc ? rawUseRpc(getArtboardSource) : null;
+  return useMemo(() => ({ upd, del, saveContent, getSource }), [upd, del, saveContent, getSource]);
 }
 
 export interface DesktopWorkspaceProps {
@@ -123,6 +125,7 @@ export interface DesktopWorkspaceProps {
   workspaceBridgeRef?: MutableRefObject<{
     handleTopEscape(): boolean;
     toggleCommandPalette(): void;
+    onActiveArtboardChange?(artboardId: string): void;
   } | null>;
 }
 
@@ -171,9 +174,12 @@ export function DesktopWorkspace({
         if (contract.name === saveArtboardContent.name && artboardFallbackRpcs.saveContent) {
           return artboardFallbackRpcs.saveContent(input as never) as never;
         }
+        if (contract.name === getArtboardSource.name && artboardFallbackRpcs.getSource) {
+          return artboardFallbackRpcs.getSource(input as never) as never;
+        }
       }
       throw err;
-    })) as CallRpc, [artboardFallbackRpcs.del, artboardFallbackRpcs.saveContent, artboardFallbackRpcs.upd, callRpc]);
+    })) as CallRpc, [artboardFallbackRpcs.del, artboardFallbackRpcs.getSource, artboardFallbackRpcs.saveContent, artboardFallbackRpcs.upd, callRpc]);
   const queryClient = usePluginQueryClient();
   const toast = useToast();
   const t = useCallback<WorkflowTranslate>(
@@ -190,6 +196,8 @@ export function DesktopWorkspace({
   );
   const [selectedArtboard, setSelectedArtboard] = useState<string | null>(() => initialArtboardId ?? null);
   const [boardFocusSeq, setBoardFocusSeq] = useState(0);
+  const boardFocusSeqRef = useRef(boardFocusSeq);
+  boardFocusSeqRef.current = boardFocusSeq;
   const [presentFocusSeq, setPresentFocusSeq] = useState(0);
   const [baselineVersion, setBaselineVersion] = useState<string | null>(null);
   const [baselineMenuOpen, setBaselineMenuOpen] = useState(false);
@@ -506,15 +514,20 @@ export function DesktopWorkspace({
 
   const handleTopEscape = useCallback((): boolean => {
     if (confirm) { cancelConfirm(); return true; }
-    if (deleteBoardTarget) { setDeleteBoardTarget(null); return true; }
-    if (editContentTarget) { setEditContentTarget(null); return true; }
-    if (editBoardDraft) { setEditBoardDraft(null); return true; }
-    if (addArtboardOpen) { setAddArtboardOpen(false); return true; }
+    if (deleteBoardTarget) { if (actionBusy !== "delete-artboard") setDeleteBoardTarget(null); return true; }
+    if (editContentTarget) { if (actionBusy !== "save-artboard-content") setEditContentTarget(null); return true; }
+    if (editBoardDraft) { if (actionBusy !== "update-artboard") setEditBoardDraft(null); return true; }
+    if (addArtboardOpen) { if (actionBusy !== "add-artboard") setAddArtboardOpen(false); return true; }
     if (metaLinksOpen) { setMetaLinksOpen(false); return true; }
     if (baselineMenuOpen || moreOpen) { closeMenus(); return true; }
     if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
     return false;
-  }, [addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, editContentTarget, metaLinksOpen, moreOpen]);
+  }, [actionBusy, addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, editContentTarget, metaLinksOpen, moreOpen]);
+
+  const handleCanvasActiveArtboardChange = useCallback((artboardId: string) => {
+    focusedSelectionRef.current = `${workspaceId}:${entry.slug}:${artboardId}:${boardFocusSeqRef.current}`;
+    setSelectedArtboard((prev) => (prev === artboardId ? prev : artboardId));
+  }, [entry.slug, workspaceId]);
 
   const toggleCommandPalette = useCallback(() => {
     closeMenus();
@@ -522,7 +535,11 @@ export function DesktopWorkspace({
   }, [closeMenus]);
 
   if (workspaceBridgeRef) {
-    workspaceBridgeRef.current = { handleTopEscape, toggleCommandPalette };
+    workspaceBridgeRef.current = {
+      handleTopEscape,
+      toggleCommandPalette,
+      onActiveArtboardChange: handleCanvasActiveArtboardChange,
+    };
   }
   useEffect(() => {
     if (!workspaceBridgeRef) return;
@@ -766,6 +783,15 @@ export function DesktopWorkspace({
     closeMenus();
     setEditContentTarget(board);
   }, [closeLightbox, closeMenus]);
+
+  const handleLoadArtboardSource = useCallback(async (artboardId: string) => {
+    if (!entry.slug) return null;
+    return effectiveCallRpc(getArtboardSource, {
+      workspaceId,
+      slug: entry.slug,
+      artboardId,
+    });
+  }, [effectiveCallRpc, entry.slug, workspaceId]);
 
   const handleSaveArtboardContent = useCallback(async (input: SaveArtboardContentPayload) => {
     if (!entry.slug) return;
@@ -1393,21 +1419,12 @@ export function DesktopWorkspace({
             busy={actionBusy === "save-artboard-content"}
             actionBusy={actionBusy}
             artboard={editContentTarget}
+            loadSource={handleLoadArtboardSource}
             onClose={() => setEditContentTarget(null)}
             onSubmit={handleSaveArtboardContent}
           />
 
           {(() => {
-            const modalBtn = { minHeight: 32, paddingHorizontal: space.md, justifyContent: "center" as const, borderRadius: radius.md };
-            const outlineBtn = { ...modalBtn, borderWidth: 1, borderColor: colors.border };
-            const overlay = (testID: string, width: number, zIndex: number, busy: boolean, close: () => void, content: ReactNode) => (
-              <View testID={testID} style={{ ...ABS_FILL, alignItems: "center", justifyContent: "center", zIndex, backgroundColor: backdropColor(theme) }}>
-                {wBtn(t("close"), () => !busy && close(), ABS_FILL, null)}
-                <View style={[{ width, maxWidth: "92%", padding: space.lg, gap: space.sm + 2, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }, elevationStyle("lg", theme)]}>
-                  {content}
-                </View>
-              </View>
-            );
             if (editBoardDraft) {
               const busy = actionBusy === "update-artboard";
               const parsedW = Number(editBoardDraft.width);
@@ -1420,59 +1437,86 @@ export function DesktopWorkspace({
                 }).then((r) => { if (r) setEditBoardDraft(null); });
               };
               const inp = { paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground };
-              return overlay("desktop-edit-artboard-modal", 400, 135, busy, () => setEditBoardDraft(null), <>
-                <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("renameArtboard")}</Text>
-                <TextInput testID="edit-artboard-title-input" accessibilityLabel={t("renameArtboard")} value={editBoardDraft.title} editable={!busy} autoFocus
-                  onChangeText={(title) => setEditBoardDraft((p) => (p ? { ...p, title } : p))} onSubmitEditing={saveEdit}
-                  style={{ ...inp, minHeight: 36, fontSize: fontSize.body }} />
-                <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("artboardWidthLabel")}</Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-                  {BOARD_WIDTH_PRESETS.map((w) => {
-                    const on = editBoardDraft.width === String(w);
-                    return wBtn(
-                      `${w}px`,
-                      () => setEditBoardDraft((p) => (p ? { ...p, width: String(w) } : p)),
-                      { minHeight: 28, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.full, borderWidth: 1, borderColor: on ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: on ? toneColor(theme, "accent", "soft") : colors.surface0 },
-                      sl(`${w}px`, on ? accentText : colors.foreground),
-                      { key: w, testID: `edit-artboard-width-${w}`, disabled: busy },
-                    );
-                  })}
-                  <TextInput testID="edit-artboard-width-input" accessibilityLabel={t("artboardWidthLabel")} value={editBoardDraft.width} editable={!busy} keyboardType="numeric"
-                    onChangeText={(width) => setEditBoardDraft((p) => (p ? { ...p, width: width.replace(/[^0-9]/g, "") } : p))} onSubmitEditing={saveEdit}
-                    style={{ ...inp, minWidth: 72, minHeight: 28, fontSize: fontSize.meta }} />
-                </View>
-                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm, paddingTop: space.xs }}>
-                  {totalArtboards > 1
-                    ? wBtn(t("deleteArtboard"), () => { const d = editBoardDraft; setEditBoardDraft(null); setDeleteBoardTarget({ id: d.id, title: d.title }); }, { ...outlineBtn, marginRight: "auto" as never }, sl(t("deleteArtboard"), danger, fontSize.small), { testID: "edit-artboard-delete-link", disabled: busy })
-                    : null}
-                  {wBtn(t("cancel"), () => setEditBoardDraft(null), outlineBtn, sl(t("cancel"), muted, fontSize.small, "400"), { disabled: busy })}
-                  {wBtn(t("save"), saveEdit, { ...modalBtn, backgroundColor: colors.accent, opacity: busy || !canSubmit ? 0.5 : 1 }, sl(t("save"), colors.accentForeground, fontSize.small), { testID: "edit-artboard-submit", disabled: busy || !canSubmit })}
-                </View>
-              </>);
+              return (
+                <DesktopModalFrame
+                  theme={theme}
+                  t={t}
+                  frameTestID="desktop-edit-artboard-modal"
+                  backdropTestID="edit-artboard-backdrop"
+                  submitTestID="edit-artboard-submit"
+                  width={400}
+                  zIndex={135}
+                  icon="Pencil"
+                  title={t("renameArtboard")}
+                  error={null}
+                  busy={busy}
+                  submitDisabled={!canSubmit}
+                  submitLabel={t("save")}
+                  footerLeft={totalArtboards > 1
+                    ? wBtn(
+                        t("deleteArtboard"),
+                        () => { const d = editBoardDraft; setEditBoardDraft(null); setDeleteBoardTarget({ id: d.id, title: d.title }); },
+                        { minHeight: 34, paddingHorizontal: space.md, justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 },
+                        sl(t("deleteArtboard"), danger, fontSize.small),
+                        { testID: "edit-artboard-delete-link", disabled: busy },
+                      )
+                    : undefined}
+                  onClose={() => setEditBoardDraft(null)}
+                  onSubmit={saveEdit}
+                >
+                  <TextInput testID="edit-artboard-title-input" accessibilityLabel={t("renameArtboard")} value={editBoardDraft.title} editable={!busy} autoFocus
+                    onChangeText={(title) => setEditBoardDraft((p) => (p ? { ...p, title } : p))} onSubmitEditing={saveEdit}
+                    style={{ ...inp, minHeight: 36, fontSize: fontSize.body }} />
+                  <Text style={{ color: muted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("artboardWidthLabel")}</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                    {BOARD_WIDTH_PRESETS.map((w) => {
+                      const on = editBoardDraft.width === String(w);
+                      return wBtn(
+                        `${w}px`,
+                        () => setEditBoardDraft((p) => (p ? { ...p, width: String(w) } : p)),
+                        { minHeight: 28, paddingHorizontal: space.sm, justifyContent: "center", borderRadius: radius.full, borderWidth: 1, borderColor: on ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: on ? toneColor(theme, "accent", "soft") : colors.surface0 },
+                        sl(`${w}px`, on ? accentText : colors.foreground),
+                        { key: w, testID: `edit-artboard-width-${w}`, disabled: busy },
+                      );
+                    })}
+                    <TextInput testID="edit-artboard-width-input" accessibilityLabel={t("artboardWidthLabel")} value={editBoardDraft.width} editable={!busy} keyboardType="numeric"
+                      onChangeText={(width) => setEditBoardDraft((p) => (p ? { ...p, width: width.replace(/[^0-9]/g, "") } : p))} onSubmitEditing={saveEdit}
+                      style={{ ...inp, minWidth: 72, minHeight: 28, fontSize: fontSize.meta }} />
+                  </View>
+                </DesktopModalFrame>
+              );
             }
             if (deleteBoardTarget) {
               const busy = actionBusy === "delete-artboard";
-              return overlay("desktop-delete-artboard-modal", 380, 136, busy, () => setDeleteBoardTarget(null), <>
-                <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("deleteArtboard")}</Text>
-                <Text style={{ color: muted, fontSize: fontSize.small, lineHeight: 19 }}>{t("deleteArtboardConfirm", { title: deleteBoardTarget.title })}</Text>
-                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-                  {wBtn(t("cancel"), () => setDeleteBoardTarget(null), outlineBtn, sl(t("cancel"), muted, fontSize.small, "400"), { disabled: busy })}
-                  {wBtn(
-                    t("confirmDelete"),
-                    () => {
-                      const targetId = deleteBoardTarget.id;
-                      void desktopVersions.deleteArtboard(targetId).then((r) => {
-                        if (!r) return;
-                        setDeleteBoardTarget(null);
-                        if (selectedArtboard === targetId) setSelectedArtboard(r.nextView?.artboards[0]?.id ?? null);
-                      });
-                    },
-                    { ...modalBtn, backgroundColor: danger, opacity: busy ? 0.5 : 1 },
-                    sl(t("confirmDelete"), colors.accentForeground, fontSize.small),
-                    { testID: "delete-artboard-confirm-btn", disabled: busy },
-                  )}
-                </View>
-              </>);
+              return (
+                <DesktopModalFrame
+                  theme={theme}
+                  t={t}
+                  frameTestID="desktop-delete-artboard-modal"
+                  backdropTestID="delete-artboard-backdrop"
+                  submitTestID="delete-artboard-confirm-btn"
+                  width={380}
+                  zIndex={136}
+                  icon="Trash2"
+                  title={t("deleteArtboard")}
+                  error={null}
+                  busy={busy}
+                  submitDisabled={false}
+                  submitLabel={t("confirmDelete")}
+                  submitTone="danger"
+                  onClose={() => setDeleteBoardTarget(null)}
+                  onSubmit={() => {
+                    const targetId = deleteBoardTarget.id;
+                    void desktopVersions.deleteArtboard(targetId).then((r) => {
+                      if (!r) return;
+                      setDeleteBoardTarget(null);
+                      if (selectedArtboard === targetId) setSelectedArtboard(r.nextView?.artboards[0]?.id ?? null);
+                    });
+                  }}
+                >
+                  <Text style={{ color: muted, fontSize: fontSize.small, lineHeight: 19 }}>{t("deleteArtboardConfirm", { title: deleteBoardTarget.title })}</Text>
+                </DesktopModalFrame>
+              );
             }
             return null;
           })()}

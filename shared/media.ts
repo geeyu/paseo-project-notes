@@ -30,11 +30,11 @@ export const MEDIA_CONTENT_TYPE: Readonly<Record<MediaExtension, string>> = {
 
 const HASH = "[a-f0-9]{64}";
 /** `media/<sha256>.<ext>` as written in a body. Anchored: a ref is the whole string, never a path prefix. */
-const refPattern = new RegExp(`^${MEDIA_DIR}/(${HASH})\\.(png|jpg|gif|webp)$`);
+const refPattern = /* @__PURE__ */ new RegExp(`^${MEDIA_DIR}/(${HASH})\\.(png|jpg|gif|webp)$`);
 /** Every markdown image reference in a body, with optional alt text. */
-const inlinePattern = new RegExp(`!\\[([^\\]\\n]*)\\]\\((${MEDIA_DIR}/${HASH}\\.(?:png|jpg|gif|webp))\\)`, "g");
+const inlinePattern = /* @__PURE__ */ new RegExp(`!\\[([^\\]\\n]*)\\]\\((${MEDIA_DIR}/${HASH}\\.(?:png|jpg|gif|webp))\\)`, "g");
 
-export const mediaRefSchema = z.string().max(80).regex(refPattern, { error: () => "Unsupported media reference" });
+export const mediaRefSchema = /* @__PURE__ */ (() => z.string().max(80).regex(refPattern, { error: () => "Unsupported media reference" }))();
 
 export interface MediaRef { hash: string; extension: MediaExtension }
 
@@ -74,10 +74,10 @@ export function removeMediaRef(body: string, ref: string): string {
 }
 
 /** Base64 payload for an accepted image type, capped so a 5 MiB image fits after encoding. */
-const base64Schema = z.string().max(Math.ceil((MEDIA_MAX_BYTES * 4) / 3) + 16);
+const base64Schema = /* @__PURE__ */ (() => z.string().max(Math.ceil((MEDIA_MAX_BYTES * 4) / 3) + 16))();
 
-export const mediaUploadInputSchema = z.object({
+export const mediaUploadInputSchema = /* @__PURE__ */ (() => z.object({
   mime: z.string().min(1).max(64),
   data: base64Schema,
-});
+}))();
 export type MediaUploadInput = z.infer<typeof mediaUploadInputSchema>;

@@ -18,22 +18,21 @@ import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../../shar
 import { t } from "../../shared/text";
 import {
   designLibraryRoot,
-  listDesigns,
-  listDesignsForKeys,
   needsDevSyncFor,
   readDesignMeta,
   REPORT_LIBRARY_KEY,
   type DesignLibraryEntry,
   type DesignMeta,
-  type DesignStateSnapshot,
   type LaunchRecordLike,
 } from "../design-library";
 import {
+  listDesignsWithMetaForKeysInRoot,
+  listDesignsWithMetaForRoot,
   readDesignManifestCached,
   readDesignState,
   readDesignStateWithComments,
+  type DesignLibraryBundle,
 } from "../design-library/meta";
-import { listCachedDesignRootKeysForRoot } from "../design-library/paths";
 import { indexLaunchRecordsByItem, resolveTaskDevAgentIdsIndexed } from "../dev-agents";
 import { buildLinkIndex, type LinkIndex, type LinkStore } from "../links";
 import type { DesignManifestData } from "../report/types";
@@ -115,6 +114,8 @@ export interface DesignCatalogLaunchLike extends LaunchRecordLike {
 export interface DesignCatalogQueryInput {
   root?: string;
   env?: Record<string, string | undefined>;
+  /** Optional pre-enumerated single-pass library bundles (skips directory walk & manifest/state re-reads). */
+  bundles?: readonly DesignLibraryBundle[];
   /** Optional pre-enumerated library entries (skips directory walk when provided). */
   entries?: readonly DesignLibraryEntry[];
   /** Explicit folder key pushdown (e.g. `["dsn-12345678", "note-<uuid>"]`). */
@@ -350,7 +351,7 @@ export class DesignCatalogProjection {
     const hasExplicitKeys = input.keys !== undefined;
     const pushdownActive = hasExplicitKeys || Boolean(targetItemId) || onlyWorkspace;
 
-    const [designMetas, linkIndex, existingRootKeys] = await Promise.all([
+    const [designMetas, linkIndex] = await Promise.all([
       input.designMetas !== undefined
         ? Promise.resolve(input.designMetas)
         : readDesignMeta(env).catch((): Record<string, DesignMeta> => ({})),
@@ -359,9 +360,6 @@ export class DesignCatalogProjection {
         : input.links
           ? input.links.snapshotIndex().catch(() => EMPTY_LINK_INDEX)
           : Promise.resolve(EMPTY_LINK_INDEX),
-      input.entries === undefined && pushdownActive
-        ? listCachedDesignRootKeysForRoot(root).catch(() => null)
-        : Promise.resolve(null),
     ]);
 
     const taskById = buildTaskIndex(input.boards, input.items, input.taskById);
@@ -414,18 +412,25 @@ export class DesignCatalogProjection {
       if (ids.length > 0) implAgentsByTask.set(taskId, ids);
     }
 
-    // Enumerate candidate library entries with key pushdown whenever possible.
+    // Enumerate candidate library entries in a single disk pass (`listDesignsWithMeta*`) with key pushdown whenever possible.
+    const bundleByDir = new Map<string, DesignLibraryBundle>();
     let entries: DesignLibraryEntry[];
-    if (input.entries !== undefined) {
+    if (input.bundles !== undefined) {
+      entries = input.bundles.map(bundle => {
+        bundleByDir.set(bundle.entry.dir, bundle);
+        return bundle.entry;
+      });
+    } else if (input.entries !== undefined) {
       entries = [...input.entries];
     } else if (hasExplicitKeys) {
       const uniqueKeys = [...new Set(input.keys ?? [])];
-      const filteredKeys = existingRootKeys
-        ? uniqueKeys.filter(key => existingRootKeys.has(key))
-        : uniqueKeys;
-      entries = filteredKeys.length > 0
-        ? await listDesignsForKeys(filteredKeys, { root }).catch(() => [])
+      const bundles = uniqueKeys.length > 0
+        ? await listDesignsWithMetaForKeysInRoot(root, uniqueKeys).catch(() => [])
         : [];
+      entries = bundles.map(bundle => {
+        bundleByDir.set(bundle.entry.dir, bundle);
+        return bundle.entry;
+      });
     } else if (pushdownActive) {
       const candidateKeys = new Set<string>();
       const candidateTaskIds = new Set<string>();
@@ -457,14 +462,19 @@ export class DesignCatalogProjection {
           if (parsed) candidateKeys.add(parsed.key);
         }
       }
-      const keysToScan = existingRootKeys
-        ? [...candidateKeys].filter(key => existingRootKeys.has(key))
-        : [...candidateKeys];
-      entries = keysToScan.length > 0
-        ? await listDesignsForKeys(keysToScan, { root }).catch(() => [])
+      const bundles = candidateKeys.size > 0
+        ? await listDesignsWithMetaForKeysInRoot(root, [...candidateKeys]).catch(() => [])
         : [];
+      entries = bundles.map(bundle => {
+        bundleByDir.set(bundle.entry.dir, bundle);
+        return bundle.entry;
+      });
     } else {
-      entries = await listDesigns({ root }).catch(() => []);
+      const bundles = await listDesignsWithMetaForRoot(root).catch(() => []);
+      entries = bundles.map(bundle => {
+        bundleByDir.set(bundle.entry.dir, bundle);
+        return bundle.entry;
+      });
     }
 
     // Pre-filter entries BEFORE disk reads using authoritative ownership rules.
@@ -513,15 +523,30 @@ export class DesignCatalogProjection {
       candidates.map(({ entry, ownership }) =>
         entryLimit(async (): Promise<DesignCatalogItem | null> => {
           const dir = path.join(root, entry.key, entry.slug);
-          const [manifest, stateWithComments] = await Promise.all([
-            includeManifest ? readDesignManifestCached(dir).catch(() => null) : Promise.resolve(null),
-            includeComments
-              ? readDesignStateWithComments(dir).catch(() => null)
-              : readDesignState(dir).then(
-                  state => ({ ...state, comments: [] as ReportComment[] }),
-                  () => null,
-                ),
-          ]);
+          const preloaded = bundleByDir.get(entry.dir);
+          let manifest: DesignManifestData | null;
+          let stateWithComments: {
+            workflow: DesignWorkflowFile;
+            reports: AttachedReportMeta[];
+            openComments: number;
+            comments: ReportComment[];
+          } | null;
+          if (preloaded) {
+            manifest = includeManifest ? preloaded.manifest : null;
+            stateWithComments = includeComments
+              ? await readDesignStateWithComments(dir).catch(() => ({ ...preloaded.state, comments: [] as ReportComment[] }))
+              : { ...preloaded.state, comments: [] as ReportComment[] };
+          } else {
+            [manifest, stateWithComments] = await Promise.all([
+              includeManifest ? readDesignManifestCached(dir).catch(() => null) : Promise.resolve(null),
+              includeComments
+                ? readDesignStateWithComments(dir).catch(() => null)
+                : readDesignState(dir).then(
+                    state => ({ ...state, comments: [] as ReportComment[] }),
+                    () => null,
+                  ),
+            ]);
+          }
           const isReport = ownership.isReport || manifest?.kind === "report";
           if (!includeReports && isReport) return null;
 

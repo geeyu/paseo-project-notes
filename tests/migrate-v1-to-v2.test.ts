@@ -1052,21 +1052,52 @@ describe("scripts/migrate-v1-to-v2", () => {
     expect(linkIdx.tasksByDesign.get("dsn-dangling/a")).toBeUndefined();
     expect(linkIdx.projectByDesign.get("ws-folder-only")).toBeUndefined();
 
-    // Every design_records row has pool_id = NULL and note_id = NULL while preserving local UI overrides.
-    const leftNonNull = reopened
-      .prepare("SELECT COUNT(*) AS cnt FROM design_records WHERE pool_id IS NOT NULL OR note_id IS NOT NULL")
-      .get() as { cnt: number };
-    expect(leftNonNull.cnt).toBe(0);
+    // Handled rows have pool_id = NULL and note_id = NULL while preserving local UI overrides,
+    // whereas rows skipped due to temporarily missing targets retain their legacy columns safely!
+    const handledRows = reopened
+      .prepare("SELECT id, pool_id, note_id FROM design_records WHERE id IN ('dsn-legacy/a', 'dsn-existing/a', 'ws-folder-only')")
+      .all() as Array<{ id: string; pool_id: string | null; note_id: string | null }>;
+    expect(handledRows).toHaveLength(3);
+    expect(handledRows.every(r => r.pool_id === null && r.note_id === null)).toBe(true);
+
+    const skippedRow = reopened
+      .prepare("SELECT pool_id, note_id FROM design_records WHERE id = 'dsn-dangling/a'")
+      .get() as { pool_id: string | null; note_id: string | null };
+    expect(skippedRow).toEqual({
+      pool_id: "pool:missing",
+      note_id: "99999999-9999-4999-8999-999999999999",
+    });
+
     const meta = await readDesignMeta(env);
     expect(meta["dsn-legacy/a"]).toMatchObject({ archived: true, dismissedNeedsYouAt: "2026-06-01T09:00:00.000Z" });
     expect(meta["dsn-legacy/a"]?.poolId).toBeUndefined();
     expect(meta["dsn-legacy/a"]?.noteId).toBeUndefined();
 
-    // Second reopen is strictly idempotent.
+    // Second reopen while targets remain missing is strictly idempotent (does not bump links_revision or wipe skipped rows).
     const revBefore = reopened.prepare("SELECT value FROM schema_meta WHERE key = 'links_revision'").get() as { value: string };
     closeUnifiedDb(root, env);
     const reopenedAgain = openUnifiedDb(root, env);
     const revAfter = reopenedAgain.prepare("SELECT value FROM schema_meta WHERE key = 'links_revision'").get() as { value: string };
     expect(revAfter.value).toBe(revBefore.value);
+
+    // Once the missing project & task appear, reopening backfills `dsn-dangling/a` cleanly and clears its legacy columns!
+    const missingTaskId = "99999999-9999-4999-8999-999999999999";
+    reopenedAgain.prepare(
+      `INSERT INTO projects (id, name, color, sort_order, repo_ids_json, created_at, updated_at)
+       VALUES ('pool:missing', 'Recovered Pool', 'amber', 2, '[]', ?, ?)`,
+    ).run(now, now);
+    reopenedAgain.prepare(
+      `INSERT INTO tasks (id, board_id, position, kind, title, body, status, work_type, priority, pinned, revision, created_at, updated_at)
+       VALUES (?, '__inbox__', 1, 'task', 'Recovered Task', '', 'todo', 'requirement', 'normal', 0, 1, ?, ?)`,
+    ).run(missingTaskId, now, now);
+    closeUnifiedDb(root, env);
+    const reopenedAfterTargets = openUnifiedDb(root, env);
+    const linkIdxAfter = await new LinkStore({ file: path.join(root, "links.json"), env }).snapshotIndex();
+    expect(linkIdxAfter.projectByDesign.get("dsn-dangling/a")).toBe("pool:missing");
+    expect(linkIdxAfter.tasksByDesign.get("dsn-dangling/a")?.map(t => t.taskId)).toEqual([missingTaskId]);
+    const leftNonNull = reopenedAfterTargets
+      .prepare("SELECT COUNT(*) AS cnt FROM design_records WHERE pool_id IS NOT NULL OR note_id IS NOT NULL")
+      .get() as { cnt: number };
+    expect(leftNonNull.cnt).toBe(0);
   });
 });

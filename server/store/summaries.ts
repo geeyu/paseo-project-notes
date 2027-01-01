@@ -56,10 +56,14 @@ export function clearMachineNoiseAutoSummary(raw: string | null | undefined): st
   return cleaned ? cleaned.slice(0, 300) : undefined;
 }
 
+/** Maximum persisted summary rows retained per task to prevent unbounded SQLite growth. */
+export const MAX_TASK_SUMMARIES_PER_TASK = 100;
+
 /**
  * Single-track writer for `task_summaries`:
  * - Rejects machine noise via `sanitizeUserFacingSummary` (returns `null` without writing).
  * - Deduplicates idempotently when the latest persisted summary for `taskId` has identical text.
+ * - Retains only the most recent 100 rows per `task_id` to bound table size.
  */
 export function appendTaskSummary(
   db: DatabaseSync,
@@ -93,6 +97,18 @@ export function appendTaskSummary(
       id, task_id, workspace_id, agent_id, summary, branch, head_commit, source, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(id, taskId, workspaceId, agentId, cleaned, branch, headCommit, source, createdAt);
+
+  db.prepare(
+    `DELETE FROM task_summaries
+     WHERE task_id = ?
+       AND rowid NOT IN (
+         SELECT rowid
+         FROM task_summaries
+         WHERE task_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?
+       )`,
+  ).run(taskId, taskId, MAX_TASK_SUMMARIES_PER_TASK);
 
   return {
     id,

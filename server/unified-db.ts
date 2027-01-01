@@ -12,7 +12,14 @@ import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, pluginDataRoot } from "./st
 /** Single unified SQLite WAL v2 database shared across every store (`boards.sqlite`). */
 export const UNIFIED_DB_FILENAME = DB_FILENAME;
 export const UNIFIED_BUSY_TIMEOUT_MS = 5000;
+/** Caps SQLite WAL file growth at 16 MiB after checkpoints to avoid unbounded disk bloat. */
+export const UNIFIED_JOURNAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024;
 const INODE_CHECK_INTERVAL_MS = 1500;
+
+export interface OpenUnifiedDbOptions {
+  /** Opens SQLite in strict read-only mode without schema DDL, migrations, or polluting the write pool. */
+  readOnly?: boolean;
+}
 
 /** Applies performance-tuned SQLite PRAGMAs (32 MiB page cache, memory temp store, best-effort 128 MiB mmap). */
 export function applySqlitePerfPragmas(db: DatabaseSync): void {
@@ -149,6 +156,7 @@ export function initSchemaV2(entry: UnifiedDbEntry): void {
     db.exec(`PRAGMA busy_timeout = ${UNIFIED_BUSY_TIMEOUT_MS};`);
   }
   db.exec("PRAGMA journal_mode = WAL;");
+  db.exec(`PRAGMA journal_size_limit = ${UNIFIED_JOURNAL_SIZE_LIMIT_BYTES};`);
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   if (!entry.perfPragmasApplied && !isInUnifiedTx(db)) {
@@ -229,21 +237,36 @@ function migrateLegacyDesignRecordLinks(db: DatabaseSync): void {
          (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
     );
+    const clearBoth = db.prepare(
+      "UPDATE design_records SET pool_id = NULL, note_id = NULL WHERE id = ?",
+    );
+    const clearPoolOnly = db.prepare(
+      "UPDATE design_records SET pool_id = NULL WHERE id = ?",
+    );
+    const clearNoteOnly = db.prepare(
+      "UPDATE design_records SET note_id = NULL WHERE id = ?",
+    );
 
     let insertedLinks = 0;
     for (const row of rows) {
       const parsed = parseDesignRef(row.id);
-      if (!parsed) continue;
+      if (!parsed) {
+        // Retired folder-only rows (`slug IS NULL`) have no canonical `entity_links` counterpart.
+        if (row.slug === null) {
+          clearBoth.run(row.id);
+        }
+        continue;
+      }
       const designId = `${parsed.key}/${parsed.slug}`;
       const ts = typeof row.updated_at === "string" && row.updated_at ? row.updated_at : nowIso;
 
       const rawPoolId = typeof row.pool_id === "string" ? row.pool_id.trim() : "";
-      if (
-        rawPoolId
-        && rawPoolId !== INBOX_PROJECT_ID
-        && hasProject.get(rawPoolId)
-        && !hasDesignProject.get(designId)
-      ) {
+      let poolHandled = false;
+      if (!rawPoolId || rawPoolId === INBOX_PROJECT_ID) {
+        poolHandled = true;
+      } else if (hasDesignProject.get(designId)) {
+        poolHandled = true;
+      } else if (hasProject.get(rawPoolId)) {
         const res = insertLink.run(
           linkEdgeId("design_project", designId, rawPoolId),
           "design_project",
@@ -256,14 +279,16 @@ function migrateLegacyDesignRecordLinks(db: DatabaseSync): void {
           ts,
         );
         if (Number(res.changes) > 0) insertedLinks += 1;
+        poolHandled = true;
       }
 
       const rawNoteId = typeof row.note_id === "string" ? row.note_id.trim() : "";
-      if (
-        rawNoteId
-        && hasTask.get(rawNoteId)
-        && !hasDesignTask.get(designId, rawNoteId)
-      ) {
+      let noteHandled = false;
+      if (!rawNoteId) {
+        noteHandled = true;
+      } else if (hasDesignTask.get(designId, rawNoteId)) {
+        noteHandled = true;
+      } else if (hasTask.get(rawNoteId)) {
         const res = insertLink.run(
           linkEdgeId("design_task", designId, rawNoteId),
           "design_task",
@@ -276,18 +301,21 @@ function migrateLegacyDesignRecordLinks(db: DatabaseSync): void {
           ts,
         );
         if (Number(res.changes) > 0) insertedLinks += 1;
+        noteHandled = true;
+      }
+
+      if (poolHandled && noteHandled) {
+        clearBoth.run(row.id);
+      } else if (poolHandled && row.pool_id !== null) {
+        clearPoolOnly.run(row.id);
+      } else if (noteHandled && row.note_id !== null) {
+        clearNoteOnly.run(row.id);
       }
     }
 
     if (insertedLinks > 0) {
       bumpMetaRevision(db, "links_revision", nowIso);
     }
-
-    db.prepare(
-      `UPDATE design_records
-       SET pool_id = NULL, note_id = NULL
-       WHERE pool_id IS NOT NULL OR note_id IS NOT NULL`,
-    ).run();
   });
 }
 
@@ -363,12 +391,35 @@ export function releaseUnifiedDb(db: DatabaseSync | null | undefined): void {
 
 /**
  * Opens (or returns the cached singleton for) the single unified SQLite WAL v2 database (`boards.sqlite`).
+ * When `options.readOnly` is true, returns an isolated read-only handle that skips DDL/migrations and
+ * never touches the shared read-write connection pool (the caller is responsible for closing it).
  */
 export function openUnifiedDb(
   rootDir?: string,
   env: Record<string, string | undefined> = process.env,
+  options?: OpenUnifiedDbOptions,
 ): DatabaseSync {
   const dbPath = unifiedDbPath(rootDir, env);
+  if (options?.readOnly) {
+    if (!existsSync(dbPath)) {
+      const error = new Error(`SQLite database does not exist: ${dbPath}`) as NodeJS.ErrnoException;
+      error.code = "ENOENT";
+      throw error;
+    }
+    const roDb = new DatabaseSync(dbPath, { readOnly: true, timeout: UNIFIED_BUSY_TIMEOUT_MS });
+    try {
+      roDb.exec(`PRAGMA busy_timeout = ${UNIFIED_BUSY_TIMEOUT_MS};`);
+      roDb.exec("PRAGMA query_only = ON;");
+    } catch (error) {
+      try {
+        roDb.close();
+      } catch {
+        /* ignore */
+      }
+      throw error;
+    }
+    return roDb;
+  }
   const dbDir = path.dirname(dbPath);
   const existing = sharedDbs.get(dbPath);
   if (existing) {

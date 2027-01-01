@@ -16,6 +16,7 @@ import {
   MobileGateResultDialog,
   MobileHistoryDialog,
   MobilePendingCommentsSheet,
+  type MobileArtboardSourceResult,
   type MobileEditContentInput,
 } from "./mobile-dialogs";
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
@@ -296,6 +297,7 @@ export function MobileCanvasOverlays({
   editContentOpen = false,
   editContentBusy = false,
   editContentBoard = null,
+  onLoadEditContentSource,
   onCloseEditContent,
   onSubmitEditContent,
 }: {
@@ -308,6 +310,7 @@ export function MobileCanvasOverlays({
   editContentOpen?: boolean;
   editContentBusy?: boolean;
   editContentBoard?: ArtboardView | null;
+  onLoadEditContentSource?(artboardId: string): Promise<MobileArtboardSourceResult | null>;
   onCloseEditContent?(): void;
   onSubmitEditContent?(input: MobileEditContentInput): Promise<void> | void;
 } = {}) {
@@ -326,7 +329,7 @@ export function MobileCanvasOverlays({
       ) : null}
       <MobileHistoryDialog {...base} open={m.historyOpen} workflow={m.historyWorkflow} activeBaseline={m.historyWorkflow?.activeBaseline ?? null} comments={m.historyComments} revisions={m.historyRevisions} viewingVersion={m.viewingVersion} isReadOnly={isBaseReadOnly ?? s.isReadOnly} isViewingSnapshot={m.viewingVersion !== null} isDirty={isDirty} actionBusy={s.actionBusy} onSelectVersion={m.onSelectVersion} onSaveVersion={s.saveVersion} onForkVersion={s.forkVersion} onSwitchVersion={s.switchVersion} onSetPrimaryVersion={s.setPrimaryVersion} onClose={m.onCloseHistory} />
       {onCloseAddArtboard && onSubmitAddArtboard ? <MobileAddArtboardDialog {...base} open={addArtboardOpen} busy={addArtboardBusy} onClose={onCloseAddArtboard} onSubmit={onSubmitAddArtboard} /> : null}
-      {onCloseEditContent && onSubmitEditContent ? <MobileEditContentDialog {...base} open={editContentOpen} busy={editContentBusy} artboard={editContentBoard} onClose={onCloseEditContent} onSubmit={onSubmitEditContent} /> : null}
+      {onCloseEditContent && onSubmitEditContent ? <MobileEditContentDialog {...base} open={editContentOpen} busy={editContentBusy} artboard={editContentBoard} loadSource={onLoadEditContentSource} onClose={onCloseEditContent} onSubmit={onSubmitEditContent} /> : null}
       <MobileConfirmDialog {...base} confirm={u.confirm} workflow={s.workflow ?? undefined} activeBaseline={s.activeBaseline} activeBaselineRecord={s.activeBaselineRecord} confirmVersion={s.workingVersion} blocking={s.blockingDecisions} busy={u.confirmBusy} error={u.confirmError} onClose={u.cancelConfirm} onCancel={u.cancelConfirm} onResolveDecisions={m.onResolveDecisions} onConfirm={(k) => u.executeConfirm(k)} />
       <MobileCommentDraftOverlay {...base} draft={m.draft} saving={m.savingDraft} error={m.draftError} onPickStep={m.onPickStep} onClose={m.onCloseDraft} onCancel={m.onCancelDraft} onChangeText={m.onChangeDraftText} onSubmit={m.onSubmitDraft} />
       <MobileCommentDialog {...base} comment={m.openComment} readOnly={s.isReadOnly} busy={m.commentBusy} error={m.commentError} onUpdate={m.onUpdateComment} onDelete={m.onDeleteComment} onClose={m.onCloseComment} />

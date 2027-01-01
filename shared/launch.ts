@@ -62,7 +62,7 @@ export const launchReceiptSchema = /* @__PURE__ */ (() => z.object({
   workflowStage: z.string().nullable().optional(),
   workflowVersion: z.number().int().nullable().optional(),
 }))();
-export const launchRpc = /* @__PURE__ */ defineRpc({ name: "project-notes.launch", input: launchInputSchema, output: launchReceiptSchema });
+export const launchRpc = /* @__PURE__ */ (() => defineRpc({ name: "project-notes.launch", input: launchInputSchema, output: launchReceiptSchema }))();
 /** One-click orchestration: launches a task session using the configured workflow and project preset. */
 export const orchestrateRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
   name: "project-notes.orchestrate",

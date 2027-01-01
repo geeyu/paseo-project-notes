@@ -17,7 +17,6 @@ import {
   type AdminContext, type AdminRuntime, type TaskTransitionEvent,
 } from "../admin/read-queries/helpers";
 import { ensureSpaceProject } from "../auto-project";
-import { updateDesignMeta, updateDesignMetaInTx } from "../design-library";
 import type { LinkSnapshotIndex, LinkStore } from "../links";
 import type { TransactionalOutbox } from "../outbox";
 import type { WorkspaceStateBus } from "../state-bus";
@@ -127,7 +126,7 @@ function normalizeDesignPoolId(raw: string | null | undefined): string | null {
 }
 
 /**
- * Atomically aligns `design_records.pool_id` and `entity_links(design_project)` for single-task designs
+ * Atomically aligns `entity_links(design_project)` for single-task designs
  * inside one SQLite transaction when a task moves between project pools.
  */
 async function syncSingleTaskDesignsToPoolAtomic(
@@ -141,12 +140,11 @@ async function syncSingleTaskDesignsToPoolAtomic(
   const normalizedPoolId = normalizeDesignPoolId(nextPoolId);
   const linkIndex = await links.snapshotIndex().catch(() => null);
   if (!linkIndex) return [];
-  const targets: Array<{ designId: string; key: string; slug: string }> = [];
+  const targets: string[] = [];
   for (const link of linkIndex.designsByTask.get(taskId) ?? []) {
     const peerTasks = linkIndex.tasksByDesign.get(link.designId) ?? [];
     if (peerTasks.some(peer => peer.taskId !== taskId)) continue;
-    const parsed = parseDesignRef(link.designId);
-    if (parsed) targets.push({ designId: link.designId, key: parsed.key, slug: parsed.slug });
+    if (parseDesignRef(link.designId)) targets.push(link.designId);
   }
   if (targets.length === 0) return [];
   const supportsInTx = typeof links.linkInTx === "function" && typeof links.unlinkInTx === "function";
@@ -156,26 +154,24 @@ async function syncSingleTaskDesignsToPoolAtomic(
     await enqueueUnifiedDbWrite(dbPath, async () => {
       const db = dbOverride ?? openUnifiedDb(dataRoot, env);
       withUnifiedTx(db, () => {
-        for (const target of targets) {
+        for (const designId of targets) {
           if (normalizedPoolId) {
             links.linkInTx(
-              { relation: "design_project", fromType: "design", fromId: target.designId, toType: "project", toId: normalizedPoolId },
+              { relation: "design_project", fromType: "design", fromId: designId, toType: "project", toId: normalizedPoolId },
               db,
             );
           } else {
-            links.unlinkInTx({ relation: "design_project", fromType: "design", fromId: target.designId }, db);
+            links.unlinkInTx({ relation: "design_project", fromType: "design", fromId: designId }, db);
           }
-          updateDesignMetaInTx(db, target.key, target.slug, { poolId: normalizedPoolId });
         }
       });
     });
-    return targets.map(t => t.designId);
+    return targets;
   }
-  for (const target of targets) {
-    await updateDesignMeta(target.key, target.slug, { poolId: normalizedPoolId }, env).catch(() => undefined);
-    await links.setDesignProject(target.designId, normalizedPoolId).catch(() => undefined);
+  for (const designId of targets) {
+    await links.setDesignProject(designId, normalizedPoolId).catch(() => undefined);
   }
-  return targets.map(t => t.designId);
+  return targets;
 }
 
 /** Unified Task Application Service converging UI RPC, MCP/Agent Admin (`pm_task`), and legacy CLI mutations. */
@@ -544,10 +540,6 @@ export class TaskService {
                     db,
                   );
                 }
-                updateDesignMetaInTx(db, resolved.key, resolved.slug, {
-                  noteId: taskId,
-                  ...(normalizedPoolId ? { poolId: normalizedPoolId } : {}),
-                });
                 collect?.push(resolved.designId);
               }
             });
@@ -560,7 +552,6 @@ export class TaskService {
           if (normalizedPoolId) {
             await runtime.links.setDesignProject(resolved.designId, normalizedPoolId).catch(() => undefined);
           }
-          await updateDesignMeta(resolved.key, resolved.slug, { noteId: taskId, ...(normalizedPoolId ? { poolId: normalizedPoolId } : {}) }, runtime.env).catch(() => undefined);
           collect?.push(resolved.designId);
         }
       };

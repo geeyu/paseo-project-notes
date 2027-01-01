@@ -9,6 +9,7 @@ import {
   McpError,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import {
   ADMIN_TOOL_DESCRIPTIONS,
   getAdminSchemaManifest,
@@ -32,6 +33,22 @@ const PROTOCOL_VERSION = "2024-11-05";
 export const MCP_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 /** Maximum wait time for a single JSON-RPC request reply before failing safe (60s). */
 export const MCP_REPLY_TIMEOUT_MS = 60_000;
+
+function formatToolError(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    const detail = error.issues
+      .map(issue => {
+        const issuePath = issue.path.length > 0 ? issue.path.join(".") : "input";
+        const msg = issue.message.replace(/\s+/g, " ").trim();
+        return `${issuePath}: ${msg}`;
+      })
+      .join("; ");
+    return `VALIDATION_ERROR: ${detail || "Invalid input"}`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+const requestIdKey = (id: string | number): string => `${typeof id}:${String(id)}`;
 
 /** Executes one management tool by name against AdminService. Shared by MCP Stdio and tests. */
 export async function dispatchAdminTool(
@@ -69,8 +86,7 @@ export async function dispatchAdminTool(
       ...(isError ? { isError: true } : {}),
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { content: [{ type: "text", text: message }], isError: true };
+    return { content: [{ type: "text", text: formatToolError(error) }], isError: true };
   }
 }
 
@@ -293,8 +309,8 @@ export async function runMcpStdio(
     } catch {
       // Non-JSON line should not occur from StdioServerTransport; emit as-is.
     }
-    if (parsedId !== undefined && parsedId !== null) {
-      const key = String(parsedId);
+    if (typeof parsedId === "string" || typeof parsedId === "number") {
+      const key = requestIdKey(parsedId);
       if (timedOutKeys.delete(key)) {
         // Suppress stale reply for a request that already timed out.
         return;
@@ -409,8 +425,8 @@ export async function runMcpStdio(
     }
 
     const normalized = normalizeIncomingMessage(req);
-    if (req.id !== undefined && req.id !== null) {
-      const key = String(req.id);
+    if (typeof req.id === "string" || typeof req.id === "number") {
+      const key = requestIdKey(req.id);
       const reqId = req.id;
       timedOutKeys.delete(key);
       let timer: ReturnType<typeof setTimeout> | null = null;

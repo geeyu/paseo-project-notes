@@ -231,7 +231,7 @@ export function useStartImplementation(
       }
       if (!origin) {
         try {
-          origin = findNoteOrigin(noteId, await rpc(readDashboardRpc, {}));
+          origin = findNoteOrigin(noteId, await rpc(readDashboardRpc, { projection: "summary", includeTrash: false }));
         } catch {
           origin = null;
         }

@@ -4,7 +4,10 @@ import { create, type ReactTestInstance, type ReactTestRenderer } from "react-te
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { DesignVersionNode } from "../shared/canvas/design";
+import { getArtboardSource, saveArtboardContent } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
+import canvasEn from "../client/canvas/locales/en.json";
+import canvasZh from "../client/canvas/locales/zh-CN.json";
 import { buildInkOutline, buildInkSvgPath, getSvgPathFromStroke, INK_PALETTE } from "../client/canvas/presentation-ink";
 import { createCanvasHistory } from "../client/canvas/canvas-history";
 import { bindCanvasInteractions, createCanvasFloatingControls, type ActiveCanvasMode } from "../client/canvas/canvas-interactions";
@@ -2225,5 +2228,343 @@ describe("Batch 1D P0 fixes (move edit mode, standalone safe CTA, 3-state conver
     await act(async () => { submitBtn.props.onPress(); });
     expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => renderer.unmount());
+  });
+});
+
+describe("Wave 1D: artboard raw-source fidelity, 2D focus sync, modal Escape isolation, Shift+C ink clear, and copy purification", () => {
+  it("loads raw disk HTML via getArtboardSource, defaults complex boards to html, guards destructive blocks overwrite, and handles 409 conflicts with reload", async () => {
+    const rawDiskV1 = '<!doctype html><html><head><link rel="stylesheet" href="tokens.css"><style>.hero{color:#1d4ed8}</style></head><body><main><h1>原始磁盘标题</h1><svg viewBox="0 0 100 40"></svg></main></body></html>';
+    const rawDiskV2 = '<!doctype html><html><head><link rel="stylesheet" href="tokens.css"><style>.hero{color:#059669}</style></head><body><main><h1>磁盘最新源码</h1><svg viewBox="0 0 100 40"></svg></main></body></html>';
+    const inlinedPreviewHtml = '<!doctype html><html><head><style>/* INLINED_PREVIEW_ONLY */</style></head><body><main><h1>内联产物</h1></main></body></html>';
+
+    let currentRaw = rawDiskV1;
+    let currentSource = "disk-hash-v1";
+    let failNextConflict = false;
+    const saveCalls: Array<Record<string, unknown>> = [];
+
+    host.handlers.set("project-notes.canvas.get_design", async () =>
+      makeView({
+        workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] },
+        artboards: [
+          { ...artboardView(artboardsMeta[0]!), html: inlinedPreviewHtml, source: "preview-hash" },
+          artboardView(artboardsMeta[1]!),
+        ],
+      }),
+    );
+    host.handlers.set(getArtboardSource.name, async () => ({
+      rawHtml: currentRaw,
+      source: currentSource,
+      isBlocksTemplate: false,
+    }));
+    host.handlers.set(saveArtboardContent.name, async (input) => {
+      const req = input as Record<string, unknown>;
+      saveCalls.push(req);
+      if (failNextConflict) {
+        failNextConflict = false;
+        currentRaw = rawDiskV2;
+        currentSource = "disk-hash-v2";
+        const err = new Error("concept-map.html changed on disk (409)") as Error & { status?: number };
+        err.name = "ConflictError";
+        err.status = 409;
+        throw err;
+      }
+      return {
+        artboard: artboardsMeta[0]!,
+        html: typeof req.html === "string" ? req.html : "<main><h1>saved</h1></main>",
+      };
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () =>
+      create(canvasElement(client, entry, { initialArtboardId: "concept-map" }) as never, { createNodeMock: () => ({}) }),
+    );
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-edit-content-btn").length === 1);
+
+    // 1. Open modal -> fetches raw disk HTML via getArtboardSource, defaults to "html" mode, never leaks inlined preview HTML
+    const openBtn = renderer.root.find(n => n.props?.testID === "artboard-edit-content-btn");
+    await act(async () => { openBtn.props.onPress(); });
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "edit-content-html-input").length === 1);
+
+    expect(host.calls.some(c => c.name === getArtboardSource.name && (c.input as { artboardId?: string }).artboardId === "concept-map")).toBe(true);
+    const htmlInput = renderer.root.find(n => n.props?.testID === "edit-content-html-input");
+    expect(htmlInput.props.value).toBe(rawDiskV1);
+    expect(htmlInput.props.value).not.toContain("INLINED_PREVIEW_ONLY");
+    expect(renderer.root.findAll(n => n.props?.testID === "edit-content-complex-hint")).toHaveLength(1);
+    expect(allText(renderer)).toContain("微调文字也可直接返回画布双击元素");
+
+    // 2. Switching to "blocks" mode on a complex artboard shows destructive warning & blocks submit until explicitly confirmed
+    const blocksTab = renderer.root.find(n => n.props?.testID === "edit-content-tab-blocks");
+    await act(async () => { blocksTab.props.onPress(); });
+    expect(renderer.root.findAll(n => n.props?.testID === "edit-content-destructive-warning")).toHaveLength(1);
+    expect(allText(renderer)).toContain("以结构化内容保存将覆盖原画板自定义排版、样式与图表");
+    const submitBeforeConfirm = renderer.root.find(n => n.props?.testID === "edit-content-submit");
+    expect(submitBeforeConfirm.props.disabled).toBe(true);
+    await act(async () => { submitBeforeConfirm.props.onPress(); });
+    expect(saveCalls).toHaveLength(0);
+
+    // Confirm checkbox enables submit and sends allowDestructiveOverwrite: true + expectedSource
+    const confirmBox = renderer.root.find(n => n.props?.testID === "edit-content-destructive-confirm");
+    await act(async () => { confirmBox.props.onPress(); });
+    const submitAfterConfirm = renderer.root.find(n => n.props?.testID === "edit-content-submit");
+    expect(submitAfterConfirm.props.disabled).toBe(false);
+
+    // 3. Simulate 409 conflict on save -> modal stays open, shows conflict banner + reload button, disables silent overwrite
+    failNextConflict = true;
+    await act(async () => { submitAfterConfirm.props.onPress(); });
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "edit-content-conflict-banner").length === 1);
+    expect(saveCalls).toHaveLength(1);
+    expect(saveCalls[0]).toMatchObject({
+      artboardId: "concept-map",
+      mode: "blocks",
+      expectedSource: "disk-hash-v1",
+      allowDestructiveOverwrite: true,
+    });
+    expect(renderer.root.find(n => n.props?.testID === "edit-content-submit").props.disabled).toBe(true);
+
+    // 4. Click "重新加载最新源码" -> reloads rawDiskV2 + disk-hash-v2, clears conflict banner, saves cleanly in html mode
+    const reloadBtn = renderer.root.find(n => n.props?.testID === "edit-content-reload-source");
+    await act(async () => { reloadBtn.props.onPress(); });
+    await waitFor(() =>
+      renderer.root.findAll(n => n.props?.testID === "edit-content-conflict-banner").length === 0
+      && renderer.root.findAll(n => n.props?.testID === "edit-content-html-input").length === 1,
+    );
+    expect(renderer.root.find(n => n.props?.testID === "edit-content-html-input").props.value).toBe(rawDiskV2);
+
+    await act(async () => {
+      renderer.root.find(n => n.props?.testID === "edit-content-submit").props.onPress();
+    });
+    await waitFor(() => saveCalls.length === 2);
+    expect(saveCalls[1]).toMatchObject({
+      artboardId: "concept-map",
+      mode: "html",
+      html: rawDiskV2,
+      expectedSource: "disk-hash-v2",
+    });
+    expect(saveCalls[1]!.allowDestructiveOverwrite).toBeUndefined();
+    await act(async () => renderer.unmount());
+  });
+
+  it("syncs selectedArtboard from 2D whiteboard focus into the floating action bar and drawer '仅本页' filter without yanking focusBoard", async () => {
+    const focusCalls: string[] = [];
+    const viewWithBothComments = makeView({
+      workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] },
+      comments: [
+        { id: "c-concept", number: 1, body: "概念图连线补齐", status: "pending", createdAt: 1, anchor: { artboardId: "concept-map", dcId: "n1", path: "body > main", tag: "div", text: "节点", html: "<div>", rect: { x: 0, y: 0, width: 10, height: 10 } } },
+        { id: "c-flow", number: 2, body: "主流程按钮太小", status: "pending", createdAt: 2, anchor: { artboardId: "main-flow", dcId: "btn", path: "body > button", tag: "button", text: "按钮", html: "<button>", rect: { x: 0, y: 0, width: 10, height: 10 } } },
+      ],
+    });
+    host.handlers.set("project-notes.canvas.get_design", async () => viewWithBothComments);
+    (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+      mountCanvas: (options: { api: unknown; onActiveArtboardChange?(id: string): void }) => {
+        host.mount = options;
+        return {
+          destroy: () => undefined,
+          setTheme: () => undefined,
+          setAgentStatus: () => undefined,
+          setReadOnly: () => undefined,
+          focusBoard: (id: string) => { focusCalls.push(id); },
+        };
+      },
+    };
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () =>
+      create(canvasElement(client, entry, { initialArtboardId: "concept-map" }) as never, { createNodeMock: () => ({}) }),
+    );
+    await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-actions-bar").length === 1);
+    expect(renderer.root.find(n => n.props?.testID === "artboard-actions-bar").findAllByType("Text" as never).map(n => n.children.join("")).join(" ")).toContain("概念关系图");
+
+    // Open review drawer and switch comment filter to "仅本页"
+    await press(renderer, "评审面板");
+    await press(renderer, "仅本页");
+    expect(allText(renderer)).toContain("概念图连线补齐");
+    expect(allText(renderer)).not.toContain("主流程按钮太小");
+
+    const focusCountBefore = focusCalls.length;
+    // Simulate direct 2D canvas focus on "main-flow"
+    const mountOpts = host.mount as { onActiveArtboardChange?(id: string): void } | null;
+    expect(typeof mountOpts?.onActiveArtboardChange).toBe("function");
+    await act(async () => { mountOpts!.onActiveArtboardChange!("main-flow"); });
+
+    // Floating action bar and drawer "仅本页" immediately track "main-flow" without re-invoking focusBoard
+    expect(renderer.root.find(n => n.props?.testID === "artboard-actions-bar").findAllByType("Text" as never).map(n => n.children.join("")).join(" ")).toContain("端到端主线");
+    expect(allText(renderer)).toContain("主流程按钮太小");
+    expect(allText(renderer)).not.toContain("概念图连线补齐");
+    expect(focusCalls.length).toBe(focusCountBefore);
+    await act(async () => renderer.unmount());
+  });
+
+  it("closes desktop rename & delete artboard modals on Escape without bubbling out to close the canvas modal", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async () =>
+      makeView({ workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] } }),
+    );
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        if (type === "keydown") listeners.set(type, handler);
+      },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    resetKeyScopes();
+    const outerCanvasClose = vi.fn();
+    const unregisterOuter = registerKeyScope(KEY_SCOPE_PRIORITY.MODAL, (event) => {
+      if (event.key !== "Escape") return false;
+      outerCanvasClose();
+      return true;
+    });
+    const dispatchEsc = async () => {
+      const handler = listeners.get("keydown")!;
+      await act(async () => { handler({ key: "Escape", preventDefault: vi.fn(), stopPropagation: vi.fn() }); });
+    };
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const renderer = await act(async () =>
+        create(canvasElement(client, entry, { initialArtboardId: "concept-map" }) as never, { createNodeMock: () => ({}) }),
+      );
+      await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-edit-trigger").length === 1);
+
+      // 1. Rename modal consumes Escape without triggering outer canvas modal close
+      await act(async () => { renderer.root.find(n => n.props?.testID === "artboard-edit-trigger").props.onPress(); });
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-edit-artboard-modal")).toHaveLength(1);
+      await dispatchEsc();
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-edit-artboard-modal")).toHaveLength(0);
+      expect(outerCanvasClose).not.toHaveBeenCalled();
+
+      // 2. Delete modal consumes Escape without triggering outer canvas modal close
+      await act(async () => { renderer.root.find(n => n.props?.testID === "artboard-delete-trigger").props.onPress(); });
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-delete-artboard-modal")).toHaveLength(1);
+      await dispatchEsc();
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-delete-artboard-modal")).toHaveLength(0);
+      expect(outerCanvasClose).not.toHaveBeenCalled();
+
+      // 3. Subsequent Escape with no child modal open reaches outer MODAL scope
+      await dispatchEsc();
+      expect(outerCanvasClose).toHaveBeenCalledTimes(1);
+      await act(async () => renderer.unmount());
+    } finally {
+      unregisterOuter();
+      resetKeyScopes();
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
+  });
+
+  it("requires Shift+C to clear ink strokes while single 'c' always switches to comment mode, emits onActiveArtboardChange, and keeps canvas copy purified", () => {
+    const winListeners = new Map<string, (ev: unknown) => void>();
+    const makeFakeNode = () => ({
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      classList: { toggle: () => undefined },
+      setAttribute: () => undefined,
+      replaceChildren: () => undefined,
+      append: () => undefined,
+      contains: () => true,
+      hidden: false,
+      style: {} as Record<string, string>,
+      dataset: {} as Record<string, string>,
+    });
+    class FakeIframe {}
+    const frameSource = { postMessage: vi.fn() };
+    const fakeFrame = Object.assign(new FakeIframe(), { contentWindow: frameSource });
+    const board = { view: { id: "main-flow", file: "main-flow.html" }, frame: fakeFrame, ready: false, editing: false };
+    const fakeDoc = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      activeElement: fakeFrame,
+    };
+    const clearInk = vi.fn();
+    const activeChanges: string[] = [];
+    let mode: ActiveCanvasMode = "move";
+
+    const ctrl = bindCanvasInteractions({
+      win: {
+        addEventListener: (type: string, fn: (ev: unknown) => void) => winListeners.set(type, fn),
+        removeEventListener: () => undefined,
+        HTMLElement: class {},
+        HTMLIFrameElement: FakeIframe,
+        Node: class {},
+      } as never,
+      doc: fakeDoc as never,
+      root: makeFakeNode() as never,
+      dom: { el: makeFakeNode as never, button: makeFakeNode as never },
+      t: (k) => k,
+      boards: new Map([["main-flow", board as never]]),
+      controls: {
+        floatDock: makeFakeNode() as never,
+        floatCamera: makeFakeNode() as never,
+        floatInspect: makeFakeNode() as never,
+        minimapButton: makeFakeNode() as never,
+        laserButton: makeFakeNode() as never,
+        penButton: makeFakeNode() as never,
+        dockInk: makeFakeNode() as never,
+      },
+      viewportCtrl: {
+        getView: () => ({ x: 0, y: 0, zoom: 1 }),
+        resizeBoard: () => undefined,
+        toScreen: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+        wheel: () => undefined,
+        panFrom: () => undefined,
+        stopMiddlePanIfActive: () => undefined,
+        focusBoard: () => undefined,
+        setSpaceHeld: () => undefined,
+        isSpaceHeld: () => false,
+      } as never,
+      minimapCtrl: null,
+      storyCtrl: { toggle: () => undefined, isActive: () => false, step: () => undefined, fitOverview: () => undefined } as never,
+      popoverCtrl: { open: vi.fn(), isOpen: () => false, isNew: () => false, close: () => undefined } as never,
+      menuCtrl: { openShortcuts: () => undefined, isModalOpen: () => false, closeModal: () => undefined } as never,
+      history: { queueMove: vi.fn(), textEdited: vi.fn(), undo: vi.fn(), redo: vi.fn() } as never,
+      ink: { getTool: () => "pen", setTool: () => undefined, hasStrokes: () => true, getColor: () => "#000", setColor: () => undefined, undo: () => undefined, clear: clearInk } as never,
+      getDesign: () => makeView() as never,
+      isReadOnly: () => false,
+      getMode: () => mode,
+      setMode: (next) => { mode = next; },
+      togglePreview: vi.fn(),
+      getGuides: () => false,
+      setGuides: vi.fn(),
+      getGrayscale: () => false,
+      setGrayscale: vi.fn(),
+      getInteractHeld: () => false,
+      setInteractHeld: vi.fn(),
+      post: vi.fn(),
+      broadcast: vi.fn(),
+      linkTitles: () => [],
+      sendTweaks: vi.fn(),
+      sendPins: vi.fn(),
+      onActiveArtboardChange: (id) => activeChanges.push(id),
+      toast: vi.fn(),
+    });
+
+    const onMsg = winListeners.get("message")!;
+    // Single 'c' with active pen & strokes switches to comment mode and NEVER clears strokes
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "c", meta: false, shift: false } });
+    expect(mode).toBe("comment");
+    expect(clearInk).not.toHaveBeenCalled();
+
+    // Shift+C clears strokes without altering mode
+    mode = "move";
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "key", key: "C", meta: false, shift: true } });
+    expect(clearInk).toHaveBeenCalledTimes(1);
+    expect(mode).toBe("move");
+
+    // Runtime events & iframe window blur notify onActiveArtboardChange
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "pick", picked: { path: "body", tag: "div", text: "x", html: "<div/>", rect: { x: 0, y: 0, width: 10, height: 10 } }, viewport: { x: 0, y: 0, width: 10, height: 10 } } });
+    onMsg({ source: frameSource, data: { mark: PROTOCOL_MARK, type: "editing", on: true } });
+    winListeners.get("blur")!({});
+    expect(activeChanges).toEqual(["main-flow", "main-flow", "main-flow"]);
+    ctrl.destroy();
+
+    // Purified locale copy assertions (symmetric keys, zero leaked engineering jargon)
+    expect(Object.keys(canvasZh).sort()).toEqual(Object.keys(canvasEn).sort());
+    expect(canvasZh.notMovable).not.toContain("data-dc-id");
+    expect(canvasEn.notMovable).not.toContain("data-dc-id");
+    expect(canvasZh.shortcutSnapNamed).not.toContain("data-dc-id");
+    expect(canvasEn.shortcutSnapNamed).not.toContain("data-dc-id");
+    expect(canvasZh.tweaksHint).not.toContain("tweaks.css");
+    expect(canvasEn.tweaksHint).not.toContain("tweaks.css");
+    expect(canvasZh.artboardPrev).toBe("上一页");
+    expect(canvasZh.artboardNext).toBe("下一页");
+    expect(canvasZh.mobileBranchPlaceholder).toBe("分支名，如 极简版 / 方案B");
   });
 });

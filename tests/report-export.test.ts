@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -474,5 +474,41 @@ describe("buildExport", () => {
     records = await listExportRecords({ root });
     expect(records.filter(r => r.status === "serving")).toHaveLength(2);
     expect(isSameDesignShare(records[0]!, "note-b", "demo")).toBe(false);
+  });
+
+  it("Wave-1A P1-5: enforces global multi-design export size cap and removes orphan exportDir on mid-export failure", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-report-cap-"));
+    directories.push(root);
+    const sourceA = await designFixture(path.join(root, "cap-a"));
+    const sourceB = await designFixture(path.join(root, "cap-b"));
+    // Add ~4 KiB payload to each design so two designs exceed a 6 KiB global bundle cap while each fits alone.
+    await writeFile(path.join(sourceA, "payload.txt"), "A".repeat(4096), "utf8");
+    await writeFile(path.join(sourceB, "payload.txt"), "B".repeat(4096), "utf8");
+    const library = new DesignLibrary(path.join(root, "designs"));
+    await library.snapshotDesign({ key: "dsn-cap1", slug: "one", sourceDir: sourceA, title: "Design One" });
+    await library.snapshotDesign({ key: "dsn-cap2", slug: "two", sourceDir: sourceB, title: "Design Two" });
+
+    // 1. Multi-design export exceeding maxBundleBytes fails with EXPORT_SIZE_LIMIT_EXCEEDED and cleans up exportDir!
+    await expect(
+      buildExport(
+        { scope: "pool", include: { notes: false, designs: true, comments: false } },
+        { root, library, maxBundleBytes: 6000 },
+      ),
+    ).rejects.toThrow(/EXPORT_SIZE_LIMIT_EXCEEDED/);
+    const afterCapEntries = await readdir(path.join(root, "exports")).catch(() => []);
+    expect(afterCapEntries).toEqual([]);
+
+    // 2. Late failure after exportDir files are written (e.g. upsertExportRecord failing because boards.sqlite is a directory) cleans up orphan exportDir!
+    const brokenRoot = await mkdtemp(path.join(tmpdir(), "pn-report-orphan-"));
+    directories.push(brokenRoot);
+    await mkdir(path.join(brokenRoot, "boards", "boards.sqlite"), { recursive: true });
+    await expect(
+      buildExport(
+        { scope: "design", designDir: sourceA, key: "dsn-fail1", slug: "one", include: { notes: false, designs: true, comments: false } },
+        { root: brokenRoot, library: new DesignLibrary(path.join(brokenRoot, "designs")) },
+      ),
+    ).rejects.toThrow();
+    const orphanEntries = await readdir(path.join(brokenRoot, "exports")).catch(() => []);
+    expect(orphanEntries).toEqual([]);
   });
 });

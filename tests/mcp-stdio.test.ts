@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { AdminService } from "../server/admin-service";
+import { createAdminTools } from "../server/admin-tools";
 import { handleMcpMessage, runMcpStdio } from "../server/mcp-stdio";
 import { pluginDataRoot } from "../server/store";
 
@@ -162,5 +163,67 @@ describe("Stdio MCP JSON-RPC 2.0 server", () => {
     expect(lines).toHaveLength(2);
     expect(JSON.parse(lines[0]!)).toMatchObject({ jsonrpc: "2.0", id: 30, error: { code: -32603 } });
     expect(JSON.parse(lines[1]!)).toMatchObject({ jsonrpc: "2.0", id: 31, result: {} });
+  });
+
+  it("formats ZodError as concise single-line VALIDATION_ERROR across MCP stdio and Admin tools, and isolates numeric vs string JSON-RPC IDs", async () => {
+    // 1. MCP tools/call formats ZodError into single-line `VALIDATION_ERROR: <path>: <msg>` (no raw JSON array dump)
+    const badMcp = await handleMcpMessage({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: {
+        name: "pm_task",
+        arguments: { action: "create", title: "" },
+      },
+    }, service);
+    const badMcpRes = badMcp?.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(badMcpRes.isError).toBe(true);
+    const mcpErrText = badMcpRes.content[0]!.text;
+    expect(mcpErrText).toMatch(/^VALIDATION_ERROR: /);
+    expect(mcpErrText).not.toContain("\n");
+    expect(mcpErrText).not.toMatch(/^\s*\[/);
+
+    // 2. Admin tools fail() formats ZodError identically into concise single-line `VALIDATION_ERROR: ...`
+    const tools = createAdminTools({ boards: service.boards, taxonomy: service.taxonomy, links: service.links });
+    const pmTaskTool = tools.find(t => t.name === "pm_task")!;
+    const badToolRes = await pmTaskTool.execute(
+      { action: "create", title: "" } as never,
+      { agent: { id: "ag-1", workspaceId: "wks_1", cwd: home }, paseo: {} } as never,
+    );
+    expect(badToolRes.isError).toBe(true);
+    expect(badToolRes.text).toMatch(/^VALIDATION_ERROR: /);
+    expect(badToolRes.text).not.toContain("\n");
+    expect(badToolRes.text).not.toMatch(/^\s*\[/);
+
+    // 3. Numeric `id: 1` timeout must NOT collide with string `id: "1"` in pendingReplies/timedOutKeys
+    let releaseStalled!: () => void;
+    let callCount = 0;
+    const mixedIdService = {
+      overview: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise(resolve => {
+            releaseStalled = () => resolve({ stalled: true });
+          });
+        }
+        return Promise.resolve({ ok: true, idType: "string" });
+      },
+    } as unknown as AdminService;
+
+    const input = new PassThrough();
+    const lines: string[] = [];
+    const done = runMcpStdio(mixedIdService, { input, output: line => lines.push(line), replyTimeoutMs: 50 });
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "pm_overview", arguments: {} } })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: "1", method: "tools/call", params: { name: "pm_overview", arguments: {} } })}\n`);
+    input.end();
+    await done;
+    releaseStalled?.();
+
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ jsonrpc: "2.0", id: 1, error: { code: -32603 } });
+    const second = JSON.parse(lines[1]!);
+    expect(second.id).toBe("1");
+    expect(second.error).toBeUndefined();
+    expect(JSON.parse(second.result.content[0].text)).toEqual({ ok: true, idType: "string" });
   });
 });

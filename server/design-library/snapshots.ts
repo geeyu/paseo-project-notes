@@ -219,10 +219,23 @@ async function previousBaselineCommit(absolute: string): Promise<string | null> 
   return (await fingerprintDesignDir(path.join(baselinesRoot, latest.name))).commit;
 }
 
+const PRESERVED_HISTORY_DIRS = [VERSIONS_DIR, BASELINES_DIR, REVISIONS_DIR] as const;
+
+async function realpathOrResolve(target: string): Promise<string> {
+  const resolved = path.resolve(target);
+  try {
+    return await realpath(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return resolved;
+    throw error;
+  }
+}
+
 /**
  * Unlocked snapshot implementation; callers hold `withLibraryLock(root, ...)`.
- * When `sourceDir` is the live library folder, snapshots its working tree into `baselines/<version>/`.
- * When `sourceDir` is an external source (import/export), copies it into `<root>/<key>/<slug>/`.
+ * When `sourceDir` resolves to the live library folder (including via symlinks), snapshots its working tree
+ * into `baselines/<version>/`. When `sourceDir` is an external source (import/export), replaces working files
+ * atomically into `<root>/<key>/<slug>/` while preserving any existing `versions/`, `baselines/`, and `revisions/`.
  */
 export async function snapshotDesignInRoot(
   root: string,
@@ -235,7 +248,12 @@ export async function snapshotDesignInRoot(
   if (!info?.isDirectory()) throw new Error(t("serverDesign.dirMissing", { dir: input.sourceDir }));
   const createdAt = now().toISOString();
 
-  if (source === absolute) {
+  const [realSource, realAbsolute] = await Promise.all([
+    realpathOrResolve(source),
+    realpathOrResolve(absolute),
+  ]);
+
+  if (realSource === realAbsolute) {
     const previous = await previousBaselineCommit(absolute);
     let files: string[] = [];
     let skipped: string[] = [];
@@ -267,15 +285,41 @@ export async function snapshotDesignInRoot(
   }
 
   await mkdir(path.dirname(absolute), { recursive: true });
-  const existed = await stat(absolute).catch(() => null);
-  const previous = existed?.isDirectory() ? (await fingerprintDesignDir(absolute)).commit : null;
+  const existingLstat = await lstat(absolute).catch(() => null);
+  const existingIsRealDir = Boolean(existingLstat && !existingLstat.isSymbolicLink() && existingLstat.isDirectory());
+  const previous = existingIsRealDir ? (await fingerprintDesignDir(absolute)).commit : null;
   const temp = path.join(path.dirname(absolute), `.tmp-${slug}-${randomUUID().slice(0, 8)}`);
+  const backup = path.join(path.dirname(absolute), `.old-${slug}-${randomUUID().slice(0, 8)}`);
   let copied: CopyDesignResult;
+  let movedExistingToBackup = false;
+  const movedHistoryDirs: string[] = [];
   try {
     copied = await copyDesignTree(source, temp);
-    await rm(absolute, { recursive: true, force: true });
+    if (existingIsRealDir) {
+      await rename(absolute, backup);
+      movedExistingToBackup = true;
+      for (const historyDir of PRESERVED_HISTORY_DIRS) {
+        const srcHist = path.join(backup, historyDir);
+        const histInfo = await lstat(srcHist).catch(() => null);
+        if (histInfo && !histInfo.isSymbolicLink() && histInfo.isDirectory()) {
+          await rename(srcHist, path.join(temp, historyDir));
+          movedHistoryDirs.push(historyDir);
+        }
+      }
+    } else if (existingLstat) {
+      await rm(absolute, { recursive: true, force: true });
+    }
     await rename(temp, absolute);
+    if (movedExistingToBackup) {
+      await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+    }
   } catch (error) {
+    if (movedExistingToBackup) {
+      for (const historyDir of movedHistoryDirs) {
+        await rename(path.join(temp, historyDir), path.join(backup, historyDir)).catch(() => undefined);
+      }
+      await rename(backup, absolute).catch(() => undefined);
+    }
     await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }

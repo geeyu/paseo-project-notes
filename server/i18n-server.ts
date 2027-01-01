@@ -98,7 +98,6 @@ export async function loadLocaleFromDisk(options: {
   const builtins = options.builtins ?? BUILTIN_CATALOGS;
   const english = builtins[FALLBACK_LANGUAGE] ?? [];
   const chinese = builtins[SOURCE_LANGUAGE] ?? [];
-  const reference: Catalog = mergeCatalogs([...english, ...chinese]);
   const env = options.env ?? process.env;
   const base = join(options.home ?? paseoHome(env), "plugin-data", pluginId);
   const folder = join(base, "locales");
@@ -109,12 +108,15 @@ export async function loadLocaleFromDisk(options: {
 
   const files = (await readdir(folder).catch(() => [])).filter((name) => LOCALE_FILE.test(name)).sort().slice(0, MAX_FILES);
   const customs = new Map<string, Catalog>();
-  for (const file of files) {
-    const code = normalizeLanguage(LOCALE_FILE.exec(file)![1]);
-    if (!code || customs.has(code)) continue;
-    const raw = await readBoundedJson(join(folder, file), MAX_BYTES).catch(() => null);
-    const checked = checkCatalog(raw, reference);
-    if (checked.translated > 0) customs.set(code, checked.catalog);
+  if (files.length > 0) {
+    const reference: Catalog = mergeCatalogs([...english, ...chinese]);
+    for (const file of files) {
+      const code = normalizeLanguage(LOCALE_FILE.exec(file)![1]);
+      if (!code || customs.has(code)) continue;
+      const raw = await readBoundedJson(join(folder, file), MAX_BYTES).catch(() => null);
+      const checked = checkCatalog(raw, reference);
+      if (checked.translated > 0) customs.set(code, checked.catalog);
+    }
   }
 
   const available = [...new Set([...Object.keys(builtins), ...customs.keys()])];
@@ -134,18 +136,29 @@ export function createLocaleService(_server: PluginServerContext, options: Local
   const home = options.home ?? paseoHome();
   const base = join(home, "plugin-data", options.pluginId);
   const folder = join(base, "locales");
+  const english = builtins[FALLBACK_LANGUAGE] ?? [];
+  const chinese = builtins[SOURCE_LANGUAGE] ?? [];
 
   const saved = readPersistedI18nState(base, process.env);
   const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : SOURCE_LANGUAGE;
   const device = normalizeLanguage(saved.device) || envLanguage(process.env);
   let active = resolveLanguage(setting, device || undefined, Object.keys(builtins));
 
-  const fallback = active === FALLBACK_LANGUAGE ? builtins[SOURCE_LANGUAGE] ?? [] : builtins[FALLBACK_LANGUAGE] ?? [];
-  bindTranslator(createI18nextTranslator(active, builtins[active] ?? [], { fallbackLayers: fallback }));
+  const fallbackLayers: readonly Catalog[] = active === FALLBACK_LANGUAGE ? chinese : [...english, ...chinese];
+  bindTranslator(createI18nextTranslator(active, builtins[active] ?? [], { fallbackLayers }));
 
   let disposed = false;
-  const ready = loadLocaleFromDisk({ pluginId: options.pluginId, builtins, home, defaultSetting: SOURCE_LANGUAGE })
-    .then((resolved) => { if (!disposed) active = resolved; })
+  // Skip redundant second i18next initialization & 180KB catalog merge when no custom locales/*.json overrides exist.
+  const ready = readdir(folder)
+    .then(
+      names => names.some(name => LOCALE_FILE.test(name)),
+      () => false,
+    )
+    .then(hasCustomOverrides => {
+      if (disposed || !hasCustomOverrides) return;
+      return loadLocaleFromDisk({ pluginId: options.pluginId, builtins, home, defaultSetting: SOURCE_LANGUAGE })
+        .then(resolved => { if (!disposed) active = resolved; });
+    })
     .catch(() => undefined);
 
   return {

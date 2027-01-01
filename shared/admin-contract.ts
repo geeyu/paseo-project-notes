@@ -18,7 +18,7 @@ import {
 import { UI_TOKEN_THEMES, uiTokenThemeSchema, type UiTokenTheme } from "./canvas/themes";
 import { tweaksListSchema } from "./canvas/tweaks";
 import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "./links";
-import { dueSchema, kindSchema, statusSchema, tagsSchema, taskOriginSchema, taskSnapshotSchema, workTypeSchema } from "./schema";
+import { dueSchema, kindSchema, statusSchema, tagsSchema, taskOriginSchema, workTypeSchema } from "./schema";
 import { poolColorSchema } from "./taxonomy-schema";
 
 /**
@@ -35,7 +35,7 @@ export const taskIdRefSchema = z
   .string()
   .trim()
   .regex(/^[0-9a-fA-F]{8}[0-9a-fA-F-]{0,28}$/, "Expected a full UUID or an 8+ hex char prefix")
-  .describe("Full UUID or unique 8+ hex char prefix");
+  .meta({ id: "TaskIdRef", description: "Full UUID or unique 8+ hex char prefix" });
 
 export const adminErrorCodeSchema = z.enum([
   "NOT_FOUND",
@@ -150,58 +150,78 @@ export type PmProjectInput = z.input<typeof pmProjectInputSchema>;
 
 // ---- 5. pm_task ----------------------------------------------------------------------
 
-const pmTaskChildBaseFields = {
+const pmTaskSnapshotSchema = z.object({
+  updatedAt: z.string().optional(),
+  goal: z.string().max(300).optional(),
+  authorityRefs: z.array(z.string().max(240)).max(8).optional().describe("Docs (.md/.yaml/.proto), https://, or viking:// URIs only (no code/commits)"),
+  repo: z.string().max(160).optional(),
+  branch: z.string().max(200).optional(),
+  headCommit: z.string().max(64).optional(),
+  completed: z.array(z.string().max(240)).max(6).optional(),
+  nextSteps: z.array(z.string().max(240)).max(6).optional(),
+  pitfalls: z.array(z.string().max(240)).max(4).optional(),
+  verified: z.string().max(300).optional(),
+  source: z.enum(["reconciler", "agent", "user"]).optional(),
+}).meta({ id: "TaskSnapshot" });
+
+const requestIdSchema = z.string().min(8).max(160);
+const expectedRevisionSchema = z.number().int().positive();
+const linkDesignIdsSchema = z.array(z.string().min(1).max(260)).max(20);
+
+const pmTaskChildBaseSchema = z.object({
   title: z.string().trim().min(1).max(160),
   body: z.string().max(32_000).default(""),
-  status: statusSchema.default("todo").describe("WorkNode status: inbox | todo | doing | done"),
+  status: statusSchema.default("todo"),
   workType: workTypeSchema.default("requirement"),
   priority: z.enum(["normal", "high"]).default("normal"),
   pinned: z.boolean().default(false),
   due: dueSchema.nullable().optional(),
   tags: tagsSchema.optional(),
-  autoSummary: z.string().max(300).optional().describe("Concise 1-line AI summary"),
-  linkDesignIds: z.array(z.string().min(1).max(260)).max(20).optional(),
-  snapshot: taskSnapshotSchema.nullable().optional(),
+  autoSummary: z.string().max(300).optional(),
+  linkDesignIds: linkDesignIdsSchema.optional(),
+  snapshot: pmTaskSnapshotSchema.nullable().optional(),
+});
+
+export type PmTaskChildOutput = z.output<typeof pmTaskChildBaseSchema> & {
+  children?: PmTaskChildOutput[] | undefined;
+};
+export type PmTaskChildInput = z.input<typeof pmTaskChildBaseSchema> & {
+  children?: PmTaskChildInput[] | undefined;
 };
 
-const pmTaskChildL4Schema = z.object(pmTaskChildBaseFields);
-const pmTaskChildL3Schema = z.object({ ...pmTaskChildBaseFields, children: z.array(pmTaskChildL4Schema).max(30).optional() });
-const pmTaskChildL2Schema = z.object({ ...pmTaskChildBaseFields, children: z.array(pmTaskChildL3Schema).max(30).optional() });
-export const pmTaskChildSchema = z.object({
-  ...pmTaskChildBaseFields,
-  children: z.array(pmTaskChildL2Schema).max(30).optional(),
-});
-export type PmTaskChildInput = z.input<typeof pmTaskChildSchema>;
+export const pmTaskChildSchema: z.ZodType<PmTaskChildOutput, PmTaskChildInput> = pmTaskChildBaseSchema.extend({
+  children: z.array(z.lazy(() => pmTaskChildSchema)).max(30).optional(),
+}).meta({ id: "PmTaskChild" });
 
 export const pmTaskInputSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("create"),
     title: z.string().trim().min(1).max(160),
     body: z.string().max(32_000).default(""),
-    parentId: taskIdRefSchema.nullable().optional().describe("Optional parent WorkNode UUID (or 8+ hex prefix) for infinite-depth task hierarchy"),
-    projectId: z.string().max(512).nullable().optional().describe("Target project/pool id (auto-inherits from parent task or current Space when omitted)"),
-    repoId: z.string().max(512).nullable().optional().describe("Explicit Paseo repository id"),
-    status: statusSchema.default("todo").describe("WorkNode status: inbox | todo | doing | done"),
+    parentId: taskIdRefSchema.nullable().optional().describe("Parent task UUID/prefix"),
+    projectId: z.string().max(512).nullable().optional().describe("Target project/pool id"),
+    repoId: z.string().max(512).nullable().optional(),
+    status: statusSchema.default("todo"),
     workType: workTypeSchema.default("requirement"),
     priority: z.enum(["normal", "high"]).default("normal"),
     pinned: z.boolean().default(false),
     due: dueSchema.nullable().optional(),
     tags: tagsSchema.optional(),
-    autoSummary: z.string().max(300).optional().describe("Concise 1-line AI summary of current progress or outcome"),
-    linkDesignIds: z.array(z.string().min(1).max(260)).max(20).optional().describe("Designs ('<key>/<slug>' or slug) to link right away"),
-    bindCurrentSpace: z.boolean().optional().describe("Link current Space to this task (defaults to true inside an active Paseo Space)"),
-    syncDesigns: z.boolean().optional().describe("Explicitly control whether Space-attached designs are synced to this new task"),
-    origin: taskOriginSchema.optional().describe("Task origin (user | auto)"),
-    snapshot: taskSnapshotSchema.nullable().optional().describe("Compact pointer-only engineering handover snapshot (updatedAt & source auto-filled)"),
-    children: z.array(pmTaskChildSchema).max(30).optional().describe("Optional nested subtask tree created atomically under this task (max 30 total nodes, max depth 5)"),
-    requestId: z.string().min(8).max(160).optional(),
+    autoSummary: z.string().max(300).optional().describe("1-line AI summary"),
+    linkDesignIds: linkDesignIdsSchema.optional().describe("Designs ('<key>/<slug>' or slug) to link"),
+    bindCurrentSpace: z.boolean().optional().describe("Link current Space (default true in Space)"),
+    syncDesigns: z.boolean().optional().describe("Sync Space designs to task"),
+    origin: taskOriginSchema.optional(),
+    snapshot: pmTaskSnapshotSchema.nullable().optional().describe("Handover snapshot (updatedAt/source auto-filled)"),
+    children: z.array(pmTaskChildSchema).max(30).optional().describe("Nested subtasks (max 30 nodes, depth 5)"),
+    requestId: requestIdSchema.optional(),
   }),
   z.object({
     action: z.literal("update"),
     id: taskIdRefSchema,
     title: z.string().trim().min(1).max(160).optional(),
     body: z.string().max(32_000).optional(),
-    parentId: taskIdRefSchema.nullable().optional().describe("Move task under another active task (or null for root); cycle-checked"),
+    parentId: taskIdRefSchema.nullable().optional().describe("New parent UUID/prefix or null for root"),
     projectId: z.string().max(512).nullable().optional(),
     repoId: z.string().max(512).nullable().optional(),
     status: statusSchema.optional(),
@@ -210,42 +230,42 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     pinned: z.boolean().optional(),
     due: dueSchema.nullable().optional(),
     tags: tagsSchema.optional(),
-    autoSummary: z.string().max(300).optional().describe("Update concise 1-line AI factual summary"),
-    snapshot: taskSnapshotSchema.nullable().optional().describe("Incrementally merge pointer-only handover snapshot (updatedAt & source auto-filled; pass null to clear)"),
-    force: z.boolean().optional().describe("Explicitly override user-locked fields when instructed by the user"),
-    expectedRevision: z.number().int().positive().optional(),
-    requestId: z.string().min(8).max(160).optional(),
+    autoSummary: z.string().max(300).optional().describe("1-line AI summary"),
+    snapshot: pmTaskSnapshotSchema.nullable().optional().describe("Merge handover snapshot (null clears)"),
+    force: z.boolean().optional().describe("Override user-locked fields"),
+    expectedRevision: expectedRevisionSchema.optional(),
+    requestId: requestIdSchema.optional(),
   }),
   z.object({
     action: z.literal("transition"),
     id: taskIdRefSchema,
     status: statusSchema,
-    autoSummary: z.string().max(300).optional().describe("Concise 1-line factual summary of what was completed or changed"),
-    snapshot: taskSnapshotSchema.nullable().optional().describe("Optional handover snapshot merged atomically with the status transition (updatedAt & source auto-filled)"),
-    force: z.boolean().optional().describe("Explicitly override a user-locked status when instructed by the user"),
-    expectedRevision: z.number().int().positive().optional(),
-    requestId: z.string().min(8).max(160).optional(),
+    autoSummary: z.string().max(300).optional().describe("1-line completion summary"),
+    snapshot: pmTaskSnapshotSchema.nullable().optional().describe("Merge handover snapshot"),
+    force: z.boolean().optional().describe("Override user-locked status"),
+    expectedRevision: expectedRevisionSchema.optional(),
+    requestId: requestIdSchema.optional(),
   }),
   z.object({
     action: z.literal("reparent"),
     id: taskIdRefSchema,
-    mode: z.enum(["set_parent", "promote", "demote"]).default("set_parent").describe("set_parent = move under parentId (or null for root); promote = move 1 level up; demote = nest under targetSiblingId or preceding sibling"),
+    mode: z.enum(["set_parent", "promote", "demote"]).default("set_parent").describe("set_parent | promote | demote"),
     parentId: taskIdRefSchema.nullable().optional(),
     targetSiblingId: taskIdRefSchema.nullable().optional(),
-    expectedRevision: z.number().int().positive().optional(),
-    requestId: z.string().min(8).max(160).optional(),
+    expectedRevision: expectedRevisionSchema.optional(),
+    requestId: requestIdSchema.optional(),
   }),
   z.object({
     action: z.literal("delete"),
     id: taskIdRefSchema,
-    expectedRevision: z.number().int().positive().optional(),
-    requestId: z.string().min(8).max(160).optional(),
+    expectedRevision: expectedRevisionSchema.optional(),
+    requestId: requestIdSchema.optional(),
   }),
   z.object({
     action: z.literal("restore"),
     id: taskIdRefSchema,
-    expectedRevision: z.number().int().positive().optional(),
-    requestId: z.string().min(8).max(160).optional(),
+    expectedRevision: expectedRevisionSchema.optional(),
+    requestId: requestIdSchema.optional(),
   }),
 ]);
 export type PmTaskInput = z.input<typeof pmTaskInputSchema>;

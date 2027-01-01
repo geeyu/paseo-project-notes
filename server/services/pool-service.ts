@@ -65,7 +65,7 @@ export class PoolService {
   private async syncDeletedPoolSpaces(
     affectedSpaces: readonly string[],
     paseo: unknown,
-    extraBroadcasts: ReadonlyArray<"board" | "design"> = [],
+    extraBroadcasts: ReadonlyArray<"board" | "design" | "taxonomy"> = [],
     options?: { alreadyEnqueued?: ReadonlySet<string>; alreadyEmittedLink?: boolean },
   ): Promise<void> {
     const cleanSpaces = [...new Set(affectedSpaces.filter(ws => ws && ws !== "*"))];
@@ -153,7 +153,7 @@ export class PoolService {
     const preDeleteClean = [...new Set(preDeleteAffectedSpaces.filter(ws => ws && ws !== "*"))];
     const enqueuedInTx = new Set<string>();
     let emittedLinkInTx = false;
-    let emittedBoardInTx = false;
+    let emittedTaxonomyInTx = false;
 
     const written = await this.deps.taxonomy.write(
       expectedRevision,
@@ -179,8 +179,8 @@ export class PoolService {
             });
           } else {
             registerAfterCommit(db, () => {
-              emittedBoardInTx = true;
-              this.deps.stateBus?.emit("*", "board");
+              emittedTaxonomyInTx = true;
+              this.deps.stateBus?.emit("*", "taxonomy");
             });
           }
         },
@@ -198,7 +198,10 @@ export class PoolService {
         await this.deps.onPoolDeleted(operation.id, input.paseo);
       }
       const affectedSpaces = [...new Set([...preDeleteAffectedSpaces, ...cleaned.affectedSpaces])];
-      await this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, [], {
+      const extraBroadcasts: Array<"board" | "design" | "taxonomy"> = ["taxonomy"];
+      if (cleaned.clearedTasks > 0) extraBroadcasts.push("board");
+      if (cleaned.clearedDesigns > 0) extraBroadcasts.push("design");
+      await this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, extraBroadcasts, {
         alreadyEnqueued: enqueuedInTx,
         alreadyEmittedLink: emittedLinkInTx,
       });
@@ -206,9 +209,9 @@ export class PoolService {
       if (this.deps.onPoolUpdated) {
         await this.deps.onPoolUpdated(operation.id, operation.repoIds, input.paseo);
       }
-      if (!emittedBoardInTx) this.deps.stateBus?.emit("*", "board");
-    } else if (!emittedBoardInTx) {
-      this.deps.stateBus?.emit("*", "board");
+      if (!emittedTaxonomyInTx) this.deps.stateBus?.emit("*", "taxonomy");
+    } else if (!emittedTaxonomyInTx) {
+      this.deps.stateBus?.emit("*", "taxonomy");
     }
     return written;
   }
@@ -242,13 +245,13 @@ export class PoolService {
         inTx: db => {
           registerAfterCommit(db, () => {
             emittedInTx = true;
-            this.deps.stateBus?.emit("*", "board");
+            this.deps.stateBus?.emit("*", "taxonomy");
           });
         },
       },
     );
     const finalPool = next.pools.find(p => p.id === createdId) ?? next.pools.at(-1)!;
-    if (!emittedInTx) this.deps.stateBus?.emit("*", "board");
+    if (!emittedInTx) this.deps.stateBus?.emit("*", "taxonomy");
     return { project: finalPool, revision: next.revision };
   }
 
@@ -281,7 +284,7 @@ export class PoolService {
         inTx: db => {
           registerAfterCommit(db, () => {
             emittedInTx = true;
-            this.deps.stateBus?.emit("*", "board");
+            this.deps.stateBus?.emit("*", "taxonomy");
           });
         },
       },
@@ -289,7 +292,7 @@ export class PoolService {
     if (input.repoIds !== undefined && this.deps.onPoolUpdated) {
       await this.deps.onPoolUpdated(input.id, input.repoIds, input.paseo).catch(() => undefined);
     }
-    if (!emittedInTx) this.deps.stateBus?.emit("*", "board");
+    if (!emittedInTx) this.deps.stateBus?.emit("*", "taxonomy");
     return { project: next.pools.find(p => p.id === input.id), revision: next.revision };
   }
 
@@ -357,7 +360,7 @@ export class PoolService {
         }
       }).catch(() => undefined);
     }
-    const extraBroadcasts: Array<"board" | "design"> = [];
+    const extraBroadcasts: Array<"board" | "design" | "taxonomy"> = ["taxonomy"];
     if (cleanup.clearedTasks > 0) extraBroadcasts.push("board");
     if (cleanup.clearedDesigns > 0) extraBroadcasts.push("design");
     await this.syncDeletedPoolSpaces(affectedSpaces, input.paseo, extraBroadcasts, {

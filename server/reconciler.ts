@@ -42,7 +42,13 @@ function workspaceReport(dryRun: boolean, ranAt: string, extra: Partial<Omit<Rec
  * Composes `EvidenceCollector`, `VerificationGuard`, `DeterministicRules`, `LlmPlanner`, and `PlanApplier`.
  */
 export class StateReconciler {
-  private readonly inFlight = new Map<string, Promise<ReconcileReport>>();
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly pending = new Map<string, {
+    input: WorkspaceReconcileInput;
+    promise: Promise<ReconcileReport>;
+    resolve: (report: ReconcileReport) => void;
+    reject: (error: unknown) => void;
+  }>();
   private stopped = false;
   private readonly evidence: EvidenceCollector;
   private readonly guard = new VerificationGuard();
@@ -77,17 +83,80 @@ export class StateReconciler {
     return this.applier.undoTaskTransition(input);
   }
 
+  private mergePendingInput(prev: WorkspaceReconcileInput, next: WorkspaceReconcileInput): WorkspaceReconcileInput {
+    const isManual = prev.trigger === "manual" || next.trigger === "manual";
+    return {
+      ...prev,
+      ...next,
+      workspaceId: next.workspaceId,
+      ...(next.agentId !== undefined ? { agentId: next.agentId } : prev.agentId !== undefined ? { agentId: prev.agentId } : {}),
+      ...(next.turnId !== undefined ? { turnId: next.turnId } : prev.turnId !== undefined ? { turnId: prev.turnId } : {}),
+      ...(next.paseo !== undefined ? { paseo: next.paseo } : prev.paseo !== undefined ? { paseo: prev.paseo } : {}),
+      ...(isManual ? { trigger: "manual" } : next.trigger !== undefined ? { trigger: next.trigger } : prev.trigger !== undefined ? { trigger: prev.trigger } : {}),
+      allowAutoLlm: Boolean(prev.allowAutoLlm || next.allowAutoLlm),
+      dryRun: false,
+    };
+  }
+
   /** Reconciles one active Space against real git diff, conversation turns, and linked Tasks/Designs. */
   async reconcileWorkspace(input: WorkspaceReconcileInput): Promise<ReconcileReport> {
     if (this.stopped) return workspaceReport(Boolean(input.dryRun), this.nowIso(), { skippedReason: "stopped" });
     if (input.dryRun) return this.executeWorkspaceReconcile(input);
 
-    const key = input.workspaceId, prev = this.inFlight.get(key);
-    const run = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(() =>
-      this.stopped ? workspaceReport(false, this.nowIso(), { skippedReason: "stopped" }) : this.executeWorkspaceReconcile(input),
-    );
-    this.inFlight.set(key, run);
-    try { return await run; } finally { if (this.inFlight.get(key) === run) this.inFlight.delete(key); }
+    const key = input.workspaceId;
+    if (this.inFlight.has(key)) {
+      const existing = this.pending.get(key);
+      if (existing) {
+        existing.input = this.mergePendingInput(existing.input, input);
+        return existing.promise;
+      }
+      let resolve!: (report: ReconcileReport) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<ReconcileReport>((res, rej) => { resolve = res; reject = rej; });
+      this.pending.set(key, { input: { ...input, dryRun: false }, promise, resolve, reject });
+      return promise;
+    }
+
+    let resolveFirst!: (report: ReconcileReport) => void;
+    let rejectFirst!: (error: unknown) => void;
+    const firstPromise = new Promise<ReconcileReport>((res, rej) => { resolveFirst = res; rejectFirst = rej; });
+
+    let loop!: Promise<void>;
+    loop = (async () => {
+      let current: {
+        input: WorkspaceReconcileInput;
+        resolve: (report: ReconcileReport) => void;
+        reject: (error: unknown) => void;
+      } | undefined = {
+        input: { ...input, dryRun: false },
+        resolve: resolveFirst,
+        reject: rejectFirst,
+      };
+      try {
+        while (current) {
+          try {
+            const report = this.stopped
+              ? workspaceReport(false, this.nowIso(), { skippedReason: "stopped" })
+              : await this.executeWorkspaceReconcile(current.input);
+            current.resolve(report);
+          } catch (error) {
+            current.reject(error);
+          }
+          const next = this.pending.get(key);
+          if (next) {
+            this.pending.delete(key);
+            current = next;
+          } else {
+            current = undefined;
+          }
+        }
+      } finally {
+        if (this.inFlight.get(key) === loop) this.inFlight.delete(key);
+      }
+    })();
+
+    this.inFlight.set(key, loop);
+    return firstPromise;
   }
 
   private async executeWorkspaceReconcile(input: WorkspaceReconcileInput): Promise<ReconcileReport> {

@@ -314,6 +314,10 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
 
   // ---- Core helpers ------------------------------------------------------------------------
 
+  function notifyActiveArtboard(artboardId: string): void {
+    options.onActiveArtboardChange?.(artboardId);
+  }
+
   function toast(message: string): void {
     root.querySelector(".dc-toast")?.remove();
     const node = el("div", "dc-toast", message);
@@ -418,7 +422,10 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     contentBounds: () => viewportCtrl.contentBounds(),
     boardCameraFor: (boardId) => viewportCtrl.boardCameraFor(boardId),
     animateView: (target, durationMs) => viewportCtrl.animateView(target, durationMs),
-    focusBoard: (boardId) => viewportCtrl.focusBoard(boardId),
+    focusBoard: (boardId) => {
+      notifyActiveArtboard(boardId);
+      viewportCtrl.focusBoard(boardId);
+    },
   });
 
   const popoverCtrl = createCanvasPopover({
@@ -489,9 +496,13 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     toggle.classList.toggle("dc-on", step > 0);
     toggle.innerHTML = icon("layers");
     toggle.append(doc.createTextNode(step === 0 ? t("compare") : `${t("compare")} ${Math.round(COMPARE_OPACITIES[step]! * 100)}%`));
-    toggle.addEventListener("pointerdown", (event) => event.stopPropagation());
+    toggle.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      notifyActiveArtboard(board.view.id);
+    });
     toggle.addEventListener("click", (event) => {
       event.stopPropagation();
+      notifyActiveArtboard(board.view.id);
       board.compare = (board.compare + 1) % COMPARE_OPACITIES.length;
       refreshCompare(board);
       boardLabel(board);
@@ -531,7 +542,10 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
           board.height = height;
           viewportCtrl.queueLayout();
         });
-        created.addEventListener("click", () => viewportCtrl.focusBoard(board.view.id));
+        created.addEventListener("click", () => {
+          notifyActiveArtboard(board.view.id);
+          viewportCtrl.focusBoard(board.view.id);
+        });
         board.picture = created;
         board.wrap.append(created);
         picture = created;
@@ -566,7 +580,11 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
       compareSource: null, compare: 0, error: null, height: artboard.height ?? DEFAULT_PAGE_HEIGHT,
       ready: false, placed: null, selfVersion: null, writing: Promise.resolve(), editing: false,
     };
-    label.addEventListener("pointerdown", (event) => viewportCtrl.startBoardDrag(board, event));
+    wrap.addEventListener("pointerdown", () => notifyActiveArtboard(board.view.id));
+    label.addEventListener("pointerdown", (event) => {
+      notifyActiveArtboard(board.view.id);
+      viewportCtrl.startBoardDrag(board, event);
+    });
     boardLabel(board);
     ensurePlaceholder(board);
     return board;
@@ -824,6 +842,7 @@ export function mountCanvas(options: MountCanvasOptions): CanvasHandle {
     onTopEscape: options.onTopEscape,
     onEscape: options.onEscape,
     onCommandPalette: options.onCommandPalette,
+    onActiveArtboardChange: notifyActiveArtboard,
     onBoardReady(board) {
       clearLoadingBoard(board.view.id);
       scheduleIdleHydration();

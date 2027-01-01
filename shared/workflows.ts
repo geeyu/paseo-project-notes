@@ -7,19 +7,19 @@ import { t } from "./text";
  * skills come from, the workflows (named stages) and the prompt templates. The code ships generic defaults; the user's
  * own file overlays them key by key.
  */
-export const spaceModeSchema = z.enum(["per-pool", "per-repo", "per-task"]);
-export const spaceIsolationSchema = z.enum(["local", "worktree"]);
-export const skillModeSchema = z.enum(["pointer", "inline"]);
+export const spaceModeSchema = /* @__PURE__ */ (() => z.enum(["per-pool", "per-repo", "per-task"]))();
+export const spaceIsolationSchema = /* @__PURE__ */ (() => z.enum(["local", "worktree"]))();
+export const skillModeSchema = /* @__PURE__ */ (() => z.enum(["pointer", "inline"]))();
 export type SkillMode = z.infer<typeof skillModeSchema>;
-export const spaceConfigSchema = z.object({
+export const spaceConfigSchema = /* @__PURE__ */ (() => z.object({
   mode: spaceModeSchema,
   isolation: spaceIsolationSchema,
   concurrent: z.number().int().min(1).max(8),
   title: z.string().max(200),
-});
+}))();
 export type SpaceConfig = z.infer<typeof spaceConfigSchema>;
 
-export const stageSchema = z.object({
+export const stageSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(1).max(100),
   /** Logical role resolved through `roles`: the Paseo Agent 配置 id. */
   role: z.string().min(1).max(100).optional(),
@@ -33,27 +33,27 @@ export const stageSchema = z.object({
   labels: z.record(z.string(), z.string()).optional(),
   /** `user`, or the id of the stage that must finish first. */
   after: z.string().min(1).max(100).optional(),
-});
+}))();
 export type WorkflowStage = z.infer<typeof stageSchema>;
 
-export const workflowSchema = z.object({
+export const workflowSchema = /* @__PURE__ */ (() => z.object({
   name: z.string().min(1).max(100),
   stages: z.array(stageSchema).max(20),
-});
+}))();
 export type Workflow = z.infer<typeof workflowSchema>;
 
-export const templatesSchema = z.object({
+export const templatesSchema = /* @__PURE__ */ (() => z.object({
   task: z.string(),
   parent: z.string(),
   syncNote: z.string(),
   analyze: z.string(),
   /** Appended to a design stage's prompt so the agent writes a staged design document. */
   designDoc: z.string(),
-});
+}))();
 export type WorkflowTemplates = z.infer<typeof templatesSchema>;
 export type WorkflowTemplateKey = keyof WorkflowTemplates;
 
-export const workflowsConfigSchema = z.object({
+export const workflowsConfigSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1),
   space: spaceConfigSchema,
   /** role name → Paseo Agent 配置 id. */
@@ -61,11 +61,11 @@ export const workflowsConfigSchema = z.object({
   skills: z.object({ roots: z.array(z.string()), default: z.array(z.string()), mode: skillModeSchema.default("pointer") }),
   workflows: z.object({ default: z.string(), items: z.record(z.string(), workflowSchema) }),
   templates: templatesSchema,
-});
+}))();
 export type WorkflowConfig = z.infer<typeof workflowsConfigSchema>;
 
 /** The user's own file may carry only the keys it overrides; `null` removes a key inherited from the defaults. */
-export const workflowConfigPatchSchema = z.object({
+export const workflowConfigPatchSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1).optional(),
   space: spaceConfigSchema.partial().optional(),
   roles: z.record(z.string(), z.string().nullable()).optional(),
@@ -75,14 +75,14 @@ export const workflowConfigPatchSchema = z.object({
     items: z.record(z.string(), workflowSchema.nullable()).optional(),
   }).optional(),
   templates: templatesSchema.partial().optional(),
-});
+}))();
 export type WorkflowConfigPatch = z.infer<typeof workflowConfigPatchSchema>;
 
-export const workflowIssueSchema = z.object({
+export const workflowIssueSchema = /* @__PURE__ */ (() => z.object({
   code: z.string(),
   path: z.string(),
   message: z.string(),
-});
+}))();
 export type WorkflowIssue = z.infer<typeof workflowIssueSchema>;
 
 export const workflowsReadRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({

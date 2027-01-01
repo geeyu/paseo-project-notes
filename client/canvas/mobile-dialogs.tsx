@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   deriveVersionTree,
@@ -16,6 +17,7 @@ import { deriveConfirmPresentation, flattenVersionTreeRows, type WorkflowConfirm
 import { fontSize, radius, space, toneColor } from "../kit";
 import { MobileOverlay } from "./mobile-drawer";
 import { CanvasBaselineCardBody, CanvasConfirmBody, CanvasGateIssueRow, CanvasGateSummaryHeader } from "./shared-views";
+import { describeError } from "./types";
 import { formatShortTime } from "./use-design-workflow";
 
 export {
@@ -60,7 +62,7 @@ const btn = (
   </Pressable>
 );
 
-const tn = (t: PluginTheme, k: "accent" | "success" | "warning") =>
+const tn = (t: PluginTheme, k: "accent" | "success" | "warning" | "danger") =>
   [toneColor(t, k, "text"), toneColor(t, k, "soft"), toneColor(t, k, "line")] as const;
 
 export interface MobileConfirmDialogProps {
@@ -251,7 +253,7 @@ export function MobileHistoryDialog({
         </>,
       ) : null}
 
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+      <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
         {!hasPrimaryList && rounds.length === 0 ? txt(t("historyEmpty"), c.foregroundMuted) : (
           <>
             {hasVersions ? (
@@ -429,6 +431,12 @@ export function MobileAddArtboardDialog({ open, theme, t, busy, onClose, onSubmi
   );
 }
 
+export interface MobileArtboardSourceResult {
+  rawHtml: string;
+  source: string;
+  isBlocksTemplate: boolean;
+}
+
 export interface MobileEditContentInput {
   artboardId: string;
   mode: "blocks" | "html";
@@ -436,6 +444,43 @@ export interface MobileEditContentInput {
   subtitle?: string;
   blocks?: Array<{ heading: string; body: string }>;
   html?: string;
+  expectedSource?: string;
+  allowDestructiveOverwrite?: boolean;
+}
+
+function isMobileUnimplementedSourceRpcError(error: unknown): boolean {
+  const msg = describeError(error);
+  return /^unexpected\s+project-notes\.canvas\./i.test(msg) || /unsupported rpc/i.test(msg);
+}
+
+function isMobileArtboardConflictError(error: unknown): boolean {
+  if (error && typeof error === "object") {
+    const rec = error as { name?: unknown; code?: unknown; status?: unknown; statusCode?: unknown };
+    if (rec.name === "ConflictError") return true;
+    if (rec.status === 409 || rec.statusCode === 409 || rec.code === 409) return true;
+    if (typeof rec.code === "string" && /conflict/i.test(rec.code)) return true;
+  }
+  const msg = describeError(error);
+  return /\b409\b|conflict|changed on disk|out of date|stale source|已被修改|发生冲突|版本冲突/i.test(msg);
+}
+
+function detectMobileFallbackBlocksTemplate(html: string | null | undefined): boolean {
+  const raw = (html ?? "").trim();
+  if (!raw) return true;
+  const hasBlocksMarkers =
+    /data-dc-id=["']board-blocks["']/i.test(raw)
+    || /class=["'][^"']*\bblock-card\b[^"']*["']/i.test(raw)
+    || /data-dc-id=["']board-header["']/i.test(raw);
+  if (hasBlocksMarkers && !/<(?:script|svg|canvas|iframe|form|table)\b/i.test(raw)) {
+    return true;
+  }
+  if (/<(?:script|style|svg|canvas|iframe|form|table|input|select|textarea|button|nav|video|audio)\b/i.test(raw)) {
+    return false;
+  }
+  if (/\sstyle\s*=/i.test(raw) || /\son[a-z]+\s*=/i.test(raw)) {
+    return false;
+  }
+  return true;
 }
 
 function stripMobileHtml(raw: string): string {
@@ -482,53 +527,190 @@ export interface MobileEditContentDialogProps {
   theme: PluginTheme;
   t: Translate;
   busy: boolean;
-  artboard: Pick<ArtboardView, "id" | "title" | "html"> | null;
+  artboard: (Pick<ArtboardView, "id" | "title" | "html"> & { source?: string }) | null;
+  loadSource?(artboardId: string): Promise<MobileArtboardSourceResult | null>;
   onClose(): void;
   onSubmit(input: MobileEditContentInput): Promise<void> | void;
 }
 
-export function MobileEditContentDialog({ open, theme, t, busy, artboard, onClose, onSubmit }: MobileEditContentDialogProps) {
+export function MobileEditContentDialog({ open, theme, t, busy, artboard, loadSource, onClose, onSubmit }: MobileEditContentDialogProps) {
   const { colors: c } = theme;
   const [mode, setMode] = useState<"blocks" | "html">("blocks");
   const [title, setTitle] = useState("");
   const [subtitle, setSubtitle] = useState("");
   const [blocks, setBlocks] = useState<Array<{ heading: string; body: string }>>([{ heading: "", body: "" }]);
   const [html, setHtml] = useState("");
+  const [expectedSource, setExpectedSource] = useState<string | null>(null);
+  const [isBlocksTemplate, setIsBlocksTemplate] = useState(true);
+  const [loadingSource, setLoadingSource] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [destructiveConfirmed, setDestructiveConfirmed] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const initializedBoardIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const loadSourceRef = useRef(loadSource);
+  loadSourceRef.current = loadSource;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const applySourceSnapshot = useCallback((
+    fallbackTitle: string,
+    rawHtml: string,
+    sourceHash: string | null,
+    blocksTemplate: boolean,
+  ) => {
+    const parsed = parseMobileArtboardHtml(fallbackTitle, rawHtml);
+    setTitle(parsed.title);
+    setSubtitle(parsed.subtitle);
+    setBlocks(parsed.blocks);
+    setHtml(rawHtml);
+    setExpectedSource(sourceHash);
+    setIsBlocksTemplate(blocksTemplate);
+    setMode(blocksTemplate ? "blocks" : "html");
+    setDestructiveConfirmed(false);
+    setLoadError(null);
+    setConflictError(null);
+    setError(null);
+  }, []);
+
+  const fetchSource = useCallback((target: Pick<ArtboardView, "id" | "title" | "html"> & { source?: string }) => {
+    const seq = ++loadSeqRef.current;
+    setLoadError(null);
+    setConflictError(null);
+    setError(null);
+    setDestructiveConfirmed(false);
+    const loader = loadSourceRef.current;
+    if (!loader) {
+      setLoadingSource(false);
+      applySourceSnapshot(target.title, target.html ?? "", target.source ?? null, detectMobileFallbackBlocksTemplate(target.html));
+      return;
+    }
+    setLoadingSource(true);
+    let pending: Promise<MobileArtboardSourceResult | null>;
+    try {
+      pending = Promise.resolve(loader(target.id));
+    } catch (syncFailure) {
+      pending = Promise.reject(syncFailure);
+    }
+    void pending
+      .then((res) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (res) {
+          applySourceSnapshot(target.title, res.rawHtml, res.source, res.isBlocksTemplate);
+        } else {
+          applySourceSnapshot(target.title, target.html ?? "", target.source ?? null, detectMobileFallbackBlocksTemplate(target.html));
+        }
+        setLoadingSource(false);
+      })
+      .catch((failure) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (isMobileUnimplementedSourceRpcError(failure)) {
+          applySourceSnapshot(target.title, target.html ?? "", target.source ?? null, detectMobileFallbackBlocksTemplate(target.html));
+        } else {
+          setLoadError(t("editContentLoadFailed", { error: describeError(failure) }));
+        }
+        setLoadingSource(false);
+      });
+  }, [applySourceSnapshot, t]);
+
   useEffect(() => {
     if (!open || !artboard) {
       initializedBoardIdRef.current = null;
+      loadSeqRef.current += 1;
+      setLoadingSource(false);
+      setLoadError(null);
+      setConflictError(null);
+      setError(null);
+      setDestructiveConfirmed(false);
       return;
     }
     if (initializedBoardIdRef.current === artboard.id) return;
     initializedBoardIdRef.current = artboard.id;
-    const parsed = parseMobileArtboardHtml(artboard.title, artboard.html);
-    setMode("blocks");
-    setTitle(parsed.title);
-    setSubtitle(parsed.subtitle);
-    setBlocks(parsed.blocks);
-    setHtml(artboard.html ?? "");
-  }, [open, artboard]);
+    fetchSource(artboard);
+  }, [open, artboard, fetchSource]);
 
   const [acT, acS, acL] = tn(theme, "accent");
+  const [dgT, dgS, dgL] = tn(theme, "danger");
+  const [wnT, wnS, wnL] = tn(theme, "warning");
+  const dangerMark = toneColor(theme, "danger", "mark");
+  const warnMark = toneColor(theme, "warning", "mark");
   const inp = { minHeight: 42, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 };
-  const canSave = Boolean(artboard) && (mode === "html" ? Boolean(html.trim()) : Boolean(title.trim()));
+  const isDestructiveBlocksMode = !loadingSource && !loadError && !isBlocksTemplate && mode === "blocks";
+  const formDisabled = busy || loadingSource || Boolean(loadError);
+  const canSave =
+    Boolean(artboard)
+    && !loadingSource
+    && !loadError
+    && !conflictError
+    && (!isDestructiveBlocksMode || destructiveConfirmed)
+    && (mode === "html" ? Boolean(html.trim()) : Boolean(title.trim()));
+
+  const switchMode = (next: "blocks" | "html") => {
+    setMode(next);
+    setDestructiveConfirmed(false);
+    setError(null);
+  };
+
   const submit = () => {
     if (!artboard || !canSave || busy) return;
+    setError(null);
+    setConflictError(null);
     const cleanTitle = title.trim();
     const cleanSub = subtitle.trim();
-    void onSubmit(
-      mode === "html"
-        ? { artboardId: artboard.id, mode: "html", ...(cleanTitle ? { title: cleanTitle } : {}), html }
-        : {
-            artboardId: artboard.id,
-            mode: "blocks",
-            title: cleanTitle,
-            ...(cleanSub ? { subtitle: cleanSub } : {}),
-            blocks: blocks.map((b) => ({ heading: b.heading.trim(), body: b.body.trim() })).filter((b) => b.heading || b.body),
-          },
-    );
+    const payload: MobileEditContentInput = mode === "html"
+      ? {
+          artboardId: artboard.id,
+          mode: "html",
+          ...(cleanTitle ? { title: cleanTitle } : {}),
+          html,
+          ...(expectedSource ? { expectedSource } : {}),
+        }
+      : {
+          artboardId: artboard.id,
+          mode: "blocks",
+          title: cleanTitle,
+          ...(cleanSub ? { subtitle: cleanSub } : {}),
+          blocks: blocks.map((b) => ({ heading: b.heading.trim(), body: b.body.trim() })).filter((b) => b.heading || b.body),
+          ...(expectedSource ? { expectedSource } : {}),
+          ...(isDestructiveBlocksMode && destructiveConfirmed ? { allowDestructiveOverwrite: true } : {}),
+        };
+    let pending: Promise<void>;
+    try {
+      pending = Promise.resolve(onSubmit(payload));
+    } catch (syncFailure) {
+      pending = Promise.reject(syncFailure);
+    }
+    void pending.catch((failure) => {
+        if (!mountedRef.current) return;
+        if (isMobileArtboardConflictError(failure)) {
+          setConflictError(t("editContentConflictMessage"));
+          setError(null);
+        } else {
+          setError(describeError(failure));
+        }
+      });
   };
+
+  const renderReloadBtn = (color: string, border: string, disabled: boolean) =>
+    artboard
+      ? btn(
+          t("editContentReloadSource"),
+          () => fetchSource(artboard),
+          { minHeight: 40, paddingHorizontal: space.md, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6, borderRadius: radius.md, borderWidth: 1, borderColor: border, backgroundColor: c.surface0 },
+          <>
+            <Icon name="RefreshCw" size={14} color={color} />
+            {txt(t("editContentReloadSource"), color, fontSize.small, "600")}
+          </>,
+          { testID: "mobile-edit-content-reload-source", disabled },
+        )
+      : null;
+
+  const box = (border: string, bg: string) => ({ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: border, backgroundColor: bg });
 
   return (
     <MobileOverlay
@@ -543,7 +725,13 @@ export function MobileEditContentDialog({ open, theme, t, busy, artboard, onClos
       footer={
         <>
           {btn(t("cancel"), onClose, { ...BTN, borderWidth: 1, borderColor: c.border }, txt(t("cancel"), c.foregroundMuted), { disabled: busy })}
-          {btn(t("save"), submit, { ...BTN, backgroundColor: c.accent, opacity: busy || !canSave ? 0.5 : 1 }, txt(t("save"), c.accentForeground, fontSize.small, "600"), { testID: "mobile-edit-content-submit", disabled: busy || !canSave })}
+          {btn(
+            t("save"),
+            submit,
+            { ...BTN, backgroundColor: isDestructiveBlocksMode ? (c.statusDanger ?? dangerMark) : c.accent, opacity: busy || !canSave ? 0.5 : 1 },
+            txt(t("save"), c.accentForeground, fontSize.small, "600"),
+            { testID: "mobile-edit-content-submit", disabled: busy || !canSave },
+          )}
         </>
       }
     >
@@ -555,52 +743,107 @@ export function MobileEditContentDialog({ open, theme, t, busy, artboard, onClos
           const on = mode === id;
           return btn(
             label,
-            () => setMode(id),
-            { flex: 1, minHeight: 38, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1 },
+            () => switchMode(id),
+            { flex: 1, minHeight: 38, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1, opacity: formDisabled ? 0.55 : 1 },
             txt(label, on ? acT : c.foreground, fontSize.small, on ? "600" : "500"),
-            { key: id, testID, disabled: busy, selected: on },
+            { key: id, testID, disabled: formDisabled, selected: on },
           );
         })}
       </View>
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
-        <TextInput testID="mobile-edit-content-title" accessibilityLabel={t("editContentTitleLabel")} placeholder={t("addArtboardTitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
-          value={title} editable={!busy} onChangeText={setTitle} style={inp} />
-        {mode === "blocks" ? (
-          <>
-            <TextInput testID="mobile-edit-content-subtitle" accessibilityLabel={t("editContentSubtitleLabel")} placeholder={t("editContentSubtitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
-              value={subtitle} editable={!busy} onChangeText={setSubtitle} style={inp} />
-            {blocks.map((b, i) => (
-              <View key={i} style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
-                <View style={{ ...ROW, gap: space.xs }}>
-                  <TextInput testID={`mobile-edit-content-block-heading-${i}`} accessibilityLabel={`${t("editContentBlockHeadingPlaceholder")} ${i + 1}`} placeholder={t("editContentBlockHeadingPlaceholder")} placeholderTextColor={c.foregroundMuted}
-                    value={b.heading} editable={!busy} onChangeText={(heading) => setBlocks((p) => p.map((x, j) => (j === i ? { ...x, heading } : x)))} style={{ ...inp, flex: 1, minWidth: 0 }} />
-                  {blocks.length > 1 ? btn(
-                    t("editContentRemoveBlock"),
-                    () => setBlocks((p) => p.filter((_, j) => j !== i)),
-                    { minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: c.border },
-                    txt("×", c.statusDanger, fontSize.title, "600"),
-                    { testID: `mobile-edit-content-block-remove-${i}`, disabled: busy },
-                  ) : null}
-                </View>
-                <TextInput testID={`mobile-edit-content-block-body-${i}`} accessibilityLabel={`${t("editContentBlockBodyPlaceholder")} ${i + 1}`} placeholder={t("editContentBlockBodyPlaceholder")} placeholderTextColor={c.foregroundMuted}
-                  value={b.body} editable={!busy} multiline onChangeText={(body) => setBlocks((p) => p.map((x, j) => (j === i ? { ...x, body } : x)))}
-                  style={{ ...inp, minHeight: 72, paddingVertical: space.xs, textAlignVertical: "top" }} />
+
+      {conflictError && artboard ? (
+        <View testID="mobile-edit-content-conflict-banner" style={box(wnL, wnS)}>
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+            <Icon name="AlertTriangle" size={16} color={warnMark} />
+            <Text style={{ flex: 1, minWidth: 0, color: wnT, fontSize: fontSize.small, fontWeight: "600", lineHeight: 19 }}>{conflictError}</Text>
+          </View>
+          {renderReloadBtn(wnT, wnL, formDisabled)}
+        </View>
+      ) : null}
+
+      {error && !conflictError ? (
+        <Text style={{ color: dgT, fontSize: fontSize.small }}>{error}</Text>
+      ) : null}
+
+      {loadingSource ? (
+        <View testID="mobile-edit-content-loading" style={{ minHeight: 140, alignItems: "center", justifyContent: "center", gap: space.sm, paddingVertical: space.lg }}>
+          <ActivityIndicator size="small" color={acT} />
+          {txt(t("editContentLoadingSource"), c.foregroundMuted, fontSize.small)}
+        </View>
+      ) : loadError && artboard ? (
+        <View testID="mobile-edit-content-load-error" style={{ ...box(dgL, dgS), minHeight: 140, alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.md }}>
+          <Text style={{ color: dgT, fontSize: fontSize.small, textAlign: "center" }}>{loadError}</Text>
+          {renderReloadBtn(dgT, dgL, busy)}
+        </View>
+      ) : (
+        <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+          {!isBlocksTemplate && mode === "html" ? (
+            <View testID="mobile-edit-content-complex-hint" style={{ ...box(acL, acS), flexDirection: "row", alignItems: "flex-start" }}>
+              <Icon name="Info" size={15} color={acT} />
+              <Text style={{ flex: 1, minWidth: 0, color: acT, fontSize: fontSize.meta, lineHeight: 18 }}>{t("editContentComplexHtmlHint")}</Text>
+            </View>
+          ) : null}
+
+          {isDestructiveBlocksMode ? (
+            <View testID="mobile-edit-content-destructive-warning" style={box(dgL, dgS)}>
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+                <Icon name="AlertTriangle" size={16} color={dangerMark} />
+                <Text style={{ flex: 1, minWidth: 0, color: dgT, fontSize: fontSize.small, fontWeight: "600", lineHeight: 19 }}>{t("editContentDestructiveWarning")}</Text>
               </View>
-            ))}
-            {btn(
-              t("editContentAddBlock"),
-              () => setBlocks((p) => [...p, { heading: "", body: "" }]),
-              { minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: acL, backgroundColor: acS },
-              txt(t("editContentAddBlock"), acT, fontSize.small, "600"),
-              { testID: "mobile-edit-content-add-block", disabled: busy },
-            )}
-          </>
-        ) : (
-          <TextInput testID="mobile-edit-content-html" accessibilityLabel={t("editContentHtmlLabel")} placeholder={t("editContentHtmlPlaceholder")} placeholderTextColor={c.foregroundMuted}
-            value={html} editable={!busy} multiline onChangeText={setHtml}
-            style={{ ...inp, minHeight: 180, paddingVertical: space.sm, textAlignVertical: "top", fontFamily: "monospace" as never }} />
-        )}
-      </ScrollView>
+              <Pressable
+                testID="mobile-edit-content-destructive-confirm"
+                accessibilityRole="checkbox"
+                accessibilityLabel={t("editContentDestructiveConfirm")}
+                accessibilityState={{ checked: destructiveConfirmed }}
+                disabled={formDisabled}
+                onPress={() => setDestructiveConfirmed((v) => !v)}
+                style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: destructiveConfirmed ? dangerMark : dgL, backgroundColor: c.surface0 }}
+              >
+                <Icon name={destructiveConfirmed ? "CheckSquare" : "Square"} size={16} color={destructiveConfirmed ? dangerMark : dgT} />
+                <Text style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("editContentDestructiveConfirm")}</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <TextInput testID="mobile-edit-content-title" accessibilityLabel={t("editContentTitleLabel")} placeholder={t("addArtboardTitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
+            value={title} editable={!formDisabled} onChangeText={setTitle} style={inp} />
+          {mode === "blocks" ? (
+            <>
+              <TextInput testID="mobile-edit-content-subtitle" accessibilityLabel={t("editContentSubtitleLabel")} placeholder={t("editContentSubtitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
+                value={subtitle} editable={!formDisabled} onChangeText={setSubtitle} style={inp} />
+              {blocks.map((b, i) => (
+                <View key={i} style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
+                  <View style={{ ...ROW, gap: space.xs }}>
+                    <TextInput testID={`mobile-edit-content-block-heading-${i}`} accessibilityLabel={`${t("editContentBlockHeadingPlaceholder")} ${i + 1}`} placeholder={t("editContentBlockHeadingPlaceholder")} placeholderTextColor={c.foregroundMuted}
+                      value={b.heading} editable={!formDisabled} onChangeText={(heading) => setBlocks((p) => p.map((x, j) => (j === i ? { ...x, heading } : x)))} style={{ ...inp, flex: 1, minWidth: 0 }} />
+                    {blocks.length > 1 ? btn(
+                      t("editContentRemoveBlock"),
+                      () => setBlocks((p) => p.filter((_, j) => j !== i)),
+                      { minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: c.border },
+                      txt("×", c.statusDanger, fontSize.title, "600"),
+                      { testID: `mobile-edit-content-block-remove-${i}`, disabled: formDisabled },
+                    ) : null}
+                  </View>
+                  <TextInput testID={`mobile-edit-content-block-body-${i}`} accessibilityLabel={`${t("editContentBlockBodyPlaceholder")} ${i + 1}`} placeholder={t("editContentBlockBodyPlaceholder")} placeholderTextColor={c.foregroundMuted}
+                    value={b.body} editable={!formDisabled} multiline onChangeText={(body) => setBlocks((p) => p.map((x, j) => (j === i ? { ...x, body } : x)))}
+                    style={{ ...inp, minHeight: 72, paddingVertical: space.xs, textAlignVertical: "top" }} />
+                </View>
+              ))}
+              {btn(
+                t("editContentAddBlock"),
+                () => setBlocks((p) => [...p, { heading: "", body: "" }]),
+                { minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: acL, backgroundColor: acS },
+                txt(t("editContentAddBlock"), acT, fontSize.small, "600"),
+                { testID: "mobile-edit-content-add-block", disabled: formDisabled },
+              )}
+            </>
+          ) : (
+            <TextInput testID="mobile-edit-content-html" accessibilityLabel={t("editContentHtmlLabel")} placeholder={t("editContentHtmlPlaceholder")} placeholderTextColor={c.foregroundMuted}
+              value={html} editable={!formDisabled} multiline onChangeText={setHtml}
+              style={{ ...inp, minHeight: 180, paddingVertical: space.sm, textAlignVertical: "top", fontFamily: "monospace" as never }} />
+          )}
+        </ScrollView>
+      )}
     </MobileOverlay>
   );
 }
@@ -642,7 +885,7 @@ export function MobileGateResultDialog({
     >
       <View testID="mobile-gate-report" style={{ flexShrink: 1, minHeight: 0, gap: space.sm }}>
         <CanvasGateSummaryHeader theme={theme} t={t} result={result} showSummary pillBorder />
-        <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+        <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
           {result.issues.length === 0 ? txt(t("gateNoIssues", { count: result.artboardCount }), c.foregroundMuted) : (
             result.issues.map((issue, idx) => (
               <CanvasGateIssueRow key={`${issue.code}-${idx}`} theme={theme} t={t} issue={issue} artboards={artboards} density="mobile"

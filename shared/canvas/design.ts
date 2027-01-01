@@ -21,43 +21,43 @@ export const SIZE_PRESETS = {
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
-export const slugSchema = z
+export const slugSchema = /* @__PURE__ */ (() => z
   .string()
-  .regex(SLUG, "Use lowercase letters, digits and dashes, starting with a letter or digit (at most 63)");
+  .regex(SLUG, "Use lowercase letters, digits and dashes, starting with a letter or digit (at most 63)"))();
 
-export const designKindSchema = z.enum(["prototype", "wireframe", "one-pager", "slides", "other", "report"]);
+export const designKindSchema = /* @__PURE__ */ (() => z.enum(["prototype", "wireframe", "one-pager", "slides", "other", "report"]))();
 export type DesignKind = z.infer<typeof designKindSchema>;
 
 /** High-level design archetype: standalone diagram/sketch, technical spec, or interactive UI prototype. */
-export const designArchetypeSchema = z.enum(["diagram", "spec", "ui"]);
+export const designArchetypeSchema = /* @__PURE__ */ (() => z.enum(["diagram", "spec", "ui"]))();
 export type DesignArchetype = z.infer<typeof designArchetypeSchema>;
 
-export const artboardKindSchema = z.enum(["html", "image"]);
+export const artboardKindSchema = /* @__PURE__ */ (() => z.enum(["html", "image"]))();
 export type ArtboardKind = z.infer<typeof artboardKindSchema>;
 
 /** How the phone viewer lays an artboard out: flowing document, zoomable diagram, or fixed-size screen. */
-export const artboardLayoutSchema = z.enum(["flow", "diagram", "fixed"]);
+export const artboardLayoutSchema = /* @__PURE__ */ (() => z.enum(["flow", "diagram", "fixed"]))();
 export type ArtboardLayout = z.infer<typeof artboardLayoutSchema>;
 
 /** Which device an artboard is designed for. */
-export const artboardViewportSchema = z.enum(["desktop", "mobile", "both"]);
+export const artboardViewportSchema = /* @__PURE__ */ (() => z.enum(["desktop", "mobile", "both"]))();
 export type ArtboardViewport = z.infer<typeof artboardViewportSchema>;
 
-export const stageKindSchema = z.enum(["concept", "structure", "flow", "screens", "delivery", "custom"]);
+export const stageKindSchema = /* @__PURE__ */ (() => z.enum(["concept", "structure", "flow", "screens", "delivery", "custom"]))();
 export type StageKind = z.infer<typeof stageKindSchema>;
 
 /** One chapter of a design doc, e.g. "01 概念与边界". */
-export const stageSchema = z.object({
+export const stageSchema = /* @__PURE__ */ (() => z.object({
   id: slugSchema,
   title: z.string().min(1).max(80),
   kind: stageKindSchema.default("custom"),
   summary: z.string().max(500).optional(),
   order: z.number().int().min(0),
-});
+}))();
 export type Stage = z.infer<typeof stageSchema>;
 
 /** Structured summary for the "00 总览与决策" page. */
-export const designOverviewSchema = z.object({
+export const designOverviewSchema = /* @__PURE__ */ (() => z.object({
   goal: z.string().max(1000).optional(),
   audience: z.string().max(400).optional(),
   inScope: z.array(z.string().max(240)).max(20).optional(),
@@ -66,7 +66,7 @@ export const designOverviewSchema = z.object({
   summary: z.string().max(1000).optional(),
   goals: z.array(z.string().max(240)).max(20).optional(),
   nonGoals: z.array(z.string().max(240)).max(20).optional(),
-});
+}))();
 export type DesignOverview = z.infer<typeof designOverviewSchema>;
 
 /** An HTML page next to design.json, or an image under references/. */
@@ -74,7 +74,7 @@ const ARTBOARD_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]
 const HTML_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.html$/;
 const IMAGE_FILE = /^references\/[A-Za-z0-9][A-Za-z0-9._-]*\.webp$/;
 
-export const artboardSchema = z.object({
+export const artboardSchema = /* @__PURE__ */ (() => z.object({
   id: slugSchema,
   title: z.string().min(1).max(120),
   /** The page (.html) or reference image (references/*.webp) in the design folder; checked against `kind`. */
@@ -101,24 +101,24 @@ export const artboardSchema = z.object({
   /** Where the user dragged the artboard on the canvas; without these it is laid out automatically. */
   x: z.number().int().min(-1_000_000).max(1_000_000).optional(),
   y: z.number().int().min(-1_000_000).max(1_000_000).optional(),
-});
+}))();
 export type Artboard = z.infer<typeof artboardSchema>;
 /** An image artboard shows its WebP file; every other one is an HTML page. */
 export function artboardKind(artboard: Artboard): ArtboardKind {
   return artboard.kind ?? "html";
 }
 
-export const artboardPortSchema = z.enum(["auto", "right", "left", "top", "bottom"]);
+export const artboardPortSchema = /* @__PURE__ */ (() => z.enum(["auto", "right", "left", "top", "bottom"]))();
 export type ArtboardPort = z.infer<typeof artboardPortSchema>;
 
-export const connectionStyleSchema = z.enum(["solid", "dashed", "emphasis"]);
+export const connectionStyleSchema = /* @__PURE__ */ (() => z.enum(["solid", "dashed", "emphasis"]))();
 export type ConnectionStyle = z.infer<typeof connectionStyleSchema>;
 
-export const connectionColorSchema = z.enum(["default", "accent", "success", "danger"]);
+export const connectionColorSchema = /* @__PURE__ */ (() => z.enum(["default", "accent", "success", "danger"]))();
 export type ConnectionColor = z.infer<typeof connectionColorSchema>;
 
 /** A directional connector arrow linking two artboards on the infinite spatial whiteboard. */
-export const artboardConnectionSchema = z.object({
+export const artboardConnectionSchema = /* @__PURE__ */ (() => z.object({
   id: slugSchema,
   from: slugSchema,
   to: slugSchema,
@@ -127,10 +127,10 @@ export const artboardConnectionSchema = z.object({
   color: connectionColorSchema.optional(),
   fromPort: artboardPortSchema.optional(),
   toPort: artboardPortSchema.optional(),
-});
+}))();
 export type ArtboardConnection = z.infer<typeof artboardConnectionSchema>;
 
-export const manifestSchema = z
+export const manifestSchema = /* @__PURE__ */ (() => z
   .object({
     version: z.literal(1),
     title: z.string().min(1).max(200),
@@ -205,19 +205,19 @@ export const manifestSchema = z
         ctx.addIssue({ code: "custom", path: ["storyOrder", index], message: `storyOrder entry must name an artboard, not ${boardId}` });
       }
     });
-  });
+  }))();
 export type Manifest = z.infer<typeof manifestSchema>;
 
-export const rectSchema = z.object({
+export const rectSchema = /* @__PURE__ */ (() => z.object({
   x: z.number(),
   y: z.number(),
   width: z.number(),
   height: z.number(),
-});
+}))();
 export type Rect = z.infer<typeof rectSchema>;
 
 /** Where a comment points. Found again by `dcId`, then `path`, then the remembered position. */
-export const anchorSchema = z.object({
+export const anchorSchema = /* @__PURE__ */ (() => z.object({
   artboardId: slugSchema,
   /** The element's `data-dc-id`, when the agent gave it one. */
   dcId: z.string().max(120).optional(),
@@ -230,7 +230,7 @@ export const anchorSchema = z.object({
   html: z.string().max(1200),
   /** The element's box in the page when the comment was written. */
   rect: rectSchema,
-});
+}))();
 export type Anchor = z.infer<typeof anchorSchema>;
 
 const PX = "-?\\d+(?:\\.\\d+)?px";
@@ -239,14 +239,14 @@ const PX = "-?\\d+(?:\\.\\d+)?px";
  * The inline style a move writes: `translate` for elements in the page's flow, `left` and `top`
  * for positioned ones. An empty string removes the property.
  */
-export const moveStyleSchema = z
+export const moveStyleSchema = /* @__PURE__ */ (() => z
   .object({
     translate: z.string().regex(new RegExp(`^(?:|${PX} ${PX})$`)),
     left: z.string().regex(new RegExp(`^(?:|${PX})$`)),
     top: z.string().regex(new RegExp(`^(?:|${PX})$`)),
   })
   .partial()
-  .refine((style) => Object.keys(style).length > 0, "Nothing to change");
+  .refine((style) => Object.keys(style).length > 0, "Nothing to change"))();
 export type MoveStyle = z.infer<typeof moveStyleSchema>;
 
 /**
@@ -254,20 +254,20 @@ export type MoveStyle = z.infer<typeof moveStyleSchema>;
  * data-dc-id (or <body>), then element children by position, then the text node by position
  * among that element's text nodes.
  */
-export const textTargetSchema = z.object({
+export const textTargetSchema = /* @__PURE__ */ (() => z.object({
   dcId: z.string().min(1).max(120).optional(),
   path: z.array(z.number().int().min(0).max(100_000)).max(64),
   index: z.number().int().min(0).max(100_000),
-});
+}))();
 export type TextTarget = z.infer<typeof textTargetSchema>;
 
 /** Text an edit may write; a page's text node is rarely longer. */
-export const editTextSchema = z.string().max(20_000);
+export const editTextSchema = /* @__PURE__ */ (() => z.string().max(20_000))();
 
-export const commentStatusSchema = z.enum(["pending", "sent", "resolved"]);
+export const commentStatusSchema = /* @__PURE__ */ (() => z.enum(["pending", "sent", "resolved"]))();
 export type CommentStatus = z.infer<typeof commentStatusSchema>;
 
-export const commentSchema = z.object({
+export const commentSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().regex(/^c-[a-z0-9]{4,32}$/),
   /** Shown on the pin; never reused within a design. */
   number: z.number().int().min(1),
@@ -279,23 +279,23 @@ export const commentSchema = z.object({
   resolvedAt: z.number().optional(),
   /** What the agent says it changed. */
   resolution: z.string().max(2000).optional(),
-});
+}))();
 export type Comment = z.infer<typeof commentSchema>;
 
-export const commentsFileSchema = z.object({
+export const commentsFileSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1),
   nextNumber: z.number().int().min(1),
   comments: z.array(commentSchema),
-});
+}))();
 export type CommentsFile = z.infer<typeof commentsFileSchema>;
 
 export const EMPTY_COMMENTS: CommentsFile = { version: 1, nextNumber: 1, comments: [] };
 
-export const canvasFileSchema = z.looseObject({
+export const canvasFileSchema = /* @__PURE__ */ (() => z.looseObject({
   version: z.literal(1),
   /** The agent that created each design, so the home screen can return to its chat. */
   agents: z.record(z.string(), z.string()).optional(),
-});
+}))();
 
 /** Open comments are the ones the agent still has to act on. */
 export function isOpen(comment: Comment): boolean {
@@ -304,41 +304,41 @@ export function isOpen(comment: Comment): boolean {
 
 // ---- Workflow (business state, baselines, decisions, revisions) --------------------------
 
-export const designLifecycleStateSchema = z.enum([
+export const designLifecycleStateSchema = /* @__PURE__ */ (() => z.enum([
   "drafting",
   "in_review",
   "approved",
   "implementing",
   "delivered",
   "revising",
-]);
+]))();
 export type DesignLifecycleState = z.infer<typeof designLifecycleStateSchema>;
 
-export const decisionStatusSchema = z.enum(["open", "resolved", "converged", "dropped"]);
+export const decisionStatusSchema = /* @__PURE__ */ (() => z.enum(["open", "resolved", "converged", "dropped"]))();
 export type DecisionStatus = z.infer<typeof decisionStatusSchema>;
 
-export const stateActorSchema = z.enum(["user", "reconciler", "agent"]);
+export const stateActorSchema = /* @__PURE__ */ (() => z.enum(["user", "reconciler", "agent"]))();
 export type StateActor = z.infer<typeof stateActorSchema>;
 
-export const stateEvidenceSchema = z.object({
+export const stateEvidenceSchema = /* @__PURE__ */ (() => z.object({
   turnId: z.string().max(160).optional(),
   quote: z.string().max(500).optional(),
   commit: z.string().max(64).optional(),
   taskId: z.string().max(160).optional(),
   filesChanged: z.number().int().nonnegative().optional(),
   note: z.string().max(500).optional(),
-});
+}))();
 export type StateEvidence = z.infer<typeof stateEvidenceSchema>;
 
-export const decisionOptionSchema = z.object({
+export const decisionOptionSchema = /* @__PURE__ */ (() => z.object({
   id: slugSchema,
   label: z.string().min(1).max(120),
   description: z.string().max(600).optional(),
   recommended: z.boolean().optional(),
-});
+}))();
 export type DecisionOption = z.infer<typeof decisionOptionSchema>;
 
-export const designDecisionSchema = z.object({
+export const designDecisionSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().regex(/^d-[a-z0-9]{4,32}$/),
   title: z.string().min(1).max(200),
   context: z.string().max(2000).optional(),
@@ -355,7 +355,7 @@ export const designDecisionSchema = z.object({
   evidence: stateEvidenceSchema.optional(),
   createdAt: z.string(),
   resolvedAt: z.string().nullable().optional(),
-});
+}))();
 export type DesignDecision = z.infer<typeof designDecisionSchema>;
 
 /** True when a human explicitly settled this decision (legacy resolved without actor counts as human). */
@@ -363,7 +363,7 @@ export function isUserResolvedDecision(decision: Pick<DesignDecision, "status" |
   return decision.status === "resolved" && decision.actor !== "reconciler" && decision.actor !== "agent";
 }
 
-export const workflowTransitionAuditSchema = z.object({
+export const workflowTransitionAuditSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().min(4).max(64),
   from: designLifecycleStateSchema,
   to: designLifecycleStateSchema,
@@ -373,31 +373,31 @@ export const workflowTransitionAuditSchema = z.object({
   at: z.string(),
   /** Decisions automatically settled in this transition so one-click undo can reopen them too. */
   settledDecisionIds: z.array(z.string().max(64)).max(100).optional(),
-});
+}))();
 export type WorkflowTransitionAudit = z.infer<typeof workflowTransitionAuditSchema>;
 
-export const designDeliverySchema = z.object({
+export const designDeliverySchema = /* @__PURE__ */ (() => z.object({
   deliveredAt: z.string(),
   commit: z.string().max(64).optional(),
   branch: z.string().max(200).optional(),
   taskId: z.string().max(160).optional(),
   summary: z.string().max(800).optional(),
   actor: stateActorSchema.default("reconciler"),
-});
+}))();
 export type DesignDelivery = z.infer<typeof designDeliverySchema>;
 
-export const artboardChangeKindSchema = z.enum(["added", "modified", "deprecated"]);
+export const artboardChangeKindSchema = /* @__PURE__ */ (() => z.enum(["added", "modified", "deprecated"]))();
 export type ArtboardChangeKind = z.infer<typeof artboardChangeKindSchema>;
 
-export const revisionChangeItemSchema = z.object({
+export const revisionChangeItemSchema = /* @__PURE__ */ (() => z.object({
   artboardId: slugSchema.optional(),
   stageId: slugSchema.optional(),
   kind: artboardChangeKindSchema,
   summary: z.string().min(1).max(400),
-});
+}))();
 export type RevisionChangeItem = z.infer<typeof revisionChangeItemSchema>;
 
-export const designBaselineSchema = z.object({
+export const designBaselineSchema = /* @__PURE__ */ (() => z.object({
   version: z.string().regex(/^v\d+\.\d+$/),
   commit: z.string().min(7).max(64),
   approvedAt: z.string(),
@@ -405,15 +405,15 @@ export const designBaselineSchema = z.object({
   changes: z.array(revisionChangeItemSchema).max(60).default([]),
   /** Development agent ids whose session has received this baseline's changes. */
   syncedAgentIds: z.array(z.string().max(160)).max(20).default([]),
-});
+}))();
 export type DesignBaseline = z.infer<typeof designBaselineSchema>;
 
 export const REVISIONS_DIR = "revisions";
 export const VERSIONS_DIR = "versions";
-export const revisionIdSchema = z.string().regex(/^r-[a-z0-9-]{4,30}$/);
-export const designVersionIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,48}$/);
+export const revisionIdSchema = /* @__PURE__ */ (() => z.string().regex(/^r-[a-z0-9-]{4,30}$/))();
+export const designVersionIdSchema = /* @__PURE__ */ (() => z.string().regex(/^[a-z0-9][a-z0-9._-]{0,48}$/))();
 
-export const designVersionNodeSchema = z.object({
+export const designVersionNodeSchema = /* @__PURE__ */ (() => z.object({
   id: designVersionIdSchema,
   /** Human-readable version label, e.g. "v1", "v2", "v2-卡片方案B". */
   label: z.string().trim().min(1).max(80),
@@ -428,7 +428,7 @@ export const designVersionNodeSchema = z.object({
   note: z.string().max(1000).optional(),
   createdAt: z.string(),
   createdBy: z.enum(["user", "agent"]).default("user"),
-});
+}))();
 export type DesignVersionNode = z.infer<typeof designVersionNodeSchema>;
 
 export const CORE_DESIGN_STATES = ["drafting", "in_review", "approved"] as const;
@@ -441,17 +441,17 @@ export function normalizeCoreDesignState(state: DesignLifecycleState | string | 
   return "drafting";
 }
 
-export const designRevisionSnapshotSchema = z.object({
+export const designRevisionSnapshotSchema = /* @__PURE__ */ (() => z.object({
   id: revisionIdSchema,
   createdAt: z.string(),
   commit: z.string().min(7).max(64),
   trigger: z.enum(["resolve", "review", "manual"]).default("resolve"),
   commentNumbers: z.array(z.number().int().min(1)).max(200).default([]),
   summary: z.string().max(500).optional(),
-});
+}))();
 export type DesignRevisionSnapshot = z.infer<typeof designRevisionSnapshotSchema>;
 
-export const designWorkflowFileSchema = z.object({
+export const designWorkflowFileSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1),
   state: designLifecycleStateSchema,
   activeBaseline: z.string().nullable(),
@@ -476,18 +476,18 @@ export const designWorkflowFileSchema = z.object({
   currentVersionId: designVersionIdSchema.nullable().optional(),
   /** Designated primary/canonical version node ID for this design. */
   primaryVersionId: designVersionIdSchema.nullable().optional(),
-});
+}))();
 export type DesignWorkflowFile = z.infer<typeof designWorkflowFileSchema>;
 
 // ---- Attached reports (read-only documents living beside the design) ---------------------
 
-export const attachedReportKindSchema = z.enum(["research", "review", "verify", "note"]);
+export const attachedReportKindSchema = /* @__PURE__ */ (() => z.enum(["research", "review", "verify", "note"]))();
 export type AttachedReportKind = z.infer<typeof attachedReportKindSchema>;
 
-export const attachedReportFormatSchema = z.enum(["markdown", "html", "compare"]);
+export const attachedReportFormatSchema = /* @__PURE__ */ (() => z.enum(["markdown", "html", "compare"]))();
 export type AttachedReportFormat = z.infer<typeof attachedReportFormatSchema>;
 
-export const attachedReportMetaSchema = z.object({
+export const attachedReportMetaSchema = /* @__PURE__ */ (() => z.object({
   id: z.string().regex(/^r-[a-z0-9-]{4,48}$/),
   title: z.string().min(1).max(200),
   kind: attachedReportKindSchema,
@@ -499,16 +499,16 @@ export const attachedReportMetaSchema = z.object({
   createdBy: z.enum(["agent", "user"]).default("agent"),
   createdAt: z.string(),
   updatedAt: z.string(),
-});
+}))();
 export type AttachedReportMeta = z.infer<typeof attachedReportMetaSchema>;
 
-export const reportsFileSchema = z.object({
+export const reportsFileSchema = /* @__PURE__ */ (() => z.object({
   version: z.literal(1),
   reports: z.array(attachedReportMetaSchema).max(100),
-});
+}))();
 export type ReportsFile = z.infer<typeof reportsFileSchema>;
 
-export const compareReportBodySchema = z.object({
+export const compareReportBodySchema = /* @__PURE__ */ (() => z.object({
   baselineVersion: z.string().optional(),
   verdict: z.enum(["pass", "pass_with_notes", "blocked"]),
   summary: z.string().max(2000),
@@ -525,7 +525,7 @@ export const compareReportBodySchema = z.object({
     checked: z.boolean(),
     evidence: z.string().max(500).optional(),
   })).max(100),
-});
+}))();
 export type CompareReportBody = z.infer<typeof compareReportBodySchema>;
 
 /** A workflow for a design that has never been written to workflow.json yet. */

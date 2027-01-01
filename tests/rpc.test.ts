@@ -11,6 +11,8 @@ import type { input as ZodInput } from "zod";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { INBOX_DESCRIPTION, projectsRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
+import { promptsWriteRpc } from "../shared/prompts";
+import { watchWorkspaceStateSub, type WorkspaceStateEvent } from "../shared/workspace-state-sub";
 import { bindNewNoteRpc, launchesRpc, launchOptionsRpc, spaceDraftRpc, launchRpc, launchStatusRpc, orchestrateRpc, workspaceNoteRpc, type LaunchInput } from "../shared/launch";
 import { workflowsReadRpc } from "../shared/workflows";
 import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
@@ -130,7 +132,7 @@ describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.canvas.add_comment", "project-notes.canvas.add_manual_artboard", "project-notes.canvas.approve_design", "project-notes.canvas.delete_comment", "project-notes.canvas.delete_design", "project-notes.canvas.delete_manual_artboard", "project-notes.canvas.discard_revision", "project-notes.canvas.edit_text", "project-notes.canvas.export_design", "project-notes.canvas.fork_version", "project-notes.canvas.get_design", "project-notes.canvas.get_design_version", "project-notes.canvas.get_report", "project-notes.canvas.handoff_design", "project-notes.canvas.import_design", "project-notes.canvas.list_designs", "project-notes.canvas.mark_comments_sent", "project-notes.canvas.move_artboard", "project-notes.canvas.move_element", "project-notes.canvas.publish_design", "project-notes.canvas.rename_design", "project-notes.canvas.reopen_decision", "project-notes.canvas.resolve_decision", "project-notes.canvas.run_gate", "project-notes.canvas.save_artboard_content", "project-notes.canvas.save_tweaks", "project-notes.canvas.save_version", "project-notes.canvas.set_primary_version", "project-notes.canvas.start_revision", "project-notes.canvas.submit_review", "project-notes.canvas.switch_version", "project-notes.canvas.sync_revision_to_dev", "project-notes.canvas.undo_reconcile", "project-notes.canvas.update_comment", "project-notes.canvas.update_manual_artboard", "project-notes.canvas.watch_design", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.clean", "project-notes.design-library.create-blank", "project-notes.design-library.list", "project-notes.design-library.start-design", "project-notes.design-library.update-meta", "project-notes.design-status", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-restore", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.prompt.environment", "project-notes.prompts.read", "project-notes.prompts.write", "project-notes.quick.note", "project-notes.quick.send", "project-notes.reconcile-now", "project-notes.report.export", "project-notes.report.list", "project-notes.report.share-config", "project-notes.report.stop", "project-notes.search", "project-notes.space-draft", "project-notes.space-totals", "project-notes.space.dismiss-needs-you", "project-notes.space.inbox", "project-notes.space.resolve-project-action", "project-notes.space.set-project", "project-notes.task-context", "project-notes.task.undo-auto-transition", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.watch-workspace-state", "project-notes.workflows.read", "project-notes.workspace-note", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.canvas.add_comment", "project-notes.canvas.add_manual_artboard", "project-notes.canvas.approve_design", "project-notes.canvas.delete_comment", "project-notes.canvas.delete_design", "project-notes.canvas.delete_manual_artboard", "project-notes.canvas.discard_revision", "project-notes.canvas.edit_text", "project-notes.canvas.export_design", "project-notes.canvas.fork_version", "project-notes.canvas.get-artboard-source", "project-notes.canvas.get_design", "project-notes.canvas.get_design_version", "project-notes.canvas.get_report", "project-notes.canvas.handoff_design", "project-notes.canvas.import_design", "project-notes.canvas.list_designs", "project-notes.canvas.mark_comments_sent", "project-notes.canvas.move_artboard", "project-notes.canvas.move_element", "project-notes.canvas.publish_design", "project-notes.canvas.rename_design", "project-notes.canvas.reopen_decision", "project-notes.canvas.resolve_decision", "project-notes.canvas.run_gate", "project-notes.canvas.save_artboard_content", "project-notes.canvas.save_tweaks", "project-notes.canvas.save_version", "project-notes.canvas.set_primary_version", "project-notes.canvas.start_revision", "project-notes.canvas.submit_review", "project-notes.canvas.switch_version", "project-notes.canvas.sync_revision_to_dev", "project-notes.canvas.undo_reconcile", "project-notes.canvas.update_comment", "project-notes.canvas.update_manual_artboard", "project-notes.canvas.watch_design", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.clean", "project-notes.design-library.create-blank", "project-notes.design-library.list", "project-notes.design-library.start-design", "project-notes.design-library.update-meta", "project-notes.design-status", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-restore", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.prompt.environment", "project-notes.prompts.read", "project-notes.prompts.write", "project-notes.quick.note", "project-notes.quick.send", "project-notes.reconcile-now", "project-notes.report.export", "project-notes.report.list", "project-notes.report.share-config", "project-notes.report.stop", "project-notes.search", "project-notes.space-draft", "project-notes.space-totals", "project-notes.space.dismiss-needs-you", "project-notes.space.inbox", "project-notes.space.resolve-project-action", "project-notes.space.set-project", "project-notes.task-context", "project-notes.task.undo-auto-transition", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.watch-workspace-state", "project-notes.workflows.read", "project-notes.workspace-note", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -174,6 +176,74 @@ describe("board RPCs", () => {
     const restored = await call(writeBoardRpc, { projectId: "prj_dir", requestId: "rpc-restore-1", operation: { type: "restore", id: created.itemId, expectedRevision: 3 } });
     expect(restored.board.items[0]!.deletedAt).toBeNull();
     await expect(call(writeBoardRpc, { projectId: "prj_dir", requestId: "short", operation: { type: "create", fields } })).rejects.toThrow();
+  });
+
+  it("aligns writeBoardRpc compactResponse dashboardRevision VIEW_KEY (summary:0) for delta reads and emits fine-grained state events", async () => {
+    const paseo = fakePaseo();
+    const { call, handlers, cleanup } = host(paseo);
+    const pushed: WorkspaceStateEvent[] = [];
+    const ac = new AbortController();
+    const subEntry = handlers.get(watchWorkspaceStateSub.name);
+    expect(subEntry).toBeDefined();
+    const stopSub = (await subEntry!.handler(
+      { workspaceId: "*" },
+      { paseo, push: (ev: unknown) => pushed.push(watchWorkspaceStateSub.event.parse(ev)), signal: ac.signal } as never,
+    )) as (() => void) | undefined;
+
+    try {
+      const initial = await call(readDashboardRpc, { projection: "summary", includeTrash: false });
+      if (initial.unchanged) throw new Error("expected initial summary dashboard");
+      expect(initial.mode).toBe("full");
+
+      // Compact write returns a dashboardRevision aligned with summary:0 (never full:1).
+      const created = await call(writeBoardRpc, {
+        projectId: "prj_git",
+        requestId: "rpc-compact-viewkey-1",
+        compactResponse: true,
+        operation: { type: "create", fields },
+      });
+      expect(created.compact).toBe(true);
+      expect(created.dashboardRevision).toBeTruthy();
+
+      // Polling immediately with the returned dashboardRevision hits unchanged: true (zero forced full reload!).
+      expect(
+        await call(readDashboardRpc, {
+          revision: created.dashboardRevision,
+          projection: "summary",
+          includeTrash: false,
+        }),
+      ).toEqual({ unchanged: true, revision: created.dashboardRevision });
+
+      // A subsequent write advances cleanly to an incremental delta (never degrading to mode: "full").
+      const second = await call(writeBoardRpc, {
+        projectId: "prj_git",
+        requestId: "rpc-compact-viewkey-2",
+        compactResponse: true,
+        operation: { type: "create", fields: { ...fields, title: "第二项检查" } },
+      });
+      expect(second.dashboardRevision).not.toBe(created.dashboardRevision);
+      const delta = await call(readDashboardRpc, {
+        revision: created.dashboardRevision,
+        projection: "summary",
+        includeTrash: false,
+      });
+      if (delta.unchanged) throw new Error("expected delta after second write");
+      expect(delta.mode).toBe("delta");
+      expect(delta.baseRevision).toBe(created.dashboardRevision);
+
+      // Subscription event retains originRequestId on board writes and uses "prompt" (not "board") on prompt writes.
+      expect(pushed.some(ev => ev.reason === "board" && ev.originRequestId === "rpc-compact-viewkey-1")).toBe(true);
+      pushed.length = 0;
+      await call(promptsWriteRpc, {
+        requestId: "rpc-prompt-reason-1",
+        operation: { type: "create", fields: { title: "模板", body: "内容 {{x}}", pinned: false } },
+      });
+      expect(pushed.map(ev => ev.reason)).toEqual(["prompt"]);
+    } finally {
+      ac.abort();
+      stopSub?.();
+      await cleanup();
+    }
   });
 });
 

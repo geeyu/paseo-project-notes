@@ -363,18 +363,8 @@ export class SpaceContextProjection {
       for (const tid of taskIdSet) {
         candidateKeys.add(`note-${tid}`);
       }
-      const designMetas = taskIdSet.size > 0
-        ? await readDesignMeta(env).catch((): Record<string, DesignMeta> => ({}))
-        : undefined;
-      if (designMetas) {
-        for (const [metaKey, entry] of Object.entries(designMetas)) {
-          if (entry.noteId && taskIdSet.has(entry.noteId)) {
-            const key = metaKey.split("/")[0];
-            if (key) candidateKeys.add(key);
-          }
-        }
-      }
       if (candidateKeys.size > 0) {
+        const designMetas = await readDesignMeta(env).catch((): Record<string, DesignMeta> => ({}));
         const catalog = await this.designCatalog.query({
           root,
           env,
@@ -382,7 +372,7 @@ export class SpaceContextProjection {
           items: tasks,
           pools: tax.pools,
           linkIndex,
-          ...(designMetas ? { designMetas } : {}),
+          designMetas,
           ...(input.launchRecords ? { launchRecords: input.launchRecords } : {}),
           includeReports: false,
           includeComments: false,

@@ -6,6 +6,7 @@ import { designRef } from "../shared/links";
 import { DesignStatusService } from "../server/design-status";
 import { designLibraryRoot, readDesignMeta, updateDesignMeta } from "../server/design-library";
 import { LinkStore } from "../server/links";
+import { designCatalogProjection } from "../server/projections/design-catalog-projection";
 import { closeUnifiedDb, openUnifiedDb } from "../server/unified-db";
 
 const homes: string[] = [];
@@ -228,5 +229,60 @@ describe("design status", () => {
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }
+  });
+
+  it("[Perf #2] shares single-pass manifest/state cache across DesignStatusService and DesignCatalogProjection and refreshes on disk updates", async () => {
+    const root = await home();
+    const dir = await seedDesign(root);
+    const service = new DesignStatusService({ root: () => root });
+
+    const beforeStatus = await service.status([itemId]);
+    expect(beforeStatus[itemId]).toMatchObject({
+      title: "结算页改版",
+      stageArtboards: [
+        { stageId: "concept", stageTitle: "01 概念", artboards: [{ id: "home", title: "首页" }] },
+        { stageId: "screens", stageTitle: "04 页面", artboards: [{ id: "flow", title: "流程", changed: true }] },
+      ],
+    });
+    const beforeCatalog = await designCatalogProjection.query({ root, keys: [key] });
+    expect(beforeCatalog.items[0]).toMatchObject({
+      title: "结算页改版",
+      openDecisions: 1,
+      openComments: 1,
+      reportCount: 1,
+    });
+
+    // Mutate design.json on disk and advance mtime: both DesignStatusService and DesignCatalogProjection reflect updates immediately.
+    const updatedManifest = {
+      ...manifest,
+      title: "结算页改版 v2",
+      stages: [
+        { id: "concept", title: "01 新概念", kind: "concept", order: 0 },
+        { id: "screens", title: "04 核心页面", kind: "screens", order: 1 },
+      ],
+    };
+    const manifestPath = join(dir, "design.json");
+    await writeFile(manifestPath, JSON.stringify(updatedManifest));
+    const future = new Date(Date.now() + 5_000);
+    await utimes(manifestPath, future, future);
+
+    const afterStatus = await service.status([itemId]);
+    expect(afterStatus[itemId]).toMatchObject({
+      title: "结算页改版 v2",
+      stageArtboards: [
+        { stageId: "concept", stageTitle: "01 新概念", artboards: [{ id: "home", title: "首页" }] },
+        { stageId: "screens", stageTitle: "04 核心页面", artboards: [{ id: "flow", title: "流程", changed: true }] },
+      ],
+    });
+    const afterCatalog = await designCatalogProjection.query({ root, keys: [key] });
+    expect(afterCatalog.items[0]?.title).toBe("结算页改版 v2");
+
+    // statusForWorkspace also operates via the single-pass bundle loader cleanly.
+    const wsStatus = await service.statusForWorkspace("wks_unused", key);
+    expect(wsStatus).toMatchObject({
+      count: 1,
+      totalOpenDecisions: 1,
+      design: { key, slug: "checkout", title: "结算页改版 v2", openDecisions: 1, openComments: 1 },
+    });
   });
 });

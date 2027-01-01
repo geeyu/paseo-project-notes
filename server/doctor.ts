@@ -144,12 +144,13 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
     };
   }
 
-  const db = openUnifiedDb(dataRoot, env);
-  const tables = new Set(
-    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
-      (r) => r.name,
-    ),
-  );
+  const db = openUnifiedDb(dataRoot, env, { readOnly: true });
+  try {
+    const tables = new Set(
+      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
+        (r) => r.name,
+      ),
+    );
 
   const tasks = tables.has("tasks")
     ? (db
@@ -346,7 +347,7 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
       id: "design-disk-consistency",
       criterion: "AC-D2",
       title: "Design metadata consistency against disk folders",
-      status: designDrift.length > 0 ? "fail" : "pass",
+      status: ghostDesignRecords.length > 0 ? "fail" : orphanDiskDesigns.length > 0 ? "warn" : "pass",
       count: designDrift.length,
       details: designDrift.slice(0, 20),
     },
@@ -414,6 +415,9 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
     },
     checks,
   };
+  } finally {
+    db.close();
+  }
 }
 
 export function formatDoctorReport(report: DataDoctorReport): string {

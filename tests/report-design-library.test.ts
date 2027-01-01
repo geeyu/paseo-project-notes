@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -759,5 +759,57 @@ describe("design library hardening", () => {
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }
+  });
+
+  it("Wave-1A P1-5: snapshotDesignInRoot resolves symlinks via realpath and preserves versions/baselines/revisions when overwriting", async () => {
+    const { root, source, library } = await designFixture();
+    await library.snapshotDesign({ key: "note-safe", slug: "keep-history", sourceDir: source, title: "原版" });
+    const target = path.join(library.root, "note-safe", "keep-history");
+
+    // Seed versions/, baselines/, and revisions/ inside the existing library design folder.
+    await mkdir(path.join(target, "versions", "v1"), { recursive: true });
+    await writeFile(path.join(target, "versions", "v1", "a1.html"), "<!doctype html><h1>V1</h1>", "utf8");
+    await mkdir(path.join(target, "baselines", "v1.0"), { recursive: true });
+    await writeFile(path.join(target, "baselines", "v1.0", "a1.html"), "<!doctype html><h1>B1</h1>", "utf8");
+    await mkdir(path.join(target, "revisions", "r-20260101-000000-abcd"), { recursive: true });
+    await writeFile(path.join(target, "revisions", "r-20260101-000000-abcd", "a1.html"), "<!doctype html><h1>R1</h1>", "utf8");
+
+    // 1. Snapshotting via a symlink pointing to the same physical library folder MUST take the in-place path and keep all history intact.
+    const symlinkAlias = path.join(root, "symlink-to-target");
+    await symlink(target, symlinkAlias);
+    const inPlace = await library.snapshotDesign({
+      key: "note-safe",
+      slug: "keep-history",
+      sourceDir: symlinkAlias,
+      version: "v1.1",
+    });
+    expect(inPlace.commit).toMatch(/^[0-9a-f]{12}$/);
+    expect(await readFile(path.join(target, "versions", "v1", "a1.html"), "utf8")).toContain("V1");
+    expect(await readFile(path.join(target, "baselines", "v1.0", "a1.html"), "utf8")).toContain("B1");
+    expect(await readFile(path.join(target, "baselines", "v1.1", "a1.html"), "utf8")).toContain("首页");
+    expect(await readFile(path.join(target, "revisions", "r-20260101-000000-abcd", "a1.html"), "utf8")).toContain("R1");
+
+    // 2. Overwriting from a distinct external source updates working files while preserving existing versions/, baselines/, and revisions/.
+    const externalSource = path.join(root, "external-v2");
+    await mkdir(externalSource, { recursive: true });
+    await writeFile(
+      path.join(externalSource, "design.json"),
+      JSON.stringify({ version: 1, title: "外部新版", kind: "prototype", artboards: [{ id: "a1", title: "新版首页", file: "a1.html", width: 1440 }] }),
+      "utf8",
+    );
+    await writeFile(path.join(externalSource, "a1.html"), "<!doctype html><h1>外部新版内容</h1>", "utf8");
+
+    const overwritten = await library.snapshotDesign({
+      key: "note-safe",
+      slug: "keep-history",
+      sourceDir: externalSource,
+      title: "外部新版",
+    });
+    expect(overwritten.previous).toBe(inPlace.commit);
+    expect(await readFile(path.join(target, "a1.html"), "utf8")).toContain("外部新版内容");
+    expect(await readFile(path.join(target, "versions", "v1", "a1.html"), "utf8")).toContain("V1");
+    expect(await readFile(path.join(target, "baselines", "v1.0", "a1.html"), "utf8")).toContain("B1");
+    expect(await readFile(path.join(target, "baselines", "v1.1", "a1.html"), "utf8")).toContain("首页");
+    expect(await readFile(path.join(target, "revisions", "r-20260101-000000-abcd", "a1.html"), "utf8")).toContain("R1");
   });
 });

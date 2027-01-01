@@ -114,7 +114,7 @@ describe("TaxonomyStore (SQLite WAL v2 normalized projects & saved_filters)", ()
     expect(deletedFilter.filters.map(f => f.name)).toEqual(["第二个"]);
   });
 
-  it("atomically clears active AND trashed tasks, entity_links, workspaces, design_records, and saved_filters on pool.delete", async () => {
+  it("atomically clears active AND trashed tasks, entity_links, workspaces, and saved_filters on pool.delete", async () => {
     const dir = await makeRoot();
     const store = new BoardStore(dir);
     stores.push(store);
@@ -158,7 +158,7 @@ describe("TaxonomyStore (SQLite WAL v2 normalized projects & saved_filters)", ()
     // Warm BoardStore's LRU cache so we also prove cache invalidation via boards.token bump.
     expect((await store.read("__inbox__")).items.find(i => i.id === activeTask.itemId)?.poolId).toBe(poolId);
 
-    // Seed entity_links (`space_project`, `design_project`), workspaces, and design_records referencing poolId.
+    // Seed entity_links (`space_project`, `design_project`) and workspaces referencing poolId.
     const db = openUnifiedDb(dir);
     const now = new Date().toISOString();
     db.prepare(
@@ -177,10 +177,6 @@ describe("TaxonomyStore (SQLite WAL v2 normalized projects & saved_filters)", ()
       `INSERT INTO workspaces (workspace_id, space_key, title, pool_id, state, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'active', ?, ?)`,
     ).run("wks_1", `pool:${poolId}`, "空间", poolId, now, now);
-    db.prepare(
-      `INSERT INTO design_records (id, design_key, slug, pool_id, updated_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run("des_1", "key_1", "slug_1", poolId, now);
 
     // Delete the pool in one atomic transaction!
     const afterDelete = await tree.write(withFilter.revision, value =>
@@ -210,11 +206,10 @@ describe("TaxonomyStore (SQLite WAL v2 normalized projects & saved_filters)", ()
     expect(restored.item?.deletedAt).toBeNull();
     expect(restored.item?.poolId).toBeNull();
 
-    // 4. entity_links (`space_project`, `design_project`), workspaces, design_records, and saved_filters cleaned up atomically.
+    // 4. entity_links (`space_project`, `design_project`), workspaces, and saved_filters cleaned up atomically.
     const remainingLinks = (db.prepare("SELECT id FROM entity_links").all() as Array<{ id: string }>).map(r => r.id);
     expect(remainingLinks).toEqual(["link-keep"]);
     expect((db.prepare("SELECT pool_id FROM workspaces WHERE workspace_id = 'wks_1'").get() as { pool_id: string | null }).pool_id).toBeNull();
-    expect((db.prepare("SELECT pool_id FROM design_records WHERE id = 'des_1'").get() as { pool_id: string | null }).pool_id).toBeNull();
     expect((db.prepare("SELECT project_id FROM saved_filters WHERE id = ?").get(withFilter.filters[0]!.id) as { project_id: string | null }).project_id).toBeNull();
 
     // 5. Domain event recorded with accurate cascade counts.
@@ -225,7 +220,6 @@ describe("TaxonomyStore (SQLite WAL v2 normalized projects & saved_filters)", ()
       clearedTasks: 2,
       clearedLinks: 2,
       clearedWorkspaces: 1,
-      clearedDesigns: 1,
     });
   });
 

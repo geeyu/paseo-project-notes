@@ -492,12 +492,22 @@ export function useBoardController({
   });
   const spaceInbox = spaceInboxQuery.data ?? null;
   const inboxSpaces = spaceInbox?.spaces ?? NO_INBOX_SPACES;
-  const activeSpacesCount = useMemo(() => inboxSpaces.filter(e => !e.archived).length, [inboxSpaces]);
+  const activeSpacesCount = useMemo(
+    () => inboxSpaces.filter(e => !e.archived).length,
+    [inboxSpaces],
+  );
 
   const refresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
-    try { await Promise.all([board.refetch(), taxonomy.refetch(), spaceInboxQuery.refetch(), promptsQuery.refetch()]); }
+    try {
+      await Promise.all([
+        board.refetch(),
+        taxonomy.refetch(),
+        spaceInboxQuery.refetch(),
+        promptsQuery.refetch(),
+      ]);
+    }
     finally { if (mounted.current) setRefreshing(false); }
   }, [refreshing, board, taxonomy, spaceInboxQuery, promptsQuery]);
 

@@ -40,6 +40,7 @@ interface OutboxRow {
 }
 
 const DRAIN_BATCH_LIMIT = 50;
+const PROJECT_ACTION_CARD_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 
 function rowToRecord<T = unknown>(row: OutboxRow): OutboxEventRecord<T> {
   let payload: T;
@@ -214,6 +215,7 @@ export class TransactionalOutbox {
     if (isInUnifiedTx(db)) return 0;
     const safeMaxKeep = Math.max(0, Math.floor(maxKeep));
     const cutoffIso = new Date(this.now() - Math.max(0, Math.floor(maxAgeMs))).toISOString();
+    const expiredCardCutoffIso = new Date(this.now() - PROJECT_ACTION_CARD_PENDING_TTL_MS).toISOString();
     return withUnifiedTx(db, () => {
       let deleted = Number(db.prepare("DELETE FROM outbox_events WHERE status IN ('completed', 'failed') AND updated_at < ?").run(cutoffIso).changes ?? 0);
       const countRow = db.prepare("SELECT COUNT(*) AS cnt FROM outbox_events WHERE status IN ('completed', 'failed')").get() as { cnt?: number } | undefined;
@@ -223,6 +225,11 @@ export class TransactionalOutbox {
             .run(safeMaxKeep).changes ?? 0,
         );
       }
+      deleted += Number(
+        db
+          .prepare("DELETE FROM outbox_events WHERE kind = 'workspace.project_action_card' AND status = 'pending' AND created_at < ?")
+          .run(expiredCardCutoffIso).changes ?? 0,
+      );
       return deleted;
     });
   }

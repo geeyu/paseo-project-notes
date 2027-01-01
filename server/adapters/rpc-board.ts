@@ -90,7 +90,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
 
   const emitBoardState = (
     targets: string | readonly string[],
-    kind: "board" | "launch" | "link",
+    kind: "board" | "launch" | "link" | "prompt" | "taxonomy",
     meta?: { originRequestId?: string; totals?: Record<string, number> },
   ): void => {
     const workspaceIds = Array.isArray(targets) ? [...targets] : [targets];
@@ -100,7 +100,7 @@ export function registerBoardRpcs(container: PluginContainer): void {
   handle(promptsReadRpc, input => promptStore.read({ includeDeleted: input.includeDeleted }));
   handle(promptsWriteRpc, async input => {
     const result = await promptStore.write(input);
-    emitBoardState("*", "board");
+    emitBoardState("*", "prompt");
     return result;
   });
 
@@ -349,7 +349,11 @@ export function registerBoardRpcs(container: PluginContainer): void {
     });
     const current = result.item;
     if (compactRequested) {
-      const dashboardRevision = await dashboard.currentRevision(paseo).catch(() => undefined);
+      // Align VIEW_KEY with the client's default summary dashboard subscription (`summary:0`) so local writes
+      // advance `revision` directly instead of triggering a forced full reload on the next delta read.
+      const dashboardRevision = await dashboard
+        .currentRevision(paseo, { projection: "summary", includeTrash: false })
+        .catch(() => undefined);
       return {
         compact: true,
         board: {
